@@ -394,13 +394,15 @@ struct Waveform {
     shown: Rect,
     col: Color32,
     dynamic: bool,
+    centered: bool,
     boost_quiet: bool,
 }
 
 /// Paints the waveform of `it` in the picture of `face`, inside `visible`: the lower part of the clip under the name
-/// band, rectified, one column a point. As in Premiere it shows the clip's Volume. `dynamic` is View ▸ Dynamic Audio
-/// Waveforms: a logarithmic scale (−48 dB to 0, 0 dB full) instead of the linear one. Quiet sources
-/// keep their recorded level unless View ▸ Boost Quiet Audio Waveforms is enabled.
+/// band, rectified by default, one column a point. As in Premiere it shows the clip's Volume. `dynamic` is View ▸ Dynamic Audio
+/// Waveforms: a logarithmic scale (−48 dB to 0, 0 dB full) instead of the linear one. `centered` is View ▸ Centered
+/// Audio Waveforms: the positive peaks above the centre line and the negative ones below it instead of rectified.
+/// Quiet sources keep their recorded level unless View ▸ Boost Quiet Audio Waveforms is enabled.
 pub(super) fn paint(app: &FilmcraftApp, cx: &ContentPainterCx<'_>, face: &ClipFace, visible: Rect, it: &TrackItem, peaks: &Peaks, preview: bool) {
     let body = face.picture;
     let area = Rect::from_min_max(pos2(body.min.x + 1.0, body.min.y), pos2(body.max.x - 1.0, body.max.y - 1.0));
@@ -410,7 +412,14 @@ pub(super) fn paint(app: &FilmcraftApp, cx: &ContentPainterCx<'_>, face: &ClipFa
     }
     let fill = face.fill.0;
     let col = Color32::from_rgb(fill.r() / 2, fill.g() / 2, fill.b() / 2);
-    let style = Waveform { body, shown, col, dynamic: app.ui.extras.dynamic_waveforms, boost_quiet: app.session.prefs.timeline.boost_quiet_waveforms };
+    let style = Waveform {
+        body,
+        shown,
+        col,
+        dynamic: app.ui.extras.dynamic_waveforms,
+        centered: app.ui.extras.centered_waveforms,
+        boost_quiet: app.session.prefs.timeline.boost_quiet_waveforms,
+    };
     // A live edit can change source timing or volume without changing the project's snapshot.
     let shape = if preview {
         style.draw(it, peaks)
@@ -455,7 +464,7 @@ impl Waveform {
     fn draw(self, it: &TrackItem, peaks: &Peaks) -> Shape {
         const SAMPLES_PER_PEAK: f64 = 256.0;
         const SAMPLE_RATE: f64 = 48_000.0;
-        let Self { body, shown, col, dynamic, boost_quiet } = self;
+        let Self { body, shown, col, dynamic, centered, boost_quiet } = self;
         let bottom = body.max.y - 1.0;
         let height = bottom - body.min.y;
         let gain = waveform_display_gain(peaks.max, it.gain_db, boost_quiet);
@@ -469,14 +478,17 @@ impl Waveform {
             let t1 = it.start + Tick((it.duration.0 as f64 * f1 as f64) as i64);
             let s0 = (it.source_time_at(t0).seconds() * SAMPLE_RATE / SAMPLES_PER_PEAK) as usize;
             let s1 = ((it.source_time_at(t1).seconds() * SAMPLE_RATE / SAMPLES_PER_PEAK) as usize).max(s0 + 1);
-            let mut m = 0f32;
+            // the column's signed peaks: the lowest and the highest sample
+            let (mut lo, mut hi) = (0f32, 0f32);
             for (a, b) in peaks.list.iter().skip(s0).take(s1 - s0) {
-                m = m.max(a.abs()).max(b.abs());
+                lo = lo.min(*a).min(*b);
+                hi = hi.max(*a).max(*b);
             }
-            m *= volume(t0);
-            let h = waveform_height_fraction(m * gain, dynamic) * height;
-            if h > 0.3 {
-                mesh.add_colored_rect(Rect::from_min_max(pos2(x as f32, bottom - h), pos2(x as f32 + 1.0, bottom)), col);
+            let v = volume(t0);
+            let (up, down) = wave_extent(dynamic, centered, lo * v, hi * v, gain, height);
+            if up + down > 0.3 {
+                let base = if centered { bottom - height / 2.0 } else { bottom };
+                mesh.add_colored_rect(Rect::from_min_max(pos2(x as f32, base - up), pos2(x as f32 + 1.0, base + down)), col);
             }
         }
         Shape::from(mesh)
@@ -488,6 +500,21 @@ pub(super) fn waveform_display_gain(source_peak: f32, clip_gain_db: f64, boost_q
     const MAX_BOOST: f32 = 3.981_072; // +12 dB
     let boost = if boost_quiet { (1.0 / source_peak.max(1e-9)).clamp(1.0, MAX_BOOST) } else { 1.0 };
     filmcraft_render::audio::db_to_gain(clip_gain_db) * boost
+}
+
+/// How far a waveform column reaches above and below its baseline, in points, for the signed peaks
+/// `lo` (at most 0) and `hi` (at least 0) of the column, the display `gain` and the zone's `height`.
+/// Rectified (the default): the larger of the two rises from the bottom, so nothing goes below.
+/// Centered: the positive peak above the centre line and the negative one below it, each on half
+/// the height.
+fn wave_extent(dynamic: bool, centered: bool, lo: f32, hi: f32, gain: f32, height: f32) -> (f32, f32) {
+    let scale = |m: f32| waveform_height_fraction(m * gain, dynamic);
+    if centered {
+        let half = height / 2.0;
+        (scale(hi.max(0.0)) * half, scale((-lo).max(0.0)) * half)
+    } else {
+        (scale(hi.abs().max(lo.abs())) * height, 0.0)
+    }
 }
 
 fn waveform_height_fraction(level: f32, dynamic: bool) -> f32 {
@@ -632,7 +659,7 @@ mod tests {
         let key = (session.state.active_sequence, clip.id);
         let mut meshes = Meshes::default();
         let body = Rect::from_min_size(pos2(10.0, 20.0), vec2(200.0, 48.0));
-        let style = Waveform { body, shown: body.shrink(1.0), col: Color32::WHITE, dynamic: false, boost_quiet: false };
+        let style = Waveform { body, shown: body.shrink(1.0), col: Color32::WHITE, dynamic: false, centered: false, boost_quiet: false };
         let source = || Peaks { list: Arc::new(vec![(-0.1, 0.2); 6000]), max: 0.2, identity: None };
         let peaks = source();
         let project = &session.project;
@@ -646,6 +673,7 @@ mod tests {
             Waveform { shown: body.shrink(5.0), ..style },
             Waveform { body: body.expand(3.0), ..style },
             Waveform { dynamic: true, ..style },
+            Waveform { centered: true, ..style },
             Waveform { boost_quiet: true, ..style },
             Waveform { col: Color32::BLACK, ..style },
         ] {
@@ -694,6 +722,33 @@ mod tests {
                 near(height(source_peak, 0.5, -6.0, dynamic, true), attenuated);
             }
         }
+    }
+
+    #[test]
+    fn rectified_rises_from_the_bottom_by_the_larger_peak() {
+        // linear, full scale: the whole zone; the louder side decides
+        assert_eq!(wave_extent(false, false, -0.5, 0.25, 1.0, 40.0), (20.0, 0.0));
+        assert_eq!(wave_extent(false, false, -0.25, 1.0, 1.0, 40.0), (40.0, 0.0));
+        assert_eq!(wave_extent(false, false, 0.0, 0.0, 1.0, 40.0), (0.0, 0.0));
+    }
+
+    #[test]
+    fn centered_draws_each_side_on_half_the_height() {
+        assert_eq!(wave_extent(false, true, -0.5, 0.25, 1.0, 40.0), (5.0, 10.0));
+        // a one-sided column has nothing on the other side
+        assert_eq!(wave_extent(false, true, 0.0, 1.0, 1.0, 40.0), (20.0, 0.0));
+        assert_eq!(wave_extent(false, true, -1.0, 0.0, 1.0, 40.0), (0.0, 20.0));
+    }
+
+    #[test]
+    fn the_dynamic_scale_is_logarithmic_and_clamped() {
+        // -48 dB is nothing, 0 dB is full, and louder than full scale stays inside the zone
+        let (up, _) = wave_extent(true, false, 0.0, 1.0, 1.0, 40.0);
+        assert!((up - 40.0).abs() < 1e-3);
+        let (quiet, _) = wave_extent(true, false, 0.0, 0.001, 1.0, 40.0);
+        assert!(quiet < 0.01);
+        let (loud, _) = wave_extent(true, true, -4.0, 4.0, 1.0, 40.0);
+        assert!(loud <= 20.0);
     }
 
     #[test]
