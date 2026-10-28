@@ -751,6 +751,82 @@ mod tests {
         assert!(loud <= 20.0);
     }
 
+    mod centred_waveform {
+        use super::*;
+        use egui::Pos2;
+        use filmcraft_project::{ClipId, Label};
+
+        fn clip() -> TrackItem {
+            TrackItem {
+                custom_label_color: None,
+                id: ClipId(1),
+                item: ItemId(1),
+                name: String::new(),
+                label: Label::Iris,
+                start: Tick::ZERO,
+                duration: Tick(TICKS_PER_SECOND),
+                source_in: Tick::ZERO,
+                speed: 1.0,
+                reverse: false,
+                enabled: true,
+                link: None,
+                group: None,
+                effects: filmcraft_project::effect::intrinsic_audio(),
+                markers: Vec::new(),
+                gain_db: 0.0,
+                frame_hold: None,
+                scale_to_frame: false,
+                essential: None,
+                multicam: None,
+                time_interpolation: Default::default(),
+                maintain_pitch: false,
+                hold_filters: false,
+                field_options: None,
+                source_channels: Vec::new(),
+                audio_stream: 0,
+                graphic: None,
+            }
+        }
+
+        /// The vertices of the waveform drawn for a one second clip whose first half has only positive samples and
+        /// whose second half only negative ones, in the picture `body`.
+        fn painted(centered: bool, body: Rect) -> Vec<Pos2> {
+            // 256 samples a peak at 48 kHz: 188 peaks a second
+            let list: Vec<(f32, f32)> = (0..188).map(|i| if i < 94 { (0.0, 0.5) } else { (-0.5, 0.0) }).collect();
+            let peaks = Peaks { list: Arc::new(list), max: 0.5, identity: None };
+            // as `paint` lays it out: the picture less a point at each side and at the bottom
+            let shown = Rect::from_min_max(pos2(body.min.x + 1.0, body.min.y), pos2(body.max.x - 1.0, body.max.y - 1.0));
+            let style = Waveform { body, shown, col: Color32::WHITE, dynamic: false, centered, boost_quiet: false };
+            match style.draw(&clip(), &peaks) {
+                Shape::Mesh(m) => m.vertices.iter().map(|v| v.pos).collect(),
+                _ => Vec::new(),
+            }
+        }
+
+        #[test]
+        fn centred_positive_peaks_go_above_the_centre_line_and_negative_ones_below() {
+            let body = Rect::from_min_max(pos2(0.0, 0.0), pos2(100.0, 60.0));
+            // the zone is the picture less a point at the bottom; its centre line is half way up it
+            let centre = (60.0 - 1.0) / 2.0;
+            let points = painted(true, body);
+            let positive: Vec<&Pos2> = points.iter().filter(|p| p.x < 45.0).collect();
+            let negative: Vec<&Pos2> = points.iter().filter(|p| p.x > 55.0).collect();
+            assert!(!positive.is_empty() && !negative.is_empty(), "both halves are drawn");
+            assert!(positive.iter().all(|p| p.y <= centre + 1e-3) && positive.iter().any(|p| p.y < centre - 1.0), "positive peaks rise from the centre line");
+            assert!(negative.iter().all(|p| p.y >= centre - 1e-3) && negative.iter().any(|p| p.y > centre + 1.0), "negative peaks hang from the centre line");
+        }
+
+        #[test]
+        fn rectified_waveforms_stand_on_the_bottom_of_the_zone_for_both_signs() {
+            let body = Rect::from_min_max(pos2(0.0, 0.0), pos2(100.0, 60.0));
+            let bottom = 60.0 - 1.0;
+            let points = painted(false, body);
+            assert!(!points.is_empty());
+            assert!(points.iter().all(|p| p.y <= bottom + 1e-3), "nothing below the bottom");
+            assert!(points.iter().filter(|p| p.x > 55.0).any(|p| p.y < bottom - 1.0), "negative peaks rise as well");
+        }
+    }
+
     #[test]
     fn a_source_claiming_an_absurd_duration_does_not_size_the_peak_buffer() {
         // a color matte has no audio, so the read stops at once; the duration is what must not allocate
