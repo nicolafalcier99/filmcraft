@@ -59,6 +59,35 @@ fn a_hidden_name_keeps_the_speed_label() {
     assert!(texts(&d).iter().any(|t| t.contains("[50%]")), "the speed is still drawn: {:?}", texts(&d));
 }
 
+#[test]
+fn a_clip_name_is_clipped_before_its_fx_badge() {
+    let mut d = Driver::demo();
+    let clip = d.harness.state().session.active_sequence().unwrap().video_tracks[0].items[0].id;
+    let name = "An intentionally long timeline clip name ".repeat(20).trim_end().to_owned();
+    d.ok("engine.execute", json!({"command": "clip.rename", "params": {"clip": clip.0, "name": name}}));
+    d.ok("engine.execute", json!({"command": "effects.apply", "params": {"clips": [clip.0], "effect": "gaussian_blur"}}));
+
+    // Every text drawn, where it lies: the lane cuts the long name with an ellipsis, so it is found by its start.
+    let runs: Vec<(String, egui::Rect)> = d
+        .harness
+        .output()
+        .shapes
+        .iter()
+        .filter_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) => Some((text.galley.text().to_owned(), text.galley.rect.translate(text.pos.to_vec2()))),
+            _ => None,
+        })
+        .collect();
+    let label = runs.iter().find_map(|(text, rect)| text.starts_with("An intentionally long").then_some(*rect)).expect("the timeline paints the clip name");
+    let badge = runs
+        .iter()
+        .filter(|(text, rect)| text == "fx" && rect.min.x > label.min.x && rect.y_range().intersects(label.y_range()))
+        .map(|(_, rect)| *rect)
+        .min_by(|a, b| a.min.x.total_cmp(&b.min.x))
+        .expect("the same clip paints an fx badge");
+    assert!(label.max.x < badge.min.x, "the clip name must end before the badge: {label:?}, fx at {badge:?}");
+}
+
 /// The Timeline panel's own menu has the same two toggles, each with an automation id.
 #[test]
 fn the_timeline_panel_menu_has_the_name_toggles() {
