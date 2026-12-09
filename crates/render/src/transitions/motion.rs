@@ -3,7 +3,10 @@
 use std::f32::consts::{FRAC_PI_2, PI};
 
 use super::cards::{Card, V3, eye, focal_for};
-use super::{Tx, bell, ease_in, ease_in_out, ease_out, hash, line_blur, mid_mix, mix, over, paint, scale4, shutter, smoothstep, temporal, zoom_blur};
+use super::{
+    Tx, bell, ease_in, ease_in_out, ease_out, hash, line_blur, mid_mix, mix, over, paint, push_shutter, samples_for, scale4, shutter, smoothstep, temporal,
+    zoom_blur,
+};
 use crate::image::Image;
 
 /// One textured card in a 3D scene.
@@ -85,7 +88,46 @@ fn cross(a: V3, b: V3) -> V3 {
 }
 
 /// Render a card scene built for each motion-blur time sample.
+///
+/// With a real shutter (`Tx::frames`) the sample count is the distance the fastest card corner
+/// moves on screen while the shutter is open.
 fn scene<'a>(t: &Tx<'a>, focal: f32, blur: (f32, usize), build: impl Fn(f32) -> Vec<Layer<'a>> + Sync) -> Image {
+    let (sh, n) = blur;
+    let n = if t.frames.is_some() && sh > 0.0 && n > 1 { corner_travel(t, focal, sh, &build).map_or(n, samples_for) } else { n };
+    scene_sampled(t, focal, (sh, n), build)
+}
+
+/// The longest screen path, in pixels, of any card corner from shutter open to shutter close.
+/// `None` where the scene changes its cards in between or a corner passes behind the eye.
+fn corner_travel<'a>(t: &Tx<'a>, focal: f32, sh: f32, build: &impl Fn(f32) -> Vec<Layer<'a>>) -> Option<f32> {
+    let e = eye(t.wf, t.hf, focal);
+    let at = |q: f32| build(q.clamp(0.0, 1.0));
+    let (open, mid, close) = (at(t.p - sh / 2.0), at(t.p), at(t.p + sh / 2.0));
+    if open.len() != mid.len() || close.len() != mid.len() {
+        return None;
+    }
+    let on_screen = |l: &Layer, lx: f32, ly: f32| -> Option<(f32, f32)> {
+        let c = l.card;
+        let world = [c.origin[0] + lx * c.ex[0] + ly * c.ey[0], c.origin[1] + lx * c.ex[1] + ly * c.ey[1], c.origin[2] + lx * c.ex[2] + ly * c.ey[2]];
+        let depth = world[2] - e[2];
+        if depth <= 1e-3 {
+            return None;
+        }
+        let k = -e[2] / depth;
+        Some((e[0] + (world[0] - e[0]) * k, e[1] + (world[1] - e[1]) * k))
+    };
+    let mut longest = 0.0f32;
+    for ((a, m), b) in open.iter().zip(&mid).zip(&close) {
+        for (lx, ly) in [(m.clip[0], m.clip[1]), (m.clip[2], m.clip[1]), (m.clip[0], m.clip[3]), (m.clip[2], m.clip[3])] {
+            let (pa, pm, pb) = (on_screen(a, lx, ly)?, on_screen(m, lx, ly)?, on_screen(b, lx, ly)?);
+            longest = longest.max((pm.0 - pa.0).hypot(pm.1 - pa.1) + (pb.0 - pm.0).hypot(pb.1 - pm.1));
+        }
+    }
+    Some(longest)
+}
+
+/// Render a card scene as the mean of `n` samples spread over `sh` of the transition.
+fn scene_sampled<'a>(t: &Tx<'a>, focal: f32, blur: (f32, usize), build: impl Fn(f32) -> Vec<Layer<'a>> + Sync) -> Image {
     let (sh, n) = blur;
     let qs: Vec<f32> = if n <= 1 || sh <= 0.0 { vec![t.p] } else { (0..n).map(|i| (t.p + (i as f32 / (n - 1) as f32 - 0.5) * sh).clamp(0.0, 1.0)).collect() };
     let scenes: Vec<Vec<Layer>> = qs.iter().map(|&q| build(q)).collect();
@@ -132,7 +174,7 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
     let far = focal_for(w, h, 0.0);
     Some(match id {
         // ---------------- Slide ----------------
-        "push" => scene(t, far, shutter(t, 0.12), |q| {
+        "push" => scene_sampled(t, far, push_shutter(t.e, t.p, t.frames, w, h), |q| {
             let e = ease_in_out(q);
             vec![
                 Layer::new(Card::flat().translate([dx * travel * e, dy * travel * e, 0.0]), t.a),

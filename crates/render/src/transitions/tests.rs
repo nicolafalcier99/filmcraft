@@ -516,3 +516,87 @@ fn typewriter_cursor_stays_on_the_text_block() {
         }
     }
 }
+
+/// A white column one pixel wide at `x0` on opaque black, and an opaque black frame.
+fn column_frames(w: usize, h: usize, x0: usize) -> (Image, Image) {
+    let a = paint(w, h, |x, _| if x.floor() as usize == x0 { [1.0, 1.0, 1.0, 1.0] } else { [0.0, 0.0, 0.0, 1.0] });
+    let b = paint(w, h, |_, _| [0.0, 0.0, 0.0, 1.0]);
+    (a, b)
+}
+
+/// The lit pixels of row `y` (red above `floor`): first x, last x, and their values.
+fn lit_run(img: &Image, y: usize, floor: f32) -> (usize, usize, Vec<f32>) {
+    let lit: Vec<usize> = (0..img.w).filter(|&x| img.get(x, y)[0] > floor).collect();
+    let (first, last) = (lit.first().copied().unwrap_or(0), lit.last().copied().unwrap_or(0));
+    (first, last, (first..=last).map(|x| img.get(x, y)[0]).collect())
+}
+
+fn push_at(blur: f64) -> filmcraft_project::EffectInstance {
+    let mut e = filmcraft_project::find_effect("push").unwrap().instance();
+    e.params.get_mut("motion_blur").unwrap().value = ParamValue::Float(blur);
+    e
+}
+
+#[test]
+fn timed_push_at_50_spans_half_a_frame() {
+    // From the west, the middle of an 18 frame push: the eased speed is three frame widths per
+    // transition, so half a frame of shutter smears the column over 96 × 3 × 0.5 / 18 = 8 px.
+    let (a, b) = column_frames(96, 54, 24);
+    let e = push_at(50.0);
+    let width = |frames: f32| {
+        let m = apply_timed(&e, &a, &b, 0.5, 1.0, Some(frames));
+        let (first, last, _) = lit_run(&m, 20, 0.02);
+        (last - first + 1) as f32
+    };
+    let w18 = width(18.0);
+    assert!((7.0..=10.0).contains(&w18), "18 frames: smear {w18} px, want about 8");
+    assert!(width(36.0) < w18, "a push twice as long moves half as far in one shutter");
+}
+
+#[test]
+fn timed_push_is_one_smear_not_copies() {
+    let (a, b) = column_frames(480, 54, 120);
+    let m = apply_timed(&push_at(50.0), &a, &b, 0.5, 1.0, Some(18.0));
+    let (first, last, run) = lit_run(&m, 20, 0.002);
+    assert!(last - first >= 30, "the smear is {} px long", last - first + 1);
+    let inner = &run[2..run.len() - 2];
+    let mean = inner.iter().sum::<f32>() / inner.len() as f32;
+    let darkest = inner.iter().copied().fold(f32::INFINITY, f32::min);
+    assert!(darkest > mean * 0.5, "gaps inside the smear: darkest {darkest}, mean {mean}");
+}
+
+#[test]
+fn untimed_push_is_unchanged() {
+    let (a, b) = (frame_a(), frame_b());
+    let e = push_at(50.0);
+    assert_eq!(apply_timed(&e, &a, &b, 0.4, 1.0, None).px, apply_scaled(&e, &a, &b, 0.4, 1.0).px);
+}
+
+#[test]
+fn samples_follow_the_distance() {
+    assert_eq!(samples_for(0.0), 2);
+    assert_eq!(samples_for(63.2), 65);
+    assert_eq!(samples_for(1e9), MAX_BLUR_SAMPLES);
+    assert_eq!(samples_for(f32::NAN), MAX_BLUR_SAMPLES);
+}
+
+#[test]
+fn zero_or_bad_length_falls_back() {
+    let (a, b) = (frame_a(), frame_b());
+    let e = push_at(50.0);
+    let untimed = apply_timed(&e, &a, &b, 0.4, 1.0, None);
+    for frames in [0.0, f32::NAN, -3.0, f32::INFINITY] {
+        assert_eq!(apply_timed(&e, &a, &b, 0.4, 1.0, Some(frames)).px, untimed.px, "frames {frames}");
+    }
+    assert!(mean_abs(&apply_timed(&e, &a, &b, 0.4, 1.0, Some(18.0)), &untimed) > 1e-4, "a known length changes the blur");
+}
+
+#[test]
+fn shutter_longer_than_the_transition_stays_in_range() {
+    let (a, b) = (frame_a(), frame_b());
+    let e = push_at(100.0);
+    for p in [0.0, 0.5, 1.0] {
+        let m = apply_timed(&e, &a, &b, p, 1.0, Some(1.0));
+        assert!(m.px.iter().all(|v| v.is_finite()), "p {p}");
+    }
+}
