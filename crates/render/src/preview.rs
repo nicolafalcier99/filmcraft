@@ -46,6 +46,10 @@ use serde::Serialize;
 /// Bump when the hash layout or the preview format changes (invalidates every preview).
 pub const HASH_VERSION: &str = "filmcraft-preview-v1";
 
+/// Bump when motion-blurred pictures change. It goes only into the hash of a segment that draws a
+/// shutter, so every other preview stays valid. 2: a real shutter replaced the stack of copies.
+const SHUTTER_VERSION: u32 = 2;
+
 /// Multiple of the frame duration a frame may take before a segment is marked red. Playback
 /// renders ahead on several worker threads (2–6), so a frame can take somewhat longer than its
 /// display duration and still keep up.
@@ -177,6 +181,7 @@ pub fn video_segments(project: &Project, seq_id: ItemId) -> Vec<Segment> {
                     xc.from = None;
                     xc.to = None;
                     h.json(&("transition", ti, &xc));
+                    hash_shutter(&mut h, x.effect.f64_at("motion_blur", Tick::ZERO) > 0.0);
                     for side in [a, b] {
                         match side {
                             Some(it) => {
@@ -314,6 +319,7 @@ fn hash_item(h: &mut Fnv128, project: &Project, it: &TrackItem, origin: Tick, ki
         c.name.clear();
     }
     h.json(&c);
+    hash_shutter(h, kind == TrackKind::Video && transform_shutter(it));
     hash_source(h, project, it.item, kind, depth);
 }
 
@@ -374,10 +380,25 @@ fn hash_source(h: &mut Fnv128, project: &Project, id: ItemId, kind: TrackKind, d
                     let mut xc = x.clone();
                     xc.id = Default::default();
                     h.json(&xc);
+                    hash_shutter(h, x.effect.f64_at("motion_blur", Tick::ZERO) > 0.0);
                 }
             }
         }
     }
+}
+
+/// Mark a hash as one of a picture drawn with a shutter (see [`SHUTTER_VERSION`]).
+fn hash_shutter(h: &mut Fnv128, draws_shutter: bool) {
+    if draws_shutter {
+        h.json(&("shutter", SHUTTER_VERSION));
+    }
+}
+
+/// Whether a clip's Transform effect draws its own shutter.
+fn transform_shutter(it: &TrackItem) -> bool {
+    it.effects
+        .iter()
+        .any(|e| e.effect == "transform" && matches!(e.param("shutter_override").map(|p| &p.value), Some(filmcraft_project::ParamValue::Bool(true))))
 }
 
 // ---------------------------------------------------------------- cost
@@ -507,6 +528,16 @@ fn layer_cost(project: &Project, it: &TrackItem, px: f64, force_cpu: bool) -> f6
     decode + path + item_fx_cost(it, px)
 }
 
+/// How many times the six blur samples behind the base estimate a transition's shutter takes.
+/// Push is drawn on the GPU, where the samples cost little.
+fn blur_load(x: &Transition, seq: &Sequence) -> f64 {
+    if x.effect.effect == "push" {
+        return 1.0;
+    }
+    let n = crate::transitions::peak_blur_samples(&x.effect, crate::transition_frames(x, seq), seq.settings.width as usize, seq.settings.height as usize);
+    (n as f64 / 6.0).max(1.0)
+}
+
 fn estimate_cost(project: &Project, seq: &Sequence, layers: &[Layer]) -> f64 {
     let px = (seq.settings.width as f64 * seq.settings.height as f64) / HD_PIXELS;
     let mut total = 0.0;
@@ -516,7 +547,7 @@ fn estimate_cost(project: &Project, seq: &Sequence, layers: &[Layer]) -> f64 {
             Layer::Transition(_, x, a, b) => {
                 let simple = matches!(x.effect.effect.as_str(), "cross_dissolve" | "dip_to_black" | "dip_to_white" | "non_additive_dissolve");
                 let sides: f64 = [a, b].iter().filter_map(|s| s.map(|it| layer_cost(project, it, px, !simple))).sum();
-                sides + if simple { 1.0 } else { 12.0 * px }
+                sides + if simple { 1.0 } else { 12.0 * px * blur_load(x, seq) }
             }
         };
     }

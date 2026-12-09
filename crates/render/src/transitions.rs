@@ -79,18 +79,7 @@ pub fn apply_timed(e: &EffectInstance, a: &Image, b: &Image, p: f32, scale: f32,
     if let Some(img) = legacy::apply(e, a, b, p) {
         return img;
     }
-    let t = Tx {
-        e,
-        a,
-        b,
-        p,
-        w: a.w,
-        h: a.h,
-        wf: a.w as f32,
-        hf: a.h as f32,
-        scale: if scale.is_finite() && scale > 0.0 { scale } else { 1.0 },
-        frames: frames.filter(|f| f.is_finite() && *f > 0.0),
-    };
+    let t = Tx::new(e, a, b, p, scale, frames);
     let id = e.effect.as_str();
     dissolve::apply(id, &t)
         .or_else(|| wipe::apply(id, &t))
@@ -99,6 +88,53 @@ pub fn apply_timed(e: &EffectInstance, a: &Image, b: &Image, p: f32, scale: f32,
         .or_else(|| grunge::apply(id, &t))
         .or_else(|| special::apply(id, &t))
         .unwrap_or_else(|| paint(t.w, t.h, |x, y| mix(t.sa(x, y), t.sb(x, y), p)))
+}
+
+/// Motion blur for a transition that moves the points `at` tracks (their positions in pixels at a
+/// progress): a real shutter with one sample a pixel of their longest path where the length is
+/// known, the share `max` of the transition as before where it is not.
+pub(crate) fn shutter_along(t: &Tx, max: f32, at: impl Fn(f32) -> Vec<(f32, f32)>) -> (f32, usize) {
+    let mb = t.frac("motion_blur").clamp(0.0, 1.0);
+    if mb <= 0.0 {
+        return (0.0, 1);
+    }
+    let Some(frames) = t.frames else {
+        return untimed_shutter(mb, max);
+    };
+    let sh = shutter_time(mb, frames);
+    // the path from shutter open to shutter close, in eight pieces
+    const PIECES: usize = 8;
+    let q = |i: usize| (t.p + (i as f32 / PIECES as f32 - 0.5) * sh).clamp(0.0, 1.0);
+    let mut from = at(q(0));
+    let mut path = vec![0.0f32; from.len()];
+    for i in 1..=PIECES {
+        let to = at(q(i));
+        for ((d, a), b) in path.iter_mut().zip(&from).zip(&to) {
+            *d += (b.0 - a.0).hypot(b.1 - a.1);
+        }
+        from = to;
+    }
+    (sh, samples_for(path.into_iter().fold(0.0, f32::max)))
+}
+
+/// The motion blur a transition takes at `t`: (shutter in progress units, samples).
+pub(crate) fn blur_at(t: &Tx) -> (f32, usize) {
+    match t.e.effect.as_str() {
+        "push" => push_shutter(t.e, t.p, t.frames, t.wf, t.hf),
+        "film_roll" => motion::film_roll_blur(t),
+        "slice" => motion::slice_blur(t),
+        "earthquake" => grunge::earthquake_blur(t),
+        _ if t.e.def().is_some_and(|d| d.param("motion_blur").is_some()) => shutter(t, 0.1),
+        _ => (0.0, 1),
+    }
+}
+
+/// The most motion-blur samples a transition of `frames` takes in a `w` × `h` frame, for cost
+/// estimates.
+pub fn peak_blur_samples(e: &EffectInstance, frames: Option<f32>, w: usize, h: usize) -> usize {
+    let blank = Image::new(0, 0);
+    let at = |p: f32| blur_at(&Tx { w, h, wf: w as f32, hf: h as f32, ..Tx::new(e, &blank, &blank, p, 1.0, frames) }).1;
+    [0.1, 0.3, 0.5, 0.7, 0.9].into_iter().map(at).max().unwrap_or(1)
 }
 
 /// Audio crossfade gains (out, in) for progress p.
@@ -126,6 +162,23 @@ pub(crate) struct Tx<'a> {
     pub scale: f32,
     /// The transition's length in sequence frames, where the caller knows it.
     pub frames: Option<f32>,
+}
+
+impl<'a> Tx<'a> {
+    pub(crate) fn new(e: &'a EffectInstance, a: &'a Image, b: &'a Image, p: f32, scale: f32, frames: Option<f32>) -> Self {
+        Tx {
+            e,
+            a,
+            b,
+            p,
+            w: a.w,
+            h: a.h,
+            wf: a.w as f32,
+            hf: a.h as f32,
+            scale: if scale.is_finite() && scale > 0.0 { scale } else { 1.0 },
+            frames: frames.filter(|f| f.is_finite() && *f > 0.0),
+        }
+    }
 }
 
 impl Tx<'_> {

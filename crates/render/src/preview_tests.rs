@@ -319,3 +319,66 @@ fn a_subclip_that_is_its_own_parent_does_not_recurse_forever() {
     let s = std::thread::Builder::new().stack_size(256 << 10).spawn(move || video_segments(&p, seq).len()).unwrap().join().unwrap();
     assert_eq!(s, 1);
 }
+
+/// Two clips on V1 that meet at frame 48, with an 18 frame transition over the cut.
+fn with_transition(effect: &str, blur: Option<f64>) -> (Project, ItemId) {
+    let (mut p, matte, ocean, seq) = setup();
+    let a = place(&mut p, seq, 0, ocean, 0, 48);
+    let b = place(&mut p, seq, 0, matte, 48, 48);
+    let r = FrameRate::FPS_24;
+    let mut e = find_effect(effect).unwrap().instance();
+    if let Some(v) = blur {
+        e.params.get_mut("motion_blur").unwrap().value = ParamValue::Float(v);
+    }
+    let tr = filmcraft_project::Transition {
+        id: Default::default(),
+        effect: e,
+        start: r.tick_of(39),
+        duration: r.tick_of(18),
+        from: Some(a),
+        to: Some(b),
+        align: Default::default(),
+        reverse: false,
+    };
+    p.sequence_mut(seq).unwrap().video_tracks[0].transitions.push(tr);
+    (p, seq)
+}
+
+/// One clip with the Transform effect, its own shutter on or off.
+fn with_transform(shutter: bool) -> (Project, ItemId) {
+    let (mut p, _, ocean, seq) = setup();
+    let a = place(&mut p, seq, 0, ocean, 0, 48);
+    add_fx(&mut p, seq, a, "transform");
+    let q = p.sequence_mut(seq).unwrap();
+    let (_, it) = q.find_item_mut(a).unwrap();
+    it.effect_mut("transform").unwrap().params.get_mut("shutter_override").unwrap().value = ParamValue::Bool(shutter);
+    (p, seq)
+}
+
+#[test]
+fn previews_drawn_with_the_old_blur_are_not_reused() {
+    // The hashes 0.21.1 gave these segments. Its motion blur was a few copies of the picture, so
+    // a preview file with one of the first two names holds the old look.
+    const PUSH_AT_50: &str = "4994c4fd10da7c89cea355efa17b5ca9";
+    const TRANSFORM_SHUTTER: &str = "04218bd55adf6915717d9ad52ebe2dcf";
+    const PUSH_AT_0: &str = "f0d462f36e0320ec430397e9b80a3286";
+    const DISSOLVE: &str = "aba5b1fff8a3dc4bb1f838f3cf168b25";
+    const TRANSFORM_PLAIN: &str = "18abfe03564b6126454ddc7b171214fa";
+    let hash = |(p, seq): (Project, ItemId), f: i64| by_frame(&video_segments(&p, seq), f);
+    assert_ne!(hash(with_transition("push", Some(50.0)), 45), PUSH_AT_50, "a blurred Push");
+    assert_ne!(hash(with_transform(true), 10), TRANSFORM_SHUTTER, "Transform with its shutter on");
+    assert_eq!(hash(with_transition("push", Some(0.0)), 45), PUSH_AT_0, "a Push without blur draws as before");
+    assert_eq!(hash(with_transition("cross_dissolve", None), 45), DISSOLVE, "a transition without blur draws as before");
+    assert_eq!(hash(with_transform(false), 10), TRANSFORM_PLAIN, "Transform without its shutter draws as before");
+}
+
+#[test]
+fn a_blurred_transition_drawn_on_the_cpu_is_marked_for_rendering() {
+    let seg = |(p, seq): (Project, ItemId)| segment_at(&video_segments(&p, seq), 45).unwrap().clone();
+    // Slide is drawn on the CPU: 18 frames at 1920 px take about 160 samples a pixel (0.4 s a frame).
+    let (sharp, blurred) = (seg(with_transition("slide", Some(0.0))), seg(with_transition("slide", Some(50.0))));
+    assert!(blurred.cost_ms > sharp.cost_ms * 5.0, "blurred {} ms, sharp {} ms", blurred.cost_ms, sharp.cost_ms);
+    assert_eq!(blurred.need, Need::Render);
+    // Push is drawn on the GPU, about 8 ms a frame at the same count: its estimate stays.
+    assert_eq!(seg(with_transition("push", Some(50.0))).cost_ms, seg(with_transition("push", Some(0.0))).cost_ms);
+}
