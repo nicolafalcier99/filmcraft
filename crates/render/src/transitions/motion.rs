@@ -4,8 +4,8 @@ use std::f32::consts::{FRAC_PI_2, PI};
 
 use super::cards::{Card, V3, eye, focal_for};
 use super::{
-    Tx, bell, ease_in, ease_in_out, ease_out, hash, line_blur, mid_mix, mix, over, paint, push_shutter, samples_for, scale4, shutter, smoothstep, temporal,
-    zoom_blur,
+    Tx, bell, ease_in, ease_in_out, ease_out, hash, line_blur, mid_mix, mix, over, paint, push_shutter, samples_for, scale4, shutter, shutter_along,
+    smoothstep, temporal, zoom_blur,
 };
 use crate::image::Image;
 
@@ -145,6 +145,58 @@ fn scene_sampled<'a>(t: &Tx<'a>, focal: f32, blur: (f32, usize), build: impl Fn(
     })
 }
 
+/// Film Roll's blur: the strip moves one picture and one gap along the direction.
+pub(super) fn film_roll_blur(t: &Tx) -> (f32, usize) {
+    let step = t.travel() + t.px("gap");
+    shutter_along(t, 0.1, |q| vec![(step * ease_in_out(q), 0.0)])
+}
+
+/// How Slice cuts the frame: the band count, the direction the bands slide along (`ax`, `ay`),
+/// the axis across them (`px_`, `py_`) with the frame's extent on it (`lo`, `span`), and how far a
+/// band slides.
+struct Slices {
+    n: f32,
+    ax: f32,
+    ay: f32,
+    px_: f32,
+    py_: f32,
+    lo: f32,
+    span: f32,
+    dist: f32,
+}
+
+fn slices(t: &Tx) -> Slices {
+    let (w, h) = (t.wf, t.hf);
+    let n = t.num("slices").round().clamp(1.0, 64.0);
+    let ang = t.num("angle").to_radians();
+    let (ax, ay) = (ang.cos(), ang.sin()); // slice direction (they slide along this)
+    let (px_, py_) = (-ay, ax); // across
+    let corners = [(0.0, 0.0), (w, 0.0), (0.0, h), (w, h)];
+    let (mut lo, mut hi) = (f32::INFINITY, f32::NEG_INFINITY);
+    for (cx, cy) in corners {
+        let v = cx * px_ + cy * py_;
+        lo = lo.min(v);
+        hi = hi.max(v);
+    }
+    let span = (hi - lo).max(1.0);
+    let dist = w.abs() * ax.abs() + h * ay.abs() + span * 0.2;
+    Slices { n, ax, ay, px_, py_, lo, span, dist }
+}
+
+/// How far band `i` of `n` has slid at progress `q`: neighbours leave to opposite sides, one after
+/// the other.
+fn slice_slide(n: f32, dist: f32, i: f32, q: f32) -> f32 {
+    let sign = if (i as i32) % 2 == 0 { 1.0 } else { -1.0 };
+    let qi = ((q - 0.3 * i / n.max(1.0)) / 0.7).clamp(0.0, 1.0);
+    sign * dist * ease_in(qi)
+}
+
+/// Slice's blur: the fastest band sets the samples.
+pub(super) fn slice_blur(t: &Tx) -> (f32, usize) {
+    let s = slices(t);
+    shutter_along(t, 0.08, |q| (0..s.n as usize).map(|i| (slice_slide(s.n, s.dist, i as f32, q), 0.0)).collect())
+}
+
 fn center3(t: &Tx) -> V3 {
     [t.wf / 2.0, t.hf / 2.0, 0.0]
 }
@@ -251,7 +303,7 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
             let gap = t.px("gap");
             let gcol = t.color("gap_color");
             let step = travel + gap;
-            let (sh, n) = shutter(t, 0.1);
+            let (sh, n) = film_roll_blur(t);
             let inside = move |u: f32, v: f32| u >= 0.0 && v >= 0.0 && u < w && v < h;
             paint(t.w, t.h, |x, y| {
                 temporal(x, y, t.p, sh, n, &|x, y, q| {
@@ -554,26 +606,12 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
         }
         "page_peel" => page_peel(t),
         "slice" => {
-            let n = t.num("slices").round().clamp(1.0, 64.0);
-            let ang = t.num("angle").to_radians();
-            let (ax, ay) = (ang.cos(), ang.sin()); // slice direction (they slide along this)
-            let (px_, py_) = (-ay, ax); // across
-            let corners = [(0.0, 0.0), (w, 0.0), (0.0, h), (w, h)];
-            let (mut lo, mut hi) = (f32::INFINITY, f32::NEG_INFINITY);
-            for (cx, cy) in corners {
-                let v = cx * px_ + cy * py_;
-                lo = lo.min(v);
-                hi = hi.max(v);
-            }
-            let span = (hi - lo).max(1.0);
-            let dist = w.abs() * ax.abs() + h * ay.abs() + span * 0.2;
-            let (sh, ns) = shutter(t, 0.08);
+            let Slices { n, ax, ay, px_, py_, lo, span, dist } = slices(t);
+            let (sh, ns) = slice_blur(t);
             paint(t.w, t.h, |x, y| {
                 temporal(x, y, t.p, sh, ns, &|x, y, q| {
                     let i = (((x * px_ + y * py_) - lo) / span * n).floor().clamp(0.0, n - 1.0);
-                    let sign = if (i as i32) % 2 == 0 { 1.0 } else { -1.0 };
-                    let qi = ((q - 0.3 * i / n.max(1.0)) / 0.7).clamp(0.0, 1.0);
-                    let off = sign * dist * ease_in(qi);
+                    let off = slice_slide(n, dist, i, q);
                     let (sx, sy) = (x - ax * off, y - ay * off);
                     let zb = 1.0 + 0.05 * (1.0 - q);
                     let b = t.sbc((x - w / 2.0) / zb + w / 2.0, (y - h / 2.0) / zb + h / 2.0);
