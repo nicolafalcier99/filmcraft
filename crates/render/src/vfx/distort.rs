@@ -237,9 +237,9 @@ pub fn rotate_3d(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
 pub fn transform_fx(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     let fps = cx.frame_rate.max(1.0);
     let angle = fv(e, "shutter_angle", cx);
-    let n = if bv(e, "shutter_override") && angle > 0.5 { 7 } else { 1 };
     let span = (angle as f64 / 360.0) / fps;
-    motion_blurred(img, n, |im, k| {
+    // The placement and opacity at `k` of the shutter's time, −0.5 (open) to 0.5 (close).
+    let placed = |im: &Image, k: f64| -> (Affine, f32) {
         let t = cx.t + Tick::from_seconds_f64(k * span);
         let cx2 = FxCtx {
             t,
@@ -268,6 +268,26 @@ pub fn transform_fx(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
             .then_apply(&sk)
             .then_apply(&Affine::scale(sw, sh))
             .then_apply(&Affine::translate(-anchor.x, -anchor.y));
+        (m, op)
+    };
+    // One sample a pixel of the longest path a corner of the picture takes while the shutter is
+    // open, so the samples read as one smear; a picture that does not move takes one.
+    let n = if bv(e, "shutter_override") && angle > 0.5 {
+        let (open, mid, close) = (placed(img, -0.5).0, placed(img, 0.0).0, placed(img, 0.5).0);
+        let (w, h) = (img.w as f64, img.h as f64);
+        let path = [Vec2::new(0.0, 0.0), Vec2::new(w, 0.0), Vec2::new(0.0, h), Vec2::new(w, h)]
+            .into_iter()
+            .map(|c| {
+                let (a, m, b) = (open.apply(c), mid.apply(c), close.apply(c));
+                (m.x - a.x).hypot(m.y - a.y) + (b.x - m.x).hypot(b.y - m.y)
+            })
+            .fold(0.0, f64::max);
+        if path < 1e-3 { 1 } else { crate::transitions::samples_for(path as f32) }
+    } else {
+        1
+    };
+    motion_blurred(img, n, |im, k| {
+        let (m, op) = placed(im, k);
         affine_warp(im, &m);
         if op < 1.0 - 1e-5 {
             im.px.par_chunks_mut(4).for_each(|p| {
@@ -288,23 +308,32 @@ pub fn grow(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     place(img, c, Vec2::ZERO, s.max(1e-4), 0.0);
 }
 
-/// Accumulate `n` renders of `f(img, k)` for k in −0.5..0.5 (simple motion blur).
+/// Accumulate `n` renders of `f(img, k)` for k in −0.5..0.5 (motion blur). The renders are made
+/// a few at a time and summed in order, so many samples do not hold many pictures.
 fn motion_blurred(img: &mut Image, n: usize, f: impl Fn(&mut Image, f64) + Sync) {
+    /// Pictures alive at once.
+    const BATCH: usize = 8;
     if n <= 1 {
         f(img, 0.0);
         return;
     }
     let src = img.clone();
-    let parts: Vec<Image> = (0..n)
-        .into_par_iter()
-        .map(|i| {
-            let mut c = src.clone();
-            f(&mut c, i as f64 / (n - 1) as f64 - 0.5);
-            c
-        })
-        .collect();
+    let mut sum = vec![0.0f32; img.px.len()];
+    for first in (0..n).step_by(BATCH) {
+        let parts: Vec<Image> = (first..(first + BATCH).min(n))
+            .into_par_iter()
+            .map(|i| {
+                let mut c = src.clone();
+                f(&mut c, i as f64 / (n - 1) as f64 - 0.5);
+                c
+            })
+            .collect();
+        for part in &parts {
+            sum.par_iter_mut().zip(part.px.par_iter()).for_each(|(s, v)| *s += *v);
+        }
+    }
     let inv = 1.0 / n as f32;
-    img.px.par_iter_mut().enumerate().for_each(|(i, v)| *v = parts.iter().map(|p| p.px[i]).sum::<f32>() * inv);
+    img.px.par_iter_mut().zip(sum.par_iter()).for_each(|(v, s)| *v = *s * inv);
 }
 
 /// Move: the layer slides from Offset From to Offset To across the clip.
