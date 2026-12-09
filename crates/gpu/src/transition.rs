@@ -42,6 +42,7 @@ impl PushStage {
         size: (u32, u32),
         effect: &EffectInstance,
         progress: f32,
+        frames: Option<f32>,
     ) {
         let value = effect.param("direction").map(|p| p.value.clone()).or_else(|| effect.def().and_then(|d| d.param("direction")).map(|p| p.default.clone()));
         let direction = match value {
@@ -51,7 +52,8 @@ impl PushStage {
         let blur = effect.f64_at("motion_blur", Default::default()) as f32;
         let blur = if blur.is_finite() { (blur / 100.0).clamp(0.0, 1.0) } else { 0.0 };
         let progress = if progress.is_finite() { progress.clamp(0.0, 1.0) } else { 0.0 };
-        let values = [size.0 as f32, size.1 as f32, progress, blur, direction as f32, 0.0, 0.0, 0.0];
+        let (shutter, samples) = filmcraft_render::transitions::push_shutter(effect, progress, frames, size.0 as f32, size.1 as f32);
+        let values = [size.0 as f32, size.1 as f32, progress, blur, direction as f32, shutter, samples as f32, 0.0];
         let bytes: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
         let uniform =
             device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("push-params"), contents: &bytes, usage: wgpu::BufferUsages::UNIFORM });
