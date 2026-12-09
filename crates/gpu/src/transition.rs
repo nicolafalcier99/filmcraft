@@ -41,8 +41,7 @@ impl PushStage {
         inputs: [&wgpu::TextureView; 2],
         size: (u32, u32),
         effect: &EffectInstance,
-        progress: f32,
-        frames: Option<f32>,
+        (progress, frames): (f32, Option<f32>),
     ) {
         let value = effect.param("direction").map(|p| p.value.clone()).or_else(|| effect.def().and_then(|d| d.param("direction")).map(|p| p.default.clone()));
         let direction = match value {
