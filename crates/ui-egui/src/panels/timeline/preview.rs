@@ -63,6 +63,16 @@ pub(super) fn shift_track(seq: &Sequence, tid: TrackId, delta: i32) -> Option<Tr
     Some(tid)
 }
 
+/// The clips a move takes. A drag selects the clip it starts on, so the widget names the whole
+/// selection; with Shift held it selects nothing, and the clip it names still takes its group and
+/// linked partners, as selecting it would have. A copy (Alt) takes only what is named.
+pub(super) fn carried(app: &FilmcraftApp, clips: &[ClipId], copy: bool) -> Vec<ClipId> {
+    if copy || clips.iter().any(|c| app.session.state.selection.contains(c)) {
+        return clips.to_vec();
+    }
+    filmcraft_engine::commands::with_groups_and_links(&app.session, clips)
+}
+
 /// The app's id of a framework clip id: both wrap the same number.
 fn app_clip(c: FwClip) -> ClipId {
     ClipId(c.0)
@@ -197,8 +207,9 @@ impl ClipGesture {
         let Some(seq) = app.session.active_sequence() else { return g };
         match edit {
             // a drop past the last track shows the track it adds, in the panel's gesture bands
-            ClipEdit::Move { clips, delta, new_track: true, .. } => {
-                for c in clips.iter().map(|c| app_clip(*c)) {
+            ClipEdit::Move { clips, delta, new_track: true, copy, .. } => {
+                let named: Vec<ClipId> = clips.iter().map(|c| app_clip(*c)).collect();
+                for c in carried(app, &named, *copy) {
                     if let Some((tid, it)) = seq.find_item(c)
                         && let Some(track) = seq.track(tid)
                     {
@@ -208,7 +219,8 @@ impl ClipGesture {
             }
             ClipEdit::Move { clips, delta, track_delta, copy, .. } => {
                 g.copy = *copy;
-                let clips: Vec<ClipId> = clips.iter().map(|c| app_clip(*c)).collect();
+                let named: Vec<ClipId> = clips.iter().map(|c| app_clip(*c)).collect();
+                let clips = carried(app, &named, *copy);
                 for c in &clips {
                     if let Some((tid, it)) = seq.find_item(*c) {
                         let dest = shift_track(seq, tid, *track_delta);
@@ -367,6 +379,17 @@ mod tests {
 
     fn update(app: &FilmcraftApp, edit: ClipEdit) -> Preview {
         Preview::default().next(app, &[TimelineEdit::Clip(EditEvent::update(GestureId::new(1), edit))])
+    }
+
+    #[test]
+    fn the_preview_of_an_unselected_move_shows_the_linked_audio_going_too() {
+        let (mut app, seq) = demo();
+        app.session.state.selection.clear();
+        let video = seq.video_tracks[0].items.iter().find(|i| i.link.is_some()).unwrap();
+        let audio = seq.audio_tracks[0].items.iter().find(|i| i.link == video.link).unwrap();
+        let edit = ClipEdit::Move { clips: vec![fw_clip(video.id)], delta: Tick::ZERO, track_delta: 1, new_track: false, copy: false, insert: false };
+        let preview = update(&app, edit);
+        assert_eq!(preview.span(audio.id), Some((audio.start, audio.duration, Some(seq.audio_tracks[1].id))));
     }
 
     fn assert_same_media(before: &TrackItem, after: &TrackItem) {
