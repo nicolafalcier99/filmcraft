@@ -427,6 +427,13 @@ fn switch_track(app: &mut FilmcraftApp, track: craft::timeline::TrackId, switch:
         // Alt on an eye: only this track on, and once it is the only one, all on again
         let alone = same_kind.iter().all(|&(id, enabled)| enabled == (id == track.0));
         same_kind.iter().map(|&(id, _)| (id, alone || id == track.0)).collect()
+    } else if exclusive && switch == TrackSwitch::Muted {
+        // Alt on a mute: only this track audible, and once it is the only one, all audible again.
+        // Not the click's value: that would mute the track that was clicked. A restore is not
+        // exclusive, so it falls through to the single change below.
+        let muted: Vec<(u64, bool)> = seq.all_tracks().filter(|t| Some(t.kind) == kind).map(|t| (t.id.0, t.muted)).collect();
+        let alone = muted.iter().all(|&(id, muted)| muted != (id == track.0));
+        muted.iter().map(|&(id, _)| (id, !alone && id != track.0)).collect()
     } else if exclusive {
         // Alt: this track takes the value and every other track of its kind the opposite
         same_kind.iter().map(|&(id, _)| (id, if id == track.0 { value } else { !value })).collect()
@@ -682,6 +689,35 @@ mod switch_tests {
 
         app.session.execute("edit.undo", json!({})).unwrap();
         assert_eq!(switches(&app).0.iter().filter(|on| **on).count(), 1, "one undo step");
+    }
+
+    #[test]
+    fn alt_on_an_audio_mute_leaves_only_that_track_audible_whatever_value_the_click_carried() {
+        for value in [true, false] {
+            let mut app = demo();
+            let before = switches(&app);
+            let a2 = audio(&app, 1);
+
+            switch_track(&mut app, a2, TrackSwitch::Muted, value, true, egui::Modifiers::ALT);
+            let now = switches(&app);
+            assert!(!now.1[1], "the clicked track is audible");
+            assert_eq!(now.1.iter().filter(|muted| !**muted).count(), 1, "the others are muted: {:?}", now.1);
+            assert_eq!(now.0, before.0, "video untouched");
+
+            switch_track(&mut app, a2, TrackSwitch::Muted, value, true, egui::Modifiers::ALT);
+            assert!(switches(&app).1.iter().all(|muted| !*muted), "a second Alt click makes every audio track audible");
+        }
+    }
+
+    #[test]
+    fn a_restore_sent_while_alt_is_held_changes_only_its_own_track() {
+        let mut app = demo();
+        let before = switches(&app);
+        let a1 = audio(&app, 0);
+        switch_track(&mut app, a1, TrackSwitch::Muted, true, false, egui::Modifiers::ALT);
+        let now = switches(&app);
+        assert!(now.1[0]);
+        assert_eq!(now.1[1..], before.1[1..]);
     }
 
     #[test]
