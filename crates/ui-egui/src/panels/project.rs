@@ -861,6 +861,7 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, panel: Panel) {
             .drag_payload(payload_of)
             .header_commands(vec![CommandRef::new("projectPanel.metadataDisplay")])
             .list_thumb_zoom(true)
+            .takes_files(true)
             .automation_prefix(prefix.clone())
             .item_key(|key: &ProjectKey| match key {
                 ProjectKey::Item(id) => format!("item.{id}"),
@@ -1066,6 +1067,10 @@ fn apply_events(
             BinEvent::Drop { items, into, .. } => {
                 let bin = drop_bin(app, panel, into.as_ref());
                 actions.push(("project.moveToBin".into(), json!({"items": ids_of(&items), "bin": bin})));
+            }
+            BinEvent::FileDrop { paths, into, .. } => {
+                let bin = drop_bin(app, panel, Some(&into)).map_or(app.session.project.root.id, BinId);
+                app.import_into(ctx, paths.iter().map(|path| path.to_string_lossy().into_owned()).collect(), bin);
             }
             BinEvent::Remove(keys) => {
                 app.ui.project_panel.rename = None;
