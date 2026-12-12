@@ -822,7 +822,7 @@ mod switch_tests {
         let mut app = demo();
         let (a1, a2) = (audio(&app, 0), audio(&app, 1));
         set(&mut app, a1, "muted", true);
-        switch_track(&mut app, a2, TrackSwitch::Muted, true, true);
+        switch_track(&mut app, a2, TrackSwitch::Muted, true, Reach::Only);
         let only = switches(&app).1;
 
         app.session.execute("file.openDemoProject", json!({"force": true})).unwrap();
@@ -831,7 +831,7 @@ mod switch_tests {
             let track = audio(&app, i);
             set(&mut app, track, "muted", *muted);
         }
-        switch_track(&mut app, a2, TrackSwitch::Muted, true, true);
+        switch_track(&mut app, a2, TrackSwitch::Muted, true, Reach::Only);
         assert!(switches(&app).1.iter().all(|muted| !muted), "what was before is not known here: all on");
     }
 
