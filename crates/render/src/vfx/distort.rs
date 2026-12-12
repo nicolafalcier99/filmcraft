@@ -233,61 +233,67 @@ pub fn rotate_3d(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     });
 }
 
+/// The share of a second Transform's shutter is open for.
+fn transform_span(e: &EffectInstance, cx: &FxCtx) -> f64 {
+    (fv(e, "shutter_angle", cx) as f64 / 360.0) / cx.frame_rate.max(1.0)
+}
+
+/// Transform's placement and opacity of `im` at `k` of the shutter's time, −0.5 (open) to 0.5 (close).
+fn transform_at(im: &Image, e: &EffectInstance, cx: &FxCtx, k: f64) -> (Affine, f32) {
+    let span = transform_span(e, cx);
+    let cx2 = FxCtx {
+        t: cx.t + Tick::from_seconds_f64(k * span),
+        px_scale: cx.px_scale,
+        mask_scale: cx.mask_scale,
+        seconds: cx.seconds + k * span,
+        timecode: cx.timecode,
+        clip_name: cx.clip_name,
+        project: cx.project,
+        env: cx.env,
+        frame_rate: cx.frame_rate,
+        working: cx.working,
+    };
+    let anchor = crate::effects::point(e, "anchor", &cx2, im);
+    let pos = crate::effects::point(e, "position", &cx2, im);
+    let sh = crate::effects::f(e, "scale_height", &cx2) as f64 / 100.0;
+    let sw = if crate::effects::b(e, "uniform_scale") { sh } else { crate::effects::f(e, "scale_width", &cx2) as f64 / 100.0 };
+    let rot = crate::effects::f(e, "rotation", &cx2) as f64;
+    let skew = (crate::effects::f(e, "skew", &cx2) as f64).to_radians().tan();
+    let skew_axis = crate::effects::f(e, "skew_axis", &cx2) as f64;
+    let op = crate::effects::f(e, "opacity", &cx2) / 100.0;
+    let sk = Affine::rotate_deg(skew_axis).then_apply(&Affine { a: 1.0, b: 0.0, c: skew, d: 1.0, e: 0.0, f: 0.0 }).then_apply(&Affine::rotate_deg(-skew_axis));
+    let m = Affine::translate(pos.x, pos.y)
+        .then_apply(&Affine::rotate_deg(rot))
+        .then_apply(&sk)
+        .then_apply(&Affine::scale(sw, sh))
+        .then_apply(&Affine::translate(-anchor.x, -anchor.y));
+    (m, op)
+}
+
+/// The motion-blur samples Transform takes of a picture the size of `im` (its pixels are not read): one a pixel of the
+/// longest path a corner takes while the shutter is open, so the samples read as one smear; a picture that does not
+/// move takes one.
+pub(crate) fn transform_samples(im: &Image, e: &EffectInstance, cx: &FxCtx) -> usize {
+    if !bv(e, "shutter_override") || fv(e, "shutter_angle", cx) <= 0.5 {
+        return 1;
+    }
+    let [open, mid, close] = [-0.5, 0.0, 0.5].map(|k| transform_at(im, e, cx, k).0);
+    let (w, h) = (im.w as f64, im.h as f64);
+    let path = [Vec2::new(0.0, 0.0), Vec2::new(w, 0.0), Vec2::new(0.0, h), Vec2::new(w, h)]
+        .into_iter()
+        .map(|c| {
+            let (a, m, b) = (open.apply(c), mid.apply(c), close.apply(c));
+            (m.x - a.x).hypot(m.y - a.y) + (b.x - m.x).hypot(b.y - m.y)
+        })
+        .fold(0.0, f64::max);
+    if path < 1e-3 { 1 } else { crate::transitions::samples_for(path as f32) }
+}
+
 /// Transform: affine place, with optional shutter-angle motion blur when the override is on.
 pub fn transform_fx(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
-    let fps = cx.frame_rate.max(1.0);
-    let angle = fv(e, "shutter_angle", cx);
-    let span = (angle as f64 / 360.0) / fps;
-    // The placement and opacity at `k` of the shutter's time, −0.5 (open) to 0.5 (close).
-    let placed = |im: &Image, k: f64| -> (Affine, f32) {
-        let t = cx.t + Tick::from_seconds_f64(k * span);
-        let cx2 = FxCtx {
-            t,
-            px_scale: cx.px_scale,
-            mask_scale: cx.mask_scale,
-            seconds: cx.seconds + k * span,
-            timecode: cx.timecode,
-            clip_name: cx.clip_name,
-            project: cx.project,
-            env: cx.env,
-            frame_rate: cx.frame_rate,
-            working: cx.working,
-        };
-        let anchor = crate::effects::point(e, "anchor", &cx2, im);
-        let pos = crate::effects::point(e, "position", &cx2, im);
-        let sh = crate::effects::f(e, "scale_height", &cx2) as f64 / 100.0;
-        let sw = if crate::effects::b(e, "uniform_scale") { sh } else { crate::effects::f(e, "scale_width", &cx2) as f64 / 100.0 };
-        let rot = crate::effects::f(e, "rotation", &cx2) as f64;
-        let skew = (crate::effects::f(e, "skew", &cx2) as f64).to_radians().tan();
-        let skew_axis = crate::effects::f(e, "skew_axis", &cx2) as f64;
-        let op = crate::effects::f(e, "opacity", &cx2) / 100.0;
-        let sk =
-            Affine::rotate_deg(skew_axis).then_apply(&Affine { a: 1.0, b: 0.0, c: skew, d: 1.0, e: 0.0, f: 0.0 }).then_apply(&Affine::rotate_deg(-skew_axis));
-        let m = Affine::translate(pos.x, pos.y)
-            .then_apply(&Affine::rotate_deg(rot))
-            .then_apply(&sk)
-            .then_apply(&Affine::scale(sw, sh))
-            .then_apply(&Affine::translate(-anchor.x, -anchor.y));
-        (m, op)
-    };
-    // One sample a pixel of the longest path a corner of the picture takes while the shutter is
-    // open, so the samples read as one smear; a picture that does not move takes one.
-    let n = if bv(e, "shutter_override") && angle > 0.5 {
-        let (open, mid, close) = (placed(img, -0.5).0, placed(img, 0.0).0, placed(img, 0.5).0);
-        let (w, h) = (img.w as f64, img.h as f64);
-        let path = [Vec2::new(0.0, 0.0), Vec2::new(w, 0.0), Vec2::new(0.0, h), Vec2::new(w, h)]
-            .into_iter()
-            .map(|c| {
-                let (a, m, b) = (open.apply(c), mid.apply(c), close.apply(c));
-                (m.x - a.x).hypot(m.y - a.y) + (b.x - m.x).hypot(b.y - m.y)
-            })
-            .fold(0.0, f64::max);
-        if path < 1e-3 { 1 } else { crate::transitions::samples_for(path as f32) }
-    } else {
-        1
-    };
+    let n = transform_samples(img, e, cx);
     motion_blurred(img, n, |im, k| {
-        let (m, op) = placed(im, k);
+        let (m, op) = transform_at(im, e, cx, k);
         affine_warp(im, &m);
         if op < 1.0 - 1e-5 {
             im.px.par_chunks_mut(4).for_each(|p| {

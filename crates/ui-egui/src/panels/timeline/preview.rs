@@ -63,14 +63,49 @@ pub(super) fn shift_track(seq: &Sequence, tid: TrackId, delta: i32) -> Option<Tr
     Some(tid)
 }
 
-/// The clips a move takes. A drag selects the clip it starts on, so the widget names the whole
-/// selection; with Shift held it selects nothing, and the clip it names still takes its group and
-/// linked partners, as selecting it would have. A copy (Alt) takes only what is named.
-pub(super) fn carried(app: &FilmcraftApp, clips: &[ClipId], copy: bool) -> Vec<ClipId> {
-    if copy || clips.iter().any(|c| app.session.state.selection.contains(c)) {
-        return clips.to_vec();
+/// What a move does, read by its preview, its permission check and its commit.
+pub(super) struct CarriedMove {
+    /// Every clip the move takes (captions too), with its destination track; `None` for a caption.
+    pub clips: Vec<(ClipId, Option<TrackId>)>,
+    /// The time offset of all of them.
+    pub delta: Tick,
+    /// Two of the clips would land on top of each other: the drop would delete one.
+    pub collides: bool,
+}
+
+/// The move of the clips a drag names, by `delta` and `track_delta` rows.
+///
+/// A drag selects the clip it starts on, so the widget names the whole selection; with Shift held it
+/// selects nothing, and the clip it names still takes its group and linked partners, as selecting it
+/// would have. A copy (Alt) takes only what is named. The widget limits the move by the clips it
+/// names, so the partners' own limits are applied here: none goes before zero, which would shift it
+/// against the others, and where one has no track to go to, the partners of its kind keep theirs.
+pub(super) fn carried_move(app: &FilmcraftApp, seq: &Sequence, named: &[ClipId], delta: Tick, track_delta: i32, copy: bool) -> CarriedMove {
+    let land = |c: ClipId, rows: i32| seq.find_item(c).and_then(|(tid, _)| shift_track(seq, tid, rows));
+    let partners: Vec<ClipId> = if copy || named.iter().any(|c| app.session.state.selection.contains(c)) {
+        Vec::new()
+    } else {
+        filmcraft_engine::commands::with_groups_and_links(&app.session, named).into_iter().filter(|c| !named.contains(c)).collect()
+    };
+    let mut clips: Vec<(ClipId, Option<TrackId>)> = named.iter().map(|&c| (c, land(c, track_delta))).collect();
+    if partners.is_empty() {
+        return CarriedMove { clips, delta, collides: false };
     }
-    filmcraft_engine::commands::with_groups_and_links(&app.session, clips)
+    let place = |c: ClipId| {
+        let (tid, _) = seq.find_item(c)?;
+        let video = seq.video_tracks.iter().position(|t| t.id == tid).map(|row| (true, row, seq.video_tracks.len()));
+        video.or_else(|| seq.audio_tracks.iter().position(|t| t.id == tid).map(|row| (false, row, seq.audio_tracks.len())))
+    };
+    let fits = |c: ClipId| place(c).is_none_or(|(_, row, rows)| usize::try_from(row as i64 + i64::from(track_delta)).is_ok_and(|to| to < rows));
+    let is_video = |c: ClipId| place(c).is_some_and(|(video, ..)| video);
+    for &c in &partners {
+        let kind_fits = partners.iter().filter(|p| is_video(**p) == is_video(c)).all(|p| fits(*p));
+        clips.push((c, land(c, if kind_fits { track_delta } else { 0 })));
+    }
+    let spans: Vec<(TrackId, Tick, Tick)> = clips.iter().filter_map(|&(c, to)| seq.find_item(c).and_then(|(_, it)| Some((to?, it.start, it.end())))).collect();
+    let first = spans.iter().map(|s| s.1).min().unwrap_or(Tick::ZERO);
+    let collides = spans.iter().enumerate().any(|(i, a)| spans[..i].iter().any(|b| a.0 == b.0 && a.1 < b.2 && b.1 < a.2));
+    CarriedMove { clips, delta: delta.max(-first), collides }
 }
 
 /// The app's id of a framework clip id: both wrap the same number.
@@ -209,25 +244,25 @@ impl ClipGesture {
             // a drop past the last track shows the track it adds, in the panel's gesture bands
             ClipEdit::Move { clips, delta, new_track: true, copy, .. } => {
                 let named: Vec<ClipId> = clips.iter().map(|c| app_clip(*c)).collect();
-                for c in carried(app, &named, *copy) {
+                let CarriedMove { clips, delta, .. } = carried_move(app, seq, &named, *delta, 0, *copy);
+                for (c, _) in clips {
                     if let Some((tid, it)) = seq.find_item(c)
                         && let Some(track) = seq.track(tid)
                     {
-                        g.new_tracks.push((c, track.kind, (it.start + *delta).max(Tick::ZERO), it.duration));
+                        g.new_tracks.push((c, track.kind, (it.start + delta).max(Tick::ZERO), it.duration));
                     }
                 }
             }
             ClipEdit::Move { clips, delta, track_delta, copy, .. } => {
                 g.copy = *copy;
                 let named: Vec<ClipId> = clips.iter().map(|c| app_clip(*c)).collect();
-                let clips = carried(app, &named, *copy);
-                for c in &clips {
-                    if let Some((tid, it)) = seq.find_item(*c) {
-                        let dest = shift_track(seq, tid, *track_delta);
-                        g.spans.insert(*c, ((it.start + *delta).max(Tick::ZERO), it.duration, dest));
+                let CarriedMove { clips, delta, .. } = carried_move(app, seq, &named, *delta, *track_delta, *copy);
+                for &(c, dest) in &clips {
+                    if let Some((_, it)) = seq.find_item(c) {
+                        g.spans.insert(c, ((it.start + delta).max(Tick::ZERO), it.duration, dest));
                     }
                 }
-                g.carry_transitions(seq, &clips, *delta, *track_delta);
+                g.carry_transitions(seq, &clips, delta);
             }
             ClipEdit::Trim { clip, edge, kind: TrimKind::Remix, delta, .. } => {
                 let _ = edge;
@@ -329,17 +364,14 @@ impl ClipGesture {
     /// The transitions a clip move carries, by the rule `edit::move_items` applies: a transition
     /// travels when every clip it sits on moves, to one track by one (zero-clamped) offset; with
     /// only some of its clips moving it stays where it is.
-    fn carry_transitions(&mut self, seq: &Sequence, clips: &[ClipId], offset: Tick, track_delta: i32) {
+    fn carry_transitions(&mut self, seq: &Sequence, clips: &[(ClipId, Option<TrackId>)], offset: Tick) {
         for trn in seq.all_tracks().flat_map(|t| &t.transitions) {
             let endpoints: Vec<ClipId> = [trn.from, trn.to].into_iter().flatten().collect();
             let lands: Vec<(TrackId, Tick)> = endpoints
                 .iter()
                 .filter_map(|c| {
-                    if !clips.contains(c) {
-                        return None;
-                    }
-                    let (tid, it) = seq.find_item(*c)?;
-                    let dest = shift_track(seq, tid, track_delta)?;
+                    let dest = clips.iter().find(|(moved, _)| moved == c)?.1?;
+                    let (_, it) = seq.find_item(*c)?;
                     Some((dest, (it.start + offset).max(Tick::ZERO) - it.start))
                 })
                 .collect();

@@ -124,6 +124,9 @@ pub(crate) fn blur_at(t: &Tx) -> (f32, usize) {
         "film_roll" => motion::film_roll_blur(t),
         "slice" => motion::slice_blur(t),
         "earthquake" => grunge::earthquake_blur(t),
+        "block_motion" => motion::block_motion_blur(t),
+        // a zoom blur of each picture, not a shutter
+        "motion_camera" => (0.0, 1),
         _ if t.e.def().is_some_and(|d| d.param("motion_blur").is_some()) => shutter(t, 0.1),
         _ => (0.0, 1),
     }
