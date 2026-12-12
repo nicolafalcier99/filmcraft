@@ -55,4 +55,13 @@ fn a_click_on_an_eye_or_mute_toggles_it_and_shift_and_alt_reach_the_other_tracks
     assert_eq!(heard.chars().nth(1), Some('0'), "{heard}");
     d.press_switch("timeline.track.A2.muted", json!({"alt": true}));
     assert_eq!(mutes(&mut d), off);
+
+    // a track muted on purpose is muted again after the second Alt click
+    d.press_switch("timeline.track.A1.muted", json!({}));
+    let one_muted = mutes(&mut d);
+    assert!(one_muted.starts_with("10"), "{one_muted}");
+    d.press_switch("timeline.track.A2.muted", json!({"alt": true}));
+    assert_eq!(mutes(&mut d).matches('0').count(), 1);
+    d.press_switch("timeline.track.A2.muted", json!({"alt": true}));
+    assert_eq!(mutes(&mut d), one_muted);
 }

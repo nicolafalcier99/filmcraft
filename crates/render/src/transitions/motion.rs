@@ -145,6 +145,12 @@ fn scene_sampled<'a>(t: &Tx<'a>, focal: f32, blur: (f32, usize), build: impl Fn(
     })
 }
 
+/// Block Motion's blur: every sample looks through all the blocks, so it takes a few only.
+pub(super) fn block_motion_blur(t: &Tx) -> (f32, usize) {
+    let (sh, n) = shutter(t, 0.08);
+    (sh, n.min(4))
+}
+
 /// Film Roll's blur: the strip moves one picture and one gap along the direction.
 pub(super) fn film_roll_blur(t: &Tx) -> (f32, usize) {
     let step = t.travel() + t.px("gap");
@@ -353,8 +359,7 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
             let cols = t.num("blocks").round().clamp(2.0, 32.0);
             let rows = (cols * h / w).round().clamp(1.0, 32.0);
             let (lanes, cells) = if horiz { (rows, cols) } else { (cols, rows) };
-            let (sh, n) = shutter(t, 0.08);
-            let n = n.min(4);
+            let (sh, n) = block_motion_blur(t);
             let seed = 17;
             paint(t.w, t.h, |x, y| {
                 temporal(x, y, t.p, sh, n, &|x, y, q| {
