@@ -65,7 +65,10 @@ fn apply_one(app: &mut FilmcraftApp, ctx: &egui::Context, edit: &TimelineEdit) {
             MarkerEdit::Delete(id) => exec(app, "markers.delete", json!({"marker": id.0})),
             _ => {}
         },
-        TimelineEdit::Switch { track, switch, value, exclusive, .. } => switch_track(app, *track, *switch, *value, *exclusive),
+        TimelineEdit::Switch { track, switch, value, exclusive, .. } => {
+            let held = ctx.input(|i| i.modifiers);
+            switch_track(app, *track, *switch, *value, *exclusive, held);
+        }
         TimelineEdit::Label { track, label, .. } => {
             // A `MarkerColor` is an index into `Label::ALL`.
             let name = label.and_then(|c| filmcraft_project::Label::ALL.get(c.0 as usize).map(|l| l.name())).unwrap_or("");
@@ -393,7 +396,7 @@ fn transition(app: &mut FilmcraftApp, event: &EditEvent<TransitionEdit>) {
     }
 }
 
-fn switch_track(app: &mut FilmcraftApp, track: craft::timeline::TrackId, switch: TrackSwitch, value: bool, exclusive: bool) {
+fn switch_track(app: &mut FilmcraftApp, track: craft::timeline::TrackId, switch: TrackSwitch, value: bool, exclusive: bool, held: egui::Modifiers) {
     let Some(seq) = app.session.active_sequence() else { return };
     if seq.caption_tracks.iter().any(|t| t.id.0 == track.0) {
         let key = match switch {
@@ -414,16 +417,30 @@ fn switch_track(app: &mut FilmcraftApp, track: craft::timeline::TrackId, switch:
         TrackSwitch::SourcePatch => ("timeline.setTargeting", "sourcePatch"),
         _ => return,
     };
-    // Alt: this track takes the value and every other track of its kind the opposite
-    let others: Vec<u64> = if exclusive {
-        let kind = seq.track(TrackId(track.0)).map(|t| t.kind);
-        seq.all_tracks().filter(|t| Some(t.kind) == kind && t.id.0 != track.0).map(|t| t.id.0).collect()
+    let kind = seq.track(TrackId(track.0)).map(|t| t.kind);
+    let same_kind: Vec<(u64, bool)> = seq.all_tracks().filter(|t| Some(t.kind) == kind).map(|t| (t.id.0, t.enabled)).collect();
+    // (track, value) for every track this click changes
+    let changes: Vec<(u64, bool)> = if held.shift {
+        // Shift: every track of this kind takes the clicked value
+        same_kind.iter().map(|&(id, _)| (id, value)).collect()
+    } else if held.alt && switch == TrackSwitch::Enabled {
+        // Alt on an eye: only this track on, and once it is the only one, all on again
+        let alone = same_kind.iter().all(|&(id, enabled)| enabled == (id == track.0));
+        same_kind.iter().map(|&(id, _)| (id, alone || id == track.0)).collect()
+    } else if exclusive {
+        // Alt: this track takes the value and every other track of its kind the opposite
+        same_kind.iter().map(|&(id, _)| (id, if id == track.0 { value } else { !value })).collect()
     } else {
-        Vec::new()
+        vec![(track.0, value)]
     };
-    exec(app, command, json!({"track": track.0, key: value}));
-    for other in others {
-        exec(app, command, json!({"track": other, key: !value}));
+    let grouped = app.session.edit_group("Track Settings", |session| {
+        for (id, value) in changes {
+            session.execute(command, json!({"track": id, key: value}))?;
+        }
+        Ok(())
+    });
+    if let Err(error) = grouped {
+        app.ui.status = error.to_string();
     }
 }
 
@@ -592,4 +609,89 @@ fn with(mut base: Value, more: Value) -> Value {
         base.extend(more);
     }
     base
+}
+
+#[cfg(test)]
+mod switch_tests {
+    use super::*;
+
+    fn demo() -> FilmcraftApp {
+        let mut session = filmcraft_engine::Session::default();
+        session.execute("file.openDemoProject", json!({})).unwrap();
+        FilmcraftApp::new(session, &egui::Context::default())
+    }
+
+    /// (video output on, audio muted, video locked), bottom track first.
+    fn switches(app: &FilmcraftApp) -> (Vec<bool>, Vec<bool>, Vec<bool>) {
+        let seq = app.session.active_sequence().unwrap();
+        (
+            seq.video_tracks.iter().map(|t| t.enabled).collect(),
+            seq.audio_tracks.iter().map(|t| t.muted).collect(),
+            seq.video_tracks.iter().map(|t| t.locked).collect(),
+        )
+    }
+
+    fn video(app: &FilmcraftApp, i: usize) -> craft::timeline::TrackId {
+        craft::timeline::TrackId(app.session.active_sequence().unwrap().video_tracks[i].id.0)
+    }
+
+    fn audio(app: &FilmcraftApp, i: usize) -> craft::timeline::TrackId {
+        craft::timeline::TrackId(app.session.active_sequence().unwrap().audio_tracks[i].id.0)
+    }
+
+    #[test]
+    fn shift_gives_every_track_of_the_same_kind_the_clicked_value() {
+        let mut app = demo();
+        let before = switches(&app);
+        assert!(before.0.len() > 1 && before.1.len() > 1, "several tracks of each kind");
+        let v1 = video(&app, 0);
+
+        switch_track(&mut app, v1, TrackSwitch::Enabled, false, false, egui::Modifiers::SHIFT);
+        let now = switches(&app);
+        assert!(now.0.iter().all(|on| !on), "every video track off: {:?}", now.0);
+        assert_eq!(now.1, before.1, "audio untouched");
+
+        app.session.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(switches(&app), before, "one undo step");
+
+        let a1 = audio(&app, 0);
+        switch_track(&mut app, a1, TrackSwitch::Muted, true, false, egui::Modifiers::SHIFT);
+        let now = switches(&app);
+        assert!(now.1.iter().all(|muted| *muted), "every audio track muted: {:?}", now.1);
+        assert_eq!(now.0, before.0, "video untouched");
+
+        switch_track(&mut app, v1, TrackSwitch::Locked, true, false, egui::Modifiers::SHIFT);
+        assert!(switches(&app).2.iter().all(|locked| *locked), "every video track locked");
+    }
+
+    #[test]
+    fn alt_on_a_video_eye_leaves_only_that_track_on_and_again_turns_all_on() {
+        let mut app = demo();
+        let before = switches(&app);
+        let v2 = video(&app, 1);
+
+        // the clicked eye was on, so the click would turn it off: with Alt it stays on
+        switch_track(&mut app, v2, TrackSwitch::Enabled, false, false, egui::Modifiers::ALT);
+        let now = switches(&app);
+        assert!(now.0[1], "the clicked track stays on");
+        assert_eq!(now.0.iter().filter(|on| **on).count(), 1, "the others are off: {:?}", now.0);
+        assert_eq!(now.1, before.1, "audio untouched");
+
+        switch_track(&mut app, v2, TrackSwitch::Enabled, false, false, egui::Modifiers::ALT);
+        assert!(switches(&app).0.iter().all(|on| *on), "a second Alt click turns every video track on");
+
+        app.session.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(switches(&app).0.iter().filter(|on| **on).count(), 1, "one undo step");
+    }
+
+    #[test]
+    fn a_plain_click_changes_one_track() {
+        let mut app = demo();
+        let before = switches(&app);
+        let v1 = video(&app, 0);
+        switch_track(&mut app, v1, TrackSwitch::Enabled, false, false, egui::Modifiers::NONE);
+        let now = switches(&app);
+        assert!(!now.0[0]);
+        assert_eq!(now.0[1..], before.0[1..]);
+    }
 }
