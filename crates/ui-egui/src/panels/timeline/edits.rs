@@ -184,7 +184,8 @@ fn clip(app: &mut FilmcraftApp, event: &EditEvent<ClipEdit>) {
             let (moves, captions) = {
                 let Some(seq) = app.session.active_sequence() else { return };
                 let mut seen = std::collections::HashSet::new();
-                let ids: Vec<u64> = clips.iter().map(|c| c.0).filter(|c| seen.insert(*c)).collect();
+                let named: Vec<ClipId> = clips.iter().map(|c| ClipId(c.0)).collect();
+                let ids: Vec<u64> = super::preview::carried(app, &named, copy).iter().map(|c| c.0).filter(|c| seen.insert(*c)).collect();
                 let (clip_ids, mut caption_ids) = split_captions(Some(seq), ids);
                 if matches!(app.ui.tool, Tool::TrackSelectForward | Tool::TrackSelectBackward) && !copy && !insert {
                     for c in &app.session.state.caption_selection {
@@ -729,5 +730,58 @@ mod switch_tests {
         let now = switches(&app);
         assert!(!now.0[0]);
         assert_eq!(now.0[1..], before.0[1..]);
+    }
+}
+
+#[cfg(test)]
+mod move_tests {
+    use craft::behavior::{EditEvent, GestureId, Mixed};
+    use craft::timeline::ClipId as WidgetClip;
+
+    use super::*;
+
+    /// The demo project with nothing selected, and a linked pair on V1 and A1.
+    fn demo() -> (FilmcraftApp, ClipId, ClipId) {
+        let mut session = filmcraft_engine::Session::default();
+        session.execute("file.openDemoProject", json!({})).unwrap();
+        session.state.selection.clear();
+        let seq = session.active_sequence().unwrap();
+        let video = seq.video_tracks[0].items.iter().find(|i| i.link.is_some()).unwrap();
+        let audio = seq.audio_tracks[0].items.iter().find(|i| i.link == video.link).unwrap();
+        let (video, audio) = (video.id, audio.id);
+        (FilmcraftApp::new(session, &egui::Context::default()), video, audio)
+    }
+
+    /// Where a clip is: its track's place among its kind, and its start.
+    fn place(app: &FilmcraftApp, id: ClipId) -> (usize, Tick) {
+        let seq = app.session.active_sequence().unwrap();
+        let (track, item) = seq.find_item(id).unwrap();
+        let index = |tracks: &[filmcraft_project::Track]| tracks.iter().position(|t| t.id == track);
+        (index(&seq.video_tracks).or_else(|| index(&seq.audio_tracks)).unwrap(), item.start)
+    }
+
+    /// The commit the widget sends for a Shift drag of `id`, one track up: no selection change went before it.
+    fn drag_up(app: &mut FilmcraftApp, id: ClipId, copy: bool) {
+        let edit = ClipEdit::Move { clips: vec![WidgetClip(id.0)], delta: Tick::ZERO, track_delta: 1, new_track: false, copy, insert: false };
+        clip(app, &EditEvent::commit(GestureId::new(1), Mixed::Same(edit.clone()), edit));
+    }
+
+    #[test]
+    fn a_dragged_clip_that_is_not_selected_still_carries_its_linked_audio() {
+        let (mut app, video, audio) = demo();
+        let (start_v, start_a) = (place(&app, video).1, place(&app, audio).1);
+        drag_up(&mut app, video, false);
+        assert_eq!(place(&app, video), (1, start_v), "video one track up, same time");
+        assert_eq!(place(&app, audio), (1, start_a), "its audio goes with it");
+        assert!(app.session.state.selection.is_empty(), "nothing was selected by the move");
+    }
+
+    #[test]
+    fn a_selected_clip_moves_exactly_what_the_widget_names() {
+        let (mut app, video, audio) = demo();
+        app.session.execute("timeline.select", json!({"clips": [video.0], "linked": false})).unwrap();
+        drag_up(&mut app, video, false);
+        assert_eq!(place(&app, video).0, 1);
+        assert_eq!(place(&app, audio).0, 0, "an Alt-selected clip moves alone");
     }
 }
