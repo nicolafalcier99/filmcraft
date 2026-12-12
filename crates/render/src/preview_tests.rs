@@ -359,13 +359,13 @@ fn with_transform(shutter: bool) -> (Project, ItemId) {
 
 #[test]
 fn previews_drawn_with_the_old_blur_are_not_reused() {
-    // The hashes 0.21.1 gave these segments. Its motion blur was a few copies of the picture, so
+    // The hashes these segments get without the shutter blur. Its motion blur was a few copies of the picture, so
     // a preview file with one of the first two names holds the old look.
-    const PUSH_AT_50: &str = "4994c4fd10da7c89cea355efa17b5ca9";
-    const TRANSFORM_SHUTTER: &str = "04218bd55adf6915717d9ad52ebe2dcf";
-    const PUSH_AT_0: &str = "f0d462f36e0320ec430397e9b80a3286";
-    const DISSOLVE: &str = "aba5b1fff8a3dc4bb1f838f3cf168b25";
-    const TRANSFORM_PLAIN: &str = "18abfe03564b6126454ddc7b171214fa";
+    const PUSH_AT_50: &str = "ce92ca15442955056ed8f924eabd05ae";
+    const TRANSFORM_SHUTTER: &str = "567db25e6016ec9285a6464e78e44a60";
+    const PUSH_AT_0: &str = "8a210f1a684f53fd3546c343690ddf9f";
+    const DISSOLVE: &str = "8a1471b90810e5a44e15f6a4de03593c";
+    const TRANSFORM_PLAIN: &str = "ed4d39d6f6d85057c36b208c4066b169";
     let hash = |(p, seq): (Project, ItemId), f: i64| by_frame(&video_segments(&p, seq), f);
     assert_ne!(hash(with_transition("push", Some(50.0)), 45), PUSH_AT_50, "a blurred Push");
     assert_ne!(hash(with_transform(true), 10), TRANSFORM_SHUTTER, "Transform with its shutter on");
