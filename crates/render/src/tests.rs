@@ -656,6 +656,8 @@ fn push_ramp(frames: i64, through_plan: bool) -> usize {
             markers: vec![],
             offline: false,
             proxy: None,
+            proxy_made_from: None,
+            last_read: None,
             identity: None,
         })),
         None,
