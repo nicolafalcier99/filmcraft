@@ -18,7 +18,7 @@ impl Driver {
     fn states(&mut self, tracks: &str, key: &str) -> String {
         let shown = self.app().session.execute("sequence.inspect", json!({})).unwrap();
         let shown = shown.get("sequence").unwrap_or(&shown);
-        let list = shown.get(tracks).or_else(|| shown.get(&format!("{tracks}Tracks"))).unwrap().as_array().unwrap();
+        let list = shown.get(tracks).or_else(|| shown.get(format!("{tracks}Tracks"))).unwrap().as_array().unwrap();
         list.iter().map(|track| if track[key] == true { '1' } else { '0' }).collect()
     }
 }
