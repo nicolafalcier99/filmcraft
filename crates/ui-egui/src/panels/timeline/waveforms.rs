@@ -11,6 +11,7 @@ use filmcraft_project::TrackItem;
 use filmcraft_time::Tick;
 
 use super::{FilmcraftApp, ItemId, PeakKey};
+use crate::panels::menu_commands::Extras;
 
 /// A job queue on the context host's job runner, built by the pump (`ready`) because the painter, which only submits
 /// through `&self`, has no `&mut` to build it with. A job repaints through its own [`Repaint`], so no context is kept.
@@ -213,9 +214,10 @@ fn take(shown: &mut HashMap<PeakKey, Peaks>, made_from: &mut HashMap<ItemId, u64
 }
 
 /// Paints the waveform of `it` in the picture of `face`, inside `visible`: the lower part of the clip under the name
-/// band, rectified, one column a point. As in Premiere it shows the clip's Volume. `dynamic` is View ▸ Dynamic Audio
-/// Waveforms: a logarithmic scale (−48 dB to 0, 0 dB full) instead of the linear one.
-pub(super) fn paint(cx: &ContentPainterCx<'_>, face: &ClipFace, visible: Rect, it: &TrackItem, peaks: &Peaks, dynamic: bool) {
+/// band, rectified, one column a point. As in Premiere it shows the clip's Volume. `extras` holds View ▸ Dynamic Audio
+/// Waveforms, a logarithmic scale (−48 dB to 0, 0 dB full) instead of the linear one, and View ▸ Boost Quiet Audio
+/// Waveforms.
+pub(super) fn paint(cx: &ContentPainterCx<'_>, face: &ClipFace, visible: Rect, it: &TrackItem, peaks: &Peaks, extras: &Extras) {
     const SAMPLES_PER_PEAK: f64 = 256.0;
     const SAMPLE_RATE: f64 = 48_000.0;
     let body = face.picture;
@@ -226,7 +228,7 @@ pub(super) fn paint(cx: &ContentPainterCx<'_>, face: &ClipFace, visible: Rect, i
     }
     let fill = face.fill.0;
     let col = Color32::from_rgb(fill.r() / 2, fill.g() / 2, fill.b() / 2);
-    let gain = waveform_display_gain(peaks.max, it.gain_db);
+    let gain = waveform_display_gain(peaks.max, it.gain_db, extras.boosted_waveforms);
     let volume = crate::panels::timeline_volume::waveform_gain(it);
     let mut mesh = egui::Mesh::default();
     let dur_px = body.width().max(1.0);
@@ -242,7 +244,7 @@ pub(super) fn paint(cx: &ContentPainterCx<'_>, face: &ClipFace, visible: Rect, i
             m = m.max(a.abs()).max(b.abs());
         }
         m *= volume(t0);
-        let h = if dynamic {
+        let h = if extras.dynamic_waveforms {
             let db = 20.0 * (m * gain).max(1e-5).log10();
             ((db + 48.0) / 48.0).clamp(0.0, 1.0) * area.height()
         } else {
@@ -261,12 +263,12 @@ pub(super) fn paint(cx: &ContentPainterCx<'_>, face: &ClipFace, visible: Rect, i
     }
 }
 
-/// Display gain for a clip's waveform: clip gain, plus normalisation of the source to full scale
-/// so quiet recordings stay readable, but by at most +12 dB, so a near-silent track (room tone at
-/// −50 dBFS, a silent film's empty audio stream) does not look like a loud one.
-pub(super) fn waveform_display_gain(source_peak: f32, clip_gain_db: f64) -> f32 {
+/// The gain a clip's waveform is drawn with: the clip's own, so its height is the level that is heard, 0 dB full, and a
+/// quiet recording looks quiet. With `boost_quiet` (View ▸ Boost Quiet Audio Waveforms) the source is also brought
+/// towards full scale, by at most +12 dB, so a near-silent track (room tone at −50 dBFS) does not look like a loud one.
+fn waveform_display_gain(source_peak: f32, clip_gain_db: f64, boost_quiet: bool) -> f32 {
     const MAX_BOOST: f32 = 3.981_072; // +12 dB
-    let boost = (1.0 / source_peak.max(1e-9)).min(MAX_BOOST);
+    let boost = if boost_quiet { (1.0 / source_peak.max(1e-9)).clamp(1.0, MAX_BOOST) } else { 1.0 };
     filmcraft_render::audio::db_to_gain(clip_gain_db) * boost
 }
 
@@ -358,6 +360,19 @@ mod tests {
     use filmcraft_media::Generator;
     use filmcraft_media::generators::GeneratorSource;
     use filmcraft_time::{FrameRate, TICKS_PER_SECOND};
+
+    /// A waveform is as high as its sound is loud: two recordings 20 dB apart look it, and the boost of quiet ones is
+    /// a choice that never lowers a loud one.
+    #[test]
+    fn a_waveform_shows_the_level_that_is_heard() {
+        let height = |peak: f32, clip_db: f64, boost: bool| peak * waveform_display_gain(peak, clip_db, boost);
+        for peak in [1.0, 0.5, 0.1, 0.003] {
+            assert!((height(peak, 0.0, false) - peak).abs() < 1e-6, "{peak} shows as {}", height(peak, 0.0, false));
+        }
+        assert!((height(0.5, -6.020_6, false) - 0.25).abs() < 1e-4, "the clip's gain counts");
+        assert!((height(0.5, 0.0, true) - 1.0).abs() < 1e-6 && (height(0.1, 0.0, true) - 0.398_107).abs() < 1e-5);
+        assert!((height(1.4, 0.0, true) - 1.4).abs() < 1e-6);
+    }
 
     #[test]
     fn a_source_claiming_an_absurd_duration_does_not_size_the_peak_buffer() {

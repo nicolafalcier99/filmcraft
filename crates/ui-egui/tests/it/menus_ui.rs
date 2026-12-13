@@ -117,11 +117,12 @@ fn menu_items_toggles_and_help() {
     assert_eq!(find("help.systemCompatibilityReport")["path"], json!(["Help"]));
     assert_eq!(find("file.mediaProperties")["path"], json!(["File", "Get Media File Properties for"]));
     assert_eq!(find("clip.sceneEditDetection")["label"], "Scene Edit Detection…");
-    // Dynamic Audio Waveforms toggles
-    d.menu("view.dynamicAudioWaveforms");
-    assert!(!d.app().ui.extras.dynamic_waveforms);
-    let menus = d.ok("ui.menu.list", json!({}));
-    assert_eq!(menus.as_array().unwrap().iter().find(|m| m["id"] == "view.dynamicAudioWaveforms").unwrap()["checked"], false);
+    // Dynamic and Boost Quiet Audio Waveforms toggle
+    for (id, on) in [("view.dynamicAudioWaveforms", false), ("view.boostQuietAudioWaveforms", true)] {
+        d.menu(id);
+        let menus = d.ok("ui.menu.list", json!({}));
+        assert_eq!(menus.as_array().unwrap().iter().find(|m| m["id"] == id).unwrap()["checked"], on, "{id}");
+    }
     // System Compatibility Report
     assert_eq!(d.menu("help.systemCompatibilityReport")["dialog"], "systemReport");
     assert!(d.has("systemReport.ok"));
