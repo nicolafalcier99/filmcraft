@@ -76,13 +76,13 @@ pub struct Seen {
 pub type MediaScan = Arc<Mutex<Option<Vec<(String, Option<Stamp>)>>>>;
 
 #[cfg(not(target_arch = "wasm32"))]
-fn stamp(path: &str) -> Option<Stamp> {
+pub(crate) fn stamp(path: &str) -> Option<Stamp> {
     let meta = std::fs::metadata(path).ok()?;
     Some(Stamp::new(meta.len(), meta.modified().ok()?))
 }
 
 #[cfg(target_arch = "wasm32")]
-fn stamp(_: &str) -> Option<Stamp> {
+pub(crate) fn stamp(_: &str) -> Option<Stamp> {
     None
 }
 

@@ -663,7 +663,10 @@ mod tests {
         let request = filmcraft_engine::peak_cache::Request {
             cache: dir.path().join("Media Cache"),
             path: path.to_string_lossy().into_owned(),
-            read_as: filmcraft_engine::Services::file_stamp(&filmcraft_engine::FsServices, &path.to_string_lossy()).unwrap().unwrap(),
+            read_as: {
+                let meta = std::fs::metadata(&path).unwrap();
+                filmcraft_project::FileStamp::new(meta.len(), meta.modified().unwrap())
+            },
             stream: 0,
             duration: 48,
         };
