@@ -5,7 +5,7 @@ use craft::host::queue::{JobQueue, Priority, QueueOptions};
 use craft::host::{Host, Wake};
 use craft::timeline::ui::ClipFace;
 use craft::ui::primitives::ContentPainterCx;
-use egui::{Align2, Color32, FontId, Rect, Shape, pos2, vec2};
+use egui::{Color32, Rect, Shape, pos2};
 
 use filmcraft_project::TrackItem;
 use filmcraft_time::Tick;
@@ -182,7 +182,7 @@ impl PeakCache {
             let samples = seq.duration().to_units_floor(i64::from(sr)).max(0);
             let list = grid_peaks(sr, samples, |start, n| {
                 let buf = filmcraft_render::audio::mix_sequence(&project, seq, start, n, &provider);
-                buf.channels.into_iter().next()
+                (!buf.channels.is_empty()).then_some(buf.channels)
             })?;
             Some(Made { list, from: Some(content) })
         });
@@ -212,51 +212,117 @@ fn take(shown: &mut HashMap<PeakKey, Peaks>, made_from: &mut HashMap<ItemId, u64
     }
 }
 
+/// How the Timeline draws its waveforms (View menu).
+#[derive(Clone, Copy)]
+pub(super) struct WaveformLook {
+    /// View ▸ Dynamic Audio Waveforms: a logarithmic scale (−48 dB to 0, 0 dB full) instead of the linear one.
+    pub dynamic: bool,
+    /// View ▸ Centered Audio Waveforms: mirrored about the middle of the clip instead of standing on its bottom edge.
+    pub centered: bool,
+}
+
 /// Paints the waveform of `it` in the picture of `face`, inside `visible`: the lower part of the clip under the name
-/// band, rectified, one column a point. As in Premiere it shows the clip's Volume. `dynamic` is View ▸ Dynamic Audio
-/// Waveforms: a logarithmic scale (−48 dB to 0, 0 dB full) instead of the linear one.
-pub(super) fn paint(cx: &ContentPainterCx<'_>, face: &ClipFace, visible: Rect, it: &TrackItem, peaks: &Peaks, dynamic: bool) {
-    const SAMPLES_PER_PEAK: f64 = 256.0;
-    const SAMPLE_RATE: f64 = 48_000.0;
+/// band. One shape stands for every channel, at the clip's Volume, in a lighter tone of the clip's colour with a thin
+/// dark border, one column a device pixel. The columns are counted from the clip's head, so a scroll moves the shape
+/// without reshaping it.
+pub(super) fn paint(cx: &ContentPainterCx<'_>, face: &ClipFace, visible: Rect, it: &TrackItem, peaks: &Peaks, look: WaveformLook) {
+    const PEAKS_PER_SECOND: f64 = 48_000.0 / 256.0;
     let body = face.picture;
     let area = Rect::from_min_max(pos2(body.min.x + 1.0, body.min.y), pos2(body.max.x - 1.0, body.max.y - 1.0));
     let shown = visible.intersect(area);
     if shown.width() <= 0.0 || shown.height() <= 0.0 {
         return;
     }
-    let fill = face.fill.0;
-    let col = Color32::from_rgb(fill.r() / 2, fill.g() / 2, fill.b() / 2);
+    let step = 1.0 / cx.painter.ctx().pixels_per_point().max(0.1);
     let gain = waveform_display_gain(peaks.max, it.gain_db);
+    let time_at = |x: f64| it.start + Tick((it.duration.0 as f64 * x / f64::from(body.width().max(1.0))) as i64);
+    // a column past each side, so the shape runs on under the clip rectangle instead of ending inside it
+    let first = ((shown.min.x - body.min.x) / step).floor() as i32 - 1;
+    let last = ((shown.max.x - body.min.x) / step).ceil() as i32 + 1;
+    let columns: Vec<[f32; 3]> = (first..=last)
+        .map(|k| {
+            let x = f64::from(k) * f64::from(step);
+            let (t0, t1) = (time_at(x), time_at(x + f64::from(step)));
+            let at = |t: Tick| it.source_time_at(t).seconds() * PEAKS_PER_SECOND;
+            let level = level_over(&peaks.list, at(t0), at(t1)) * crate::panels::timeline_volume::gain_at(it, t0) * gain;
+            let level = if look.dynamic { (20.0 * level.max(1e-5).log10() + 48.0) / 48.0 } else { level };
+            let (top, bottom) = column(area, level, look.centered, step);
+            [body.min.x + (x as f32) + step / 2.0, top, bottom]
+        })
+        .collect();
+    let (wave, edge) = inks(face.fill.0);
+    // the border is the same shape, one device pixel larger on every side
+    let border: Vec<[f32; 3]> = (0..columns.len())
+        .map(|i| {
+            let near = &columns[i.saturating_sub(1)..(i + 2).min(columns.len())];
+            let (top, bottom) = near.iter().fold((f32::MAX, f32::MIN), |(t, b), c| (t.min(c[1]), b.max(c[2])));
+            [columns[i][0], top - step, bottom + step]
+        })
+        .collect();
+    cx.clipped(shown, |cx| cx.data_shapes([Shape::from(strip(&border, edge)), Shape::from(strip(&columns, wave))]));
+}
+
+/// The loudest level of `list` between the peaks `from` and `to` (either way round, as a reversed clip reads its
+/// media). A span narrower than a peak takes the slope between the two peaks around it. 0 outside the list.
+fn level_over(list: &[(f32, f32)], from: f64, to: f64) -> f32 {
+    let loud = |&(lo, hi): &(f32, f32)| lo.abs().max(hi.abs());
+    let (from, to) = (from.min(to), from.max(to));
+    let len = list.len() as f64;
+    if list.is_empty() || to <= 0.0 || from >= len {
+        return 0.0;
+    }
+    if to - from < 1.0 {
+        // a peak's level sits at the middle of the span it was taken over
+        let at = ((from + to) / 2.0 - 0.5).clamp(0.0, len - 1.0);
+        let i = at as usize;
+        let level = |i: usize| list.get(i).map_or(0.0, loud);
+        let next = level((i + 1).min(list.len() - 1));
+        return level(i) + (next - level(i)) * at.fract() as f32;
+    }
+    let span = (from.max(0.0) as usize)..(to.min(len).ceil() as usize);
+    list.get(span).unwrap_or_default().iter().map(loud).fold(0.0, f32::max)
+}
+
+/// The top and bottom of a column of `level` (1 = full height) in `area`: mirrored about its middle when `centered`,
+/// else standing on its bottom edge. Never thinner than `hairline`, so silence reads as a line.
+fn column(area: Rect, level: f32, centered: bool, hairline: f32) -> (f32, f32) {
+    let h = (level.clamp(0.0, 1.0) * area.height()).max(hairline);
+    if centered { (area.center().y - h / 2.0, area.center().y + h / 2.0) } else { (area.max.y - h, area.max.y) }
+}
+
+/// A filled band through `columns` (x, top, bottom).
+fn strip(columns: &[[f32; 3]], color: Color32) -> egui::Mesh {
     let mut mesh = egui::Mesh::default();
-    let dur_px = body.width().max(1.0);
-    for x in (shown.min.x.floor() as i32)..(shown.max.x.ceil() as i32) {
-        let f0 = (x as f32 - body.min.x) / dur_px;
-        let f1 = (x as f32 + 1.0 - body.min.x) / dur_px;
-        let t0 = it.start + Tick((it.duration.0 as f64 * f0 as f64) as i64);
-        let t1 = it.start + Tick((it.duration.0 as f64 * f1 as f64) as i64);
-        let s0 = (it.source_time_at(t0).seconds() * SAMPLE_RATE / SAMPLES_PER_PEAK) as usize;
-        let s1 = ((it.source_time_at(t1).seconds() * SAMPLE_RATE / SAMPLES_PER_PEAK) as usize).max(s0 + 1);
-        let mut m = 0f32;
-        for (a, b) in peaks.list.iter().skip(s0).take(s1 - s0) {
-            m = m.max(a.abs()).max(b.abs());
-        }
-        m *= crate::panels::timeline_volume::gain_at(it, t0);
-        let h = if dynamic {
-            let db = 20.0 * (m * gain).max(1e-5).log10();
-            ((db + 48.0) / 48.0).clamp(0.0, 1.0) * area.height()
-        } else {
-            (m * gain).clamp(0.0, 1.0) * area.height()
-        };
-        if h > 0.3 {
-            mesh.add_colored_rect(Rect::from_min_max(pos2(x as f32, area.max.y - h), pos2(x as f32 + 1.0, area.max.y)), col);
+    for (i, &[x, top, bottom]) in columns.iter().enumerate() {
+        mesh.colored_vertex(pos2(x, top), color);
+        mesh.colored_vertex(pos2(x, bottom), color);
+        if i > 0 {
+            let v = 2 * i as u32;
+            mesh.add_triangle(v - 2, v - 1, v);
+            mesh.add_triangle(v - 1, v, v + 1);
         }
     }
-    cx.data_shapes([Shape::from(mesh)]);
-    // channel label box
-    let cb = Rect::from_min_size(pos2(body.min.x + 3.0, body.max.y - 11.0), vec2(8.0, 9.0));
-    if body.width() > 30.0 {
-        cx.data_shapes([Shape::rect_filled(cb, 1.0, Color32::from_black_alpha(160))]);
-        cx.painter.text(cb.center(), Align2::CENTER_CENTER, "1", FontId::proportional(7.5), cx.ink());
+    mesh
+}
+
+/// The colours of a waveform on a clip of colour `fill`, and of its border. The waveform is a lighter tone of the clip,
+/// only as light as it needs to stand out, or a darker one on a label colour too bright for that.
+fn inks(fill: Color32) -> (Color32, Color32) {
+    use craft::theme::{Rgba, contrast_ratio};
+    const WAVE_CONTRAST: f64 = 2.8;
+    const EDGE_CONTRAST: f64 = 4.5;
+    let ratio = |a: Color32, b: Color32| contrast_ratio(Rgba(a.to_array()), Rgba(b.to_array()));
+    let toned = |from: Color32, to: Color32, want: f64| (1..=20).map(|i| from.lerp_to_gamma(to, i as f32 / 20.0)).find(|c| ratio(*c, from) >= want);
+    // towards the clip's own hue at its brightest, so the tone keeps its colour; white where that is not light enough
+    let most = fill.r().max(fill.g()).max(fill.b()).max(1);
+    let full = |v: u8| (u32::from(v) * 255 / u32::from(most)) as u8;
+    let vivid = Color32::from_rgb(full(fill.r()), full(fill.g()), full(fill.b())).lerp_to_gamma(Color32::WHITE, 0.3);
+    match toned(fill, vivid, WAVE_CONTRAST).or_else(|| toned(fill, Color32::WHITE, WAVE_CONTRAST)) {
+        Some(wave) => (wave, toned(wave, Color32::BLACK, EDGE_CONTRAST).unwrap_or(Color32::BLACK)),
+        None => {
+            let wave = toned(fill, Color32::BLACK, EDGE_CONTRAST).unwrap_or(Color32::BLACK);
+            (wave, toned(wave, Color32::WHITE, WAVE_CONTRAST).unwrap_or(Color32::WHITE))
+        }
     }
 }
 
@@ -287,38 +353,69 @@ fn sequence_audio_key(project: &filmcraft_project::Project, item: ItemId) -> u64
 const MAX_PEAKS: usize = 1 << 24;
 const INITIAL_PEAKS: usize = 1 << 16;
 
-/// Min/max peaks of `samples` samples at `sr`, `read(start, n)` giving `n` of them from `start`, on the grid media peaks
-/// use: one per 256 samples at 48 kHz, whatever the rate. Peak `k` holds the samples from `k·256·sr/48000` to the next
+/// The lowest and highest sample of each channel over one peak's span.
+#[derive(Default)]
+struct Spans(Vec<(f32, f32)>);
+
+impl Spans {
+    /// Takes `samples` of channel `channel` into its span.
+    fn take(&mut self, channel: usize, samples: &[f32]) {
+        if self.0.len() <= channel {
+            self.0.resize(channel + 1, (0.0, 0.0));
+        }
+        if let Some(span) = self.0.get_mut(channel) {
+            *span = samples.iter().fold(*span, |(lo, hi), v| (lo.min(*v), hi.max(*v)));
+        }
+    }
+
+    /// The channels' spans averaged into one peak, and the spans started again. The spans are averaged and not the
+    /// samples, so channels in opposite phase do not cancel out.
+    fn finish(&mut self) -> (f32, f32) {
+        let n = self.0.len().max(1) as f32;
+        let (lo, hi) = self.0.iter().fold((0.0, 0.0), |(l, h), (lo, hi)| (l + lo, h + hi));
+        self.0.fill((0.0, 0.0));
+        (lo / n, hi / n)
+    }
+}
+
+/// Min/max peaks of `samples` samples at `sr`, averaged over the channels, `read(start, n)` giving `n` samples of each
+/// channel from `start`, on the grid media peaks use: one per 256 samples at 48 kHz, whatever the rate. Peak `k` holds the samples from `k·256·sr/48000` to the next
 /// peak's, so a painter that reads 256/48000 s a peak finds a sound where it is at 44.1 kHz too, not later and later.
 /// `None` when a read fails.
-fn grid_peaks(sr: u32, samples: i64, mut read: impl FnMut(i64, usize) -> Option<Vec<f32>>) -> Option<Vec<(f32, f32)>> {
+fn grid_peaks(sr: u32, samples: i64, mut read: impl FnMut(i64, usize) -> Option<Vec<Vec<f32>>>) -> Option<Vec<(f32, f32)>> {
     let sr = u64::from(sr.max(1));
     let edge = |k: u64| k.saturating_mul(256).saturating_mul(sr) / 48_000;
     let total = u64::try_from(samples).unwrap_or(0).min(edge(MAX_PEAKS as u64));
     let chunk = edge(750).max(1);
     let mut out = Vec::with_capacity(usize::try_from(total / edge(1).max(1) + 1).unwrap_or(0).min(INITIAL_PEAKS));
-    let (mut peak, mut next, mut at) = ((0f32, 0f32), edge(1).max(1), 0u64);
+    let (mut spans, mut next, mut at) = (Spans::default(), edge(1).max(1), 0u64);
     while at < total {
-        let n = usize::try_from(chunk.min(total - at)).ok()?;
-        // a short read is silence where it falls short
-        let block = read(i64::try_from(at).ok()?, n)?;
-        for v in block.into_iter().chain(std::iter::repeat(0.0)).take(n) {
-            while at >= next {
-                out.push(peak);
-                peak = (0.0, 0.0);
+        let n = chunk.min(total - at);
+        let block = read(i64::try_from(at).ok()?, usize::try_from(n).ok()?)?;
+        let end = at + n;
+        let mut done = 0usize;
+        while at < end {
+            if at >= next {
+                out.push(spans.finish());
                 next = edge(out.len() as u64 + 1).max(next + 1);
             }
-            peak = (peak.0.min(v), peak.1.max(v));
-            at += 1;
+            let run = usize::try_from(next.min(end) - at).ok()?;
+            for (c, samples) in block.iter().enumerate() {
+                // a short read is silence where it falls short
+                spans.take(c, samples.get(done..(done + run).min(samples.len())).unwrap_or_default());
+            }
+            done += run;
+            at += run as u64;
         }
     }
     if total > 0 {
-        out.push(peak);
+        out.push(spans.finish());
     }
     Some(out)
 }
 
-/// Min/max peaks (one per 256 samples at 48 kHz) of audio stream `stream` of `src`, `dur` long.
+/// Min/max peaks (one per 256 samples at 48 kHz) of audio stream `stream` of `src`, `dur` long, averaged over
+/// its channels.
 pub(super) fn source_peaks(src: &dyn filmcraft_media::MediaSource, stream: usize, dur: Tick) -> Vec<(f32, f32)> {
     let sr = 48_000u32;
     // clamp in i64 before narrowing, and saturate so the limit itself fits a 32-bit usize
@@ -330,10 +427,13 @@ pub(super) fn source_peaks(src: &dyn filmcraft_media::MediaSource, stream: usize
         let n = chunk.min(total - s);
         match src.audio_stream(stream, s as i64, n, sr) {
             Ok(buf) => {
-                let ch = buf.channels.first().cloned().unwrap_or_default();
-                for c in ch.chunks(256) {
-                    let (lo, hi) = c.iter().fold((0f32, 0f32), |(l, h), v| (l.min(*v), h.max(*v)));
-                    out.push((lo, hi));
+                let mut spans = Spans::default();
+                let frames = buf.channels.iter().map(Vec::len).max().unwrap_or(0);
+                for at in (0..frames).step_by(256) {
+                    for (c, samples) in buf.channels.iter().enumerate() {
+                        spans.take(c, samples.get(at..(at + 256).min(samples.len())).unwrap_or_default());
+                    }
+                    out.push(spans.finish());
                 }
             }
             Err(_) => break,
@@ -387,10 +487,9 @@ mod tests {
         }
     }
 
-    #[test]
-    fn each_audio_stream_gets_its_own_waveform_peaks() {
-        let info = filmcraft_media::MediaInfo {
-            name: "two.mkv".into(),
+    fn one_second(name: &str) -> filmcraft_media::MediaInfo {
+        filmcraft_media::MediaInfo {
+            name: name.into(),
             kind: filmcraft_media::MediaKind::Movie,
             duration: Tick(TICKS_PER_SECOND),
             video: None,
@@ -399,14 +498,93 @@ mod tests {
             start_timecode: None,
             drop_frame_timecode: false,
             file_size: None,
-        };
-        let src = TwoStreams(info);
+        }
+    }
+
+    #[test]
+    fn each_audio_stream_gets_its_own_waveform_peaks() {
+        let src = TwoStreams(one_second("two.mkv"));
         let first = source_peaks(&src, 0, Tick(TICKS_PER_SECOND));
         let second = source_peaks(&src, 1, Tick(TICKS_PER_SECOND));
         assert!(!first.is_empty() && first.len() == second.len());
         assert!(first.iter().all(|&(_, hi)| (hi - 0.1).abs() < 1e-6), "stream 0 is the quiet one");
         assert!(second.iter().all(|&(_, hi)| (hi - 0.5).abs() < 1e-6), "stream 1 is its own audio, not stream 0 again");
         assert!(source_peaks(&src, 2, Tick(TICKS_PER_SECOND)).is_empty(), "a missing stream has no peaks");
+    }
+
+    /// A stereo source whose left channel alone carries a sound, or whose channels cancel each other when summed.
+    struct Stereo(TwoStreams, [f32; 2]);
+
+    impl filmcraft_media::MediaSource for Stereo {
+        fn info(&self) -> &filmcraft_media::MediaInfo {
+            self.0.info()
+        }
+        fn video_frame(&self, req: filmcraft_media::FrameRequest) -> filmcraft_media::Result<Arc<filmcraft_frame::VideoFrame>> {
+            self.0.video_frame(req)
+        }
+        fn audio(&self, _start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+            Ok(filmcraft_frame::AudioBuffer { sample_rate, channels: self.1.iter().map(|v| vec![*v; frames]).collect() })
+        }
+        fn audio_stream(&self, _stream: usize, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+            self.audio(start, frames, sample_rate)
+        }
+    }
+
+    /// One waveform stands for every channel: a sound on the right alone shows, and channels in opposite phase do not
+    /// cancel to a flat line.
+    #[test]
+    fn a_waveform_averages_the_peaks_of_every_channel() {
+        for (channels, level) in [([0.0, 0.8], 0.4), ([0.6, -0.6], 0.3), ([0.5, 0.5], 0.5)] {
+            let src = Stereo(TwoStreams(one_second("stereo.wav")), channels);
+            let peaks = source_peaks(&src, 0, Tick(TICKS_PER_SECOND));
+            let got = peaks.iter().fold(0f32, |m, (lo, hi)| m.max(lo.abs()).max(hi.abs()));
+            assert!((got - level).abs() < 1e-6, "{channels:?} shows as {got}, not {level}");
+        }
+    }
+
+    /// A column that covers several peaks takes the loudest; one narrower than a peak sits on the line between its
+    /// neighbours, so a close zoom shows a slope and not steps.
+    #[test]
+    fn a_column_takes_the_loudest_peak_or_the_slope_between_two() {
+        let list = [(-0.2, 0.1), (-0.1, 0.6), (-0.4, 0.2), (0.0, 0.0)];
+        assert_eq!(level_over(&list, 0.0, 3.0), 0.6);
+        assert_eq!(level_over(&list, 3.0, 0.0), 0.6, "a reversed clip reads its media backwards");
+        let close: Vec<f32> = (0..=4).map(|i| 0.5 + f64::from(i) * 0.25).map(|at| level_over(&list, at - 0.05, at + 0.05)).collect();
+        for (got, want) in close.iter().zip([0.2, 0.3, 0.4, 0.5, 0.6]) {
+            assert!((got - want).abs() < 1e-3, "{close:?}");
+        }
+        assert_eq!(level_over(&list, 9.0, 12.0), 0.0, "past the media's end there is no sound");
+    }
+
+    /// Centred, the shape is mirrored about the middle of the clip; otherwise it stands on the clip's bottom edge.
+    #[test]
+    fn a_column_is_mirrored_about_the_middle_or_stands_on_the_bottom() {
+        let area = Rect::from_min_max(pos2(0.0, 10.0), pos2(50.0, 50.0));
+        assert_eq!(column(area, 0.5, true, 0.5), (20.0, 40.0));
+        assert_eq!(column(area, 1.0, true, 0.5), (10.0, 50.0));
+        assert_eq!(column(area, 0.5, false, 0.5), (30.0, 50.0));
+        // silence is a thin line, not a hole in the clip
+        assert_eq!(column(area, 0.0, true, 0.5), (29.75, 30.25));
+        assert_eq!(column(area, 0.0, false, 0.5), (49.5, 50.0));
+    }
+
+    /// The waveform stands out from the clip under it, whether the label colour is dark or bright, and its border
+    /// stands out from the waveform.
+    #[test]
+    fn the_waveform_stands_out_from_its_clip() {
+        use craft::theme::{Rgba, contrast_ratio};
+        let ratio = |a: Color32, b: Color32| contrast_ratio(Rgba(a.to_array()), Rgba(b.to_array()));
+        let shipped = filmcraft_project::Label::ALL.map(|l| {
+            let [r, g, b] = l.rgb();
+            Color32::from_rgb(r, g, b)
+        });
+        // the bright end of the built-in "Bright" preset, and the extremes a custom colour reaches
+        let others = [(0xe8, 0xd4, 0x22), (0x2f, 0xd6, 0x9a), (0xe3, 0x34, 0x2f), (0, 0, 0), (255, 255, 255)].map(|(r, g, b)| Color32::from_rgb(r, g, b));
+        for fill in shipped.into_iter().chain(others) {
+            let (wave, edge) = inks(fill);
+            assert!(ratio(wave, fill) >= 2.0, "{wave:?} on {fill:?}: {}", ratio(wave, fill));
+            assert!(ratio(wave, edge) >= 2.0, "{wave:?} with the border {edge:?}: {}", ratio(wave, edge));
+        }
     }
 
     /// Forgetting an item's peaks (Generate Audio Waveform) also drops a result that finished but was not taken yet,
@@ -444,7 +622,8 @@ mod tests {
         for sr in [44_100u32, 48_000] {
             let click = i64::from(sr) * 60;
             let peaks =
-                grid_peaks(sr, i64::from(sr) * 61, |start, n| Some((start..start + n as i64).map(|i| if i == click { 1.0 } else { 0.0 }).collect())).unwrap();
+                grid_peaks(sr, i64::from(sr) * 61, |start, n| Some(vec![(start..start + n as i64).map(|i| if i == click { 1.0 } else { 0.0 }).collect()]))
+                    .unwrap();
             let at = peaks.iter().position(|(_, hi)| *hi > 0.5).expect("the click has a peak");
             assert_eq!(at, 60 * 48_000 / 256, "at {sr} Hz the click is a minute in");
             assert_eq!(peaks.len(), (61 * 48_000_usize).div_ceil(256), "61 s of peaks at {sr} Hz");
