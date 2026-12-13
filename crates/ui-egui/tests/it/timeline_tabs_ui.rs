@@ -167,3 +167,35 @@ fn a_reopened_project_shows_its_tabs_as_they_were_left() {
     assert_eq!(e.view(), left_main);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Option and the wheel over the track headers change the height of the video tracks there, or of the audio tracks, and
+/// leave the zoom alone; over the clips they zoom.
+#[test]
+fn option_and_the_wheel_over_the_headers_change_the_track_heights() {
+    let mut d = Driver::new();
+    let heights = |d: &mut Driver| {
+        let tv = &d.app().ui.timeline;
+        (tv.video_track_h, tv.audio_track_h, tv.time.points_per_second)
+    };
+    let header = |d: &mut Driver, track: &str| {
+        let v = d.ok("ui.elements", json!({"prefix": format!("timeline.track.{track}.locked")}));
+        let r: Vec<f64> = v[0]["rect"].as_array().unwrap().iter().map(|x| x.as_f64().unwrap()).collect();
+        (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0)
+    };
+    let mut turn = |d: &mut Driver, (x, y): (f64, f64), dy: f64| {
+        d.ok("ui.scroll", json!({"x": x, "y": y, "dy": dy, "modifiers": {"alt": true}}));
+        d.frames(20);
+        heights(d)
+    };
+    let before = heights(&mut d);
+    let (v1, a1) = (header(&mut d, "V1"), header(&mut d, "A1"));
+    let video = turn(&mut d, v1, 60.0);
+    assert!(video.0 > before.0 + 5.0 && (video.1, video.2) == (before.1, before.2), "video tracks grow: {before:?} {video:?}");
+    let a1 = if header(&mut d, "A1") == a1 { a1 } else { header(&mut d, "A1") };
+    let audio = turn(&mut d, a1, -60.0);
+    assert!(audio.1 < before.1 - 5.0 && (audio.0, audio.2) == (video.0, video.2), "audio tracks shrink: {video:?} {audio:?}");
+    let small = turn(&mut d, a1, -5000.0);
+    assert!(small.1 >= 20.0, "not past the least height: {small:?}");
+    let zoomed = turn(&mut d, (v1.0 + 500.0, v1.1), 60.0);
+    assert!(zoomed.2 > small.2 && (zoomed.0, zoomed.1) == (small.0, small.1), "over the clips it zooms: {small:?} {zoomed:?}");
+}
