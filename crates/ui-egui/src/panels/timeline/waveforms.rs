@@ -243,7 +243,7 @@ pub(super) fn paint(app: &FilmcraftApp, cx: &ContentPainterCx<'_>, face: &ClipFa
     }
     let ctx = cx.painter.ctx();
     let step = 1.0 / ctx.pixels_per_point().max(0.1);
-    let gain = waveform_display_gain(peaks.max, it.gain_db);
+    let gain = waveform_display_gain(peaks.max, it.gain_db, extras.boosted_waveforms);
     // a column's time is counted in f64 from the view's start: the body's left edge can be too far off for an f32
     let head = (range.start - face.view.start).seconds();
     let width = f64::from(step) / per_second;
@@ -365,12 +365,12 @@ fn inks(fill: Color32) -> (Color32, Color32) {
     }
 }
 
-/// Display gain for a clip's waveform: clip gain, plus normalisation of the source to full scale
-/// so quiet recordings stay readable, but by at most +12 dB, so a near-silent track (room tone at
-/// −50 dBFS, a silent film's empty audio stream) does not look like a loud one.
-pub(super) fn waveform_display_gain(source_peak: f32, clip_gain_db: f64) -> f32 {
+/// The gain a clip's waveform is drawn with: the clip's own, so its height is the level that is heard, 0 dB full, and a
+/// quiet recording looks quiet. With `boost_quiet` (View ▸ Boost Quiet Audio Waveforms) the source is also brought
+/// towards full scale, by at most +12 dB, so a near-silent track (room tone at −50 dBFS) does not look like a loud one.
+fn waveform_display_gain(source_peak: f32, clip_gain_db: f64, boost_quiet: bool) -> f32 {
     const MAX_BOOST: f32 = 3.981_072; // +12 dB
-    let boost = (1.0 / source_peak.max(1e-9)).min(MAX_BOOST);
+    let boost = if boost_quiet { (1.0 / source_peak.max(1e-9)).clamp(1.0, MAX_BOOST) } else { 1.0 };
     filmcraft_render::audio::db_to_gain(clip_gain_db) * boost
 }
 
@@ -639,6 +639,19 @@ mod tests {
     }
 
     /// The decibel scale keeps the side of the middle a level is on.
+    /// A waveform is as high as its sound is loud: two recordings 20 dB apart look it, and the boost of quiet ones is
+    /// a choice that never lowers a loud one.
+    #[test]
+    fn a_waveform_shows_the_level_that_is_heard() {
+        let height = |peak: f32, clip_db: f64, boost: bool| peak * waveform_display_gain(peak, clip_db, boost);
+        for peak in [1.0, 0.5, 0.1, 0.003] {
+            assert!((height(peak, 0.0, false) - peak).abs() < 1e-6, "{peak} shows as {}", height(peak, 0.0, false));
+        }
+        assert!((height(0.5, -6.020_6, false) - 0.25).abs() < 1e-4, "the clip's gain counts");
+        assert!((height(0.5, 0.0, true) - 1.0).abs() < 1e-6 && (height(0.1, 0.0, true) - 0.398_107).abs() < 1e-5);
+        assert!((height(1.4, 0.0, true) - 1.4).abs() < 1e-6);
+    }
+
     #[test]
     fn the_decibel_scale_keeps_the_sign() {
         assert_eq!(on_scale(1.0, true), 1.0);
