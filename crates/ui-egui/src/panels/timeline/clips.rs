@@ -15,7 +15,7 @@ use filmcraft_engine::sequence_tools::{DuplicateFrames, duplicate_frames};
 use filmcraft_project::{ClipId, ItemId, TrackItem, TrackKind};
 use filmcraft_time::{Tick, TimeRange};
 
-use super::waveforms::{self, Lane, Repaint, WaveformLook};
+use super::waveforms::{self, Lane, Repaint};
 use crate::FilmcraftApp;
 
 /// The colours of the duplicate frame stripes, one per master clip with duplicate frames, in the order the clips appear
@@ -143,6 +143,7 @@ impl DuplicateCache {
 /// per pass before the Timeline is shown. It reads no input, so a second pass of a frame takes the wants of the first.
 pub(crate) fn pump(app: &mut FilmcraftApp, ctx: &egui::Context) {
     waveforms::pump_peaks(app, ctx);
+    app.tl.peaks.samples.pump(ctx);
     let wanted = app.tl.thumbs.wanted.take();
     let mut shown = HashMap::with_capacity(wanted.len());
     for key in wanted {
@@ -305,8 +306,7 @@ pub(super) fn paint(app: &FilmcraftApp, cx: &ContentPainterCx<'_>, face: &ClipFa
             && w > 3.0
             && let Some(peaks) = app.tl.peaks.peaks_for(app, Some(cx.painter.ctx()), it.item, it.audio_stream)
         {
-            let extras = &app.ui.extras;
-            waveforms::paint(cx, face, visible, it, peaks, WaveformLook { dynamic: extras.dynamic_waveforms, centered: extras.centered_waveforms });
+            waveforms::paint(app, cx, face, visible, (it, info.range), peaks);
         }
         let sx = cx.style_cx();
         let tokens = &sx.tokens;
