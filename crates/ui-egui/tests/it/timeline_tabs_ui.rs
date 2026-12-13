@@ -199,3 +199,28 @@ fn option_and_the_wheel_over_the_headers_change_the_track_heights() {
     let zoomed = turn(&mut d, (v1.0 + 500.0, v1.1), 60.0);
     assert!(zoomed.2 > small.2 && (zoomed.0, zoomed.1) == (small.0, small.1), "over the clips it zooms: {small:?} {zoomed:?}");
 }
+
+/// With more tracks than the Timeline shows, Option and the wheel over one track's header leave that track under the
+/// pointer, so it is not lost from sight as every track of its kind grows.
+#[test]
+fn the_track_under_the_pointer_stays_there_while_the_wheel_changes_the_heights() {
+    let mut d = Driver::new();
+    d.exec("sequence.addTracks", json!({"video": 8, "audio": 8}));
+    d.frames(5);
+    let header = |d: &mut Driver, track: &str| d.rect(&format!("timeline.track.{track}.locked"));
+    for track in ["V3", "A3"] {
+        let tv = &mut d.app().ui.timeline;
+        (tv.video_track_h, tv.audio_track_h) = (30.0, 30.0);
+        d.frames(10);
+        let [x, y, w, h] = header(&mut d, track).expect("the track shows");
+        let at = (x + w / 2.0, y + h / 2.0);
+        for step in 1..=8 {
+            d.ok("ui.scroll", json!({"x": at.0, "y": at.1, "dy": 25.0, "modifiers": {"alt": true}}));
+            d.frames(12);
+            let tv = &d.app().ui.timeline;
+            let tall = f64::from(if track.starts_with('V') { tv.video_track_h } else { tv.audio_track_h });
+            let [_, y, _, h] = header(&mut d, track).unwrap_or_else(|| panic!("{track} left the view at turn {step}, {tall} high"));
+            assert!((y + h / 2.0 - at.1).abs() <= tall / 2.0, "{track} is at {y} after turn {step}, {tall} high, the pointer at {}", at.1);
+        }
+    }
+}
