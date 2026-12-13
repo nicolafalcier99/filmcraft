@@ -84,7 +84,7 @@ impl Session {
         // a project from an older build does not say what it read: the watcher's last look at the file, else one now
         let recorded = media.last_read.as_ref().and_then(|read| read.stamp);
         let seen = || self.media_stamps.get(named).and_then(|seen| seen.stamp);
-        let read_as = recorded.or_else(seen).or_else(|| self.services.file_stamp(&path).ok().flatten())?;
+        let read_as = recorded.or_else(seen).or_else(|| crate::media_watch::stamp(&path))?;
         Some(Request { cache, path, read_as, stream, duration: media.duration().0 })
     }
 }
@@ -148,7 +148,7 @@ mod tests {
     }
 
     fn stamp(path: &str) -> FileStamp {
-        crate::FsServices.file_stamp(path).unwrap().expect("the file system keeps times")
+        crate::media_watch::stamp(path).expect("the file system keeps times")
     }
 
     /// The key of the file as it is now, for a source opened now.
