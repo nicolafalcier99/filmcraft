@@ -1,0 +1,78 @@
+{
+  "schema": 1,
+  "id": "filmcraft.fade-in-out",
+  "name": "Fade In and Out",
+  "version": "1.0",
+  "description": "Fades the selected clips in and out. Only the edges that touch no other clip are faded. Turn on \"Also between touching clips\" to dissolve the cuts between clips as well.",
+  "controls": [
+    { "type": "number", "id": "frames", "label": "Frames", "min": 1, "max": 600, "step": 1, "default": 12 },
+    { "type": "checkbox", "id": "fadeIn", "label": "Fade in", "default": true },
+    { "type": "checkbox", "id": "fadeOut", "label": "Fade out", "default": true },
+    { "type": "checkbox", "id": "sound", "label": "Sound too", "default": true },
+    { "type": "checkbox", "id": "touching", "label": "Also between touching clips", "default": false },
+    { "type": "button", "id": "apply", "label": "Apply Fades", "action": "fade" }
+  ],
+  "actions": [
+    {
+      "id": "fade",
+      "steps": [
+        {
+          "command": "sequence.applyVideoTransition",
+          "target": "selectedVideoClips",
+          "only": "freeStart",
+          "when": ["fadeIn"],
+          "params": { "effect": "cross_dissolve", "edge": "in", "frames": "{frames}" }
+        },
+        {
+          "command": "sequence.applyVideoTransition",
+          "target": "selectedVideoClips",
+          "only": "freeEnd",
+          "when": ["fadeOut"],
+          "params": { "effect": "cross_dissolve", "edge": "out", "frames": "{frames}" }
+        },
+        {
+          "command": "sequence.applyAudioTransition",
+          "target": "selectedAudioClips",
+          "only": "freeStart",
+          "when": ["fadeIn", "sound"],
+          "params": { "effect": "constant_power", "edge": "in", "frames": "{frames}" }
+        },
+        {
+          "command": "sequence.applyAudioTransition",
+          "target": "selectedAudioClips",
+          "only": "freeEnd",
+          "when": ["fadeOut", "sound"],
+          "params": { "effect": "constant_power", "edge": "out", "frames": "{frames}" }
+        },
+        {
+          "command": "sequence.applyVideoTransition",
+          "target": "selectedVideoClips",
+          "only": "touchingStart",
+          "when": ["fadeIn", "touching"],
+          "params": { "effect": "cross_dissolve", "edge": "in", "frames": "{frames}" }
+        },
+        {
+          "command": "sequence.applyVideoTransition",
+          "target": "selectedVideoClips",
+          "only": "touchingEnd",
+          "when": ["fadeOut", "touching"],
+          "params": { "effect": "cross_dissolve", "edge": "out", "frames": "{frames}" }
+        },
+        {
+          "command": "sequence.applyAudioTransition",
+          "target": "selectedAudioClips",
+          "only": "touchingStart",
+          "when": ["fadeIn", "sound", "touching"],
+          "params": { "effect": "constant_power", "edge": "in", "frames": "{frames}" }
+        },
+        {
+          "command": "sequence.applyAudioTransition",
+          "target": "selectedAudioClips",
+          "only": "touchingEnd",
+          "when": ["fadeOut", "sound", "touching"],
+          "params": { "effect": "constant_power", "edge": "out", "frames": "{frames}" }
+        }
+      ]
+    }
+  ]
+}

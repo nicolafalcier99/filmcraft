@@ -49,6 +49,7 @@ mod palette;
 pub mod panels;
 pub mod paste_media;
 pub mod perf;
+pub mod plugins;
 pub mod presets;
 pub mod previews;
 pub mod prfpset;
@@ -726,6 +727,8 @@ pub struct Session {
     pub caption_style_clipboard: Option<filmcraft_project::CaptionStyle>,
     /// Export presets (built-in + the user's, persisted in the data directory) and favourites.
     pub export_presets: export_tools::ExportPresetLibrary,
+    /// Data-only plug-ins of the data directory's `Plug-ins` folder, and their remembered values.
+    pub plugins: plugins::Plugins,
     /// Cached graphics template library, invalidated when its directory changes.
     pub(crate) template_library: Option<Arc<Vec<graphic_templates::LibraryEntry>>>,
     /// Revision of the cached graphics template library.
@@ -900,6 +903,7 @@ impl Session {
             caption_style_presets: Default::default(),
             caption_style_clipboard: None,
             export_presets: Default::default(),
+            plugins: Default::default(),
             template_library: None,
             template_library_revision: 0,
             export_queue: Default::default(),
@@ -957,6 +961,9 @@ impl Session {
         self.presets.set_dir(&cfg.data_dir);
         self.caption_style_presets.set_dir(&cfg.data_dir);
         self.export_presets.set_dir(&cfg.data_dir);
+        // the first start makes the Plug-ins folder with its example; later starts only read it
+        plugins::Plugins::seed(&cfg.data_dir);
+        self.plugins.set_dir(&cfg.data_dir);
         self.prefs_path = Some(prefs_path);
         self.apply_media_cache();
         self.persistence = Some(autosave::Persistence::start(&cfg, self.prefs.auto_save.clone())?);
@@ -1944,6 +1951,8 @@ mod par_tests;
 mod paste_media_tests;
 #[cfg(test)]
 mod place_items_tests;
+#[cfg(test)]
+mod plugins_tests;
 #[cfg(test)]
 mod presets_tests;
 #[cfg(test)]
