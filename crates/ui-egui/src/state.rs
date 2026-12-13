@@ -239,6 +239,7 @@ pub struct TimelineSetup {
     pub show_audio_names: bool,
     pub dynamic_waveforms: bool,
     pub centered_waveforms: bool,
+    pub boosted_waveforms: bool,
 }
 
 impl Default for TimelineSetup {
@@ -263,6 +264,7 @@ impl TimelineSetup {
             show_audio_names: v.show_audio_names,
             dynamic_waveforms: extras.dynamic_waveforms,
             centered_waveforms: extras.centered_waveforms,
+            boosted_waveforms: extras.boosted_waveforms,
         }
     }
 
@@ -271,7 +273,8 @@ impl TimelineSetup {
         (v.video_track_h, v.audio_track_h) = (self.video_track_height, self.audio_track_height);
         (v.show_thumbnails, v.thumbnail_mode, v.show_waveforms) = (self.show_thumbnails, self.thumbnail_mode, self.show_waveforms);
         (v.show_video_names, v.show_audio_names) = (self.show_video_names, self.show_audio_names);
-        (extras.dynamic_waveforms, extras.centered_waveforms) = (self.dynamic_waveforms, self.centered_waveforms);
+        (extras.dynamic_waveforms, extras.centered_waveforms, extras.boosted_waveforms) =
+            (self.dynamic_waveforms, self.centered_waveforms, self.boosted_waveforms);
     }
 
     /// The setup in `path`, the default when there is none. The file is not trusted: a number out of range is brought

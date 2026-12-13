@@ -16,11 +16,13 @@ pub struct Extras {
     pub dynamic_waveforms: bool,
     /// Whether waveforms are mirrored about the middle of the clip instead of standing on its bottom edge.
     pub centered_waveforms: bool,
+    /// Whether the waveform of a quiet recording is drawn louder than it is, by up to 12 dB.
+    pub boosted_waveforms: bool,
 }
 
 impl Default for Extras {
     fn default() -> Self {
-        Self { dynamic_waveforms: false, centered_waveforms: true }
+        Self { dynamic_waveforms: false, centered_waveforms: true, boosted_waveforms: false }
     }
 }
 
@@ -34,6 +36,7 @@ pub(crate) fn checked(app: &FilmcraftApp, id: &str) -> Option<bool> {
     match id {
         "view.dynamicAudioWaveforms" => Some(app.ui.extras.dynamic_waveforms),
         "view.centeredAudioWaveforms" => Some(app.ui.extras.centered_waveforms),
+        "view.boostQuietAudioWaveforms" => Some(app.ui.extras.boosted_waveforms),
         "mixer.meterInputOnly" => Some(app.ui.mixer_meter_input_only),
         _ => None,
     }
@@ -104,6 +107,10 @@ pub(crate) fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, param
         "view.centeredAudioWaveforms" => {
             app.ui.extras.centered_waveforms = params.get("on").and_then(Value::as_bool).unwrap_or(!app.ui.extras.centered_waveforms);
             Some(Ok(json!({"centeredAudioWaveforms": app.ui.extras.centered_waveforms})))
+        }
+        "view.boostQuietAudioWaveforms" => {
+            app.ui.extras.boosted_waveforms = params.get("on").and_then(Value::as_bool).unwrap_or(!app.ui.extras.boosted_waveforms);
+            Some(Ok(json!({"boostQuietAudioWaveforms": app.ui.extras.boosted_waveforms})))
         }
         "help.revealLogFiles" => Some(write_session_log(app).map(|path| {
             let s = path.to_string_lossy().to_string();
