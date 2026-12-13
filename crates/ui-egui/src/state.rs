@@ -713,6 +713,9 @@ pub struct UiState {
     /// Text to Speech panel: the script and voice settings being written or edited.
     #[serde(default)]
     pub tts: crate::panels::tts::TtsDraft,
+    /// Plug-ins panel: the search text, closed sections and what the last presses said.
+    #[serde(default)]
+    pub plugins: crate::panels::plugins::PluginsUi,
     /// Export mode: settings, preset, destination, range, the Preset Manager and Quick Export.
     #[serde(default)]
     pub export: crate::panels::export_mode::ExportUi,
@@ -928,6 +931,7 @@ impl Default for UiState {
             keyframe_selection: Vec::new(),
             essential_sound_tab: "Edit".into(),
             tts: Default::default(),
+            plugins: Default::default(),
             export: Default::default(),
             text_tab: captions_tab(),
             script: Default::default(),
