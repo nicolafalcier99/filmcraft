@@ -1225,16 +1225,19 @@ impl Session {
 
     /// Every edit passes through here too: a transition whose clip the edit removed, or whose two
     /// clips it moved apart, goes away (`filmcraft_edit::remove_orphan_transitions`), whichever
-    /// command made the edit. Sequences the edit did not touch are left as they are (the edit
-    /// cloned only what it changed, so this costs nothing for them).
-    fn drop_orphan_transitions(&self, edited: &mut Project) {
+    /// command made the edit; two that it left crossing on one clip share that clip
+    /// (`filmcraft_edit::transitions::keep_apart`). Sequences the edit did not touch are left as
+    /// they are (the edit cloned only what it changed, so this costs nothing for them).
+    fn tidy_transitions(&self, edited: &mut Project) {
         for (id, it) in &mut edited.items {
             let filmcraft_project::ItemKind::Sequence(q) = &mut it.kind else { continue };
             if matches!(self.project.items.get(id).map(|o| &o.kind), Some(filmcraft_project::ItemKind::Sequence(o)) if Arc::ptr_eq(o, q)) {
                 continue;
             }
+            let frame = q.settings.frame_rate.sane().frame_duration();
             for t in Arc::make_mut(q).all_tracks_mut() {
                 filmcraft_edit::remove_orphan_transitions(t);
+                filmcraft_edit::transitions::keep_apart(t, frame);
             }
         }
     }
@@ -1245,7 +1248,7 @@ impl Session {
         let mut st = self.state.clone();
         let r = f(&mut p, &mut st)?;
         self.refuse_self_nesting(&p)?;
-        self.drop_orphan_transitions(&mut p);
+        self.tidy_transitions(&mut p);
         let old = std::mem::replace(&mut self.project, Arc::new(p));
         // in `one_undo_step`, only the project from before its first edit is kept
         if self.history.one_step_from.is_none_or(|n| self.history.undo.len() <= n) {
@@ -1275,7 +1278,7 @@ impl Session {
         let mut st = self.state.clone();
         let r = f(&mut p, &mut st)?;
         self.refuse_self_nesting(&p)?;
-        self.drop_orphan_transitions(&mut p);
+        self.tidy_transitions(&mut p);
         self.project = Arc::new(p);
         self.state = st;
         self.drop_stale_gap();
