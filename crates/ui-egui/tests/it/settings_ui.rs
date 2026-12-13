@@ -445,3 +445,25 @@ fn reset_appearance_saves_and_drops_a_pending_pick() {
     assert!(d.draft().is_null(), "OK closes");
     assert_eq!(shown(&mut d), ModeChoice::Dark, "the default appearance, not the discarded Light");
 }
+
+/// A press on a row of the page list shows that page, and the next press on another row shows that one: the window
+/// used to put the page of the pass before back, so no row could be picked by hand.
+#[test]
+fn a_click_on_a_page_in_the_list_shows_that_page() {
+    let mut d = Driver::demo();
+    d.ok("ui.menu.invoke", json!({"id": "app.settings.trim", "params": {}}));
+    d.frames(3);
+    assert_eq!(d.draft()["page"], "trim");
+    for (row, page) in [("Labels", "labels"), ("Timeline", "timeline"), ("Trim", "trim")] {
+        let at = crate::support::painted_texts(&d.harness)
+            .into_iter()
+            .find(|text| text.galley.text() == row)
+            .unwrap_or_else(|| panic!("the page list shows no row {row}"))
+            .visual_bounding_rect()
+            .center();
+        d.ok("ui.click", json!({"x": at.x, "y": at.y}));
+        d.frames(3);
+        assert_eq!(d.draft()["page"], page, "a click on {row}");
+        assert!(!d.ids(&format!("settings.{page}.")).is_empty(), "the page of {row} is drawn");
+    }
+}
