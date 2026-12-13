@@ -583,9 +583,9 @@ fn engine_execute_leaves_the_ui_alone_for_every_dialog_command() {
     let r = d.ok("ui.menu.invoke", json!({"id": "edit.find"}));
     assert_eq!(r["dialog"], json!("find"), "{r}");
     // the UI commands the same route carries still answer `engine.execute`
-    let r = d.exec("view.dynamicAudioWaveforms", json!({"on": false}));
-    assert_eq!(r["dynamicAudioWaveforms"], json!(false), "{r}");
-    assert_eq!(d.inspect()["ui"]["extras"]["dynamic_waveforms"], json!(false));
+    let r = d.exec("view.dynamicAudioWaveforms", json!({"on": true}));
+    assert_eq!(r["dynamicAudioWaveforms"], json!(true), "{r}");
+    assert_eq!(d.inspect()["ui"]["extras"]["dynamic_waveforms"], json!(true));
 }
 
 /// An edit in the Keyboard Shortcuts dialog follows the twin and copy rules, as `shortcuts.clear` does (#773, #1333):

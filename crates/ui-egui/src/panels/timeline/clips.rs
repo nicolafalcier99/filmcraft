@@ -15,7 +15,7 @@ use filmcraft_engine::sequence_tools::{DuplicateFrames, duplicate_frames};
 use filmcraft_project::{ClipId, ItemId, TrackItem, TrackKind};
 use filmcraft_time::{Tick, TimeRange};
 
-use super::waveforms::{self, Lane, Repaint};
+use super::waveforms::{self, Lane, Repaint, WaveformLook};
 use crate::FilmcraftApp;
 
 /// The colours of the duplicate frame stripes, one per master clip with duplicate frames, in the order the clips appear
@@ -305,7 +305,8 @@ pub(super) fn paint(app: &FilmcraftApp, cx: &ContentPainterCx<'_>, face: &ClipFa
             && w > 3.0
             && let Some(peaks) = app.tl.peaks.peaks_for(app, Some(cx.painter.ctx()), it.item, it.audio_stream)
         {
-            waveforms::paint(cx, face, visible, it, peaks, app.ui.extras.dynamic_waveforms);
+            let extras = &app.ui.extras;
+            waveforms::paint(cx, face, visible, it, peaks, WaveformLook { dynamic: extras.dynamic_waveforms, centered: extras.centered_waveforms });
         }
         let sx = cx.style_cx();
         let tokens = &sx.tokens;
