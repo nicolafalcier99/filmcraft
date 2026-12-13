@@ -182,7 +182,7 @@ fn option_and_the_wheel_over_the_headers_change_the_track_heights() {
         let r: Vec<f64> = v[0]["rect"].as_array().unwrap().iter().map(|x| x.as_f64().unwrap()).collect();
         (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0)
     };
-    let mut turn = |d: &mut Driver, (x, y): (f64, f64), dy: f64| {
+    let turn = |d: &mut Driver, (x, y): (f64, f64), dy: f64| {
         d.ok("ui.scroll", json!({"x": x, "y": y, "dy": dy, "modifiers": {"alt": true}}));
         d.frames(20);
         heights(d)
