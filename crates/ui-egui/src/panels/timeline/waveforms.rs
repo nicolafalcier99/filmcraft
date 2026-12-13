@@ -229,7 +229,7 @@ fn take(shown: &mut HashMap<PeakKey, Peaks>, made_from: &mut HashMap<ItemId, u64
 
 /// Paints the waveform of `it`, shown over `range` of the timeline, in the picture of `face`, inside `visible`: the lower
 /// part of the clip under the name band. One shape stands for every channel, at the clip's Volume, in a lighter tone of
-/// the clip's colour with a thin dark border, one column a device pixel, drawn from `peaks` and at a close zoom from the
+/// the clip's colour, one column a device pixel, drawn from `peaks` and at a close zoom from the
 /// samples themselves. The columns are counted from the clip's head, so a scroll moves the shape without reshaping it.
 pub(super) fn paint(app: &FilmcraftApp, cx: &ContentPainterCx<'_>, face: &ClipFace, visible: Rect, (it, range): (&TrackItem, TimeRange), peaks: &Peaks) {
     const PEAKS_PER_SECOND: f64 = 48_000.0 / 256.0;
@@ -273,16 +273,7 @@ pub(super) fn paint(app: &FilmcraftApp, cx: &ContentPainterCx<'_>, face: &ClipFa
             [face.lane_left + ((head + (k as f64 + 0.5) * width) * per_second) as f32, top, bottom]
         })
         .collect();
-    let (wave, edge) = inks(face.fill.0);
-    // the border is the same shape, one device pixel larger on every side
-    let border: Vec<[f32; 3]> = (0..columns.len())
-        .map(|i| {
-            let near = &columns[i.saturating_sub(1)..(i + 2).min(columns.len())];
-            let (top, bottom) = near.iter().fold((f32::MAX, f32::MIN), |(t, b), c| (t.min(c[1]), b.max(c[2])));
-            [columns[i][0], top - step, bottom + step]
-        })
-        .collect();
-    cx.clipped(shown, |cx| cx.data_shapes([Shape::from(strip(&border, edge)), Shape::from(strip(&columns, wave))]));
+    cx.clipped(shown, |cx| cx.data_shapes([Shape::from(strip(&columns, ink(face.fill.0)))]));
 }
 
 /// The lowest and highest level of `list` between the peaks `from` and `to` (either way round, as a reversed clip reads
@@ -344,25 +335,19 @@ fn strip(columns: &[[f32; 3]], color: Color32) -> egui::Mesh {
     mesh
 }
 
-/// The colours of a waveform on a clip of colour `fill`, and of its border. The waveform is a lighter tone of the clip,
-/// only as light as it needs to stand out, or a darker one on a label colour too bright for that.
-fn inks(fill: Color32) -> (Color32, Color32) {
+/// The colour of a waveform on a clip of colour `fill`: a lighter tone of the clip, only as light as it needs to stand
+/// out, or a darker one on a label colour too bright for that.
+fn ink(fill: Color32) -> Color32 {
     use craft::theme::{Rgba, contrast_ratio};
-    const WAVE_CONTRAST: f64 = 2.8;
-    const EDGE_CONTRAST: f64 = 4.5;
+    const LIGHTER: f64 = 3.0;
+    const DARKER: f64 = 4.5;
     let ratio = |a: Color32, b: Color32| contrast_ratio(Rgba(a.to_array()), Rgba(b.to_array()));
-    let toned = |from: Color32, to: Color32, want: f64| (1..=20).map(|i| from.lerp_to_gamma(to, i as f32 / 20.0)).find(|c| ratio(*c, from) >= want);
+    let toned = |to: Color32, want: f64| (1..=20).map(|i| fill.lerp_to_gamma(to, i as f32 / 20.0)).find(|c| ratio(*c, fill) >= want);
     // towards the clip's own hue at its brightest, so the tone keeps its colour; white where that is not light enough
     let most = fill.r().max(fill.g()).max(fill.b()).max(1);
     let full = |v: u8| (u32::from(v) * 255 / u32::from(most)) as u8;
     let vivid = Color32::from_rgb(full(fill.r()), full(fill.g()), full(fill.b())).lerp_to_gamma(Color32::WHITE, 0.3);
-    match toned(fill, vivid, WAVE_CONTRAST).or_else(|| toned(fill, Color32::WHITE, WAVE_CONTRAST)) {
-        Some(wave) => (wave, toned(wave, Color32::BLACK, EDGE_CONTRAST).unwrap_or(Color32::BLACK)),
-        None => {
-            let wave = toned(fill, Color32::BLACK, EDGE_CONTRAST).unwrap_or(Color32::BLACK);
-            (wave, toned(wave, Color32::WHITE, WAVE_CONTRAST).unwrap_or(Color32::WHITE))
-        }
-    }
+    toned(vivid, LIGHTER).or_else(|| toned(Color32::WHITE, LIGHTER)).or_else(|| toned(Color32::BLACK, DARKER)).unwrap_or(Color32::BLACK)
 }
 
 /// The gain a clip's waveform is drawn with: the clip's own, so its height is the level that is heard, 0 dB full, and a
@@ -692,8 +677,7 @@ mod tests {
         assert_eq!(peaks(true, 0.6, true), (vec![(-0.6, 0.6)], true), "the file changed");
     }
 
-    /// The waveform stands out from the clip under it, whether the label colour is dark or bright, and its border
-    /// stands out from the waveform.
+    /// The waveform stands out from the clip under it, whether the label colour is dark or bright.
     #[test]
     fn the_waveform_stands_out_from_its_clip() {
         use craft::theme::{Rgba, contrast_ratio};
@@ -705,9 +689,8 @@ mod tests {
         // the bright end of the built-in "Bright" preset, and the extremes a custom colour reaches
         let others = [(0xe8, 0xd4, 0x22), (0x2f, 0xd6, 0x9a), (0xe3, 0x34, 0x2f), (0, 0, 0), (255, 255, 255)].map(|(r, g, b)| Color32::from_rgb(r, g, b));
         for fill in shipped.into_iter().chain(others) {
-            let (wave, edge) = inks(fill);
-            assert!(ratio(wave, fill) >= 2.0, "{wave:?} on {fill:?}: {}", ratio(wave, fill));
-            assert!(ratio(wave, edge) >= 2.0, "{wave:?} with the border {edge:?}: {}", ratio(wave, edge));
+            let wave = ink(fill);
+            assert!(ratio(wave, fill) >= 3.0, "{wave:?} on {fill:?}: {}", ratio(wave, fill));
         }
     }
 
