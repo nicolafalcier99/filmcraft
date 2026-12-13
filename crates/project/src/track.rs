@@ -232,20 +232,33 @@ impl TrackItem {
         self.effect("opacity").is_some_and(|e| e.enabled && e.masks.iter().any(|m| m.mode != mask::MaskMode::None))
     }
     pub fn has_standard_effects(&self) -> bool {
-        self.effects.iter().any(|e| e.def().is_some_and(|d| !d.intrinsic) && !graphic::is_layer(e))
+        self.effects.iter().any(is_standard_effect)
+    }
+    /// An effect the fx badge stands for (a standard effect or a changed intrinsic) is switched on. A clip that
+    /// carries such effects with every one switched off shows the badge as off.
+    pub fn has_effects_switched_on(&self) -> bool {
+        self.effects.iter().any(|e| e.enabled && (is_standard_effect(e) || is_modified_intrinsic(e)))
     }
     /// The graphic layers (text / shape) of a graphic clip, in paint order (first = back).
     pub fn graphic_layers(&self) -> impl Iterator<Item = &EffectInstance> {
         self.effects.iter().filter(|e| graphic::is_layer(e))
     }
     pub fn has_modified_intrinsics(&self) -> bool {
-        self.effects.iter().any(|e| {
-            e.def().is_some_and(|d| d.intrinsic)
-                && (e.is_animated()
-                    || !e.masks.is_empty()
-                    || e.def().is_some_and(|d| d.params.iter().any(|p| e.params.get(p.id).is_some_and(|v| !param_eq_default(&v.value, &p.default)))))
-        })
+        self.effects.iter().any(is_modified_intrinsic)
     }
+}
+
+/// A standard (non-intrinsic) effect that is no graphic layer.
+fn is_standard_effect(e: &EffectInstance) -> bool {
+    e.def().is_some_and(|d| !d.intrinsic) && !graphic::is_layer(e)
+}
+
+/// An intrinsic effect that is animated, masked or moved off its defaults.
+fn is_modified_intrinsic(e: &EffectInstance) -> bool {
+    e.def().is_some_and(|d| d.intrinsic)
+        && (e.is_animated()
+            || !e.masks.is_empty()
+            || e.def().is_some_and(|d| d.params.iter().any(|p| e.params.get(p.id).is_some_and(|v| !param_eq_default(&v.value, &p.default)))))
 }
 
 fn param_eq_default(v: &ParamValue, d: &ParamValue) -> bool {
