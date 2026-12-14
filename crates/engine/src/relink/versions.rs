@@ -29,21 +29,11 @@ use crate::{Result, Session};
 const ID: &str = "media.replaceFromFolder";
 
 /// A file stem as its name and its version ending, when it has one: a separator (`_`, `-`, `.` or
-/// a space), `r` or `v`, and a number.
+/// a space), `r` or `v`, and a number. The rule is the one an export with Version Number writes
+/// by ([`crate::export_version::split`]), so a versioned export is always read back as a version.
 fn version_of(stem: &str) -> (&str, Option<(char, u32)>) {
-    let head = stem.trim_end_matches(|c: char| c.is_ascii_digit());
-    let mut before = head.chars().rev();
-    let (Some(letter), Some(separator)) = (before.next(), before.next()) else { return (stem, None) };
-    let letter = letter.to_ascii_lowercase();
-    if !matches!(letter, 'r' | 'v') || !matches!(separator, '_' | '-' | '.' | ' ') {
-        return (stem, None);
-    }
-    // the letter and the separator are one byte each
-    let base = &head[..head.len() - 2];
-    match stem[head.len()..].parse() {
-        Ok(number) if !base.is_empty() => (base, Some((letter, number))),
-        _ => (stem, None),
-    }
+    let (base, ending) = crate::export_version::split(stem);
+    (base, ending.map(|ending| (ending.letter.to_ascii_lowercase(), ending.number)))
 }
 
 /// The files of `index` (lower-case file name → paths) that are the newest re-render of the file

@@ -12,8 +12,7 @@ fn read(stem: &str) -> (String, Option<(char, u32)>) {
 /// This table is the rule of `relink/versions.rs::version_of` (Replace From Folder): a separator
 /// (`_`, `-`, `.` or a space), `r` or `v`, and a number; a bare number is no version. An export
 /// with Version Number on must write an ending that Replace From Folder reads back as that number
-/// of that name. When the two live in one tree, this test should call `version_of` itself (see the
-/// note at the top of `export_version.rs`).
+/// of that name. Replace From Folder reads with `split` itself.
 #[test]
 fn version_endings_agree_with_replace_from_folder() {
     // what the export writes is read back as the same name and number
