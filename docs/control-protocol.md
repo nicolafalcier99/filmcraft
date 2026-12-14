@@ -126,6 +126,7 @@ override go, nothing is committed; `clipMixer.release` takes `cancel` too),
 step; `moveKeyframe` moves the key at `time` to `newTime` and replies `{"time"}`, where the key landed;
 both take a gesture's `merge` key and `begin`, so a drag is one undo step);
 `clipMixer.set`; `clip.audioGain {clips?, mode: set|adjust|normalizeMax|normalizeAll, db}`, `clip.audioPeak`;
+`clip.levelSpeech {clips?|track?, target?, strength?, replaceKeyframes?, dryRun?}` (Level Speech: measures each speech clip as it plays into its track and moves it to `target` LUFS with clip gain, one undo step; `strength` 0 to 100 also evens out the phrases inside each clip with Volume keyframes, keeping keyframes that are there unless `replaceKeyframes`; `dryRun` changes nothing and answers the same rows; a row with `skipped` was left alone and says why; from the menu it opens the Level Speech dialog, UI ids `levelSpeech.<count|target|strength|replaceKeyframes|summary|ok|cancel>`, `levelSpeech.clip.<id>` for a clip to change and `levelSpeech.skipped.<id>` for a clip left alone);
 `effects.setDefaultTransition`. UI ids: `mixer.<A1|S1|Mix>.<fader|value|pan|panValue|mode|mute|solo|
 record|soloSafe|output|input|fx.<n>|send.<n>|meter|name>` (popup entries below them, e.g.
 `mixer.A1.mode.Touch`, `mixer.A1.fx.0.studio_reverb`), `mixer.showEffects`, `mixer.transport.<cmd>`,
