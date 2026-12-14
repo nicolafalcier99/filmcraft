@@ -1499,11 +1499,7 @@ fn place_one(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad("timeline.place", "no audio destination: add or enable an audio track"));
     }
     let full = full_duration(s, pi);
-    let (mi, mo) = match &pi.kind {
-        ItemKind::Media(m) => (m.mark_in, marked_end(m.mark_out, pi.frame_rate())),
-        ItemKind::Subclip { range, .. } => (Some(range.start), Some(range.end())),
-        _ => (None, None),
-    };
+    let (mi, mo) = place_marks(pi);
     let sin = sin_param.or(mi).unwrap_or_default();
     let dur = match dur_param {
         Some(d) => d,
@@ -1596,6 +1592,17 @@ impl Session {
     /// audio lane per Modify ▸ Audio Channels clip and further container stream, and with the nest
     /// toggle off one lane per source-sequence track that has clips in `range`. `video` / `audio`
     /// off leave that kind out. Used by the Timeline's drop preview (#1887).
+    /// The source range `timeline.place` takes of `item` when the call names none: its In to Out
+    /// marks where it has them, else its whole length (a still: the still duration). The
+    /// Timeline's drop preview draws this range, so the preview is as long as the clip the drop
+    /// places.
+    pub fn placed_range(&self, item: ItemId) -> Option<TimeRange> {
+        let pi = self.project.item(item)?;
+        let (mark_in, mark_out) = place_marks(pi);
+        let start = mark_in.unwrap_or_default();
+        Some(TimeRange::new(start, mark_out.unwrap_or_else(|| full_duration(self, pi)) - start))
+    }
+
     pub fn placement_lanes(&self, item: ItemId, range: TimeRange, video: bool, audio: bool) -> (usize, usize) {
         let Some(pi) = self.project.item(item) else { return (0, 0) };
         if self.state.sequences_as_clips
@@ -1737,6 +1744,16 @@ pub(crate) fn place_item(s: &mut Session, placement: ItemPlacement<'_>) -> Resul
 
 /// How long an item runs on the Timeline without In/Out marks: its duration, or for a still (and a
 /// generator without a length) Settings ▸ Timeline ▸ Still Image Default Duration.
+/// Where `timeline.place` starts and ends in an item's source when the call names no range: the
+/// item's In mark and the end of its Out frame, or a subclip's range. None is the item's own end.
+fn place_marks(pi: &filmcraft_project::ProjectItem) -> (Option<Tick>, Option<Tick>) {
+    match &pi.kind {
+        ItemKind::Media(m) => (m.mark_in, marked_end(m.mark_out, pi.frame_rate())),
+        ItemKind::Subclip { range, .. } => (Some(range.start), Some(range.end())),
+        _ => (None, None),
+    }
+}
+
 pub(crate) fn full_duration(s: &Session, pi: &filmcraft_project::ProjectItem) -> Tick {
     match &pi.kind {
         ItemKind::Media(m)
