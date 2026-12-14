@@ -49,8 +49,9 @@ use serde::Serialize;
 pub const HASH_VERSION: &str = "filmcraft-preview-v1";
 
 /// Bump when motion-blurred pictures change. It goes only into the hash of a segment that draws a
-/// shutter, so every other preview stays valid. 2: a real shutter replaced the stack of copies.
-const SHUTTER_VERSION: u32 = 2;
+/// shutter, so every other preview stays valid. 2: a real shutter replaced the stack of copies. 3: also in Block
+/// Motion, Motion Camera, Move and Camera Shake.
+const SHUTTER_VERSION: u32 = 3;
 
 /// Multiple of the frame duration a frame may take before a segment is marked red. Playback
 /// renders ahead on several worker threads (2–6), so a frame can take somewhat longer than its
@@ -321,7 +322,7 @@ fn hash_item(h: &mut Fnv128, project: &Project, it: &TrackItem, origin: Tick, ki
         c.name.clear();
     }
     h.json(&c);
-    hash_shutter(h, kind == TrackKind::Video && transform_shutter(it));
+    hash_shutter(h, kind == TrackKind::Video && it.effects.iter().any(|e| shutter_samples_covered(e).is_some()));
     hash_source(h, project, it.item, kind, depth);
 }
 
@@ -392,13 +393,20 @@ fn hash_shutter(h: &mut Fnv128, draws_shutter: bool) {
     }
 }
 
-/// Whether a clip's Transform effect draws its own shutter.
-fn transform_shutter(it: &TrackItem) -> bool {
-    it.effects.iter().any(draws_transform_shutter)
-}
-
-fn draws_transform_shutter(e: &filmcraft_project::EffectInstance) -> bool {
-    e.enabled && e.effect == "transform" && matches!(e.param("shutter_override").map(|p| &p.value), Some(filmcraft_project::ParamValue::Bool(true)))
+/// The blur samples the cost estimate of an effect holds, where the effect draws a shutter of its own: Transform with
+/// its shutter on (seven), and Move and Camera Shake with some Motion Blur (the five copies they drew before).
+fn shutter_samples_covered(e: &filmcraft_project::EffectInstance) -> Option<f64> {
+    if !e.enabled {
+        return None;
+    }
+    match e.effect.as_str() {
+        "transform" => matches!(e.param("shutter_override").map(|p| &p.value), Some(filmcraft_project::ParamValue::Bool(true))).then_some(7.0),
+        "move" | "camera_shake" => {
+            let blurs = e.param("motion_blur").is_some_and(filmcraft_project::Param::is_animated) || e.f64_at("motion_blur", Tick::ZERO) > 0.0;
+            blurs.then_some(5.0)
+        }
+        _ => None,
+    }
 }
 
 // ---------------------------------------------------------------- cost
@@ -509,16 +517,14 @@ fn item_fx_cost(project: &Project, it: &TrackItem, px: f64, seq: &Sequence) -> f
     it.effects
         .iter()
         .filter(|e| e.enabled && e.def().is_some_and(|d| !d.intrinsic))
-        .map(|e| effect_cost_ms(&e.effect) * px * transform_load(project, it, e, seq))
+        .map(|e| effect_cost_ms(&e.effect) * px * shutter_load(project, it, e, seq))
         .sum()
 }
 
-/// How many times the seven blur samples its estimate covers a Transform with its own shutter takes, at the fastest
-/// of a few times in its clip and of the frames at its keyframes. 1 for every other effect.
-fn transform_load(project: &Project, it: &TrackItem, e: &filmcraft_project::EffectInstance, seq: &Sequence) -> f64 {
-    if !draws_transform_shutter(e) {
-        return 1.0;
-    }
+/// How many times the blur samples its estimate covers an effect with a shutter of its own takes, at the fastest of
+/// some times in its clip and of the frames at its keyframes. 1 for every other effect.
+fn shutter_load(project: &Project, it: &TrackItem, e: &filmcraft_project::EffectInstance, seq: &Sequence) -> f64 {
+    let Some(covered) = shutter_samples_covered(e) else { return 1.0 };
     let adjustment = project.item(it.item).is_some_and(|p| matches!(p.kind, ItemKind::AdjustmentLayer { .. }));
     let own = if adjustment { None } else { crate::source_size(project, it.item) };
     let size = own.unwrap_or((seq.settings.width, seq.settings.height));
@@ -546,11 +552,21 @@ fn transform_load(project: &Project, it: &TrackItem, e: &filmcraft_project::Effe
             frame_rate: seq.settings.frame_rate.as_f64(),
             working: seq.settings.color.working,
         };
-        crate::vfx::distort::transform_samples(&frame, e, &cx)
+        match e.effect.as_str() {
+            "move" => {
+                let length = it.duration.seconds();
+                let progress = if length <= 1e-9 { 0.0 } else { (cx.seconds / length).clamp(0.0, 1.0) };
+                crate::vfx::distort::move_samples(&frame, e, &cx, (progress, cx.frame_rate * length))
+            }
+            "camera_shake" => crate::vfx::distort::camera_shake_samples(&frame, e, &cx, cx.frame_rate),
+            _ => crate::vfx::distort::transform_samples(&frame, e, &cx),
+        }
     };
-    let even = (0..=8).map(|i| it.start + Tick((it.duration.0 as f64 * f64::from(i) / 8.0) as i64));
+    // a shake is fast at no time that its settings tell: more times of it are looked at
+    let times = if e.effect == "camera_shake" { 32 } else { 8 };
+    let even = (0..=times).map(|i| it.start + Tick((it.duration.0 as f64 * f64::from(i) / f64::from(times)) as i64));
     let n = even.chain(keyframe_frames(it, e, seq.settings.frame_rate)).map(samples).max().unwrap_or(1);
-    (n as f64 / 7.0).max(1.0)
+    (n as f64 / covered).max(1.0)
 }
 
 /// The frames of a clip on both sides of each keyframe of `e`, and the one in the middle between two keyframes, where
