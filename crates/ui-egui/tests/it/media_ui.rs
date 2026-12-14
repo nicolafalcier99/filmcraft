@@ -723,3 +723,46 @@ fn unreadable_badge_says_why_on_hover() {
     }
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// Replace From Folder lists each clip's newer file as it opens, and replaces the pairs left ticked.
+#[test]
+fn replace_from_folder_lists_newer_files_and_replaces_the_ticked_pairs() {
+    let root = tmp_dir("replace-from-folder");
+    let old = [root.join("Map_r1.mov"), root.join("Title_r1.mov"), root.join("Wide_r1.mov"), root.join("Lone_r1.mov")];
+    // re-renders written next to the files they replace: the dialog opens on that folder
+    let new = [root.join("Map_r2.mov"), root.join("Title_r2.mov")];
+    for file in old.iter().chain(&new) {
+        make_movie(file, DemoScene::OceanSunset, 64, 36, 2);
+    }
+    // a re-render at another frame size does not fit its clips
+    make_movie(&root.join("Wide_r2.mov"), DemoScene::OceanSunset, 128, 72, 2);
+    let mut s = Session::default();
+    let r = s.execute("file.import", json!({"paths": old.iter().map(|f| f.to_string_lossy()).collect::<Vec<_>>()})).unwrap();
+    let items: Vec<u64> = r["items"].as_array().unwrap().iter().map(|v| v.as_u64().unwrap()).collect();
+    let mut d = Driver::new(s);
+    let file =
+        |d: &mut Driver, id: u64| match d.app().session.project.item(filmcraft_engine::project::ItemId(id)).and_then(|i| i.as_media()).map(|m| m.media.clone())
+        {
+            Some(MediaRef::File { path }) => PathBuf::from(path).file_name().unwrap().to_string_lossy().into_owned(),
+            _ => panic!("file media"),
+        };
+    d.exec("project.select", json!({"items": items}));
+    d.ok("ui.menu.invoke", json!({"id": "media.replaceFromFolder"}));
+    d.frames(3);
+    assert!(d.dialog_id("replaceFromFolder").is_some(), "Replace From Folder is open");
+    d.snapshot("media-replace-from-folder");
+    // each pair is a checkbox named for its two files; a refused pair is listed with its reason, not as a checkbox
+    let boxes = |d: &Driver, pair: &str| d.harness.query_all_by_role_and_label(egui::accesskit::Role::CheckBox, pair).count();
+    assert_eq!(boxes(&d, "Map_r1.mov → Map_r2.mov"), 1);
+    assert_eq!(boxes(&d, "Wide_r1.mov → Wide_r2.mov"), 0);
+    assert!(d.harness.query_all_by_label_contains("Wide_r1.mov → Wide_r2.mov").count() > 0, "the refused pair is listed");
+    // the second pair is left out
+    d.click(&format!("replaceFromFolder.pair.{}", items[1]));
+    d.click("replaceFromFolder.ok");
+    d.frames(3);
+    assert_eq!(file(&mut d, items[0]), "Map_r2.mov", "the ticked pair is replaced");
+    assert_eq!(file(&mut d, items[1]), "Title_r1.mov", "the pair left out keeps its file");
+    assert_eq!(file(&mut d, items[2]), "Wide_r1.mov", "a file the list refused replaces nothing");
+    assert!(d.dialog_id("replaceFromFolder").is_none(), "the dialog closes once it has replaced");
+    let _ = std::fs::remove_dir_all(&root);
+}
