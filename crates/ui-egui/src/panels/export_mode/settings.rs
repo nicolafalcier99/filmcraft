@@ -233,6 +233,8 @@ pub(super) fn settings_column(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     let inputs =
         PresetInputs { entries: all_presets.iter().map(|p| (p.name.clone(), p.category.clone(), app.session.export_presets.is_favorite(&p.name))).collect() };
     let source = PresetSource::new(inputs, PresetFns::new(preset_rows));
+    let version = super::version_preview(app);
+    let version_ticked = super::is_version_ticked(app);
     let ex = &mut app.ui.export;
     Text::new(tl!("Media File")).role(TypeRole::Title).show(ui);
     // One label column down the page, through every section, as production's settings grid had. Its check boxes and
@@ -254,6 +256,41 @@ pub(super) fn settings_column(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                     .automation_key("export.fileName")
                     .show(ui);
             });
+            // Version Number stands under the name it changes: the box, and while it is ticked the number. The next
+            // free number shows as a derived value until one is typed; an emptied field is the next free one again.
+            let sequence = ex.settings.is_image_sequence();
+            unlabelled(tl!("Version Number")).enabled(!sequence).show(ui, |ui, _| {
+                Row::new().show(ui, |ui, _| {
+                    let check = Checkbox::new(Bind::given(version_ticked)).label(tl!("Version Number")).automation_key("export.versionNumber").show(ui);
+                    if let Some(on) = check.value().copied() {
+                        ex.version_number = Some(on);
+                    }
+                    if version_ticked && !sequence {
+                        let shown = ex.version_typed.or(version.as_ref().and_then(|version| version.number)).map(f64::from);
+                        let field = NumberField::new(tl!("Version Number: number"), Bind::given(shown))
+                            .range(1.0..=9999.0)
+                            .scrub_step(1.0)
+                            .fixed_decimals(0)
+                            .derived(ex.version_typed.is_none())
+                            .automation_key("export.versionNumber.number");
+                        match field.show(ui).value().copied() {
+                            Some(Some(number)) => ex.version_typed = Some(number as u32),
+                            Some(None) => ex.version_typed = None,
+                            None => {}
+                        }
+                    }
+                });
+            });
+            if sequence && version_ticked {
+                Text::new(super::version_sequence_reason()).role(TypeRole::Caption).automation_key("export.versionNumber.reason").show(ui);
+            }
+            if let Some(name) = version.as_ref().and_then(|version| version.replaces.as_deref()) {
+                Text::new(tlf!("Replaces the existing file {name}", name))
+                    .role(TypeRole::Caption)
+                    .tone(Tone::Bad)
+                    .automation_key("export.versionNumber.warning")
+                    .show(ui);
+            }
             Field::new(tl!("Location")).show(ui, |ui, _| {
                 let result = PathRow::new(tl!("Location"), Bind::given(ex.location.clone()))
                     .button("…")
