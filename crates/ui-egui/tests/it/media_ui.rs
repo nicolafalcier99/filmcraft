@@ -746,6 +746,50 @@ fn replace_from_folder_names_the_folder_of_a_file_with_the_same_name() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// A folder being typed is looked up when the text rests, not at every key. OK before that makes
+/// the list for the folder the field names, and replaces nothing from the list it had.
+#[test]
+fn replace_from_folder_looks_a_typed_folder_up_when_the_text_rests() {
+    let root = tmp_dir("replace-from-folder-typed");
+    let old = root.join("Shot_r1.mov");
+    for file in [&old, &root.join("Shot_r2.mov")] {
+        make_movie(file, DemoScene::OceanSunset, 64, 36, 2);
+    }
+    let empty = root.join("Empty");
+    std::fs::create_dir_all(&empty).unwrap();
+    let mut s = Session::default();
+    let r = s.execute("file.import", json!({"paths": [old.to_string_lossy()]})).unwrap();
+    let item = r["items"][0].as_u64().unwrap();
+    // frames 1/60 s apart, as on a display
+    let mut d = Driver::open(s, builder().with_step_dt(1.0 / 60.0));
+    let file = |d: &mut Driver| match d.app().session.project.item(filmcraft_engine::project::ItemId(item)).and_then(|i| i.as_media()).map(|m| m.media.clone())
+    {
+        Some(MediaRef::File { path }) => PathBuf::from(path).file_name().unwrap().to_string_lossy().into_owned(),
+        _ => panic!("file media"),
+    };
+    let pairs = |d: &Driver| d.harness.query_all_by_role_and_label(egui::accesskit::Role::CheckBox, "Shot_r1.mov → Shot_r2.mov").count();
+    d.exec("project.select", json!({"items": [item]}));
+    d.ok("ui.menu.invoke", json!({"id": "media.replaceFromFolder"}));
+    d.frames(3);
+    assert_eq!(pairs(&d), 1, "the list is there as the dialog opens");
+
+    d.ok("ui.dialog.set", json!({"dialog": "top", "field": "folder", "value": empty.to_string_lossy()}));
+    d.frames(1);
+    assert_eq!(pairs(&d), 1, "the list waits for the text to rest");
+    // OK now: the list on screen is not of the folder the field names
+    d.click("replaceFromFolder.ok");
+    assert_eq!(file(&mut d), "Shot_r1.mov", "nothing is replaced from a folder the field no longer names");
+    assert!(d.dialog_id("replaceFromFolder").is_some(), "the dialog stays open");
+    assert_eq!(pairs(&d), 0, "and shows the list of the folder the field names");
+
+    // text that rests is looked up without a press
+    d.ok("ui.dialog.set", json!({"dialog": "top", "field": "folder", "value": root.to_string_lossy()}));
+    d.frames(90);
+    assert_eq!(pairs(&d), 1, "the folder is looked up once its text rests");
+    d.click("replaceFromFolder.cancel");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// Replace From Folder lists each clip's newer file as it opens, and replaces the pairs left ticked.
 #[test]
 fn replace_from_folder_lists_newer_files_and_replaces_the_ticked_pairs() {

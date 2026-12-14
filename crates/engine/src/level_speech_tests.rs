@@ -451,6 +451,35 @@ fn a_panned_one_channel_clip_is_measured_on_the_side_it_plays_on() {
     assert!(peak_db(&m) <= PEAK_CEILING_DB + 0.1, "the left side peaks at {} dBFS, the ceiling is {PEAK_CEILING_DB}", peak_db(&m));
 }
 
+/// The dialog asks for the plan again at every change of a field: a clip is listened to once, and
+/// again when the project has changed.
+#[test]
+fn a_dry_run_listens_to_a_clip_once_until_the_project_changes() {
+    let (mut s, clips) = three_sentences();
+    let ids: Vec<u64> = clips.iter().map(|c| c.0).collect();
+    let plan = |s: &mut Session, target: f64| s.execute(CMD, json!({"clips": ids, "target": target, "dryRun": true})).unwrap();
+    let first = plan(&mut s, -20.0);
+    let heard = s.level_speech_heard.len();
+    assert!(heard >= clips.len(), "each clip was listened to");
+    let second = plan(&mut s, -17.0);
+    assert_eq!(s.level_speech_heard.len(), heard, "another target is planned from what was heard");
+    for c in clips {
+        assert_eq!(row(&first, c)["measuredLufs"], row(&second, c)["measuredLufs"]);
+        assert!((num(row(&second, c), "gainChangeDb") - num(row(&first, c), "gainChangeDb") - 3.0).abs() <= 0.02, "the plan follows the new target");
+    }
+    // an edit between two runs is heard
+    s.execute("effects.setVolumes", json!({"levels": [{"clip": clips[0].0, "value": -6.0}]})).unwrap();
+    let third = plan(&mut s, -20.0);
+    let (was, now) = (num(row(&first, clips[0]), "measuredLufs"), num(row(&third, clips[0]), "measuredLufs"));
+    assert!((was - now - 6.0).abs() <= 0.3, "the clip turned down by 6 dB read {was} LUFS and reads {now}");
+    // the run that changes the project listens for itself
+    let before = s.level_speech_heard.len();
+    s.execute(CMD, json!({"clips": ids, "target": -20.0})).unwrap();
+    let after = plan(&mut s, -20.0);
+    assert!(s.level_speech_heard.len() <= before, "what was heard of the old project is dropped");
+    assert!(after["changed"].as_u64().unwrap_or_default() == 0, "a second run changes nothing: {after}");
+}
+
 /// A fade-out drawn by hand: two keyframes on the Volume level.
 fn fade_out(s: &mut Session, c: ClipId, from_s: f64, to_s: f64) {
     for (t, v) in [(from_s, 0.0), (to_s, -18.0)] {

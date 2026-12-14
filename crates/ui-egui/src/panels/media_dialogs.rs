@@ -146,7 +146,7 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
                         .shaped(super::command_forms::width(super::command_forms::MENU_DIALOG))
                 }
             });
-            let owner = ReplaceFromFolderForm { items, epoch: app.session.document_epoch, folder, looked_in: None, found };
+            let owner = ReplaceFromFolderForm { items, epoch: app.session.document_epoch, folder, looked_in: None, typed: None, found };
             super::command_forms::open(app, ctx, form, Box::new(owner))
         })),
         "media.createProxies" => Some(enabled(app, id).and_then(|_| {
@@ -410,23 +410,59 @@ struct ReplaceFromFolderForm {
     folder: String,
     /// The folder the list was last made from.
     looked_in: Option<String>,
+    /// The text of the folder field that waits to be looked up, and the time it was first seen.
+    typed: Option<(String, f64)>,
     found: Arc<Mutex<Replacements>>,
 }
 
+/// How long (seconds) the folder field's text rests before its folder is looked up: a folder is
+/// walked and its files are opened, which is too much for every key of a path being typed.
+const TYPING_REST_S: f64 = 0.4;
+
+impl ReplaceFromFolderForm {
+    /// Make the list for `folder`.
+    fn look_in(&mut self, app: &mut FilmcraftApp, folder: String) {
+        *self.found.lock().unwrap_or_else(PoisonError::into_inner) = Replacements::find(app, &self.items, &folder);
+        self.looked_in = Some(folder);
+        self.typed = None;
+    }
+}
+
 impl super::command_forms::FormOwner for ReplaceFromFolderForm {
-    fn each_pass(&mut self, app: &mut FilmcraftApp, _: &egui::Context, form: &mut HostedParamDialog) -> super::command_forms::ActionDone {
+    fn each_pass(&mut self, app: &mut FilmcraftApp, ctx: &egui::Context, form: &mut HostedParamDialog) -> super::command_forms::ActionDone {
         if app.session.document_epoch != self.epoch {
             return super::command_forms::ActionDone::Close;
         }
         let folder = form.fields().text("folder").unwrap_or(&self.folder).trim().to_owned();
-        if self.looked_in.as_deref() != Some(folder.as_str()) {
-            *self.found.lock().unwrap_or_else(PoisonError::into_inner) = Replacements::find(app, &self.items, &folder);
-            self.looked_in = Some(folder);
+        if self.looked_in.as_deref() == Some(folder.as_str()) {
+            self.typed = None;
+            return super::command_forms::ActionDone::Stay;
+        }
+        // the list the dialog opens with is made at once; a folder being typed is looked up when its text rests
+        let now = ctx.input(|i| i.time);
+        let rested = match &self.typed {
+            Some((text, since)) if *text == folder => now - since >= TYPING_REST_S,
+            _ => {
+                self.typed = Some((folder.clone(), now));
+                false
+            }
+        };
+        if self.looked_in.is_none() || rested {
+            self.look_in(app, folder);
+        } else {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(TYPING_REST_S));
         }
         super::command_forms::ActionDone::Stay
     }
 
     fn accept(&mut self, app: &mut FilmcraftApp, _: &egui::Context, result: &ParamResult) -> super::command_forms::Accepted {
+        // OK while the list is still of another folder than the field names: the list is made for
+        // that folder first, and nothing is replaced from the list it was
+        let folder = result.fields.text("folder").unwrap_or(&self.folder).trim().to_owned();
+        if self.looked_in.as_deref() != Some(folder.as_str()) {
+            self.look_in(app, folder);
+            return super::command_forms::Accepted::Refused(tl!("The list is now of the folder in the field. Check it, then press OK.").to_string());
+        }
         // exactly the pairs the list showed ticked
         let pairs: Vec<Value> = {
             let found = self.found.lock().unwrap_or_else(PoisonError::into_inner);
