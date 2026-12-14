@@ -135,8 +135,10 @@ impl Ear<'_> {
             if left.iter().chain(right).any(|v| !v.is_finite()) {
                 return None;
             }
-            // what is measured: the fold of a one-channel clip, else both sides
-            let fold: Vec<f32> = if self.mono { left.iter().zip(right).map(|(a, b)| 0.5 * (a + b)).collect() } else { Vec::new() };
+            // what is measured: a one-channel clip as one channel, else both sides. The one channel
+            // is the louder side: the Panner and Channel Volume turn one side down, and the clip
+            // plays (and peaks) at the level of the other
+            let fold: Vec<f32> = if self.mono { left.iter().zip(right).map(|(a, b)| if a.abs() >= b.abs() { *a } else { *b }).collect() } else { Vec::new() };
             let sides: Vec<&[f32]> = if self.mono { vec![fold.as_slice()] } else { vec![left.as_slice(), right.as_slice()] };
             meter.process(&sides);
             if envelope {

@@ -724,6 +724,28 @@ fn unreadable_badge_says_why_on_hover() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// A re-render that kept its file's name is told from the file in use by its folder.
+#[test]
+fn replace_from_folder_names_the_folder_of_a_file_with_the_same_name() {
+    let root = tmp_dir("replace-from-folder-same-name");
+    let old = root.join("Shot.mov");
+    make_movie(&old, DemoScene::OceanSunset, 64, 36, 2);
+    std::fs::create_dir_all(root.join("Again")).unwrap();
+    make_movie(&root.join("Again/Shot.mov"), DemoScene::OceanSunset, 64, 36, 2);
+    let mut s = Session::default();
+    let r = s.execute("file.import", json!({"paths": [old.to_string_lossy()]})).unwrap();
+    let mut d = Driver::new(s);
+    d.exec("project.select", json!({"items": r["items"]}));
+    d.ok("ui.menu.invoke", json!({"id": "media.replaceFromFolder"}));
+    d.frames(3);
+    d.snapshot("media-replace-from-folder-same-name");
+    let boxes = d.harness.query_all_by_role_and_label(egui::accesskit::Role::CheckBox, "Shot.mov → Again/Shot.mov").count();
+    assert_eq!(boxes, 1, "the pair names the folder of the new file");
+    d.click("replaceFromFolder.cancel");
+    d.frames(3);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// Replace From Folder lists each clip's newer file as it opens, and replaces the pairs left ticked.
 #[test]
 fn replace_from_folder_lists_newer_files_and_replaces_the_ticked_pairs() {

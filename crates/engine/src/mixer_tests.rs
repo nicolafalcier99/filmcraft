@@ -804,6 +804,20 @@ fn set_ducking_creates_edits_and_reports() {
     assert!(filmcraft_project::mixer::ducking_listen(duck_of(&s, 1).unwrap()).is_empty());
 }
 
+/// The Ducking commands and the Listen To menu address the Ducking of a strip: a strip has one.
+#[test]
+fn a_strip_takes_one_ducking() {
+    let mut s = demo();
+    s.execute("mixer.addInsert", json!({"strip": "A2", "effect": filmcraft_project::mixer::DUCKING_EFFECT})).unwrap();
+    let e = s.execute("mixer.addInsert", json!({"strip": "A2", "effect": filmcraft_project::mixer::DUCKING_EFFECT})).unwrap_err().to_string();
+    assert!(e.contains("already"), "{e}");
+    let ducking =
+        |s: &Session| s.active_sequence().unwrap().audio_tracks[1].effects.iter().filter(|e| e.effect == filmcraft_project::mixer::DUCKING_EFFECT).count();
+    assert_eq!(ducking(&s), 1);
+    // another strip still takes its own
+    s.execute("mixer.addInsert", json!({"strip": "A1", "effect": filmcraft_project::mixer::DUCKING_EFFECT})).unwrap();
+}
+
 #[test]
 fn set_ducking_refusals() {
     let mut s = demo();

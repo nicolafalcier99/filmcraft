@@ -342,7 +342,12 @@ impl Replacement {
 
     /// The pair as its row names it: the old file and the new one.
     fn pair(&self) -> String {
-        format!("{} → {}", self.name, self.to_name)
+        // a re-render that kept the name: its folder tells it from the file in use
+        let folder = std::path::Path::new(&self.to).parent().and_then(|dir| dir.file_name()).filter(|_| self.name == self.to_name);
+        match folder {
+            Some(folder) => format!("{} → {}/{}", self.name, folder.to_string_lossy(), self.to_name),
+            None => format!("{} → {}", self.name, self.to_name),
+        }
     }
 }
 

@@ -6,9 +6,11 @@
 //!   `G08_r3.mov`). The highest version wins. A bare number is no version (`IMG_0013` is another
 //!   shot than `IMG_0012`), and `r` and `v` endings count separately.
 //! - **Refusals.** A pair is refused, with its reasons, when the name fits two files, when the new
-//!   file is another kind of file or differs in frame size, frame rate or audio channels, or when
-//!   it is shorter than the part of the old file the sequences show. A refused pair replaces
-//!   nothing.
+//!   file is another kind of file, differs in frame size, frame rate or audio channels or has no
+//!   sound where the old file has, or when it is shorter than the part of the old file the
+//!   sequences show. A refused pair replaces nothing.
+//! - **Not a re-render.** A file under the same name that another clip of the project reads is
+//!   another shot, and is not offered.
 //! - **Listed pairs.** `dryRun` lists the pairs and changes nothing; `pairs` replaces exactly the
 //!   listed ones, under the same checks.
 
@@ -38,7 +40,10 @@ fn version_of(stem: &str) -> (&str, Option<(char, u32)>) {
 
 /// The files of `index` (lower-case file name → paths) that are the newest re-render of the file
 /// at `current`: none when the folder has nothing newer, several when it cannot tell which.
-fn newest(current: &str, index: &BTreeMap<String, Vec<PathBuf>>) -> Vec<PathBuf> {
+///
+/// `in_use` holds the files the project's clips read. One of them under the same name is another
+/// shot (camera cards reuse names), not a re-render: only a version ending tells that.
+fn newest(current: &str, index: &BTreeMap<String, Vec<PathBuf>>, in_use: &BTreeSet<PathBuf>) -> Vec<PathBuf> {
     let name = file_name(current).to_ascii_lowercase();
     let (stem, extension) = split_ext(&name);
     let (base, version) = version_of(stem);
@@ -59,7 +64,11 @@ fn newest(current: &str, index: &BTreeMap<String, Vec<PathBuf>>) -> Vec<PathBuf>
         };
         let others: Vec<PathBuf> = paths
             .iter()
-            .filter(|path| own.as_ref().map_or(path.as_path() != Path::new(current), |own| std::fs::canonicalize(path).ok().as_ref() != Some(own)))
+            .filter(|path| {
+                let real = std::fs::canonicalize(path).ok();
+                let is_own = own.as_ref().map_or(path.as_path() == Path::new(current), |own| real.as_ref() == Some(own));
+                !is_own && !(rank == 0 && real.as_ref().is_some_and(|real| in_use.contains(real)))
+            })
             .cloned()
             .collect();
         if others.is_empty() {
@@ -110,6 +119,11 @@ fn checked(s: &Session, item: ItemId, path: &str) -> Result<Candidate> {
     if let Some(info) = &candidate.info {
         if old_kind.is_some_and(|kind| kind != info.kind) {
             candidate.problems.push("another kind of file".into());
+        }
+        // the clips' audio clips would play nothing
+        let had_sound = s.project.item(item).and_then(|i| i.as_media()).is_some_and(|m| m.info.has_audio());
+        if had_sound && !info.has_audio() {
+            candidate.problems.push("has no sound, the file in use has".into());
         }
         // a still has no length of its own
         if info.kind != MediaKind::Still
@@ -170,8 +184,10 @@ pub fn replace_from_folder(s: &mut Session, p: &Value) -> Result<Value> {
             return Err(bad(ID, "no file-based media items to replace"));
         }
         let index = index_folder(Path::new(folder), 20_000);
+        let in_use: BTreeSet<PathBuf> =
+            s.project.items.keys().filter_map(|item| file_path(s, *item)).filter_map(|path| std::fs::canonicalize(path).ok()).collect();
         for (item, from) in files {
-            let found = newest(&from, &index);
+            let found = newest(&from, &index, &in_use);
             if found.is_empty() {
                 unmatched.push(item.0);
             } else {
