@@ -863,7 +863,12 @@ fn add_insert(s: &mut Session, p: &Value) -> Result<Value> {
     let mut inst = def.instance();
     inst.post_fader = bool_p(p, "postFader").unwrap_or(false);
     let slot = u64_p(p, "slot").map(|v| v as usize);
-    let n = active_seq(s)?.strip(id).map(|t| t.effects.len()).unwrap_or(0);
+    let strip = active_seq(s)?.strip(id);
+    // the Ducking commands and the Listen To menu address the Ducking of a strip: it has one
+    if eid == pm::DUCKING_EFFECT && strip.as_ref().is_some_and(|t| ducking_slot(t).is_some()) {
+        return Err(bad("mixer.addInsert", "this track already has Ducking"));
+    }
+    let n = strip.map(|t| t.effects.len()).unwrap_or(0);
     if n >= pm::MAX_INSERTS {
         return Err(bad("mixer.addInsert", format!("all {} effect slots are in use", pm::MAX_INSERTS)));
     }

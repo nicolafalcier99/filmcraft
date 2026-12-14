@@ -10,7 +10,7 @@ use filmcraft_time::FrameRate;
 use serde_json::{Value, json};
 
 use crate::Session;
-use crate::media_test_util::{make_movie, make_movie_at, session_with, tmp_dir};
+use crate::media_test_util::{make_movie, make_movie_at, make_silent_movie, session_with, tmp_dir};
 
 const W: u32 = 160;
 const H: u32 = 90;
@@ -257,5 +257,41 @@ fn a_folder_that_holds_the_clips_own_files_offers_only_the_newer_ones() {
     assert!(same_file(&path_of(&s, items[0]), &newer));
     assert_eq!(done["unmatched"], json!([items[1].0]), "{done}");
     assert_eq!(path_of(&s, items[1]), before);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Camera cards reuse names: two clips of the project with one file name are two shots, and
+/// neither is the re-render of the other.
+#[test]
+fn a_file_another_clip_of_the_project_reads_is_no_re_render() {
+    let root = tmp_dir("versions-in-use");
+    let day1 = movie(&root.join("Day1/C0001.mov"), DemoScene::Aurora, FRAMES);
+    let day2 = movie(&root.join("Day2/C0001.mov"), DemoScene::CityNight, FRAMES);
+    let (mut s, items, _) = session_with(&[&day1, &day2]);
+    let before: Vec<String> = items.iter().map(|i| path_of(&s, *i)).collect();
+
+    let done = s.execute("media.replaceFromFolder", json!({"items": ids(&items), "folder": root.to_string_lossy()})).unwrap();
+    assert_eq!(done["pairs"], json!([]), "{done}");
+    assert_eq!(done["replaced"], json!([]), "{done}");
+    assert_eq!(items.iter().map(|i| path_of(&s, *i)).collect::<Vec<_>>(), before, "each clip keeps its own shot");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A re-render without sound would leave the clip's audio clips silent.
+#[test]
+fn a_new_version_without_the_sound_the_old_file_has_is_refused() {
+    let root = tmp_dir("versions-no-sound");
+    let old = movie(&root.join("Media/G08_r1.mov"), DemoScene::Aurora, FRAMES);
+    let new = root.join("New");
+    std::fs::create_dir_all(&new).unwrap();
+    make_silent_movie(&new.join("G08_r2.mov"), DemoScene::Dunes, W, H, FRAMES);
+    let (mut s, items, _) = session_with(&[&old]);
+    let before = path_of(&s, items[0]);
+
+    let done = s.execute("media.replaceFromFolder", json!({"items": ids(&items), "folder": new.to_string_lossy()})).unwrap();
+    let row = pair(&done, items[0]).unwrap();
+    assert_eq!(row["ok"], json!(false), "{done}");
+    assert!(row["problems"].as_array().unwrap().iter().any(|p| p.as_str().unwrap().contains("sound")), "the reason names the sound: {done}");
+    assert_eq!(path_of(&s, items[0]), before);
     let _ = std::fs::remove_dir_all(&root);
 }

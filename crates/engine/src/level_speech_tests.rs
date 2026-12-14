@@ -429,6 +429,28 @@ fn a_boost_stops_under_the_peak_ceiling() {
     assert!((got - num(x, "resultLufs")).abs() <= 0.5, "the mix reads {got} LUFS, the row says {}", x["resultLufs"]);
 }
 
+/// A one-channel clip panned to one side plays at full level there: it is measured on that side,
+/// so the boost stops under the peak ceiling of the side it plays on.
+#[test]
+fn a_panned_one_channel_clip_is_measured_on_the_side_it_plays_on() {
+    let sig = speech(4.0, 0.25, |_| true);
+    let target = -12.0;
+    let run = |balance: Option<f64>| {
+        let mut s = session(2, "Standard");
+        let c = place(&mut s, "voice", mono_wav(&sig), "A1", 0.0);
+        if let Some(balance) = balance {
+            s.execute("effects.setParam", json!({"clip": c.0, "effect": "panner", "param": "balance", "value": balance})).unwrap();
+        }
+        let r = s.execute(CMD, json!({"clips": [c.0], "target": target})).unwrap();
+        (num(row(&r, c), "measuredLufs"), mix(&s, 0.0, 4.0))
+    };
+    let (centred, _) = run(None);
+    let (left, m) = run(Some(-100.0));
+    assert!(rms(&m[1]) < 1e-4 && rms(&m[0]) > 0.01, "fixture: the clip plays on the left side only");
+    assert!((left - centred).abs() <= 0.3, "panned hard left the clip reads {left} LUFS, centred {centred}: the side it plays on is as loud");
+    assert!(peak_db(&m) <= PEAK_CEILING_DB + 0.1, "the left side peaks at {} dBFS, the ceiling is {PEAK_CEILING_DB}", peak_db(&m));
+}
+
 /// A fade-out drawn by hand: two keyframes on the Volume level.
 fn fade_out(s: &mut Session, c: ClipId, from_s: f64, to_s: f64) {
     for (t, v) in [(from_s, 0.0), (to_s, -18.0)] {
