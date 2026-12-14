@@ -194,6 +194,8 @@ impl Backend {
             s.export_presets.set_dir(&dir);
             // the user's plug-ins are read (plugins.list, plugins.run); nothing is written here
             s.plugins.set_dir(&dir);
+            // and the user's safe zone layouts (safeZones.list)
+            s.safe_zones.set_dir(&dir);
         }
         if let Some(p) = a.opt("--project") {
             if let Err(e) = s.execute("file.open", json!({"path": p})) {
@@ -665,6 +667,7 @@ fn live_config(a: &Args, when_closed: Option<filmcraft_automation::live::WhenApp
             let mut s = Session::default();
             s.export_presets.set_dir(&presets);
             s.plugins.set_dir(&presets);
+            s.safe_zones.set_dir(&presets);
             Ok(s)
         }),
     );

@@ -160,6 +160,9 @@ pub(crate) fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, param
         v.center_grid_pattern = *pattern;
         return Some(Ok(json!({"monitor": pfx, "centerGrid": true, "pattern": pattern.label()})));
     }
+    if let Some(r) = crate::panels::safe_zones::route(app, ctx, rest, params, w) {
+        return Some(r);
+    }
     let r = match rest {
         "highQualityPlayback" => {
             let v = view_mut(app, w);
@@ -457,6 +460,7 @@ pub fn checked(app: &FilmcraftApp, id: &str) -> Option<bool> {
     match rest {
         "highQualityPlayback" => Some(v.high_quality),
         "safeMargins" => Some(v.safe_margins),
+        "safeZone" => Some(crate::panels::safe_zones::is_on(app, w)),
         "centerGrid" => Some(v.center_grid),
         "transparencyGrid" => Some(v.transparency_grid),
         "showRulers" => Some(v.show_rulers),
