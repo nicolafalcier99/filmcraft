@@ -571,7 +571,7 @@ fn check_param(command: &str, key: &str, value: &Value, depth: usize, count: &mu
     }
 }
 
-fn is_id(text: &str) -> bool {
+pub(crate) fn is_id(text: &str) -> bool {
     !text.is_empty() && text.len() <= MAX_ID && text.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
@@ -632,7 +632,7 @@ fn hidden(c: char) -> bool {
     matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}')
 }
 
-fn check_text(what: &str, text: &str, max: usize, lines: bool) -> Result<(), String> {
+pub(crate) fn check_text(what: &str, text: &str, max: usize, lines: bool) -> Result<(), String> {
     if text.chars().count() > max {
         return Err(format!("{what} is longer than {max} characters"));
     }
@@ -643,7 +643,7 @@ fn check_text(what: &str, text: &str, max: usize, lines: bool) -> Result<(), Str
 }
 
 /// A piece of untrusted text short enough to show in a reason.
-fn short(text: &str) -> String {
+pub(crate) fn short(text: &str) -> String {
     let clean: String = text.chars().filter(|c| !c.is_control() && !hidden(*c)).take(60).collect();
     if clean.chars().count() < text.chars().count() { format!("{clean}…") } else { clean }
 }
