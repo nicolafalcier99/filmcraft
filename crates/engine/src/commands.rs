@@ -4500,6 +4500,7 @@ fn build() -> Vec<CommandSpec> {
     v.extend(crate::mixer::commands());
     v.extend(crate::multicam::commands());
     v.extend(crate::essential_sound::commands());
+    v.extend(crate::level_speech::commands());
     v.extend(crate::color::commands());
     v.extend(crate::raw_settings::commands());
     v.extend(crate::graphics::commands());
