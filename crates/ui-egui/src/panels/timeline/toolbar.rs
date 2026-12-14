@@ -30,12 +30,46 @@ pub(crate) fn nest(ui: &mut Ui, on: bool) -> Response {
         .response
 }
 
+/// Shows the Dynamic Audio Waveforms toggle, the lead slot's second member, lit while waveforms are drawn on the decibel
+/// scale: quiet sound stands tall there, so the lit button is what says a tall waveform is not a loud one. The response
+/// goes back through the lead slot to [`after`], which runs View ▸ Dynamic Audio Waveforms.
+pub(crate) fn dynamic_waveforms(ui: &mut Ui, on: bool) -> Response {
+    ToggleButton::new(tl!("Dynamic Audio Waveforms"), Bind::given(on))
+        .icon(IconSpec::svg(IconId::new("audio")))
+        .icon_only()
+        .automation_key("timeline.toggle.dynamicWaveforms")
+        .show(ui)
+        .edit
+        .response
+}
+
+/// Shows the Centered Audio Waveforms toggle, the lead slot's third member, lit while waveforms sit about the middle of
+/// their clip and out while they stand on its bottom edge, where the same sound is drawn twice as high. The response goes
+/// back through the lead slot to [`after`], which runs View ▸ Centered Audio Waveforms.
+pub(crate) fn centered_waveforms(ui: &mut Ui, on: bool) -> Response {
+    ToggleButton::new(tl!("Centered Audio Waveforms"), Bind::given(on))
+        .icon(IconSpec::svg(IconId::new("align_edge_vcenter")))
+        .icon_only()
+        .automation_key("timeline.toggle.centeredWaveforms")
+        .show(ui)
+        .edit
+        .response
+}
+
 /// Maps what the framework's toolbar buttons reported to engine commands. The commands toggle, so no
 /// `on` parameter is sent.
 pub(crate) fn after(app: &mut FilmcraftApp, ctx: &egui::Context, toolbar: &TimelineToolbar) {
-    // The lead slot's members come back in the order `toolbar_lead` returned them: Nest first.
+    // The lead slot's members come back in the order `toolbar_lead` returned them: Nest, then the two waveform toggles.
     if toolbar.lead.first().is_some_and(Response::clicked) {
         run(app, "sequence.nestSequences", json!({}));
+    }
+    // through the menu path, so each button and its View menu item stay one switch
+    for (member, command) in [(1, "view.dynamicAudioWaveforms"), (2, "view.centeredAudioWaveforms")] {
+        if toolbar.lead.get(member).is_some_and(Response::clicked)
+            && let Err(e) = crate::menus::invoke(app, ctx, command, json!({}))
+        {
+            app.ui.status = e;
+        }
     }
     if toolbar.snap.value().is_some() {
         run(app, "sequence.snap", json!({}));

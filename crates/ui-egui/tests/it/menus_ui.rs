@@ -675,3 +675,60 @@ fn find_dialog_marker_colors_are_translated_and_search_by_their_stable_name() {
     let start = s.project.sequence(seq).unwrap().markers.iter().find(|m| m.id.0 == marker).unwrap().start;
     assert_eq!(s.playhead(), start, "the Cerulean marker is found, not the Rose one before it");
 }
+
+/// The Timeline's Dynamic Audio Waveforms button and View ▸ Dynamic Audio Waveforms are one switch: either one turns it,
+/// and both show where it stands.
+#[test]
+fn the_timeline_button_and_the_view_menu_item_are_one_dynamic_waveforms_switch() {
+    use egui_kittest::kittest::{By, NodeT as _, Queryable as _};
+    const BUTTON: &str = "timeline.toggle.dynamicWaveforms";
+    fn pressed(d: &Driver) -> bool {
+        let button = d.harness.get(By::new().predicate(|n| n.author_id() == Some(BUTTON)));
+        button.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
+    }
+    fn checked(d: &mut Driver) -> Value {
+        let menus = d.ok("ui.menu.list", json!({}));
+        menus.as_array().unwrap().iter().find(|m| m["id"] == "view.dynamicAudioWaveforms").expect("View ▸ Dynamic Audio Waveforms")["checked"].clone()
+    }
+    let mut d = Driver::new();
+    d.frames(2);
+    assert!(!d.app().ui.extras.dynamic_waveforms, "off at first: a waveform is as high as its sound is loud");
+    assert!(!pressed(&d), "and the button stands off");
+    d.click(BUTTON);
+    assert!(d.app().ui.extras.dynamic_waveforms, "a click on the button turns it on");
+    assert!(pressed(&d), "the button stays lit, so a tall waveform is not read as a loud one");
+    assert_eq!(checked(&mut d), true, "and the menu item shows its checkmark");
+    d.menu("view.dynamicAudioWaveforms");
+    d.frames(2);
+    assert!(!d.app().ui.extras.dynamic_waveforms, "the menu item turns it off again");
+    assert!(!pressed(&d), "and the button goes out with it");
+}
+
+/// The Timeline's Centered Audio Waveforms button and View ▸ Centered Audio Waveforms are one switch too: lit while
+/// waveforms sit about the middle of their clip, out while they stand on its bottom edge.
+#[test]
+fn the_timeline_button_and_the_view_menu_item_are_one_centered_waveforms_switch() {
+    use egui_kittest::kittest::{By, NodeT as _, Queryable as _};
+    const BUTTON: &str = "timeline.toggle.centeredWaveforms";
+    fn pressed(d: &Driver) -> bool {
+        let button = d.harness.get(By::new().predicate(|n| n.author_id() == Some(BUTTON)));
+        button.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
+    }
+    fn checked(d: &mut Driver) -> Value {
+        let menus = d.ok("ui.menu.list", json!({}));
+        menus.as_array().unwrap().iter().find(|m| m["id"] == "view.centeredAudioWaveforms").expect("View ▸ Centered Audio Waveforms")["checked"].clone()
+    }
+    let mut d = Driver::new();
+    d.frames(2);
+    assert!(d.app().ui.extras.centered_waveforms, "on at first: waveforms sit about the middle");
+    assert!(pressed(&d), "and the button is lit");
+    d.click(BUTTON);
+    assert!(!d.app().ui.extras.centered_waveforms, "a click on the button stands the waveforms on the bottom edge");
+    assert!(!pressed(&d), "the button goes out");
+    assert_eq!(checked(&mut d), false, "and the menu item loses its checkmark");
+    assert!(!d.app().ui.extras.dynamic_waveforms, "the other waveform switch is left alone");
+    d.menu("view.centeredAudioWaveforms");
+    d.frames(2);
+    assert!(d.app().ui.extras.centered_waveforms, "the menu item centres them again");
+    assert!(pressed(&d), "and the button lights up with it");
+}
