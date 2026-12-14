@@ -79,6 +79,7 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, target: &ParamTarg
                 .step(10_f64.powi(-i32::from(*decimals)))
                 .scrub_step(((soft_max - soft_min) / 400.0).max(0.01))
                 .unit(*unit)
+                .plain_edit(true)
                 .size(craft::theme::ControlSize::Sm)
                 .look(FieldLook::Inline)
                 .fit(NumberFit::Value)

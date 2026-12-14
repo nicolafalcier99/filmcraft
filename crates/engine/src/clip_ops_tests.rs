@@ -1832,3 +1832,72 @@ fn a_clip_with_its_effects_switched_off_has_no_effect_switched_on() {
     s.execute("effects.toggleEnabled", json!({"clip": clip.0, "index": motion})).unwrap();
     assert!(it(&s).has_modified_intrinsics() && !it(&s).has_effects_switched_on(), "and is off with its switch");
 }
+
+fn clip_count(s: &Session) -> usize {
+    let q = s.active_sequence().unwrap();
+    q.video_tracks.iter().chain(&q.audio_tracks).map(|t| t.items.len()).sum()
+}
+
+/// An effect copied in Effect Controls is pasted over the same effect of another clip: that effect takes the copied
+/// values and keyframes (at the same distance from the clip's start), nothing else of the clip changes, and no clip is
+/// pasted. A clip copied after it is what Paste places again.
+#[test]
+fn a_copied_effect_is_pasted_over_the_same_effect_of_another_clip() {
+    let mut s = demo();
+    let (a, b) = (v1(&s)[0].clone(), v1(&s)[2].clone());
+    s.execute("effects.setParam", json!({"clip": a.id.0, "effect": "motion", "param": "rotation", "value": 30.0})).unwrap();
+    s.execute("effects.setParam", json!({"clip": a.id.0, "effect": "opacity", "param": "opacity", "value": 40.0})).unwrap();
+    let after = Tick(TICKS_PER_SECOND / 2);
+    s.execute("effects.addKeyframe", json!({"clip": a.id.0, "effect": "motion", "param": "scale", "time": a.start.0 + after.0, "value": 150.0})).unwrap();
+    assert!(s.execute("effects.copy", json!({})).is_err(), "no effect is selected");
+    s.execute("effects.select", json!({"clip": a.id.0, "effect": "motion"})).unwrap();
+    let copied = s.execute("effects.copy", json!({})).unwrap();
+    assert_eq!(copied["effect"], "motion");
+
+    select(&mut s, &[b.id.0]);
+    s.execute("effects.select", json!({"clip": b.id.0, "effect": "motion"})).unwrap();
+    let clips = clip_count(&s);
+    let pasted = s.execute("edit.paste", json!({})).unwrap();
+    assert_eq!(pasted["effect"], "motion", "{pasted}");
+    assert_eq!(clip_count(&s), clips, "no clip is pasted");
+    let got = clip(&s, b.id.0);
+    assert_eq!(f64_param(&got, "motion", "rotation"), 30.0);
+    assert_eq!(f64_param(&got, "opacity", "opacity"), 100.0, "only the copied effect");
+    let keys: Vec<Tick> = got.effect("motion").unwrap().param("scale").unwrap().keyframes.iter().map(|k| k.time).collect();
+    assert_eq!(keys, vec![got.source_in + after], "the keyframe keeps its distance from the clip's start");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(f64_param(&clip(&s, b.id.0), "motion", "rotation"), 0.0, "one undo step");
+
+    // with the clip selected and none of its effects, the paste goes to its effect of that kind
+    s.execute("effects.select", json!({"none": true})).unwrap();
+    s.execute("edit.paste", json!({})).unwrap();
+    assert_eq!(f64_param(&clip(&s, b.id.0), "motion", "rotation"), 30.0);
+    assert_eq!(clip_count(&s), clips);
+
+    // nothing to paste on
+    s.state.selection.clear();
+    assert!(s.execute("edit.paste", json!({})).is_err(), "no clip and no effect is selected");
+
+    // the clip copied last is what Paste places
+    select(&mut s, &[a.id.0]);
+    s.execute("edit.copy", json!({})).unwrap();
+    s.execute("edit.paste", json!({})).unwrap();
+    assert!(clip_count(&s) > clips, "a clip copy replaces the copied effect");
+}
+
+/// A copied effect that the other clip does not have is added to it, as Paste Attributes adds one.
+#[test]
+fn a_copied_effect_is_added_to_a_clip_without_it() {
+    let mut s = demo();
+    let (a, b) = (v1(&s)[0].clone(), v1(&s)[2].clone());
+    s.execute("effects.apply", json!({"clips": [a.id.0], "effect": "gaussian_blur"})).unwrap();
+    s.execute("effects.select", json!({"clip": a.id.0, "effect": "gaussian_blur"})).unwrap();
+    s.execute("effects.copy", json!({})).unwrap();
+    select(&mut s, &[b.id.0]);
+    let pasted = s.execute("edit.paste", json!({})).unwrap();
+    assert_eq!(pasted["clips"], 1, "{pasted}");
+    assert_eq!(clip(&s, b.id.0).effects.iter().filter(|e| e.effect == "gaussian_blur").count(), 1);
+    // a second paste goes over the one it has
+    s.execute("edit.paste", json!({})).unwrap();
+    assert_eq!(clip(&s, b.id.0).effects.iter().filter(|e| e.effect == "gaussian_blur").count(), 1, "pasted over it, not beside it");
+}

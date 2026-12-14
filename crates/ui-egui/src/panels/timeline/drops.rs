@@ -93,8 +93,12 @@ fn pair(seq: &Sequence, kind: TrackKind, index: usize, id: u64) -> (Value, Value
 }
 
 /// #1887: the rows a Project drop fills, as bands named `dropPreview.<V or A><n>`: the picture from
-/// the video destination up, the sound from the audio destination down.
-fn bands(seq: &Sequence, dest: &Dest, (vlanes, alanes): (usize, usize), range: TimeRange, cmd: bool) -> Vec<DropBand> {
+/// the video destination up, the sound from the audio destination down. `nth` is the item's place among those dropped
+/// together (0 = the first, or the only one); a later item's bands are named `dropPreview.<V or A><n>.<nth + 1>`.
+fn bands(seq: &Sequence, dest: &Dest, (vlanes, alanes): (usize, usize), range: TimeRange, cmd: bool, nth: usize) -> Vec<DropBand> {
+    let name = |letter: char, row: usize| {
+        if nth == 0 { format!("dropPreview.{letter}{row}") } else { format!("dropPreview.{letter}{row}.{}", nth.saturating_add(1)) }
+    };
     // first track index of each kind, `None` = a new track the drop adds
     let (video_first, audio_first) = match dest {
         Dest::Row { kind: TrackKind::Video, index, .. } => (Some(*index), Some(if *index < seq.audio_tracks.len() { *index } else { 0 })),
@@ -108,10 +112,10 @@ fn bands(seq: &Sequence, dest: &Dest, (vlanes, alanes): (usize, usize), range: T
             let band = match first {
                 Some(i) => {
                     let at = i.saturating_add(lane);
-                    seq.tracks(kind).get(at).map(|t| DropBand::new(range, format!("dropPreview.{letter}{}", at.saturating_add(1))).track(lane_id(t.id)))
+                    seq.tracks(kind).get(at).map(|t| DropBand::new(range, name(letter, at.saturating_add(1))).track(lane_id(t.id)))
                 }
                 None => (lane == 0 && matches!(dest, Dest::New(k) if *k == kind))
-                    .then(|| DropBand::new(range, format!("dropPreview.{letter}{}", seq.tracks(kind).len().saturating_add(1))).new_track(lane_kind(kind))),
+                    .then(|| DropBand::new(range, name(letter, seq.tracks(kind).len().saturating_add(1))).new_track(lane_kind(kind))),
             };
             if let Some(band) = band {
                 bands.push(if bands.is_empty() && cmd { band.tag(tl!("Insert").to_string()) } else { band });
@@ -145,8 +149,26 @@ fn item_preview(app: &FilmcraftApp, seq: &Sequence, spot: &Spot, item: ItemId, s
     let dest = destination(app, seq, spot, item, source)?;
     let (dur, range) = spans(app, seq, item, source);
     let lanes = app.session.placement_lanes(item, range, source.is_none_or(|s| s.video), source.is_none_or(|s| s.audio));
-    let bands = bands(seq, &dest, lanes, TimeRange::new(spot.at, dur), spot.cmd);
+    let bands = bands(seq, &dest, lanes, TimeRange::new(spot.at, dur), spot.cmd, 0);
     (!bands.is_empty()).then_some(DropPreview::Bands(bands))
+}
+
+/// The preview of several Project items dropped together: the rows of each, one item after the other from the drop
+/// time on, as `timeline.place` lays them. They all go to the rows of the first, whose bands keep their names; the
+/// bands of the others end in the item's place in the drag (`dropPreview.A1.2`).
+fn items_preview(app: &FilmcraftApp, seq: &Sequence, spot: &Spot, items: &[ItemId]) -> Option<DropPreview> {
+    let dest = destination(app, seq, spot, *items.first()?, None)?;
+    let mut all = Vec::new();
+    let mut at = spot.at;
+    for (n, item) in items.iter().enumerate() {
+        let (dur, range) = spans(app, seq, *item, None);
+        let lanes = app.session.placement_lanes(*item, range, true, true);
+        for band in bands(seq, &dest, lanes, TimeRange::new(at, dur), spot.cmd && n == 0, n) {
+            all.push(band);
+        }
+        at = Tick(at.0.saturating_add(dur.0));
+    }
+    (!all.is_empty()).then_some(DropPreview::Bands(all))
 }
 
 /// The video track under the drop, for a template.
@@ -239,7 +261,7 @@ pub(crate) fn rule(app: &FilmcraftApp) -> impl Fn(&DropHover<'_, DragPayload>) -
         let seq = app.session.active_sequence()?;
         let spot = Spot::of_hover(hover);
         match hover.payload {
-            DragPayload::Item(items) => item_preview(app, seq, &spot, *items.first()?, None),
+            DragPayload::Item(items) => items_preview(app, seq, &spot, items),
             DragPayload::Source(source) => item_preview(app, seq, &spot, source.item, Some(*source)),
             DragPayload::Template(_) => template_preview(app, seq, &spot),
             DragPayload::Effect(effect) => effect_preview(app, seq, &spot, effect),

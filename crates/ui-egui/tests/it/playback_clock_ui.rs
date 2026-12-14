@@ -99,6 +99,54 @@ fn a_playback_hold_shows_the_program_monitor_playing() {
     assert!(!play_pressed(&d), "and Play-Stop is released");
 }
 
+/// The Program monitor's playing mark is a dot, not words: as wide as it is tall. Its name still says how playback
+/// goes, and pointing at it tells how many frames this play has dropped.
+#[test]
+fn the_playing_mark_is_a_dot_that_tells_the_dropped_frames() {
+    use crate::support::Drive as _;
+    use egui_kittest::kittest::{By, NodeT as _, Queryable as _};
+    const MARK: &str = "program.playback.mark";
+    fn named(d: &Driver, start: &str) -> bool {
+        d.harness.query_all(By::new().predicate(|n| n.author_id() == Some(MARK))).any(|n| n.accesskit_node().label().is_some_and(|l| l.starts_with(start)))
+    }
+    /// Whether the mark's tooltip, which is also its accessible description, says `text`.
+    fn told(d: &Driver, text: &str) -> bool {
+        d.harness
+            .query_all(By::new().predicate(|n| n.author_id() == Some(MARK)))
+            .any(|n| n.accesskit_node().description().is_some_and(|said| said.contains(text)))
+    }
+    let mut d = <Driver as crate::support::Launch>::open(demo_session(), crate::support::with_snapshots(crate::support::builder()));
+    d.frames(3);
+    assert!(d.element_rect(MARK).is_none(), "a stopped Program monitor shows no mark");
+    d.ok("ui.set", json!({"playback": {"hold": true}}));
+    d.frames(3);
+    let [_, _, w, h] = d.expect_rect(MARK);
+    assert!(w > 0.0 && w <= h * 1.01, "a dot with no words beside it: {w} x {h}");
+    assert!(named(&d, "Playing in time"), "its name says playback keeps up");
+    assert!(told(&d, "Dropped frames: 0"), "pointing at it tells that nothing was dropped");
+    crate::support::save_snapshot(&mut d, 2, "playing-mark-in-time.png");
+
+    d.app().playback.meter.dropped = 5;
+    d.frames(3);
+    let [_, _, w, h] = d.expect_rect(MARK);
+    assert!(w > 0.0 && w <= h * 1.01, "still a dot: {w} x {h}");
+    assert!(named(&d, "Dropping frames"), "its name says frames are dropped");
+    assert!(told(&d, "Dropped frames: 5"), "pointing at it tells how many");
+    // The pointer rests on the dot until the tooltip shows: a node of its own, with the count as its label.
+    let tipped = |d: &Driver| d.harness.query_all(By::new()).any(|n| n.accesskit_node().label().is_some_and(|l| l.contains("Dropped frames: 5")));
+    assert!(!tipped(&d), "no tooltip before the pointer is on the dot");
+    d.ok("ui.move", json!({"id": MARK, "fx": 0.5, "fy": 0.5}));
+    for _ in 0..200 {
+        if tipped(&d) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        d.frames(1);
+    }
+    assert!(tipped(&d), "resting the pointer on the dot shows how many frames were dropped");
+    crate::support::save_snapshot(&mut d, 2, "playing-mark-dropping.png");
+}
+
 /// Control: a device that plays keeps driving the clock (0.1 s of audio per poll).
 #[test]
 fn a_playing_audio_device_drives_the_clock() {

@@ -344,6 +344,82 @@ pub(super) fn paste_attributes(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"clips": n}))
 }
 
+/// `effects.copy`: the effect selected in Effect Controls, or the one named, becomes what Paste pastes.
+pub(super) fn copy_effect(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "effects.copy";
+    let q = s.active_sequence().ok_or(EngineError::NoSequence)?;
+    let picked = match p.get("clip").and_then(Value::as_u64).map(ClipId) {
+        Some(clip) => {
+            let (_, it) = q.find_item(clip).ok_or_else(|| bad(CMD, "no such clip"))?;
+            let index = match p.get("effect") {
+                Some(Value::Number(n)) => n.as_u64().and_then(|i| usize::try_from(i).ok()).filter(|i| *i < it.effects.len()),
+                Some(Value::String(id)) => it.effects.iter().position(|e| &e.effect == id),
+                _ => None,
+            };
+            index.map(|index| (clip, index))
+        }
+        None => s.state.selected_effect.as_ref().and_then(|sel| Some((sel.clip, sel.index(&q.find_item(sel.clip)?.1.effects)?))),
+    };
+    let (clip, index) = picked.ok_or_else(|| bad(CMD, "select an effect in Effect Controls first, or give `clip` and `effect`"))?;
+    let (track, it) = q.find_item(clip).ok_or_else(|| bad(CMD, "no such clip"))?;
+    let kind = q.track(track).map(|t| t.kind).unwrap_or_default();
+    let effect = it.effects.get(index).cloned().ok_or_else(|| bad(CMD, "no such effect on clip"))?;
+    let id = effect.effect.clone();
+    let copy = crate::EffectCopy { kind, from: it.clone(), effect };
+    let st = &mut s.state;
+    st.clipboard.clear();
+    st.clipboard_markers.clear();
+    st.clipboard_transitions.clear();
+    st.caption_clipboard.clear();
+    st.attribute_choice = None;
+    st.clipboard_copies += 1;
+    st.effect_clipboard = Some(Box::new(copy));
+    Ok(json!({"effect": id}))
+}
+
+/// Paste with a copied effect: it goes over the same effect of every selected clip of its kind (the effect selected in
+/// Effect Controls where it is that one, else the clip's first of that kind), its keyframes at the same distance from
+/// the clip's start. A clip without it gets it added, when it is an effect that can be added.
+pub(crate) fn paste_effect(s: &mut Session) -> Result<Value> {
+    const CMD: &str = "edit.paste";
+    let Some(copy) = s.state.effect_clipboard.clone() else { return Err(bad(CMD, "no effect was copied")) };
+    let chosen = s.state.selected_effect.clone();
+    let mut targets = with_links(s, &s.state.selection);
+    if let Some(sel) = &chosen
+        && !targets.contains(&sel.clip)
+    {
+        targets.push(sel.clip);
+    }
+    if targets.is_empty() {
+        return Err(bad(CMD, "select the clip, or its effect in Effect Controls, to paste the copied effect on"));
+    }
+    let id = copy.effect.effect.clone();
+    let n = s.edit_sequence("Paste Effect", |q, _, _| {
+        let mut n = 0;
+        for c in &targets {
+            let Some((tid, _)) = q.find_item(*c) else { continue };
+            if q.track(tid).map(|t| t.kind).unwrap_or_default() != copy.kind {
+                continue;
+            }
+            let Some((_, dst)) = q.find_item_mut(*c) else { continue };
+            let before = dst.clone();
+            let mut e = copy.effect.clone();
+            retime_effect(&mut e, &copy.from, &before, false);
+            let over = chosen.as_ref().filter(|sel| sel.clip == *c && sel.effect == id).and_then(|sel| sel.index(&before.effects));
+            match over.or_else(|| before.effects.iter().position(|x| x.effect == id)) {
+                Some(index) => dst.effects[index] = e,
+                None if is_attribute_effect(&e) => dst.effects.push(e),
+                None => {}
+            }
+            if *dst != before {
+                n += 1;
+            }
+        }
+        Ok(n)
+    })?;
+    Ok(json!({"effect": id, "clips": n}))
+}
+
 pub(super) fn remove_attributes(s: &mut Session, p: &Value) -> Result<Value> {
     let sel = attr_sel("edit.removeAttributes", p)?;
     let targets = with_links(s, &clips_p(s, p));

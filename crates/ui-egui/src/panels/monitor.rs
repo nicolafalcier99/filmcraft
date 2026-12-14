@@ -187,7 +187,6 @@ fn picture_canvas(app: &mut FilmcraftApp, ui: &mut egui::Ui, picture: PicturePas
         geometry::{SnapOptions, SnapTargets},
         kurbo::{Point, Rect as DocRect},
     };
-    use craft::theme::variant::{Emphasis, Tone};
     use craft::ui::canvas::{
         AppPaint, Canvas, HandTool, NavigationOptions, RasterDisplay, Rulers, Snap, ToolHost, ViewCommands, ViewFit, WheelScheme, canvas_space, tool_pass,
     };
@@ -281,11 +280,8 @@ fn picture_canvas(app: &mut FilmcraftApp, ui: &mut egui::Ui, picture: PicturePas
     let path = if which == Which::Program && !reference && !cinema && !armed { crate::panels::motion_path::path(app) } else { None };
     // the safe zones, owned for the paint closure; never in the cinema view or the comparison reference
     let zones = if reference || cinema { None } else { crate::panels::safe_zones::plan(app, which) };
-    let dot = (which == Which::Program && !reference && !cinema && app.program_playing()).then_some(if app.playback.meter.counts().1 > 0 {
-        Tone::Warn
-    } else {
-        Tone::Good
-    });
+    // how many frames this play has dropped, while the Program monitor plays: its playing mark
+    let dropped = (which == Which::Program && !reference && !cinema && app.program_playing()).then(|| app.playback.meter.counts().1);
     let mut hosted = None;
     let mut background = false;
     let mut source_double_click = false;
@@ -373,16 +369,23 @@ fn picture_canvas(app: &mut FilmcraftApp, ui: &mut egui::Ui, picture: PicturePas
             for (rect, id, label) in zone_marks {
                 crate::automation::access_region(ui, &id, rect, &label);
             }
-            if let Some(tone) = dot {
+            if let Some(dropped) = dropped {
                 use craft::ui::contract::Gap;
-                use craft::ui::display::Badge;
-                use craft::ui::style::Variant;
-                let label = if tone == Tone::Warn { tl!("Dropping frames") } else { tl!("Playing in time") };
-                // In the picture area's top start corner, where production's drop dot stood; the badge keeps its words,
-                // so its colour is not the only signal.
+                use craft::ui::display::Icon;
+                use craft::ui::primitives::IconSpec;
+                let (dot, label) = if dropped > 0 { (&DROPPING, tl!("Dropping frames")) } else { (&IN_TIME, tl!("Playing in time")) };
+                // In the picture area's top start corner: a dot that changes colour and no words over the picture. Its
+                // words are its name, and pointing at it tells how many frames this play has dropped.
                 Stack::new().fill().pad(Pad::Control).show_at(ui, body.rect, |ui, _| {
                     Row::new().fill_width().gap(Gap::Tight).show(ui, |ui, _| {
-                        Badge::new(label).variant(Variant::look(Emphasis::Soft, tone)).show(ui);
+                        let told = tlf!("Dropped frames: {n}", n = dropped);
+                        let mark = Icon::new(IconSpec::glyph(dot)).label(label).tooltip(told.clone()).automation_key("program.playback.mark").show(ui);
+                        // The canvas takes the pointer over the whole picture, so the dot's own tooltip never opens
+                        // there: the same text shows at the pointer while it rests on the dot.
+                        let tip = craft::ui::contract::Tooltip::from(told);
+                        let at = ui.input(|i| i.pointer.hover_pos()).filter(|at| mark.rect.expand(PLAY_DOT_REACH).contains(*at));
+                        let pressed = ui.input(|i| i.pointer.any_down());
+                        craft::ui::contract::tooltip::at_pointer(ui, ui.scope_id().with("program.playback.mark"), at.map(|_| &tip), at, pressed);
                     });
                 });
             }
@@ -450,6 +453,34 @@ fn picture_canvas(app: &mut FilmcraftApp, ui: &mut egui::Ui, picture: PicturePas
     if armed {
         app.eyedropper.focus = false;
         crate::panels::eyedropper::finish(app);
+    }
+}
+
+/// The Program monitor's playing mark: a disc in the colour of how playback goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, craft::ui::contract::MemoProps)]
+enum PlayDot {
+    /// Every frame was shown: `status.good.solid`.
+    InTime,
+    /// Frames were dropped in this play: `status.warn.solid`.
+    Dropping,
+}
+
+const IN_TIME: PlayDot = PlayDot::InTime;
+const DROPPING: PlayDot = PlayDot::Dropping;
+
+/// The disc's radius as a share of the icon's square.
+const PLAY_DOT: f32 = 0.3;
+/// How far around the dot, in points, the pointer still counts as resting on it.
+const PLAY_DOT_REACH: f32 = 3.0;
+
+impl craft::ui::primitives::Glyph for PlayDot {
+    fn paint(&self, painter: &egui::Painter, tokens: &craft::ui::style::UiTokens, rect: Rect, _: egui::Color32, _: bool) {
+        let status = &tokens.color.status;
+        let color = match self {
+            PlayDot::InTime => status.good.solid,
+            PlayDot::Dropping => status.warn.solid,
+        };
+        painter.circle_filled(rect.center(), rect.width().min(rect.height()) * PLAY_DOT, craft::ui::style::rgba_color(color));
     }
 }
 

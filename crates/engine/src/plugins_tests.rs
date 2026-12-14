@@ -17,7 +17,10 @@ const FADE: &str = "filmcraft.fade-in-out";
 
 /// A data folder whose `Plug-ins` folder holds `plugins` (folder name, manifest text).
 fn data_dir(plugins: &[(&str, &str)]) -> PathBuf {
-    let dir = tmp_dir("plugins");
+    // `tmp_dir` names a folder by the clock: two tests that start in the same microsecond would share one, and each
+    // would list the other's plug-ins. The count keeps them apart.
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let dir = tmp_dir(&format!("plugins-{}", NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
     std::fs::create_dir_all(dir.join(FOLDER)).unwrap();
     for (folder, text) in plugins {
         let d = dir.join(FOLDER).join(folder);

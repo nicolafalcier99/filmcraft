@@ -424,6 +424,16 @@ pub struct GapSelection {
     pub range: TimeRange,
 }
 
+/// A copied effect (`effects.copy`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct EffectCopy {
+    /// The kind of the track its clip was on: a paste goes to clips of that kind.
+    pub kind: TrackKind,
+    /// The clip it was on, for its times.
+    pub from: filmcraft_project::TrackItem,
+    pub effect: filmcraft_project::EffectInstance,
+}
+
 /// An effect of a clip (`effects.select`): its id and which of the clip's effects with that id it
 /// is (0 = the first). Not its index, which applying an effect shifts (standard effects go first).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -570,6 +580,11 @@ pub struct EditorState {
     /// places whichever was copied last.
     #[serde(skip)]
     pub caption_clipboard: Vec<(usize, filmcraft_project::Caption)>,
+    /// The effect copied in Effect Controls (`effects.copy`), with the clip it was on (its keyframes are in that
+    /// clip's media time) and the kind of that clip's track. Copying clips or captions empties it, and copying an
+    /// effect empties those, so Paste takes whichever was copied last.
+    #[serde(skip)]
+    pub effect_clipboard: Option<Box<EffectCopy>>,
     /// The last Edit ▸ Find… (Find Next continues it).
     #[serde(default)]
     pub find: Option<project_tools::FindState>,

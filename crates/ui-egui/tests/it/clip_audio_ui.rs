@@ -5,7 +5,7 @@
 //! With `FILMCRAFT_UI_SHOTS=<dir>` the tests also render the UI with wgpu and write PNGs there.
 
 use crate::support::{Drive, Launch, builder, demo_session, driver, reveal_in_effect_controls, save_shot, with_shots};
-use filmcraft_project::{ClipId, TrackItem};
+use filmcraft_project::{ClipId, TrackItem, TrackKind};
 use serde_json::json;
 
 driver!(Driver);
@@ -384,4 +384,74 @@ fn a_shift_drag_moves_a_trimmed_off_keyframe_beside_the_playhead() {
     let by = d.level(clips[1]).0 - still;
     let moved: Vec<f64> = keys(&d).iter().zip(&before).map(|(a, b)| a - b).collect();
     assert!(by < -1.0 && moved.iter().zip([0.0, by, by]).all(|(a, b)| (a - b).abs() < 1e-6), "{moved:?}, the other clip by {by}");
+}
+
+/// The Level field is typed into as a plain number, in Properties and in Effect Controls: the edit starts without
+/// " dB", so a sum typed after the number is worked out (-6 and "+2" give -4), and the unit is back once the value is
+/// entered.
+#[test]
+fn the_level_field_is_typed_as_a_plain_number_that_takes_a_sum() {
+    for (panel, field) in [("Properties", "properties.volume.level.value"), ("EffectControls", "effectControls.volume.level")] {
+        let (mut d, pair) = Driver::demo(&[panel]);
+        d.exec("timeline.select", json!({"clips": [pair.audio]}));
+        d.exec("effects.setParam", json!({"clip": pair.audio, "effect": "volume", "param": "level", "value": -6.0}));
+        d.frames(3);
+        if panel == "EffectControls" {
+            reveal_in_effect_controls(&mut d, field, Driver::rect);
+        }
+        let shown = |d: &mut Driver| d.find_element(field).map(|e| e["value"].to_string()).unwrap_or_else(|| panic!("no element {field}"));
+        assert!(shown(&mut d).contains("dB"), "{panel}: at rest the field shows its unit: {}", shown(&mut d));
+        d.ok("ui.click", json!({"id": field}));
+        d.frames(2);
+        assert!(d.harness.ctx.text_edit_focused(), "{panel}: the click starts an edit");
+        let editing = shown(&mut d);
+        assert!(editing.contains("-6"), "{panel}: the edit starts from the number: {editing}");
+        assert!(!editing.contains("dB"), "{panel}: and without its unit: {editing}");
+        d.ok("ui.key", json!({"key": "End"}));
+        d.ok("ui.type", json!({"text": "+2"}));
+        d.ok("ui.key", json!({"key": "Enter"}));
+        d.frames(3);
+        assert!((d.level(pair.audio).0 - -4.0).abs() < 1e-6, "{panel}: -6 + 2 is entered as -4, not {}", d.level(pair.audio).0);
+        assert!(shown(&mut d).contains("dB"), "{panel}: the unit is back: {}", shown(&mut d));
+    }
+}
+
+/// Copy with an effect selected in Effect Controls copies that effect, not the clip: Paste on another clip, or on its
+/// effect in Effect Controls, sets the effect there and places no clip.
+#[test]
+fn copy_in_effect_controls_copies_the_selected_effect_for_another_clip() {
+    const VOLUME: &str = "effectControls.effect.volume";
+    let (mut d, [a, b, c]) = Driver::three_clips();
+    d.ok("ui.panel.show", json!({"panel": "EffectControls"}));
+    let clips = |d: &Driver| {
+        let seq = d.harness.state().session.active_sequence().unwrap();
+        [TrackKind::Video, TrackKind::Audio].into_iter().flat_map(|kind| seq.tracks(kind)).map(|t| t.items.len()).sum::<usize>()
+    };
+    let count = clips(&d);
+    d.exec("timeline.select", json!({"clips": [a]}));
+    d.exec("effects.setParam", json!({"clip": a, "effect": "volume", "param": "level", "value": -7.0}));
+    d.frames(3);
+    reveal_in_effect_controls(&mut d, VOLUME, Driver::rect);
+    d.click(VOLUME);
+    d.frames(2);
+    d.ok("ui.key", json!({"key": "Cmd+C"}));
+    d.frames(2);
+    // on another clip, selected in the timeline
+    d.exec("timeline.select", json!({"clips": [b]}));
+    d.frames(3);
+    d.ok("ui.key", json!({"key": "Cmd+V"}));
+    d.frames(3);
+    assert_eq!(clips(&d), count, "Paste places no clip");
+    assert!((d.level(b).0 - -7.0).abs() < 1e-6, "the copied Volume is on the second clip: {}", d.level(b).0);
+    // on the effect of a third clip, pressed in Effect Controls
+    d.exec("timeline.select", json!({"clips": [c]}));
+    d.frames(3);
+    reveal_in_effect_controls(&mut d, VOLUME, Driver::rect);
+    d.click(VOLUME);
+    d.frames(2);
+    d.ok("ui.key", json!({"key": "Cmd+V"}));
+    d.frames(3);
+    assert_eq!(clips(&d), count, "Paste over the effect places no clip either");
+    assert!((d.level(c).0 - -7.0).abs() < 1e-6, "the copied Volume is on the third clip: {}", d.level(c).0);
+    assert!((d.level(a).0 - -7.0).abs() < 1e-6, "and the first clip keeps its own");
 }
