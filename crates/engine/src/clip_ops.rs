@@ -68,6 +68,7 @@ use audio_options::{breakout_to_mono, extract_audio};
 pub use common::{SourceView, source_view};
 pub(crate) use common::{collapse_history, collect_ids};
 pub use edit_menu::is_attribute_effect;
+pub(crate) use edit_menu::paste_effect;
 use edit_menu::{apply_label, consolidate_duplicates, paste_attributes, remove_attributes, remove_unused, select_all_matching, select_label_group};
 use enabled::{
     can_label, can_make_subclip, can_paste_attributes, can_replace_from_bin, can_replace_from_source, has_audio_items, has_audio_target, has_clip_items,
@@ -124,6 +125,15 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             r#"{"clips":[id]?,"motion":bool|[paramId]=true,"opacity":bool|[paramId|"masks"]=true,"timeRemapping":bool=true,"volume":bool=true,"channelVolume":bool=true,"panner":bool=true,"effects":bool|[effectId]=true,"markers":bool=false}"#,
             has_selection,
             remove_attributes,
+        ),
+        spec(
+            "effects.copy",
+            "Copy Effect",
+            &[],
+            None,
+            r#"{"clip":id?,"effect":index|effectId?} (default: the effect selected in Effect Controls; Paste then goes over the same effect of the selected clips)"#,
+            always,
+            edit_menu::copy_effect,
         ),
         spec("edit.selectAllMatching", "Select All Matching", &["Edit"], None, r#"{"clips":[id]?}"#, has_selection, select_all_matching),
         spec("edit.selectLabelGroup", "Select Label Group", &["Edit", "Label"], None, "{}", can_label, select_label_group),

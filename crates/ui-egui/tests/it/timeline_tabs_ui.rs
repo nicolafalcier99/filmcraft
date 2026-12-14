@@ -224,3 +224,36 @@ fn the_track_under_the_pointer_stays_there_while_the_wheel_changes_the_heights()
         }
     }
 }
+
+/// A track's height is dragged at the edge of its header only: the same drag on the line between two tracks in the
+/// clips' area, over a clip or beside the clips, changes no height (a drag there is for the clips).
+#[test]
+fn a_track_height_is_dragged_from_the_header_and_not_from_the_clips() {
+    let mut d = Driver::new();
+    d.frames(5);
+    let [hx, hy, hw, hh] = d.rect("timeline.track.A1.locked").expect("A1's header shows");
+    let [lx, _, lw, _] = d.rect("timeline.lanes").or_else(|| d.rect("panel.Timeline")).expect("the timeline shows");
+    let heights = |d: &mut Driver| (d.app().ui.timeline.video_track_h, d.app().ui.timeline.audio_track_h);
+    let before = heights(&mut d);
+    let drag = |d: &mut Driver, x: f64, y: f64| {
+        d.ok("ui.drag", json!({"from": {"x": x, "y": y}, "to": {"x": x, "y": y + 30.0}, "steps": 6}));
+        d.frames(4);
+    };
+    // The line under A1 is where a drag at the header changes the height: found there first.
+    let line = (0..=40).map(|down| hy + hh / 2.0 + f64::from(down)).find(|y| {
+        drag(&mut d, hx + hw / 2.0, *y);
+        let moved = heights(&mut d) != before;
+        (d.app().ui.timeline.video_track_h, d.app().ui.timeline.audio_track_h) = before;
+        d.frames(2);
+        moved
+    });
+    let line = line.expect("a drag at the lower edge of A1's header changes the track height");
+    for share in [0.3, 0.5, 0.7, 0.95] {
+        let x = lx + lw * share;
+        if x <= hx + hw {
+            continue;
+        }
+        drag(&mut d, x, line);
+        assert_eq!(heights(&mut d), before, "a drag on the line between the tracks at {share} of the timeline changes no track height");
+    }
+}

@@ -525,6 +525,7 @@ pub(crate) fn state_of(app: &FilmcraftApp, id: &str) -> (bool, Option<bool>) {
         // The Script panel copies its selected rows as a section and pastes text or a section (`route`); the engine's
         // clipboard says nothing about either.
         "edit.copy" if app.ui.focused == PanelKind::Script => app.ui.script.selected_lines.is_some(),
+        "edit.copy" if app.ui.focused == PanelKind::EffectControls && app.session.state.selected_effect.is_some() => true,
         "edit.paste" if app.ui.focused == PanelKind::Script => true,
         // Help's practice has its own history, and its example clip is no project clip.
         "edit.undo" | "edit.redo" if app.ui.focused == PanelKind::Script && crate::panels::script::history_enabled(app, id).is_some() => {
@@ -763,6 +764,16 @@ fn route_command(
     // Undo and Redo from a menu or a key undo Help's practice edits while Help shows, never the project's.
     if !app.engine_call && app.ui.focused == PanelKind::Script && crate::panels::script::history_enabled(app, id).is_some() {
         return crate::panels::script::execute(app, id, params);
+    }
+    // Copy with an effect selected in Effect Controls, the panel that has the keyboard, copies that effect and not its
+    // clip: Paste then goes over the same effect of the clip picked next. A focused text field took its Copy above.
+    if !app.engine_call
+        && app.ui.focused == PanelKind::EffectControls
+        && id == "edit.copy"
+        && params.as_object().is_none_or(|map| map.is_empty())
+        && app.session.state.selected_effect.is_some()
+    {
+        return app.session.execute("effects.copy", json!({})).map_err(|e| e.to_string());
     }
     if app.ui.focused == PanelKind::Script && params.as_object().is_none_or(|map| map.is_empty()) && matches!(id, "edit.copy" | "edit.paste") {
         // An open row or label editor pastes its own text (its Copy is the text field's, above): the menu's click and
