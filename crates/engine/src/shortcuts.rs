@@ -117,6 +117,7 @@ fn category_of(id: &str, menu: &[&str]) -> String {
         "lumetri" => "Color Grading".into(),
         "tts" => "Text to Speech".into(),
         "plugins" => "Plug-ins".into(),
+        "safeZones" => "Safe Zones".into(),
         _ => menu.first().map(|s| s.to_string()).unwrap_or_else(|| {
             let mut c = prefix.chars();
             c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()

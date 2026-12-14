@@ -59,6 +59,7 @@ pub mod recent_projects;
 pub mod relink;
 pub mod remix;
 pub mod rolls;
+pub mod safe_zones;
 pub mod scene_detect;
 pub mod scopes;
 pub mod script_commands;
@@ -665,6 +666,8 @@ pub struct Session {
     pub export_presets: export_tools::ExportPresetLibrary,
     /// Data-only plug-ins of the data directory's `Plug-ins` folder, and their remembered values.
     pub plugins: plugins::Plugins,
+    /// Safe zone layouts: the built-in one and the files of the data directory's `Safe Zones` folder.
+    pub safe_zones: safe_zones::SafeZones,
     /// Cached graphics template library, invalidated when its directory changes.
     pub(crate) template_library: Option<Arc<Vec<graphic_templates::LibraryEntry>>>,
     /// Revision of the cached graphics template library.
@@ -822,6 +825,7 @@ impl Session {
             caption_style_clipboard: None,
             export_presets: Default::default(),
             plugins: Default::default(),
+            safe_zones: Default::default(),
             template_library: None,
             template_library_revision: 0,
             export_queue: Default::default(),
@@ -882,6 +886,9 @@ impl Session {
         // the first start makes the Plug-ins folder with its example; later starts only read it
         plugins::Plugins::seed(&cfg.data_dir);
         self.plugins.set_dir(&cfg.data_dir);
+        // the same for the Safe Zones folder and its guide
+        safe_zones::SafeZones::seed(&cfg.data_dir);
+        self.safe_zones.set_dir(&cfg.data_dir);
         self.prefs_path = Some(prefs_path);
         self.apply_media_cache();
         self.persistence = Some(autosave::Persistence::start(&cfg, self.prefs.auto_save.clone())?);
@@ -1835,6 +1842,8 @@ mod ripple_delete_tests;
 mod ripple_head_tests;
 #[cfg(test)]
 mod roll_linked_tests;
+#[cfg(test)]
+mod safe_zones_tests;
 #[cfg(test)]
 mod scopes_tests;
 #[cfg(test)]
