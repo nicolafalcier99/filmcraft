@@ -4,12 +4,8 @@
 //! The ending is the one Replace From Folder reads (`relink/versions.rs::version_of`): a separator
 //! (`_`, `-`, `.` or a space), `r` or `v`, and a number. A bare number is no version.
 //!
-//! **Merge note.** `relink/versions.rs` was not in the tree this was written in, so [`split`] is a
-//! second copy of `version_of`, and `export_version_tests.rs` pins the agreement with a table. Once
-//! both are in one tree: make `version_of` `pub(crate)` and have [`split`] call it (or the other way
-//! round), and add one test that exports twice with Version Number on into a folder that also holds
-//! a `_v` file and then runs `media.replaceFromFolder {dryRun: true}` on that folder: the clip on
-//! `G08.mov` must pair with the file of the second export.
+//! Replace From Folder calls [`split`] for its own reading, so the two cannot drift apart;
+//! `export_tests::replace_from_folder_offers_the_newest_versioned_export` runs both together.
 
 /// The version ending of a file stem, as it is written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
