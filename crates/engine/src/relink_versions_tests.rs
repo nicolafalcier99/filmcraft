@@ -1,0 +1,261 @@
+//! Replace From Folder (`media.replaceFromFolder`): each clip takes the newest re-render of its
+//! file from a folder, paired by name; what does not fit the clips is refused with its reason.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use filmcraft_media::DemoScene;
+use filmcraft_project::{ItemId, MediaRef};
+use filmcraft_time::FrameRate;
+use serde_json::{Value, json};
+
+use crate::Session;
+use crate::media_test_util::{make_movie, make_movie_at, session_with, tmp_dir};
+
+const W: u32 = 160;
+const H: u32 = 90;
+const FRAMES: i64 = 12;
+
+fn movie(path: &Path, scene: DemoScene, frames: i64) -> PathBuf {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    make_movie(path, scene, W, H, frames);
+    path.to_path_buf()
+}
+
+fn path_of(s: &Session, item: ItemId) -> String {
+    match &s.project.item(item).unwrap().as_media().unwrap().media {
+        MediaRef::File { path } => path.clone(),
+        MediaRef::Generator(_) => panic!("file media"),
+    }
+}
+
+fn ids(items: &[ItemId]) -> Vec<u64> {
+    items.iter().map(|i| i.0).collect()
+}
+
+/// The row of `item` in a result's `pairs`.
+fn pair(result: &Value, item: ItemId) -> Option<&Value> {
+    result["pairs"].as_array().unwrap().iter().find(|p| p["item"] == json!(item.0))
+}
+
+fn same_file(a: &str, b: &Path) -> bool {
+    std::fs::canonicalize(a).unwrap() == std::fs::canonicalize(b).unwrap()
+}
+
+/// The names of the clips of `item` in the session's sequences.
+fn clip_names(s: &Session, item: ItemId) -> Vec<String> {
+    s.project
+        .sequences()
+        .filter_map(|q| s.project.sequence(q.id))
+        .flat_map(|q| q.all_tracks())
+        .flat_map(|t| &t.items)
+        .filter(|c| c.item == item)
+        .map(|c| c.name.clone())
+        .collect()
+}
+
+/// Every clip of the session's sequences shows only its first `frames` frames.
+fn trim_clips(s: &mut Session, frames: i64) {
+    let mut p = (*s.project).clone();
+    let d = FrameRate::FPS_24.tick_of(frames);
+    let seqs: Vec<ItemId> = p.sequences().map(|q| q.id).collect();
+    for id in seqs {
+        let q = p.sequence_mut(id).unwrap();
+        for track in q.video_tracks.iter_mut().chain(q.audio_tracks.iter_mut()) {
+            for item in &mut track.items {
+                item.duration = d;
+            }
+        }
+    }
+    s.project = Arc::new(p);
+}
+
+#[test]
+fn a_folder_of_re_renders_replaces_each_clip_with_its_newest_version_in_one_undo_step() {
+    let root = tmp_dir("versions-newest");
+    let old = [
+        movie(&root.join("Media/G08_vo2_r2.mov"), DemoScene::Aurora, FRAMES),
+        movie(&root.join("Media/title.mov"), DemoScene::CityNight, FRAMES),
+        movie(&root.join("Media/plain.mov"), DemoScene::Dunes, FRAMES),
+    ];
+    let new = root.join("New");
+    movie(&new.join("G08_vo2_r3.mov"), DemoScene::Dunes, FRAMES);
+    let newest = movie(&new.join("G08_vo2_r4.mov"), DemoScene::OceanSunset, FRAMES);
+    // the same name in another folder is a re-render written over the old name
+    let title = movie(&new.join("sub/title.mov"), DemoScene::Aurora, FRAMES);
+    let (mut s, items, _) = session_with(&[&old[0], &old[1], &old[2]]);
+    let before: Vec<String> = items.iter().map(|i| path_of(&s, *i)).collect();
+    let name_before = s.project.item(items[0]).unwrap().name.clone();
+    let folder = new.to_string_lossy().into_owned();
+
+    // a dry run lists the pairs and changes nothing
+    let listed = s.execute("media.replaceFromFolder", json!({"items": ids(&items), "folder": folder, "dryRun": true})).unwrap();
+    assert!(same_file(pair(&listed, items[0]).unwrap()["to"].as_str().unwrap(), &newest), "the highest version is offered: {listed}");
+    assert!(same_file(pair(&listed, items[1]).unwrap()["to"].as_str().unwrap(), &title), "{listed}");
+    assert!(pair(&listed, items[2]).is_none(), "a clip with no newer file has no pair: {listed}");
+    assert_eq!(listed["unmatched"], json!([items[2].0]), "{listed}");
+    assert_eq!(listed["replaced"], json!([]), "{listed}");
+    assert_eq!(items.iter().map(|i| path_of(&s, *i)).collect::<Vec<_>>(), before, "a dry run leaves the project as it was");
+
+    let done = s.execute("media.replaceFromFolder", json!({"items": ids(&items), "folder": folder})).unwrap();
+    assert_eq!(done["replaced"].as_array().unwrap().len(), 2, "{done}");
+    assert!(same_file(&path_of(&s, items[0]), &newest));
+    assert!(same_file(&path_of(&s, items[1]), &title));
+    assert_eq!(path_of(&s, items[2]), before[2], "the clip with no newer file keeps its file");
+    let name_after = s.project.item(items[0]).unwrap().name.clone();
+    assert!(
+        name_before.contains("_r2") && name_after.contains("_r4") && !name_after.contains("_r2"),
+        "the item is named for its file: {name_before} -> {name_after}"
+    );
+    assert_eq!(clip_names(&s, items[0]), vec![name_after.clone(); 2], "the clips named for the old file are named for the new one");
+
+    // one undo step brings every file back, and the name with it
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(items.iter().map(|i| path_of(&s, *i)).collect::<Vec<_>>(), before);
+    assert_eq!(s.project.item(items[0]).unwrap().name, name_before);
+    assert_eq!(clip_names(&s, items[0]), vec![name_before.clone(); 2]);
+
+    // listed pairs replace exactly what they list, not what the folder would offer now
+    let older = new.join("G08_vo2_r3.mov");
+    let done = s.execute("media.replaceFromFolder", json!({"pairs": [{"item": items[0].0, "path": older.to_string_lossy()}]})).unwrap();
+    assert_eq!(done["replaced"].as_array().unwrap().len(), 1, "{done}");
+    assert!(same_file(&path_of(&s, items[0]), &older));
+    assert_eq!(path_of(&s, items[1]), before[1]);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn only_a_version_ending_makes_a_file_a_newer_version() {
+    let root = tmp_dir("versions-names");
+    let old = [
+        // a bare number is another shot, not a version
+        movie(&root.join("Media/IMG_0012.mov"), DemoScene::Aurora, FRAMES),
+        // r and v count separately
+        movie(&root.join("Media/logo_v2.mov"), DemoScene::CityNight, FRAMES),
+        // a file with no ending is older than any version of it
+        movie(&root.join("Media/G08_vo2.mov"), DemoScene::Dunes, FRAMES),
+        // an older version in the folder is not a replacement
+        movie(&root.join("Media/map_r3.mov"), DemoScene::OceanSunset, FRAMES),
+    ];
+    let new = root.join("New");
+    movie(&new.join("IMG_0013.mov"), DemoScene::Dunes, FRAMES);
+    movie(&new.join("logo_r3.mov"), DemoScene::Dunes, FRAMES);
+    let first_version = movie(&new.join("G08_vo2_r2.mov"), DemoScene::Aurora, FRAMES);
+    movie(&new.join("map_r2.mov"), DemoScene::Aurora, FRAMES);
+    movie(&new.join("map.mov"), DemoScene::Aurora, FRAMES);
+    let (mut s, items, _) = session_with(&[&old[0], &old[1], &old[2], &old[3]]);
+    let before: Vec<String> = items.iter().map(|i| path_of(&s, *i)).collect();
+
+    let done = s.execute("media.replaceFromFolder", json!({"items": ids(&items), "folder": new.to_string_lossy()})).unwrap();
+    assert_eq!(done["replaced"].as_array().unwrap().len(), 1, "{done}");
+    assert!(same_file(&path_of(&s, items[2]), &first_version), "{done}");
+    for i in [0, 1, 3] {
+        assert_eq!(path_of(&s, items[i]), before[i], "{done}");
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_new_version_shorter_than_the_part_in_use_is_refused_with_its_reason() {
+    let root = tmp_dir("versions-short");
+    let old = movie(&root.join("Media/a_r1.mov"), DemoScene::Aurora, FRAMES);
+    let short = movie(&root.join("New/a_r2.mov"), DemoScene::Dunes, FRAMES / 2);
+    let (mut s, items, _) = session_with(&[&old]);
+    let before = path_of(&s, items[0]);
+    let params = json!({"items": ids(&items), "folder": root.join("New").to_string_lossy()});
+
+    let done = s.execute("media.replaceFromFolder", params.clone()).unwrap();
+    let row = pair(&done, items[0]).unwrap();
+    assert_eq!(row["ok"], json!(false), "{done}");
+    assert!(row["problems"].as_array().is_some_and(|p| !p.is_empty()), "the refusal says why: {done}");
+    assert_eq!(done["replaced"], json!([]), "{done}");
+    assert_eq!(path_of(&s, items[0]), before, "a refused file replaces nothing");
+
+    // control: the same file fits once the clips use less than it holds
+    trim_clips(&mut s, FRAMES / 4);
+    let done = s.execute("media.replaceFromFolder", params).unwrap();
+    assert_eq!(pair(&done, items[0]).unwrap()["ok"], json!(true), "{done}");
+    assert!(same_file(&path_of(&s, items[0]), &short));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_new_version_in_another_picture_format_is_refused() {
+    let root = tmp_dir("versions-format");
+    let old = [movie(&root.join("Media/big_r1.mov"), DemoScene::Aurora, FRAMES), movie(&root.join("Media/fast_r1.mov"), DemoScene::CityNight, FRAMES)];
+    let new = root.join("New");
+    std::fs::create_dir_all(&new).unwrap();
+    make_movie(&new.join("big_r2.mov"), DemoScene::Dunes, W * 2, H * 2, FRAMES);
+    make_movie_at(&new.join("fast_r2.mov"), DemoScene::Dunes, W, H, FrameRate::FPS_25, FRAMES + 1, 0);
+    let (mut s, items, _) = session_with(&[&old[0], &old[1]]);
+    let before: Vec<String> = items.iter().map(|i| path_of(&s, *i)).collect();
+    let mark = s.undo_mark();
+
+    let done = s.execute("media.replaceFromFolder", json!({"items": ids(&items), "folder": new.to_string_lossy()})).unwrap();
+    for (i, item) in items.iter().enumerate() {
+        let row = pair(&done, *item).unwrap();
+        assert_eq!(row["ok"], json!(false), "{done}");
+        assert!(row["problems"].as_array().is_some_and(|p| !p.is_empty()), "{done}");
+        assert_eq!(path_of(&s, *item), before[i]);
+    }
+    assert_eq!(s.undo_mark(), mark, "a run that replaces nothing adds no undo step");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn with_no_clips_named_the_selected_ones_are_replaced_and_with_none_selected_every_clip() {
+    let root = tmp_dir("versions-selection");
+    let old = [movie(&root.join("Media/a_r1.mov"), DemoScene::Aurora, FRAMES), movie(&root.join("Media/b_r1.mov"), DemoScene::CityNight, FRAMES)];
+    let new = root.join("New");
+    movie(&new.join("a_r2.mov"), DemoScene::Dunes, FRAMES);
+    movie(&new.join("b_r2.mov"), DemoScene::Dunes, FRAMES);
+    let (mut s, items, _) = session_with(&[&old[0], &old[1]]);
+    let before: Vec<String> = items.iter().map(|i| path_of(&s, *i)).collect();
+    let params = json!({"folder": new.to_string_lossy()});
+
+    s.state.project_selection = vec![items[1]];
+    s.execute("media.replaceFromFolder", params.clone()).unwrap();
+    assert_eq!(path_of(&s, items[0]), before[0], "a clip outside the selection keeps its file");
+    assert_ne!(path_of(&s, items[1]), before[1]);
+
+    s.state.project_selection.clear();
+    s.execute("media.replaceFromFolder", params).unwrap();
+    assert_ne!(path_of(&s, items[0]), before[0], "with nothing selected every clip is looked up");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn two_files_with_the_newest_name_are_not_guessed_between() {
+    let root = tmp_dir("versions-twice");
+    let old = movie(&root.join("Media/a_r1.mov"), DemoScene::Aurora, FRAMES);
+    let new = root.join("New");
+    movie(&new.join("x/a_r2.mov"), DemoScene::Dunes, FRAMES);
+    movie(&new.join("y/a_r2.mov"), DemoScene::CityNight, FRAMES);
+    let (mut s, items, _) = session_with(&[&old]);
+    let before = path_of(&s, items[0]);
+
+    let done = s.execute("media.replaceFromFolder", json!({"items": ids(&items), "folder": new.to_string_lossy()})).unwrap();
+    let row = pair(&done, items[0]).unwrap();
+    assert_eq!(row["ok"], json!(false), "{done}");
+    assert!(row["problems"].as_array().is_some_and(|p| !p.is_empty()), "{done}");
+    assert_eq!(path_of(&s, items[0]), before);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_folder_that_holds_the_clips_own_files_offers_only_the_newer_ones() {
+    // re-renders written next to the old ones: the file a clip already reads is no replacement of itself
+    let root = tmp_dir("versions-same-folder");
+    let media = root.join("Media");
+    let old = [movie(&media.join("a_r1.mov"), DemoScene::Aurora, FRAMES), movie(&media.join("b_r2.mov"), DemoScene::CityNight, FRAMES)];
+    let newer = movie(&media.join("a_r2.mov"), DemoScene::Dunes, FRAMES);
+    let (mut s, items, _) = session_with(&[&old[0], &old[1]]);
+    let before = path_of(&s, items[1]);
+
+    let done = s.execute("media.replaceFromFolder", json!({"items": ids(&items), "folder": media.to_string_lossy()})).unwrap();
+    assert_eq!(done["replaced"].as_array().unwrap().len(), 1, "{done}");
+    assert!(same_file(&path_of(&s, items[0]), &newer));
+    assert_eq!(done["unmatched"], json!([items[1].0]), "{done}");
+    assert_eq!(path_of(&s, items[1]), before);
+    let _ = std::fs::remove_dir_all(&root);
+}
