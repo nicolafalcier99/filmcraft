@@ -55,6 +55,20 @@ fn space_plays_after_a_click_on_a_control() {
     }
 }
 
+/// With the keys on the Program picture, Space plays whichever tool is picked after: a timeline tool (Razor, Ripple)
+/// hosts nothing on the picture, and the picture still leaves Space to the transport.
+#[test]
+fn space_plays_after_a_click_on_the_picture_with_any_tool() {
+    for tool in ["tools.Selection", "tools.TrackSelectForward", "tools.Ripple", "tools.Razor", "tools.Slip", "tools.Pen", "tools.Hand", "tools.Type"] {
+        let (mut d, _) = with_a_clip_shown();
+        click_on(&mut d, "program.picture");
+        click_on(&mut d, tool);
+        assert!(!d.app().playback.playing, "{tool}: nothing plays before the key");
+        assert!(space(&mut d), "{tool}: Space plays after a click on the picture");
+        assert!(!space(&mut d), "{tool}: and stops again");
+    }
+}
+
 /// A value typed into a number field and entered leaves Space with the transport; while the text is typed, Space is
 /// the text's.
 #[test]
