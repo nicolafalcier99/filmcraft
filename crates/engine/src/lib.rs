@@ -20,6 +20,7 @@ pub mod demo;
 pub mod doc_path;
 pub mod essential_sound;
 pub mod export_tools;
+mod export_version;
 pub mod graphic_templates;
 pub mod graphics;
 pub mod interchange;
@@ -1755,6 +1756,8 @@ mod essential_sound_tests;
 mod explicit_targets_tests;
 #[cfg(test)]
 mod export_tests;
+#[cfg(test)]
+mod export_version_tests;
 #[cfg(test)]
 mod file_tests;
 #[cfg(test)]
