@@ -8,6 +8,8 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
+use craft::behavior::CancelReason;
+
 /// How far, in points, the pointer travels with the button down and the playhead still before
 /// the drag counts as one the playhead did not follow.
 const STALL_PT: f32 = 40.0;
@@ -53,7 +55,7 @@ pub enum RulerEvent {
     Begin,
     Update,
     Commit,
-    Cancel,
+    Cancel(CancelReason),
 }
 
 /// One press during which the playhead moved or the ruler spoke.
@@ -78,6 +80,8 @@ pub struct DragReport {
     pub playing: bool,
     /// The ruler's begins, updates, commits and cancels.
     pub ruler: [u32; 4],
+    /// Why the ruler last cancelled.
+    pub cancelled: Option<CancelReason>,
 }
 
 impl DragReport {
@@ -106,7 +110,11 @@ impl fmt::Display for DragReport {
             self.stall_s,
             if self.moved_on_release { "yes" } else { "no" },
             if self.playing { "yes" } else { "no" },
-        )
+        )?;
+        match self.cancelled {
+            Some(why) => write!(f, " ({why:?})"),
+            None => Ok(()),
+        }
     }
 }
 
@@ -196,6 +204,13 @@ struct Window {
     asked_by: BTreeMap<String, u32>,
 }
 
+/// What the ruler said since the last pass: its begins, updates, commits and cancels, and why it last cancelled.
+#[derive(Clone, Copy, Debug, Default)]
+struct Said {
+    events: [u32; 4],
+    cancelled: Option<CancelReason>,
+}
+
 /// Watches the passes for a playhead drag that went wrong and for redrawing with nothing to do.
 #[derive(Debug, Default)]
 pub struct Watch {
@@ -203,7 +218,7 @@ pub struct Watch {
     /// The playhead after the last pass.
     playhead: Option<i64>,
     /// The ruler's events since the last pass.
-    ruler: [u32; 4],
+    ruler: Said,
     baselines: u8,
     window: Option<Window>,
     idle_reports: u8,
@@ -217,9 +232,12 @@ impl Watch {
             RulerEvent::Begin => 0,
             RulerEvent::Update => 1,
             RulerEvent::Commit => 2,
-            RulerEvent::Cancel => 3,
+            RulerEvent::Cancel(why) => {
+                self.ruler.cancelled = Some(why);
+                3
+            }
         };
-        if let Some(count) = self.ruler.get_mut(at) {
+        if let Some(count) = self.ruler.events.get_mut(at) {
             *count = count.saturating_add(1);
         }
     }
@@ -304,18 +322,19 @@ impl Watch {
 
 impl Press {
     /// Counts the pass and the ruler's events of it.
-    fn count(&mut self, pass: &Pass, ruler: [u32; 4]) {
+    fn count(&mut self, pass: &Pass, ruler: Said) {
         self.report.passes = self.report.passes.saturating_add(1);
         self.ms += pass.ms;
         self.report.slowest_ms = self.report.slowest_ms.max(pass.ms);
         self.report.playing |= pass.playing;
-        for (sum, more) in self.report.ruler.iter_mut().zip(ruler) {
+        for (sum, more) in self.report.ruler.iter_mut().zip(ruler.events) {
             *sum = sum.saturating_add(more);
         }
+        self.report.cancelled = ruler.cancelled.or(self.report.cancelled);
     }
 
     /// A pass with the button down: the pointer's travel, and whether the playhead changed with it.
-    fn step(&mut self, pass: &Pass, ruler: [u32; 4]) {
+    fn step(&mut self, pass: &Pass, ruler: Said) {
         self.count(pass, ruler);
         let moved = match (self.last_x, pass.pointer_x) {
             (Some(from), Some(to)) => (to - from).abs(),
@@ -342,7 +361,7 @@ impl Press {
 
     /// The pass the button came up in. A press that moved no playhead and that the ruler said
     /// nothing about is some other drag, and a short one is a click: neither is reported.
-    fn end(mut self, pass: &Pass, ruler: [u32; 4]) -> Option<DragReport> {
+    fn end(mut self, pass: &Pass, ruler: Said) -> Option<DragReport> {
         let (stalled, before) = (self.run_pt >= STALL_PT, self.last_playhead);
         self.step(pass, ruler);
         self.report.moved_on_release = stalled && pass.playhead != before;
@@ -392,6 +411,18 @@ mod tests {
         let [Report::Drag(drag)] = reports.as_slice() else { panic!("one drag report, got {reports:?}") };
         assert!(drag.trouble() && drag.moved_on_release, "{drag}");
         assert!(drag.stall_pt > drag.travel_pt / 2.0 && drag.stall_s > 0.5, "{drag}");
+    }
+
+    #[test]
+    fn a_drag_the_ruler_cancelled_is_trouble_and_names_why() {
+        let mut watch = Watch::default();
+        watch.ruler(RulerEvent::Begin);
+        watch.ruler(RulerEvent::Cancel(CancelReason::HostChanged));
+        let reports = press(&mut watch, 60, 60, 59_000);
+        let [Report::Drag(drag)] = reports.as_slice() else { panic!("one drag report, got {reports:?}") };
+        assert!(drag.trouble(), "{drag}");
+        assert_eq!(drag.cancelled, Some(CancelReason::HostChanged), "{drag}");
+        assert!(drag.to_string().contains(&format!("{:?}", CancelReason::HostChanged)), "the line names the reason: {drag}");
     }
 
     #[test]
