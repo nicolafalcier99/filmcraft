@@ -18,11 +18,14 @@ pub struct Extras {
     pub centered_waveforms: bool,
     /// Whether the waveform of a quiet recording is drawn louder than it is, by up to 12 dB.
     pub boosted_waveforms: bool,
+    /// Whether a drag in the Timeline that takes audio clips alone lands on the audio samples of the sequence, between
+    /// its frames (View ▸ Edit Audio Between Frames).
+    pub audio_between_frames: bool,
 }
 
 impl Default for Extras {
     fn default() -> Self {
-        Self { dynamic_waveforms: false, centered_waveforms: true, boosted_waveforms: false }
+        Self { dynamic_waveforms: false, centered_waveforms: true, boosted_waveforms: false, audio_between_frames: false }
     }
 }
 
@@ -37,6 +40,7 @@ pub(crate) fn checked(app: &FilmcraftApp, id: &str) -> Option<bool> {
         "view.dynamicAudioWaveforms" => Some(app.ui.extras.dynamic_waveforms),
         "view.centeredAudioWaveforms" => Some(app.ui.extras.centered_waveforms),
         "view.boostQuietAudioWaveforms" => Some(app.ui.extras.boosted_waveforms),
+        "view.editAudioBetweenFrames" => Some(app.ui.extras.audio_between_frames),
         "mixer.meterInputOnly" => Some(app.ui.mixer_meter_input_only),
         _ => None,
     }
@@ -103,6 +107,10 @@ pub(crate) fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, param
         "view.dynamicAudioWaveforms" => {
             app.ui.extras.dynamic_waveforms = params.get("on").and_then(Value::as_bool).unwrap_or(!app.ui.extras.dynamic_waveforms);
             Some(Ok(json!({"dynamicAudioWaveforms": app.ui.extras.dynamic_waveforms})))
+        }
+        "view.editAudioBetweenFrames" => {
+            app.ui.extras.audio_between_frames = params.get("on").and_then(Value::as_bool).unwrap_or(!app.ui.extras.audio_between_frames);
+            Some(Ok(json!({"editAudioBetweenFrames": app.ui.extras.audio_between_frames})))
         }
         "view.centeredAudioWaveforms" => {
             app.ui.extras.centered_waveforms = params.get("on").and_then(Value::as_bool).unwrap_or(!app.ui.extras.centered_waveforms);

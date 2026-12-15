@@ -1,4 +1,5 @@
 mod audio51_ui;
+mod audio_between_frames_ui;
 mod audio_fx_editor_ui;
 mod bin_file_drop_ui;
 mod browser_files_ui;
