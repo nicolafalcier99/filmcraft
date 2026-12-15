@@ -1037,10 +1037,7 @@ fn route_command(
     if let Some(r) = crate::panels::settings::route(app, id) {
         return r;
     }
-    if menu && let Some(r) = crate::panels::craft_link::route(app, ctx, id, &params) {
-        if let Err(e) = &r {
-            app.ui.status = e.clone();
-        }
+    if let Some(r) = crate::panels::craft_link::route_menu(app, ctx, id, &params, menu) {
         return r;
     }
     if menu && let Some(r) = crate::panels::media_dialogs::route(app, ctx, id, &params) {

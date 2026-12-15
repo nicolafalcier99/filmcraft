@@ -446,6 +446,19 @@ fn choose_project(app: &mut FilmcraftApp, bin: Option<u64>) -> Result<Value, Str
 /// The menu entry point (File > Craft Link > Import EffectCraft Composition…) and the shortcut: with no composition
 /// named, `link.importComposition` asks for the project file, or opens the form for `project`. Returns None for other
 /// ids and for a call that names its composition, which goes on to the engine.
+/// [`route`] for a command that came from a menu (`menu`); a refusal also shows in the status line.
+/// Kept out of `menus::route_command`, whose length clippy's complexity limit watches.
+pub fn route_menu(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Value, menu: bool) -> Option<Result<Value, String>> {
+    if !menu {
+        return None;
+    }
+    let r = route(app, ctx, id, params)?;
+    if let Err(e) = &r {
+        app.ui.status = e.clone();
+    }
+    Some(r)
+}
+
 pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Value) -> Option<Result<Value, String>> {
     let named = |key: &str| params.get(key).is_some_and(|value| !value.is_null());
     if id != IMPORT || named("target") || named("targets") {
