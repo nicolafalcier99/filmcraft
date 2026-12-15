@@ -268,6 +268,7 @@ pub(super) fn settings_column(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                     if version_ticked && !sequence {
                         let shown = ex.version_typed.or(version.as_ref().and_then(|version| version.number)).map(f64::from);
                         let field = NumberField::new(tl!("Version Number: number"), Bind::given(shown))
+                            .select_on_focus()
                             .range(1.0..=9999.0)
                             .scrub_step(1.0)
                             .fixed_decimals(0)
@@ -470,6 +471,7 @@ fn video_section(ui: &mut egui::Ui, s: &mut ExportSettings, seq_w: u32, seq_h: u
         unlabelled(tl!("Frame Size")).show(ui, |ui, _| {
             Row::new().show(ui, |ui, _| {
                 let width = NumberField::new(tl!("Width"), Bind::given(Some(f64::from(*w))))
+                    .select_on_focus()
                     .range(16.0..=8192.0)
                     .fixed_decimals(0)
                     .automation_key("export.video.width");
@@ -478,6 +480,7 @@ fn video_section(ui: &mut egui::Ui, s: &mut ExportSettings, seq_w: u32, seq_h: u
                 }
                 Text::new("×").show(ui);
                 let height = NumberField::new(tl!("Height"), Bind::given(Some(f64::from(*h))))
+                    .select_on_focus()
                     .range(16.0..=8192.0)
                     .fixed_decimals(0)
                     .automation_key("export.video.height");
@@ -619,6 +622,7 @@ fn video_section(ui: &mut egui::Ui, s: &mut ExportSettings, seq_w: u32, seq_h: u
                 Field::new(tl!("Quality (CRF)")).show(ui, |ui, _| {
                     let crf = if s.crf.is_finite() { f64::from(s.crf) } else { f64::from(filmcraft_engine::export::DEFAULT_CRF) };
                     let field = NumberField::new(tl!("Quality"), Bind::given(Some(crf)))
+                        .select_on_focus()
                         .range(0.0..=51.0)
                         .scrub_step(0.1)
                         .unit("")
@@ -631,6 +635,7 @@ fn video_section(ui: &mut egui::Ui, s: &mut ExportSettings, seq_w: u32, seq_h: u
             } else if s.bitrate_mode == BitrateMode::Cqp {
                 Field::new(tl!("Quantizer (QP)")).show(ui, |ui, _| {
                     let field = NumberField::new(tl!("Quantizer"), Bind::given(Some(f64::from(s.qp.unwrap_or(23)))))
+                        .select_on_focus()
                         .range(0.0..=51.0)
                         .scrub_step(1.0)
                         .unit("")
@@ -653,6 +658,7 @@ fn video_section(ui: &mut egui::Ui, s: &mut ExportSettings, seq_w: u32, seq_h: u
             } else {
                 Field::new(tl!("Target Bitrate")).show(ui, |ui, _| {
                     let field = NumberField::new(tl!("Target"), Bind::given(Some(s.bitrate_kbps as f64 / 1000.0)))
+                        .select_on_focus()
                         .range(0.1..=800.0)
                         .scrub_step(0.1)
                         .unit("Mbps")
@@ -666,6 +672,7 @@ fn video_section(ui: &mut egui::Ui, s: &mut ExportSettings, seq_w: u32, seq_h: u
                     Field::new(tl!("Maximum Bitrate")).show(ui, |ui, _| {
                         let mbps = s.max_bitrate_kbps.unwrap_or(s.bitrate_kbps * 3 / 2) as f64 / 1000.0;
                         let field = NumberField::new(tl!("Max"), Bind::given(Some(mbps)))
+                            .select_on_focus()
                             .range(0.1..=1000.0)
                             .scrub_step(0.1)
                             .unit("Mbps")
@@ -687,6 +694,7 @@ fn video_section(ui: &mut egui::Ui, s: &mut ExportSettings, seq_w: u32, seq_h: u
                     }
                     if let Some(k) = s.keyframe_distance.as_mut() {
                         let field = NumberField::new(tl!("Key Frame Distance"), Bind::given(Some(f64::from(*k))))
+                            .select_on_focus()
                             .range(1.0..=600.0)
                             .scrub_step(1.0)
                             .unit("frames")
@@ -732,6 +740,7 @@ fn video_section(ui: &mut egui::Ui, s: &mut ExportSettings, seq_w: u32, seq_h: u
                             let has_bframes = if hevc { s.keyframe_distance.is_none_or(|k| k > 2) } else { s.h264_profile != H264Profile::Baseline };
                             let max_la: u32 = if has_bframes { 30 } else { 31 };
                             let field = NumberField::new(tl!("Lookahead"), Bind::given(Some(f64::from((*la).min(max_la)))))
+                                .select_on_focus()
                                 .range(1.0..=f64::from(max_la))
                                 .scrub_step(1.0)
                                 .unit("frames")
@@ -818,6 +827,7 @@ fn video_section(ui: &mut egui::Ui, s: &mut ExportSettings, seq_w: u32, seq_h: u
         Format::Mjpeg | Format::JpegSequence => {
             Field::new(tl!("Quality")).show(ui, |ui, _| {
                 let field = NumberField::new(tl!("Quality"), Bind::given(Some(f64::from(s.quality))))
+                    .select_on_focus()
                     .range(1.0..=100.0)
                     .scrub_step(1.0)
                     .unit("")
@@ -945,6 +955,7 @@ fn audio_section(ui: &mut egui::Ui, s: &mut ExportSettings, seq_sr: u32) {
         // every level is lossless: higher levels take longer for smaller files
         Field::new(tl!("Compression Level")).show(ui, |ui, _| {
             let field = NumberField::new(tl!("Compression Level"), Bind::given(Some(f64::from(s.audio.flac_level.min(8)))))
+                .select_on_focus()
                 .range(0.0..=8.0)
                 .scrub_step(0.05)
                 .unit("")
@@ -1078,6 +1089,7 @@ fn effects_section(ui: &mut egui::Ui, s: &mut ExportSettings) {
         if fx.loudness.enabled {
             Field::new(tl!("Target Loudness")).show(ui, |ui, _| {
                 let field = NumberField::new(tl!("Target"), Bind::given(Some(fx.loudness.target_lufs)))
+                    .select_on_focus()
                     .range(-40.0..=-5.0)
                     .scrub_step(0.1)
                     .unit("LUFS")
@@ -1089,6 +1101,7 @@ fn effects_section(ui: &mut egui::Ui, s: &mut ExportSettings) {
             });
             Field::new(tl!("True Peak Limit")).show(ui, |ui, _| {
                 let field = NumberField::new(tl!("True Peak"), Bind::given(Some(fx.loudness.true_peak_dbtp)))
+                    .select_on_focus()
                     .range(-9.0..=0.0)
                     .scrub_step(0.1)
                     .unit("dBTP")
