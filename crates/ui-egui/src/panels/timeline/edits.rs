@@ -356,7 +356,7 @@ fn playhead(app: &mut FilmcraftApp, event: &EditEvent<Tick>) {
     app.watch.ruler(match event {
         EditEvent::Begin { .. } => RulerEvent::Begin,
         EditEvent::Commit { .. } => RulerEvent::Commit,
-        EditEvent::Cancel { .. } => RulerEvent::Cancel,
+        EditEvent::Cancel { reason, .. } => RulerEvent::Cancel(*reason),
         _ => RulerEvent::Update,
     });
     match event {

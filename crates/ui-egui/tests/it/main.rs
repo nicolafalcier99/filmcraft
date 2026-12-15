@@ -66,6 +66,7 @@ mod panels_ui;
 mod par_ui;
 mod perf_ui;
 mod playback_clock_ui;
+mod playhead_scrub_snap_ui;
 mod playhead_step_ui;
 mod plugins_ui;
 mod preview_resolution_ui;
