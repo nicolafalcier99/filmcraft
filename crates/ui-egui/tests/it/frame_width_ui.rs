@@ -97,3 +97,38 @@ fn the_width_command_has_a_menu_row_and_a_key() {
     d.frames(3);
     assert_eq!(d.timeline(), before, "{key} again restores it");
 }
+
+/// The key is the user's to change: Edit ▸ Keyboard Shortcuts finds the command by its name, records a new key on
+/// it, and from then on the new key widens the frame and the old one does not.
+#[test]
+fn the_width_key_is_changed_in_keyboard_shortcuts() {
+    let mut d = Driver::demo();
+    let before = d.timeline();
+    d.ok("ui.menu.invoke", json!({"id": "app.keyboardShortcuts"}));
+    d.frames(4);
+    d.ok("ui.click", json!({"id": "shortcuts.search"}));
+    d.ok("ui.type", json!({"text": "Frame Width"}));
+    d.frames(2);
+    let rows = d.ok("ui.elements", json!({"prefix": "shortcuts.row."}));
+    let row = format!("shortcuts.row.{COMMAND}");
+    assert!(rows.as_array().unwrap().iter().any(|e| e["id"] == row.as_str()), "the search finds the command: {rows}");
+    save_shot(&mut d, 6, "frame-width-shortcut-found.png");
+    d.ok("ui.click", json!({"id": format!("shortcuts.cell.{COMMAND}")}));
+    d.frames(3);
+    d.ok("ui.key", json!({"key": "Alt+Shift+F9"}));
+    d.frames(3);
+    assert_eq!(d.harness.state().session.shortcuts.primary(COMMAND).as_deref(), Some("Alt+Shift+F9"), "the recorded key is the command's");
+    save_shot(&mut d, 6, "frame-width-shortcut-assigned.png");
+    d.ok("ui.click", json!({"id": "shortcuts.ok"}));
+    d.frames(3);
+    d.ok("ui.panel.show", json!({"panel": "Timeline"}));
+    d.frames(3);
+
+    d.ok("ui.key", json!({"key": "Shift+`"}));
+    d.frames(3);
+    assert_eq!(d.timeline(), before, "the old key no longer widens the frame");
+    assert!(d.tab("Project").is_some(), "and the layout is as it was");
+    d.ok("ui.key", json!({"key": "Alt+Shift+F9"}));
+    d.frames(3);
+    assert!(d.timeline()[0] < 40.0 && d.tab("Program").is_some(), "the new key widens the frame");
+}
