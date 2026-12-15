@@ -19,6 +19,7 @@ use crate::FilmcraftApp;
 use crate::panels::labels;
 use crate::state::Tool;
 
+mod audio_units;
 mod clips;
 mod drops;
 mod edits;
@@ -181,6 +182,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         let render_bar = render_bar(shared, seq_id);
         let nest_on = !shared.session.state.sequences_as_clips;
         let (dynamic_on, centered_on) = (shared.ui.extras.dynamic_waveforms, shared.ui.extras.centered_waveforms);
+        let between_frames_on = shared.ui.extras.audio_between_frames;
         // A sequence with no saved view is fitted when it is first shown.
         let fit = tv.fit_requested;
         let output = craft::ui::runtime::env::with_env(
@@ -208,7 +210,12 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                     .content(move |cx, face, visible, info| clips::paint(shared, cx, face, visible, info))
                     .wheel_scroll(wheel)
                     .toolbar_lead(move |ui: &mut egui::Ui| {
-                        vec![toolbar::nest(ui, nest_on), toolbar::dynamic_waveforms(ui, dynamic_on), toolbar::centered_waveforms(ui, centered_on)]
+                        vec![
+                            toolbar::nest(ui, nest_on),
+                            toolbar::dynamic_waveforms(ui, dynamic_on),
+                            toolbar::centered_waveforms(ui, centered_on),
+                            toolbar::audio_between_frames(ui, between_frames_on),
+                        ]
                     })
                     .split_marks(split)
                     .render_bar(&render_bar)

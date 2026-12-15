@@ -145,6 +145,7 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     uic!("view.dynamicAudioWaveforms", "Dynamic Audio Waveforms", ["View"], None),
     uic!("view.centeredAudioWaveforms", "Centered Audio Waveforms", ["View"], None),
     uic!("view.boostQuietAudioWaveforms", "Boost Quiet Audio Waveforms", ["View"], None),
+    uic!("view.editAudioBetweenFrames", "Edit Audio Between Frames", ["View"], None),
     uic!("multicam.toggleView", "Multi-Camera View", ["View"], Some("Shift+0")),
     uic!("multicam.recordToggle", "Multi-Camera Record On/Off Toggle", [], Some("0")),
     uic!("multicam.editCamerasDialog", "Edit Cameras…", [], None),

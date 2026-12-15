@@ -240,6 +240,7 @@ pub struct TimelineSetup {
     pub dynamic_waveforms: bool,
     pub centered_waveforms: bool,
     pub boosted_waveforms: bool,
+    pub audio_between_frames: bool,
 }
 
 impl Default for TimelineSetup {
@@ -265,6 +266,7 @@ impl TimelineSetup {
             dynamic_waveforms: extras.dynamic_waveforms,
             centered_waveforms: extras.centered_waveforms,
             boosted_waveforms: extras.boosted_waveforms,
+            audio_between_frames: extras.audio_between_frames,
         }
     }
 
@@ -275,6 +277,7 @@ impl TimelineSetup {
         (v.show_video_names, v.show_audio_names) = (self.show_video_names, self.show_audio_names);
         (extras.dynamic_waveforms, extras.centered_waveforms, extras.boosted_waveforms) =
             (self.dynamic_waveforms, self.centered_waveforms, self.boosted_waveforms);
+        extras.audio_between_frames = self.audio_between_frames;
     }
 
     /// The setup in `path`, the default when there is none. The file is not trusted: a number out of range is brought

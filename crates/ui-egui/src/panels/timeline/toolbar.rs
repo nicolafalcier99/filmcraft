@@ -56,15 +56,29 @@ pub(crate) fn centered_waveforms(ui: &mut Ui, on: bool) -> Response {
         .response
 }
 
+/// Shows the Edit Audio Between Frames toggle, the lead slot's fourth member, lit while a drag that takes audio clips
+/// alone lands on the audio samples of the sequence instead of its frames. The response goes back through the lead
+/// slot to [`after`], which runs View ▸ Edit Audio Between Frames.
+pub(crate) fn audio_between_frames(ui: &mut Ui, on: bool) -> Response {
+    ToggleButton::new(tl!("Edit Audio Between Frames"), Bind::given(on))
+        .icon(IconSpec::svg(IconId::new("ruler")))
+        .icon_only()
+        .automation_key("timeline.toggle.audioBetweenFrames")
+        .show(ui)
+        .edit
+        .response
+}
+
 /// Maps what the framework's toolbar buttons reported to engine commands. The commands toggle, so no
 /// `on` parameter is sent.
 pub(crate) fn after(app: &mut FilmcraftApp, ctx: &egui::Context, toolbar: &TimelineToolbar) {
-    // The lead slot's members come back in the order `toolbar_lead` returned them: Nest, then the two waveform toggles.
+    // The lead slot's members come back in the order `toolbar_lead` returned them: Nest, the two waveform toggles, then
+    // Edit Audio Between Frames.
     if toolbar.lead.first().is_some_and(Response::clicked) {
         run(app, "sequence.nestSequences", json!({}));
     }
     // through the menu path, so each button and its View menu item stay one switch
-    for (member, command) in [(1, "view.dynamicAudioWaveforms"), (2, "view.centeredAudioWaveforms")] {
+    for (member, command) in [(1, "view.dynamicAudioWaveforms"), (2, "view.centeredAudioWaveforms"), (3, "view.editAudioBetweenFrames")] {
         if toolbar.lead.get(member).is_some_and(Response::clicked)
             && let Err(e) = crate::menus::invoke(app, ctx, command, json!({}))
         {
