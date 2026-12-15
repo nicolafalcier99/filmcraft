@@ -180,6 +180,32 @@ fn a_drag_along_the_bar_of_an_unmarked_clip_scrubs() {
     assert_eq!(h.state().session.project.to_json(), before, "and the clip gets no marks");
 }
 
+/// A press on the Source waveform and a drag along it scrubs, whether the hand moves in small steps or fast: the
+/// playhead follows to where the pointer is.
+#[test]
+fn a_drag_along_the_waveform_scrubs() {
+    for step_points in [2.0_f32, 40.0] {
+        let mut h = harness(11);
+        let wave = control_rect(&h, "source.waveform");
+        let at = |x: f32| egui::pos2(wave.left() + x, wave.center().y);
+        let playhead = |h: &Harness<'static, FilmcraftApp>| h.state().session.state.source_playhead;
+        let from = wave.width() * 0.3;
+        pointer(&mut h, at(from), Some(true));
+        let pressed = playhead(&h);
+        let mut seen = vec![pressed];
+        let mut x = from;
+        while x < wave.width() * 0.6 {
+            x += step_points;
+            pointer(&mut h, at(x), None);
+            seen.push(playhead(&h));
+        }
+        pointer(&mut h, at(x), Some(false));
+        let moved = seen.windows(2).filter(|pair| pair[1] > pair[0]).count();
+        assert!(moved * 2 > seen.len(), "steps of {step_points} pt: the playhead follows the drag: moved in {moved} of {} steps: {seen:?}", seen.len() - 1);
+        assert!(playhead(&h) > pressed, "steps of {step_points} pt: the release leaves the playhead where the drag ended");
+    }
+}
+
 fn marked_harness() -> Harness<'static, FilmcraftApp> {
     let mut h = harness(5);
     let view = filmcraft_engine::clip_ops::source_view(&h.state().session, filmcraft_engine::project::ItemId(5)).unwrap();
