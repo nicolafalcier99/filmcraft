@@ -6,6 +6,7 @@
 //! `ui.dock` stays the saved source of truth: the area shows a live `Workspace` that follows it
 //! and writes nothing itself, and every change it reports runs through `window.dockAction`.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use craft::behavior::DockSide;
@@ -13,8 +14,8 @@ use craft::behavior::dock::{Action, Layout, Node, Permissions};
 use craft::host::target::WindowKind;
 use craft::ui::contract::{Bind, BodyCx, Tracked};
 use craft::ui::docking::{
-    DividerKind, DockCommands, DockConfig, DockEvent, DockPanels, DockScene, DockSizes, DockTo, DragUnit, FloatSpace, HeaderPlace, PanelSpec, PanelSpecs,
-    SourceKind, actions, move_actions,
+    DividerKind, DockCommands, DockConfig, DockEvent, DockPanels, DockScene, DockSizes, DockTo, DragUnit, FloatSpace, HeaderPlace, HidePanels, PanelKey,
+    PanelSpec, PanelSpecs, SourceKind, actions, move_actions,
 };
 use craft::ui::menu::PanelRow;
 use craft::ui::patterns::dock::DockArea;
@@ -349,6 +350,16 @@ impl FilmcraftApp {
         }
         self.sync_live();
         let maximized = self.ui.keys.maximized.filter(|panel| self.ui.dock.is_docked(*panel));
+        // Across the width only: the frame's row is its own, the rows above and below stay.
+        let widened = maximized.filter(|_| self.ui.keys.maximized_width);
+        if let Some(panel) = widened {
+            let beside = self.ui.dock.panels_beside(panel);
+            let keep: BTreeSet<PanelKey> = self.ui.dock.panels().into_iter().filter(|shown| !beside.contains(shown)).map(PanelKey::of).collect();
+            if *self.dock_width_keep != keep {
+                self.dock_width_keep.edit(|kept| *kept = keep);
+            }
+        }
+        let width_keep = std::mem::replace(&mut self.dock_width_keep, Tracked::new(BTreeSet::new()));
         let workspace = Arc::clone(&self.dock_live);
         let specs = std::mem::replace(&mut self.dock_specs, Tracked::new(FilmSpecs::default()));
         // FilmCraft's window is all groups: drops on all four window edges, Ctrl/Cmd-drag undocks,
@@ -380,8 +391,10 @@ impl FilmcraftApp {
         let focused = self.ui.focused;
         let mut panels = FilmPanels { app: self, open, active, seq_events: Vec::new() };
         let mut area = DockArea::new(DOCK_KEY, Bind::given(workspace), &specs, &mut panels, config).current_panel(focused);
-        if let Some(panel) = maximized {
-            area = area.maximized(panel);
+        match (maximized, widened) {
+            (_, Some(_)) => area = area.hide(HidePanels::Except(&width_keep)),
+            (Some(panel), None) => area = area.maximized(panel),
+            (None, None) => {}
         }
         if let Some(panel) = focus {
             area = area.focus(panel);
@@ -392,6 +405,7 @@ impl FilmcraftApp {
         let output = area.show(&mut child);
         let FilmPanels { seq_events, .. } = panels;
         self.dock_specs = specs;
+        self.dock_width_keep = width_keep;
         self.dock_id = Some(output.response.id);
         self.dock_windows = output.windows;
         if output.float_space.is_some() {
