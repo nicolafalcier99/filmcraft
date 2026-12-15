@@ -473,11 +473,14 @@ impl ct::TimelineModel for SequenceModel<'_> {
     }
 
     fn clip_line(&self, clip: ct::ClipId) -> Option<ct::ValueLineInfo<'_>> {
-        self.storage.clip_lines.get(&clip.0).map(LineData::info)
+        // Settings › Timeline says how far out the keyframes stay
+        let cover = self.app.session.prefs.timeline.keyframe_cover();
+        self.storage.clip_lines.get(&clip.0).map(|line| line.info().keys_hide_past(cover))
     }
 
     fn track_line(&self, track: ct::TrackId) -> Option<ct::ValueLineInfo<'_>> {
-        self.storage.track_lines.get(&track.0).map(LineData::info)
+        let cover = self.app.session.prefs.timeline.keyframe_cover();
+        self.storage.track_lines.get(&track.0).map(|line| line.info().keys_hide_past(cover))
     }
 
     fn transitions(&self, track: ct::TrackId, visible: TimeRange) -> Vec<TransitionInfo> {
