@@ -79,18 +79,20 @@ fn maximize_frame_takes_over_from_the_width_and_back() {
     assert_eq!(d.timeline(), before, "and restores the layout");
 }
 
-/// The command is in the Window menu with a default key, and the key runs it.
+/// The command is in the Window menu, and Shift+` runs it: the key Nick asked for.
 #[test]
 fn the_width_command_has_a_menu_row_and_a_key() {
     let mut d = Driver::demo();
     let menus = d.ok("ui.menu.list", json!({}));
     let row = menus.as_array().unwrap().iter().find(|m| m["id"] == COMMAND).unwrap_or_else(|| panic!("no menu row for {COMMAND}")).clone();
     assert_eq!(row["label"], "Maximize or Restore Active Frame Width", "{row}");
-    let key = row["shortcut"].as_str().unwrap_or_else(|| panic!("the row has a default key: {row}")).to_owned();
+    assert!(row["shortcut"].as_str().is_some(), "the row shows its key: {row}");
+    let key = "Shift+`";
     let before = d.timeline();
     d.ok("ui.key", json!({"key": key}));
     d.frames(3);
     assert!(d.timeline()[0] < 40.0, "{key} widens the Timeline");
+    assert!(d.tab("Program").is_some(), "{key} leaves the monitor above the Timeline: it is the width, not Maximize Frame");
     d.ok("ui.key", json!({"key": key}));
     d.frames(3);
     assert_eq!(d.timeline(), before, "{key} again restores it");

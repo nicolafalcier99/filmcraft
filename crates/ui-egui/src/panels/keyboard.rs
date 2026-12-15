@@ -5,7 +5,8 @@
 //!
 //! | Id | Premiere command | Default key (scope) |
 //! |---|---|---|
-//! | `window.maximizeFrame` / `window.maximizeFrameUnderCursor` | Maximize or Restore Active Frame / Frame Under Cursor | Shift+` / ` |
+//! | `window.maximizeFrame` / `window.maximizeFrameUnderCursor` | Maximize or Restore Active Frame / Frame Under Cursor | Alt+Shift+` / ` |
+//! | `window.maximizeFrameWidth` | (ours) Maximize or Restore Active Frame Width: the frame across the window, its height kept | Shift+` |
 //! | `window.toggleFullScreen` | Toggle Full Screen (the whole window) | |
 //! | `view.monitorFullScreen` | Full Screen on a Monitor (asks which connected display) | |
 //! | `view.restoreProgramMonitor` | Restore Program Monitor to its docked position | |
@@ -61,9 +62,9 @@ macro_rules! uic {
 /// Frontend commands added for keyboard parity. Panel-scoped keys are in the shortcut tables
 /// (`FILMCRAFT_PANEL`), so they have no application-wide default here.
 pub const COMMANDS: &[UiCommand] = &[
-    uic!("window.maximizeFrame", "Maximize or Restore Active Frame", [], Some("Shift+`")),
+    uic!("window.maximizeFrame", "Maximize or Restore Active Frame", [], Some("Alt+Shift+`")),
     uic!("window.maximizeFrameUnderCursor", "Maximize or Restore Frame Under Cursor", [], Some("`")),
-    uic!("window.maximizeFrameWidth", "Maximize or Restore Active Frame Width", ["Window"], Some("Alt+Shift+`")),
+    uic!("window.maximizeFrameWidth", "Maximize or Restore Active Frame Width", ["Window"], Some("Shift+`")),
     uic!("window.toggleFullScreen", "Toggle Full Screen", ["View"], None),
     uic!("view.monitorFullScreen", "Full Screen on Monitor", ["View"], None),
     uic!("view.restoreProgramMonitor", "Restore Program Monitor", ["View"], None),
