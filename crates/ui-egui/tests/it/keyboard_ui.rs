@@ -235,13 +235,13 @@ fn new_keys_work_in_the_app() {
     d.key("Cmd+Z");
     assert_eq!(start_of(&mut d), start, "undo puts the clip back");
 
-    // Shift+` maximizes the focused frame, again restores it
-    d.key("Shift+`");
+    // Alt+Shift+` maximizes the focused frame, again restores it (Shift+` is the frame's width)
+    d.key("Alt+Shift+`");
     assert_eq!(d.app().ui.keys.maximized, Some(filmcraft_ui_egui::dock::PanelKind::Timeline));
     let r = d.ok("ui.elements", json!({"prefix": "panel."}));
     let frames: Vec<&Value> = r.as_array().unwrap().iter().filter(|e| e["id"].as_str().is_some_and(|i| !i["panel.".len()..].contains('.'))).collect();
     assert_eq!(frames.len(), 1, "only the maximized panel is laid out: {r}");
-    d.key("Shift+`");
+    d.key("Alt+Shift+`");
     assert_eq!(d.app().ui.keys.maximized, None);
 
     // Project scope: Down moves the selection
