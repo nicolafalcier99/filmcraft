@@ -451,7 +451,9 @@ pub(super) static CATEGORIES: &[Category] = &[
                     f("labels.defaults.audio", "Audio", Kind::Label, true),
                     f("labels.defaults.still", "Still", Kind::Label, true),
                     f("labels.defaults.sequence", "Sequence", Kind::Label, true),
-                    f("labels.defaults.dynamicLink", "Dynamic Link", Kind::Label, false),
+                    // The label of a newly imported `.craftlink` item (`crate::craft_link_settings::label_for_import`).
+                    // The key keeps its first name: it is in saved preferences files.
+                    f("labels.defaults.dynamicLink", "Craft Link", Kind::Label, true),
                     f("labels.defaults.bin", "Bin", Kind::Label, false),
                     f("labels.defaults.captions", "Captions", Kind::Label, false),
                 ],
@@ -633,6 +635,18 @@ pub(super) static CATEGORIES: &[Category] = &[
     },
     // The agent settings (`integrations.*`): drawn whole by the shared Agents page, set only there.
     Category { id: "integrations", title: "AI Integrations", rows: &[Row::Custom("agents")], columns: Columns::Stacked },
+    // Craft Link (`craftLink.*`, `crate::craft_link_settings`): which EffectCraft serves linked compositions.
+    Category {
+        id: "craftLink",
+        title: "Craft Link",
+        columns: Columns::Stacked,
+        rows: &[
+            f("craftLink.effectcraftPath", "EffectCraft application", Kind::Text, true),
+            Row::Note(
+                "The EffectCraft that FilmCraft starts to show linked compositions: the full path of the application or of its program. Leave it empty to find EffectCraft automatically.",
+            ),
+        ],
+    },
 ];
 
 /// Every field of every category (groups flattened), in dialog order.
@@ -673,6 +687,10 @@ pub fn validate(key: &str, v: &Value) -> std::result::Result<(), String> {
     }
     if let Some(leaf) = key.strip_prefix("guides.safeZone.") {
         return crate::safe_zones::validate_pref(key, leaf, v);
+    }
+    // Settings ▸ Craft Link names a program FilmCraft starts: only an EffectCraft that is there.
+    if key == crate::craft_link_settings::EFFECTCRAFT_PATH_KEY {
+        return crate::craft_link_settings::validate_pref(key, v);
     }
     let kind = match field(key) {
         Some(f) => f.kind,

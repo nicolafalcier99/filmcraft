@@ -35,6 +35,21 @@ impl FilmcraftApp {
         let focused = self.native_window_focused.unwrap_or(false);
         let was_focused: bool = ctx.data(|d| d.get_temp(focus_key)).unwrap_or(focused);
         ctx.data_mut(|d| d.insert_temp(focus_key, focused));
+        // Craft Link: the link files alone, every 2 s, also with the growing-files setting off, so a
+        // save in EffectCraft shows while both windows are in view.
+        let link_key = egui::Id::unique("mediaWatch.lastLinkScan");
+        if filmcraft_engine::media_watch::has_link_files(&self.session.project) {
+            let last_link: f64 = ctx.data(|d| d.get_temp(link_key)).unwrap_or(f64::NEG_INFINITY);
+            let last_full: f64 = ctx.data(|d| d.get_temp(last_key)).unwrap_or(f64::NEG_INFINITY);
+            let full_look_due = on && (now - last_full >= every || (focused && !was_focused));
+            if !full_look_due && (now - last_link >= 2.0 || (focused && !was_focused)) {
+                ctx.data_mut(|d| d.insert_temp(link_key, now));
+                self.session.start_link_scan();
+            }
+            // while a look runs, come back soon to apply it
+            let link_wait = if self.session.media_scan.is_some() { 0.1 } else { 2.0 };
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(link_wait));
+        }
         if !on || !filmcraft_engine::media_watch::has_media_files(&self.session.project) {
             return;
         }

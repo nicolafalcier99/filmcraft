@@ -166,7 +166,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         // ---------------- Edit ----------------
         spec("edit.find", "Find…", &["Edit"], Some("Cmd+F"), FIND_PARAMS, always, find),
         spec("edit.findNext", "Find Next", &["Edit"], None, "{}", has_find, find_next),
-        spec("edit.editOriginal", "Edit Original", &["Edit"], Some("Cmd+E"), r#"{"items":[id]?}"#, has_original, edit_original),
+        spec("edit.editOriginal", "Edit Original", &["Edit"], Some("Cmd+E"), r#"{"items":[id]?}"#, has_original, edit_original_or_link),
         // Project panel context menu (not in the File menu): reveal the clip's media file.
         query("file.reveal", "Reveal in Finder", &[], None, r#"{"items":[id]?}"#, has_file_selection, edit_original),
         // ---------------- Clip ----------------
@@ -249,7 +249,13 @@ pub(crate) fn apply_layout(v: &mut Vec<CommandSpec>) {
         (At::After("clip.speedDuration"), vec!["clip.sceneEditDetection"]),
         (
             At::After("clip.replaceFromBin"),
-            vec!["clip.restoreCaptionsFromSource", "clip.updateMetadata", "clip.generateAudioWaveform", "clip.automateToSequence"],
+            vec![
+                "link.replaceWithComposition",
+                "clip.restoreCaptionsFromSource",
+                "clip.updateMetadata",
+                "clip.generateAudioWaveform",
+                "clip.automateToSequence",
+            ],
         ),
         (At::After("sequence.applyAudioTransition"), vec!["trim.applyDefaultTransition"]),
         (At::After("sequence.showThroughEdits"), vec!["sequence.normalizeMixTrack"]),
@@ -258,6 +264,8 @@ pub(crate) fn apply_layout(v: &mut Vec<CommandSpec>) {
         (At::After("markers.addChapter"), vec!["markers.addFlashCue"]),
         (At::Before("file.close"), vec!["file.open"]),
         (At::After("media.makeOffline"), vec!["file.importFromMediaBrowser", "file.import", "file.importImageSequence"]),
+        // File ▸ Craft Link, right under the imports
+        (At::After("file.importImageSequence"), vec!["link.importComposition", "link.refresh", "link.editOriginal"]),
     ];
     for (at, ids) in layout {
         let mut run = Vec::new();
@@ -1175,6 +1183,14 @@ pub(crate) fn openable_original(path: &str) -> std::result::Result<(), String> {
         return Err(format!("Edit Original opens media files only; “{name}” is not one"));
     }
     Ok(())
+}
+
+/// Edit Original: a Craft Link clip opens in the application that made it, any other clip as before.
+fn edit_original_or_link(s: &mut Session, p: &Value) -> Result<Value> {
+    if let Some(item) = targets(s, p).into_iter().find(|i| crate::craft_link_open::is_link_item(s, *i)) {
+        return s.execute(crate::craft_link_open::ID, json!({"item": item.0}));
+    }
+    edit_original(s, p)
 }
 
 fn edit_original(s: &mut Session, p: &Value) -> Result<Value> {

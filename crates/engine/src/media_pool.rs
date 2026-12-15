@@ -229,6 +229,9 @@ struct PictureContent {
     hashes: HashMap<ItemId, u64>,
 }
 
+/// An opener by path: `None` when the file is not its kind.
+pub type PathOpener = fn(path: &str) -> Option<Result<SharedSource, MediaError>>;
+
 pub struct MediaPool {
     sources: RwLock<Sources>,
     proxies: RwLock<HashMap<ItemId, (String, SharedSource, String)>>,
@@ -238,6 +241,9 @@ pub struct MediaPool {
     failures: Arc<Mutex<HashMap<ItemId, u32>>>,
     /// Openers tried before the built-in ones (MP4/MOV + codecs register here).
     pub openers: RwLock<Vec<Opener>>,
+    /// Openers that need the file's own path, tried before every other one (a Craft Link file
+    /// names its project relative to its own folder).
+    path_openers: RwLock<Vec<PathOpener>>,
     /// Media and proxy paths that came from a document, with that document's path (see
     /// [`Self::follow`]).
     stored: RwLock<HashMap<String, Option<PathBuf>>>,
@@ -254,6 +260,7 @@ impl Default for MediaPool {
             use_proxies: AtomicBool::new(false),
             failures: Arc::default(),
             openers: RwLock::new(filmcraft_codecs::openers()),
+            path_openers: RwLock::new(vec![filmcraft_link::source::open_link_path]),
             stored: RwLock::default(),
             picture_content: Mutex::default(),
         }
@@ -351,6 +358,17 @@ fn file_name(path: &str) -> String {
 impl MediaPool {
     pub fn register_opener(&self, o: Opener) {
         self.openers.write().unwrap_or_else(PoisonError::into_inner).push(o);
+    }
+
+    /// Register an opener that is given the file's path; it is tried before the others.
+    pub fn register_path_opener(&self, o: PathOpener) {
+        self.path_openers.write().unwrap_or_else(PoisonError::into_inner).push(o);
+    }
+
+    /// The source a path opener makes of `path`, `None` when the file is none of theirs.
+    fn open_by_path(&self, path: &str) -> Option<Result<SharedSource, MediaError>> {
+        let openers = self.path_openers.read().unwrap_or_else(PoisonError::into_inner).clone();
+        openers.iter().find_map(|o| o(path))
     }
 
     /// Cache a source for an item, valid whatever the item's reference (generators).
@@ -674,6 +692,9 @@ impl MediaPool {
 
     /// Open `input`, the file `path` as the host gives it.
     pub(crate) fn open_input(&self, path: &str, input: Input) -> Result<SharedSource, MediaError> {
+        if let Some(src) = self.open_by_path(&input.file) {
+            return src;
+        }
         match input.bytes {
             Bytes::Reader(r) => {
                 let openers = self.openers.read().unwrap_or_else(PoisonError::into_inner).clone();

@@ -319,8 +319,34 @@ pub type SharedSource = Arc<dyn MediaSource>;
 /// File extensions we recognise at import (the media browser filters on these).
 pub const STILL_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "tif", "tiff", "bmp", "tga", "dpx", "exr", "hdr", "dng", "psd"];
 pub const AUDIO_EXTENSIONS: &[&str] = &["wav", "wave", "bwf", "aif", "aiff", "mp3", "mp2", "m4a", "aac", "flac", "ogg", "opus"];
+/// `craftlink` is a Craft Link file: a small JSON file that names a composition of an EffectCraft
+/// project (a dynamic link). It imports and plays as a movie; its frames come from EffectCraft
+/// through the opener the application registers. Without that opener it does not open, as any
+/// file of an unknown format.
 pub const VIDEO_EXTENSIONS: &[&str] = &[
-    "mp4", "m4v", "mov", "mkv", "webm", "avi", "mxf", "mts", "m2ts", "m2t", "ts", "mpg", "mpeg", "vob", "mod", "tod", "m2v", "m1v", "mpv", "3gp", "y4m", "apv",
+    "mp4",
+    "m4v",
+    "mov",
+    "mkv",
+    "webm",
+    "avi",
+    "mxf",
+    "mts",
+    "m2ts",
+    "m2t",
+    "ts",
+    "mpg",
+    "mpeg",
+    "vob",
+    "mod",
+    "tod",
+    "m2v",
+    "m1v",
+    "mpv",
+    "3gp",
+    "y4m",
+    "apv",
+    "craftlink",
 ];
 
 pub fn is_importable(path: &Path) -> bool {

@@ -243,7 +243,11 @@ pub(crate) const CLIP_MENU: &[&[(&str, &str)]] = &[
         ("Clear", "edit.clear"),
         ("Ripple Delete", "edit.rippleDelete"),
     ],
-    &[("Edit Original", "edit.editOriginal"), ("Replace With Clip From Source Monitor", "clip.replaceFromSource")],
+    &[
+        ("Edit Original", "edit.editOriginal"),
+        ("Replace With Clip From Source Monitor", "clip.replaceFromSource"),
+        ("Replace With EffectCraft Composition", "link.replaceWithComposition"),
+    ],
     &[
         ("Enable", "clip.enable"),
         ("Link", "clip.link"),

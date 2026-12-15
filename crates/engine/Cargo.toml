@@ -26,6 +26,9 @@ filmcraft-geom = { workspace = true }
 filmcraft-color = { workspace = true }
 filmcraft-frame = { workspace = true }
 filmcraft-media = { workspace = true }
+# Craft Link: an EffectCraft composition as a media source, and the protocol it speaks.
+craft-link = { workspace = true }
+filmcraft-link = { workspace = true }
 craft-media = { workspace = true, features = ["mxf"] }
 filmcraft-codecs = { workspace = true }
 filmcraft-project = { workspace = true }

@@ -43,8 +43,14 @@ fn import_handles(app: &mut FilmcraftApp, handles: Vec<FileHandle>, bin: Option<
 }
 
 /// File ▸ Import: imports the picked files into `bin` (the shown Project bin without one).
-fn import_picked(app: &mut FilmcraftApp, picked: Picked, bin: Option<Value>) {
+fn import_picked(app: &mut FilmcraftApp, ctx: &egui::Context, picked: Picked, bin: Option<Value>) {
     let paths = picked_paths(&picked);
+    if paths.is_empty() {
+        return;
+    }
+    // a picked EffectCraft project goes to Craft Link, as a dropped one does; the media picked with it imports here
+    let into = bin.as_ref().and_then(Value::as_u64).map_or_else(|| app.import_bin(), filmcraft_project::BinId);
+    let paths = app.link_effectcraft_projects(ctx, paths, into);
     if paths.is_empty() {
         return;
     }
@@ -124,16 +130,18 @@ impl FilmcraftApp {
                     .chain(filmcraft_media::AUDIO_EXTENSIONS)
                     .chain(filmcraft_media::STILL_EXTENSIONS)
                     .chain(&filmcraft_engine::interchange::EXTENSIONS)
-                    .chain(&["srt", "vtt", "scc", "prfpset", "fcproj"])
+                    // `ecproj`: an EffectCraft project, whose compositions Craft Link lists (`import_picked`)
+                    .chain(&["srt", "vtt", "scc", "prfpset", "fcproj", "ecproj"])
                     .copied()
                     .collect();
                 let bin = params.get("bin").cloned();
                 let handle_bin = bin.clone();
                 // a system without the FilmCraft type can still show projects for import
                 let request = PickRequest::open_many("import").filter(tl!("Media"), &exts).filter(tl!("All files"), &["*"]);
+                let ctx = ctx.clone();
                 self.pick_by_reference(
                     request,
-                    move |app, picked| import_picked(app, picked, bin),
+                    move |app, picked| import_picked(app, &ctx, picked, bin),
                     move |app, handles| import_handles(app, handles, handle_bin),
                 )
             }

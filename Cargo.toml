@@ -46,6 +46,11 @@ filmcraft-ui-egui = { path = "crates/ui-egui" }
 filmcraft-automation = { path = "crates/automation" }
 filmcraft-platform = { path = "crates/platform" }
 filmcraft-testkit = { path = "crates/testkit" }
+# Craft Link: the protocol shared with EffectCraft (an exact copy of its crates/craft-link), the
+# client side (a composition as a media source) and the server side (sequences served).
+craft-link = { path = "crates/craft-link" }
+filmcraft-link = { path = "crates/link" }
+filmcraft-link-host = { path = "crates/link-host" }
 
 # foundation
 thiserror = "2"

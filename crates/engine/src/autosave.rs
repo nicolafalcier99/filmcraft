@@ -203,6 +203,8 @@ pub struct Preferences {
     /// and `prefs.reset` refuse this section ([`crate::Session::set_agent_settings`] is the dialog's
     /// way in).
     pub integrations: Integrations,
+    /// Settings ▸ Craft Link: which EffectCraft serves linked compositions.
+    pub craft_link: crate::craft_link_settings::CraftLinkPrefs,
 }
 
 impl Default for Preferences {
@@ -232,6 +234,7 @@ impl Default for Preferences {
             project_panel: Default::default(),
             media_browser: Default::default(),
             integrations: Default::default(),
+            craft_link: Default::default(),
         }
     }
 }

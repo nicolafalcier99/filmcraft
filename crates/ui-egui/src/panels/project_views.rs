@@ -498,6 +498,10 @@ pub(crate) fn item_nodes(app: &FilmcraftApp, id: ItemId, targets: &[u64]) -> Vec
     let file = |m: &filmcraft_project::MediaRef| matches!(m, filmcraft_project::MediaRef::File { .. });
     let can_reveal = app.session.project.resolve_media(id).is_some_and(|(_, m, _)| file(&m.media));
     nodes.push(row("file.reveal", json!({"items": [id.0]}), "Reveal in Finder", k("file.reveal")).enabled(can_reveal));
+    // a Craft Link item: open its composition's project in the application that made it
+    if filmcraft_engine::craft_link_open::is_link_item(&app.session, id) {
+        nodes.push(row("link.editOriginal", json!({"item": id.0}), "Edit Original", k("link.editOriginal")));
+    }
     if matches!(&kind, ItemKind::Media(m) if file(&m.media)) {
         nodes.push(Node::Separator);
         nodes.push(on_items(&one, "media.linkMedia", json!({}), "Link Media…", k("linkMedia")));

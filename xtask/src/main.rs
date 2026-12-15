@@ -48,6 +48,9 @@ const LAYERS: &[(&str, u8)] = &[
     ("dng", 0),
     ("frame", 1),
     ("media", 1),
+    // Craft Link: the protocol shared with EffectCraft, and a composition as a media source
+    ("craft-link", 0),
+    ("link", 2),
     ("project", 1),
     ("audio-dsp", 1),
     ("text", 1),
@@ -72,6 +75,8 @@ const LAYERS: &[(&str, u8)] = &[
     ("platform", 5),
     ("ui-egui", 5),
     ("automation", 5),
+    // Craft Link: FilmCraft sequences served to EffectCraft
+    ("link-host", 5),
     ("filmcraft", 6),
     ("cli", 6),
     ("web", 6),
