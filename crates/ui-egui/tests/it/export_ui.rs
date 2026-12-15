@@ -702,6 +702,33 @@ fn version_number_ticked(d: &Driver) -> bool {
     d.harness.get_by_role_and_label(Role::CheckBox, "Version Number").accesskit_node().toggled() == Some(Toggled::True)
 }
 
+/// With Version Number on, the page asks the engine for the file's name about once a second. While the page's range
+/// cannot be exported (a custom range that ends before it starts) it does not ask: every ask would be an error in the
+/// session's log, one more each second, without the user doing anything.
+#[test]
+fn version_number_with_a_range_that_cannot_be_exported_fills_no_log() {
+    let mut d = Driver::new("version-bad-range");
+    d.ok("ui.set", json!({"mode": "export"}));
+    let loc = d.dir.to_string_lossy().to_string();
+    d.ok(
+        "ui.set",
+        json!({"export": {"preset": "Waveform Audio 48 kHz 16-bit", "location": loc, "fileName": "clip", "range": "custom", "customStart": 2.0, "customEnd": 1.0}}),
+    );
+    d.exec("prefs.set", json!({"key": "media.exportVersionNumber", "value": true}));
+    d.frames(3);
+    assert!(version_number_ticked(&d), "premise: Version Number is on");
+    let errors = |d: &mut Driver| d.app().session.log.entries.iter().filter(|entry| format!("{entry:?}").contains("export.resolve")).count();
+    let at_first = errors(&mut d);
+    // long enough for several asks
+    let started = std::time::Instant::now();
+    d.wait_until("a few seconds of the page", |d| {
+        d.frames(10);
+        started.elapsed().as_secs_f64() > 2.5
+    });
+    assert_eq!(errors(&mut d), at_first, "the log got no export.resolve entries while the page was open");
+    assert_eq!(at_first, 0, "and none when the page opened: {:?}", d.app().session.log.entries);
+}
+
 /// Version Number on the Export page: the check box under File Name puts the next free version
 /// ending into the name the Summary shows, and the name follows the files in the folder and the
 /// queue. A typed number is used for one export. The Media setting ticks the box while the page's

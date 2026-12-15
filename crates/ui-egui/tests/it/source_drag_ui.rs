@@ -158,6 +158,28 @@ fn clear_in_out_shortcut_addresses_the_focused_monitor_and_is_undoable() {
     }
 }
 
+/// A drag along the Source monitor's bar scrubs a clip that has no marks: the band the bar shows over the whole clip
+/// is no range to move, and the drag sets no marks. (With both marks set the band's body moves them:
+/// `range_handles_preview_then_commit_one_undo_step`.)
+#[test]
+fn a_drag_along_the_bar_of_an_unmarked_clip_scrubs() {
+    let mut h = harness(5);
+    let before = h.state().session.project.to_json();
+    let bar = control_rect(&h, "source.scrubBar");
+    let at = |share: f32| egui::pos2(bar.left() + bar.width() * share, bar.center().y);
+    let playhead = |h: &Harness<'static, FilmcraftApp>| h.state().session.state.source_playhead;
+    pointer(&mut h, at(0.3), Some(true));
+    let pressed = playhead(&h);
+    pointer(&mut h, at(0.5), None);
+    let halfway = playhead(&h);
+    pointer(&mut h, at(0.7), None);
+    let further = playhead(&h);
+    pointer(&mut h, at(0.7), Some(false));
+    assert!(pressed < halfway && halfway < further, "the playhead follows the drag: {pressed:?}, {halfway:?}, {further:?}");
+    assert!(monitor::range_draft(h.state(), Which::Source).is_none(), "no range is dragged");
+    assert_eq!(h.state().session.project.to_json(), before, "and the clip gets no marks");
+}
+
 fn marked_harness() -> Harness<'static, FilmcraftApp> {
     let mut h = harness(5);
     let view = filmcraft_engine::clip_ops::source_view(&h.state().session, filmcraft_engine::project::ItemId(5)).unwrap();

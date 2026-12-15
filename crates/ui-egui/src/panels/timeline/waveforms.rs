@@ -71,13 +71,23 @@ impl<K: Clone + Eq + std::hash::Hash + Send + 'static, R: Send + 'static> Lane<K
 /// per frame cost more than drawing.
 pub(super) struct Peaks {
     list: Arc<Vec<(f32, f32)>>,
+    /// The lowest and highest of every [`COARSE`] peaks of `list`, for a column that stands for many of them.
+    coarse: Vec<(f32, f32)>,
     max: f32,
+    /// The pool's generation of the item's source the list was read from (`MediaPool::source_generation`); not used
+    /// for a nested sequence, whose list goes by its content key.
+    generation: u64,
 }
 
-/// What a peak job made. `from` is the content key of a nested sequence's sound the list was mixed from.
+/// How many peaks one entry of [`Peaks::coarse`] stands for.
+const COARSE: usize = 64;
+
+/// What a peak job made. `from` is the content key of a nested sequence's sound the list was mixed from, `generation`
+/// the pool's generation of a media item's source when the job was sent.
 struct Made {
     list: Vec<(f32, f32)>,
     from: Option<u64>,
+    generation: u64,
 }
 
 /// The cached waveform peaks of the Timeline's clips.
@@ -92,6 +102,8 @@ pub struct PeakCache {
     lane: Lane<PeakKey, Option<Made>>,
     /// The items whose sound is read again whatever the media cache holds (Generate Audio Waveform).
     anew: HashSet<ItemId>,
+    /// The waveform colour found for each clip colour ([`ink`]): the search is the same for every clip of a label.
+    inks: Mutex<HashMap<Color32, Color32>>,
     /// The samples of the sounds shown at a close zoom.
     pub(super) samples: SampleCache,
 }
@@ -106,7 +118,7 @@ impl PeakCache {
     /// finished but were not taken yet, which the next pump would otherwise put back on show. Its peaks are then made
     /// from its sound, not from the media cache.
     pub fn forget(&mut self, item: ItemId) {
-        let PeakCache { shown, made_from, seen, lane, anew, samples } = self;
+        let PeakCache { shown, made_from, seen, lane, anew, samples, .. } = self;
         anew.insert(item);
         samples.forget(item);
         if let Some(queue) = lane.existing() {
@@ -139,15 +151,20 @@ impl PeakCache {
             return self.request_sequence(app, ctx, item);
         }
         let key = (item, stream);
-        if let Some(p) = self.shown.get(&key) {
-            return Some(p);
+        // The list on show is the item's sound while the pool still reads the source it was made from. A file that
+        // changed on disk and was read again, or a relink, is another sound: its list is made again, and until it is
+        // here the old one stays on show (as a nested sequence's does).
+        let generation = self.source_generation(app, item);
+        let have = self.shown.get(&key);
+        if have.is_some_and(|p| p.generation == generation) {
+            return have;
         }
-        let queue = self.lane.existing()?;
+        let Some(queue) = self.lane.existing() else { return have };
         if queue.contains(&key) {
-            return None;
+            return have;
         }
         // No source: try again on a later pass instead of leaving the item pending forever.
-        let src = app.session.source(item)?;
+        let Some(src) = app.session.source(item) else { return have };
         let dur = src.info().duration;
         let wake = ctx.map(Repaint::of);
         // the offline slate's silence is not the file's sound
@@ -155,9 +172,25 @@ impl PeakCache {
         let (reuse, services) = (!self.anew.contains(&item), app.session.services.clone());
         queue.submit(key, Priority::VISIBLE, move |_| {
             let _wake = wake;
-            Some(Made { list: cached_peaks(request.as_ref(), reuse, &*services, || source_peaks(&*src, stream, dur)), from: None })
+            Some(Made { list: cached_peaks(request.as_ref(), reuse, &*services, || source_peaks(&*src, stream, dur)), from: None, generation })
         });
-        None
+        have
+    }
+
+    /// The pool's generation of the source `item` is read from, a subclip through the media it ends in.
+    pub(super) fn source_generation(&self, app: &FilmcraftApp, item: ItemId) -> u64 {
+        let owner = app.session.project.resolve_media(item).map_or(item, |(owner, _, _)| owner);
+        app.session.media.source_generation(owner)
+    }
+
+    /// The waveform colour on a clip of colour `fill` ([`ink`]), found once for each colour.
+    fn ink(&self, fill: Color32) -> Color32 {
+        let mut inks = self.inks.lock().unwrap_or_else(|e| e.into_inner());
+        // clips have one of a few label colours; a guard against a colour that changes all the time
+        if inks.len() > 256 {
+            inks.clear();
+        }
+        *inks.entry(fill).or_insert_with(|| ink(fill))
     }
 
     /// The content key of a nested sequence's sound, as it is now.
@@ -199,7 +232,7 @@ impl PeakCache {
                 let buf = filmcraft_render::audio::mix_sequence(&project, seq, start, n, &provider);
                 (!buf.channels.is_empty()).then_some(buf.channels)
             })?;
-            Some(Made { list, from: Some(content) })
+            Some(Made { list, from: Some(content), generation: 0 })
         });
         have
     }
@@ -221,7 +254,8 @@ pub(super) fn pump_peaks(app: &mut FilmcraftApp, ctx: &egui::Context) {
 fn take(shown: &mut HashMap<PeakKey, Peaks>, made_from: &mut HashMap<ItemId, u64>, key: PeakKey, made: Option<Made>) {
     let Some(made) = made else { return };
     let max = made.list.iter().fold(0f32, |m, (a, b)| m.max(a.abs()).max(b.abs()));
-    shown.insert(key, Peaks { list: Arc::new(made.list), max });
+    let coarse = made.list.chunks(COARSE).map(|peaks| peaks.iter().fold((0.0, 0.0), |(l, h): (f32, f32), (lo, hi)| (l.min(*lo), h.max(*hi)))).collect();
+    shown.insert(key, Peaks { list: Arc::new(made.list), coarse, max, generation: made.generation });
     if let Some(from) = made.from {
         made_from.insert(key.0, from);
     }
@@ -262,18 +296,40 @@ pub(super) fn paint(app: &FilmcraftApp, cx: &ContentPainterCx<'_>, face: &ClipFa
     };
     // single samples make a line, which a hairline on a dense display would leave too faint
     let thin = if samples.is_some() { step.max(1.0) } else { step };
+    // what is the same for every column is found once: the clip's Volume (one gain unless it has keyframes), and where
+    // a column begins, which is where the one before it ended
+    let volume = crate::panels::timeline_volume::waveform_gain(it);
+    let mut from = media_at(first);
     let columns: Vec<[f32; 3]> = (first..=last)
         .map(|k| {
-            let (from, to) = (media_at(k), media_at(k + 1));
-            let (low, high) =
-                samples.and_then(|samples| samples.span(from, to)).unwrap_or_else(|| span_over(&peaks.list, from * PEAKS_PER_SECOND, to * PEAKS_PER_SECOND));
-            let gain = crate::panels::timeline_volume::gain_at(it, time_at(k)) * gain;
+            let to = media_at(k + 1);
+            let (low, high) = samples
+                .and_then(|samples| samples.span(from, to))
+                .unwrap_or_else(|| span_coarse(&peaks.list, &peaks.coarse, from * PEAKS_PER_SECOND, to * PEAKS_PER_SECOND));
+            from = to;
+            let gain = volume(time_at(k)) * gain;
             let on_scale = |level: f32| on_scale(level * gain, extras.dynamic_waveforms);
             let (top, bottom) = column(area, (on_scale(low), on_scale(high)), extras.centered_waveforms, thin);
             [face.lane_left + ((head + (k as f64 + 0.5) * width) * per_second) as f32, top, bottom]
         })
         .collect();
-    cx.clipped(shown, |cx| cx.data_shapes([Shape::from(strip(&columns, ink(face.fill.0)))]));
+    cx.clipped(shown, |cx| cx.data_shapes([Shape::from(strip(&columns, app.tl.peaks.ink(face.fill.0)))]));
+}
+
+/// [`span_over`] for a span of many peaks: the whole groups of [`COARSE`] peaks inside it are read from `coarse` (the
+/// lowest and highest of each group of `list`), the peaks before and after them from `list`. The answer is the same;
+/// zoomed far out, a column then reads a sixty-fourth of the peaks it stands for.
+fn span_coarse(list: &[(f32, f32)], coarse: &[(f32, f32)], from: f64, to: f64) -> (f32, f32) {
+    let (low, high) = (from.min(to), from.max(to));
+    let len = list.len() as f64;
+    if list.is_empty() || high <= 0.0 || low >= len || high - low < (2 * COARSE) as f64 {
+        return span_over(list, from, to);
+    }
+    let (a, b) = (low.max(0.0) as usize, high.min(len).ceil() as usize);
+    let (first, last) = (a.div_ceil(COARSE), b / COARSE);
+    let over = |peaks: &[(f32, f32)], (l, h): (f32, f32)| peaks.iter().fold((l, h), |(l, h), (lo, hi)| (l.min(*lo), h.max(*hi)));
+    let ends = over(list.get(last * COARSE..b).unwrap_or_default(), over(list.get(a..first * COARSE).unwrap_or_default(), (0.0, 0.0)));
+    over(coarse.get(first..last).unwrap_or_default(), ends)
 }
 
 /// The lowest and highest level of `list` between the peaks `from` and `to` (either way round, as a reversed clip reads
@@ -323,6 +379,8 @@ fn column(area: Rect, (low, high): (f32, f32), centered: bool, hairline: f32) ->
 /// A filled band through `columns` (x, top, bottom).
 fn strip(columns: &[[f32; 3]], color: Color32) -> egui::Mesh {
     let mut mesh = egui::Mesh::default();
+    mesh.reserve_vertices(2 * columns.len());
+    mesh.reserve_triangles(2 * columns.len().saturating_sub(1));
     for (i, &[x, top, bottom]) in columns.iter().enumerate() {
         mesh.colored_vertex(pos2(x, top), color);
         mesh.colored_vertex(pos2(x, bottom), color);
@@ -611,6 +669,12 @@ mod tests {
         for (got, want) in close.iter().zip([0.1, 0.225, 0.35, 0.475, 0.6]) {
             assert!((got - want).abs() < 1e-3, "{close:?}");
         }
+        // read through the coarse list, a span of many peaks gives what reading every peak gives
+        let long: Vec<(f32, f32)> = (0..1_000).map(|i| (-((i * 37 % 101) as f32) / 101.0, ((i * 53 % 97) as f32) / 97.0)).collect();
+        let coarse: Vec<(f32, f32)> = long.chunks(COARSE).map(|g| g.iter().fold((0.0, 0.0), |(l, h): (f32, f32), (lo, hi)| (l.min(*lo), h.max(*hi)))).collect();
+        for (from, to) in [(0.0, 1_000.0), (3.5, 700.2), (63.9, 192.1), (64.0, 192.0), (900.0, 1_200.0), (700.0, 10.0), (-50.0, 400.0), (5.0, 9.0)] {
+            assert_eq!(span_coarse(&long, &coarse, from, to), span_over(&long, from, to), "{from} to {to}");
+        }
         assert_eq!(span_over(&list, 9.0, 12.0), (0.0, 0.0), "past the media's end there is no sound");
     }
 
@@ -718,7 +782,7 @@ mod tests {
         {
             let queue = cache.lane.ready(&ctx).expect("a queue on the context's host");
             for key in [old, other] {
-                queue.submit(key, Priority::VISIBLE, |_| Some(Made { list: vec![(-0.5, 0.5)], from: None }));
+                queue.submit(key, Priority::VISIBLE, |_| Some(Made { list: vec![(-0.5, 0.5)], from: None, generation: 0 }));
             }
         }
         cache.forget(old.0);

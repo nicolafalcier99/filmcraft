@@ -564,3 +564,98 @@ fn labels_that_would_cover_each_other_are_not_both_drawn() {
     }
     let _ = std::fs::remove_dir_all(&data);
 }
+
+/// A whole number of percent is taken as a float too (50.0), as the preference itself takes it: clients often send
+/// every number as a float. A number with a fraction is still refused.
+#[test]
+fn strength_takes_a_whole_number_sent_as_a_float() {
+    let mut d = Driver::vertical();
+    d.view("view.safeZone", json!({"monitor": "program"}));
+    let r = d.view("view.safeZone.strength", json!({"percent": 50.0}));
+    assert_eq!(r["strength"], json!(50));
+    assert_eq!(d.pref("guides.safeZone.strength"), json!(50));
+    let error = d.view_error("view.safeZone.strength", json!({"percent": 50.5}));
+    assert!(error.contains("percent"), "{error}");
+    assert_eq!(d.pref("guides.safeZone.strength"), json!(50), "50.5 changed the strength");
+}
+
+/// The label of a line is drawn inside the picture: under a line at the top edge, and moved in from the end edge. Above
+/// that line it would be outside the picture, where nothing of the overlay is drawn.
+#[test]
+fn the_label_of_a_line_at_the_edge_stays_in_the_picture() {
+    let data = data_dir("edge-lines");
+    let lines = json!({
+        "schema": 1, "id": "test.lines", "name": "Lines", "aspect": [9, 16],
+        "free": {"x": 0.3, "y": 0.3, "w": 0.4, "h": 0.4},
+        "shapes": [
+            {"type": "line", "x1": 0, "y1": 0, "x2": 1, "y2": 0, "label": "Notch"},
+            {"type": "line", "x1": 1, "y1": 0.5, "x2": 1, "y2": 1, "label": "Edge"}
+        ]
+    });
+    std::fs::write(data.join(FOLDER).join("lines.json"), lines.to_string()).unwrap();
+    let mut d = Driver::vertical_in(&data);
+    let r = d.view("view.safeZone.choose", json!({"monitor": "program", "layout": "test.lines"}));
+    assert_eq!(r["fits"], json!(true), "the premise: the layout is drawn: {r}");
+    let picture = d.expect_rect("program.picture");
+    for label in ["Notch", "Edge"] {
+        let drawn: Vec<egui::Rect> = painted_texts(&d.harness).iter().filter(|t| t.galley.text() == label).map(|t| t.visual_bounding_rect()).collect();
+        assert!(!drawn.is_empty(), "the label {label} is drawn");
+        for r in drawn {
+            let r = [f64::from(r.min.x), f64::from(r.min.y), f64::from(r.width()), f64::from(r.height())];
+            assert!(inside(r, picture, 0.5), "the label {label} {r:?} is in the picture {picture:?}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&data);
+}
+
+/// Every closed outline drawn in the last frame as a path: its points.
+fn painted_outlines(d: &Driver) -> Vec<Vec<egui::Pos2>> {
+    fn walk(s: &egui::Shape, out: &mut Vec<Vec<egui::Pos2>>) {
+        match s {
+            egui::Shape::Path(p) if p.closed => out.push(p.points.clone()),
+            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    d.harness.output().shapes.iter().for_each(|c| walk(&c.shape, &mut out));
+    out
+}
+
+/// A rounded rectangle keeps the corner its file gives it on a large picture too: a quarter of the picture's width is
+/// a corner of a quarter of the picture's width, also where that is more than the 255 points a plain rectangle's corner
+/// can have.
+#[test]
+fn a_large_round_corner_is_drawn_as_large_as_its_file_says() {
+    let data = data_dir("round");
+    let round = json!({
+        "schema": 1, "id": "test.round", "name": "Round", "aspect": [9, 16],
+        "free": {"x": 0.3, "y": 0.3, "w": 0.4, "h": 0.4},
+        "shapes": [{"type": "roundRect", "x": 0.1, "y": 0.1, "w": 0.8, "h": 0.8, "radius": 0.25, "fill": false, "label": "Round"}]
+    });
+    std::fs::write(data.join(FOLDER).join("round.json"), round.to_string()).unwrap();
+    let mut d = Driver::vertical_in(&data);
+    let r = d.view("view.safeZone.choose", json!({"monitor": "program", "layout": "test.round"}));
+    assert_eq!(r["fits"], json!(true), "the premise: the layout is drawn: {r}");
+    d.view("view.magnification.200", json!({"monitor": "program"}));
+    let whole = d.expect_rect("program.safeZone");
+    let corner = whole[2] * 0.25;
+    assert!(corner > 300.0, "the premise: the corner is larger than a plain rectangle's can be: {corner} of {whole:?}");
+    let zone = d.zone("Round");
+    // the outline's own points: the ones on its top edge begin a corner's width in from its start edge
+    let outlines: Vec<Vec<egui::Pos2>> = painted_outlines(&d)
+        .into_iter()
+        .filter(|points| {
+            let bounds = egui::Rect::from_points(points);
+            (f64::from(bounds.width()) - zone[2]).abs() < 4.0 && (f64::from(bounds.height()) - zone[3]).abs() < 4.0
+        })
+        .collect();
+    assert!(!outlines.is_empty(), "the rounded rectangle is drawn with its own outline");
+    for points in outlines {
+        let bounds = egui::Rect::from_points(&points);
+        let top_start = points.iter().filter(|p| (p.y - bounds.min.y).abs() < 0.5).map(|p| p.x).fold(f32::INFINITY, f32::min);
+        let drawn = f64::from(top_start - bounds.min.x);
+        assert!((drawn - corner).abs() < corner * 0.05, "the corner is {drawn} points wide, the file says {corner}");
+    }
+    let _ = std::fs::remove_dir_all(&data);
+}

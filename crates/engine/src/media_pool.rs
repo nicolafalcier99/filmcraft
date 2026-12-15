@@ -373,6 +373,13 @@ impl MediaPool {
         self.cache_file(item, path, src, raw);
     }
 
+    /// How often what the pool reads for `item` was changed from outside an open: a file read again after it changed
+    /// on disk, a relink, proxies switched. Anything kept of the item's source (a waveform) is that of another source
+    /// once this has moved. `item` is the media item itself, not a subclip of it.
+    pub fn source_generation(&self, item: ItemId) -> u64 {
+        self.sources.read().unwrap_or_else(PoisonError::into_inner).generation(item)
+    }
+
     /// Cache key of the pictures `item` shows through this pool, a subclip through the media it
     /// ends in, as [`Self::source_for`] reads them; None for an item without media (a sequence).
     /// Equal keys give equal pictures, so frames rendered from the item stay valid across edits

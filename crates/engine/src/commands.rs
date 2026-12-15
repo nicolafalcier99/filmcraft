@@ -287,9 +287,15 @@ fn refuse_agent_settings(cmd: &str, key: &str) -> Result<()> {
     Ok(())
 }
 /// A call that only reports, so it is not journaled although its command edits: `sequence.settings`
-/// with nothing to change (`null` or `{}`) answers the settings, as `sequence.inspect` does (#1540).
+/// with nothing to change (`null` or `{}`) answers the settings, as `sequence.inspect` does (#1540),
+/// and the dry run of a command that has one lists what it would do (its dialog asks for one at
+/// every change of a field).
 pub(crate) fn reports_only(id: &str, p: &Value) -> bool {
-    id == "sequence.settings" && (p.is_null() || p.as_object().is_some_and(|m| m.is_empty()))
+    match id {
+        "sequence.settings" => p.is_null() || p.as_object().is_some_and(|m| m.is_empty()),
+        "clip.levelSpeech" | "media.replaceFromFolder" => bool_p(p, "dryRun") == Some(true),
+        _ => false,
+    }
 }
 /// A marker accepts either an unchanged preset label or an exact six-digit sRGB hex color.
 pub(crate) fn marker_color_p(p: &Value, cmd: &str) -> Result<Option<(Label, Option<filmcraft_project::HexColor>)>> {
@@ -5504,7 +5510,7 @@ fn set_transition(s: &mut Session, p: &Value) -> Result<Value> {
     let al = s
         .active_sequence()
         .and_then(|q| {
-            q.all_tracks().find_map(|tr| tr.transitions.iter().find(|x| x.id == tid).and_then(|x| edit::transitions::bounds(tr, x).map(|b| (x.clone(), b.1))))
+            q.all_tracks().find_map(|tr| tr.transitions.iter().find(|x| x.id == tid).and_then(|x| edit::transitions::cut(tr, x).map(|cut| (x.clone(), cut))))
         })
         .map(|(x, cut)| edit::transitions::alignment(&x, cut, frame).id());
     Ok(json!({"transition": id, "effect": cur.effect.effect, "reverse": cur.reverse, "start": st.0, "duration": d.0, "align": al}))
@@ -5668,7 +5674,7 @@ pub fn inspect_sequence(s: &Session, id: ItemId, q: &filmcraft_project::Sequence
                 "enabled": i.enabled, "link": i.link, "label": i.label.name(), "customLabelColor": i.custom_label_color,
                 "effects": i.effects.iter().map(|e| json!({"effect": e.effect, "enabled": e.enabled, "masks": e.masks.len(), "params": e.params.iter().map(|(k, p)| (k.clone(), json!({"value": format!("{:?}", p.value), "keyframes": p.keyframes.len()}))).collect::<serde_json::Map<_, _>>()})).collect::<Vec<_>>(),
             })).collect::<Vec<_>>(),
-            "transitions": t.transitions.iter().map(|x| json!({"id": x.id.0, "effect": x.effect.effect, "start": x.start.0, "duration": x.duration.0, "from": x.from.map(|c| c.0), "to": x.to.map(|c| c.0), "reverse": x.reverse, "align": filmcraft_edit::transitions::bounds(t, x).map(|b| filmcraft_edit::transitions::alignment(x, b.1, rate.frame_duration()).id()), "params": x.effect.params.iter().map(|(k, v)| (k.clone(), serde_json::to_value(&v.value).unwrap_or_default())).collect::<serde_json::Map<_, _>>()})).collect::<Vec<_>>(),
+            "transitions": t.transitions.iter().map(|x| json!({"id": x.id.0, "effect": x.effect.effect, "start": x.start.0, "duration": x.duration.0, "from": x.from.map(|c| c.0), "to": x.to.map(|c| c.0), "reverse": x.reverse, "align": filmcraft_edit::transitions::cut(t, x).map(|cut| filmcraft_edit::transitions::alignment(x, cut, rate.frame_duration()).id()), "params": x.effect.params.iter().map(|(k, v)| (k.clone(), serde_json::to_value(&v.value).unwrap_or_default())).collect::<serde_json::Map<_, _>>()})).collect::<Vec<_>>(),
         })
     };
     // the frames export renders, a partial last frame included

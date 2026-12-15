@@ -129,6 +129,51 @@ fn level_speech_lists_the_plan_and_ok_applies_it() {
     assert!(status.contains("Changed the level of 2 clip(s)") && status.contains("1 left alone"), "{status}");
 }
 
+/// A session with one selected clip of two phrases, the second 6 dB quieter after a pause: with a strength it gets
+/// level points.
+fn two_phrases() -> Session {
+    let mut s = Session::default();
+    s.execute("file.newSequence", json!({"name": "level", "audio": 2, "video": 1})).unwrap();
+    let mut sig = voice(5.6, 0.4);
+    for (i, pair) in sig.chunks_mut(2).enumerate() {
+        let t = i as f64 / SR as f64;
+        let gain = if (0.2..2.2).contains(&t) {
+            1.0
+        } else if (3.4..5.4).contains(&t) {
+            0.5
+        } else {
+            0.0
+        };
+        pair.iter_mut().for_each(|v| *v *= gain);
+    }
+    let wav: Arc<[u8]> = filmcraft_engine::previews::write_wav_f32(&sig, SR).into();
+    let item = filmcraft_engine::commands::import_bytes(&mut s, "/sentence.wav", wav, None).unwrap();
+    let r = s.execute("timeline.place", json!({"item": item.0, "audioTrack": "A1", "seconds": 0.0})).unwrap();
+    s.execute("timeline.select", json!({"clips": [r["clips"][0]], "add": false, "toggle": false})).unwrap();
+    s
+}
+
+/// A new strength makes the clips be listened to again with their curve, and the window waits for that: so it is
+/// done once the value has stopped changing, not at every step of it, and the list says that it is measuring until
+/// then.
+#[test]
+fn level_speech_measures_again_once_the_strength_stops_changing() {
+    let mut d = Driver::open(two_phrases(), builder().with_size(egui::vec2(1400.0, 1000.0)).with_step_dt(1.0 / 60.0));
+    d.menu("clip.levelSpeech");
+    assert!(d.dialog_open(), "Level Speech is open");
+    let listed = |d: &mut Driver, text: &str| d.harness.query_all_by_label_contains(text).count() > 0;
+    assert!(!listed(&mut d, "level points"), "premise: no curve without a strength");
+    d.click("levelSpeech.strength");
+    d.ok("ui.key", json!({"key": "Cmd+A"}));
+    d.ok("ui.type", json!({"text": "100"}));
+    d.ok("ui.key", json!({"key": "Tab"}));
+    assert!(listed(&mut d, "Measuring"), "right after the change the list says it is measuring");
+    assert!(!listed(&mut d, "level points"), "and the clips were not listened to again yet");
+    d.wait_until("the plan with the new strength", |d| listed(d, "level points"));
+    assert!(!listed(&mut d, "Measuring"), "the new plan is listed");
+    d.click("levelSpeech.cancel");
+}
+
 #[test]
 fn level_speech_cancel_changes_nothing() {
     let (s, ids) = session(&[("quiet", 0.1), ("loud", 0.8)]);

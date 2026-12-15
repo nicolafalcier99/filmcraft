@@ -96,9 +96,10 @@ fn one_channel(item: &TrackItem, sources: &dyn SourceProvider) -> Option<bool> {
     filmcraft_render::audio::clip_is_mono(item, sources)
 }
 
-/// What dry runs heard of the clips of one project. The dialog asks for the plan again at every
-/// change of a field, and a clip sounds the same until the project changes: it is listened to once.
-/// The run that changes the project listens for itself.
+/// What was heard of the clips of one project. The dialog asks for the plan again at every change
+/// of a field, and a clip sounds the same until the project changes: it is listened to once. The
+/// run that writes goes by it too, so OK writes the plan the dialog showed without listening again;
+/// its edit makes a new project, and what was heard of the old one is dropped at the next run.
 #[derive(Default)]
 pub struct Heard {
     /// The project the levels were heard in: named, not kept.
@@ -125,8 +126,17 @@ impl Heard {
     }
 }
 
+/// The shortest clip that has a loudness value: one gating block of BS.1770 (400 ms).
+const MIN_CLIP_S: f64 = 0.4;
+
 /// The most renders [`Heard`] keeps before it starts over.
 const MAX_HEARD: usize = 4096;
+
+#[cfg(test)]
+thread_local! {
+    /// How often a clip was rendered on this thread, for the tests of what is listened to again.
+    pub(crate) static RENDERS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 /// What a clip plays into its track.
 #[derive(Clone)]
@@ -145,17 +155,24 @@ struct Ear<'a> {
     sources: &'a dyn SourceProvider,
     /// The clip plays one source channel: measured as one channel.
     mono: bool,
-    /// What was heard before, when this run may go by it (a dry run).
+    /// What was heard before of this same project.
     heard: Option<&'a RefCell<HashMap<String, Option<(Level, Vec<f32>)>>>>,
+    /// The pool the sources come from: what was heard of a clip is the sound of its file as the pool read it then.
+    pool: &'a crate::media_pool::MediaPool,
 }
 
 impl Ear<'_> {
-    /// [`Ear::render`], or what an earlier dry run heard of the same clip.
+    /// [`Ear::render`], or what an earlier run heard of the same clip. A clip as it is in the project is always asked
+    /// for with its envelope (a strength set later makes its curve from it), a clip with a planned curve never: so
+    /// one clip is never remembered without an envelope it is later asked for.
     fn listen(&self, item: &TrackItem, envelope: bool) -> Option<(Level, Vec<f32>)> {
         let Some(heard) = self.heard else { return self.render(item, envelope) };
-        // everything the render reads of the clip and of its track
+        // everything the render reads of the clip and of its track, and which reading of its file it plays: a file
+        // read again after it changed on disk, a relink or switched proxies are another sound under the same project
         let Ok(clip) = serde_json::to_string(item) else { return self.render(item, envelope) };
-        let key = format!("{clip}|{:?}|{:?}|{}|{}|{envelope}", self.track.kind, self.track.channels, self.sr, self.mono);
+        let media = self.project.resolve_media(item.item).map_or(item.item, |(owner, _, _)| owner);
+        let read = self.pool.source_generation(media);
+        let key = format!("{clip}|{read}|{:?}|{:?}|{}|{}", self.track.kind, self.track.channels, self.sr, self.mono);
         if let Some(known) = heard.borrow().get(&key) {
             return known.clone();
         }
@@ -169,6 +186,8 @@ impl Ear<'_> {
     /// `None` when there is nothing to measure: silence, a clip too short for a loudness value, or
     /// samples that are not numbers.
     fn render(&self, item: &TrackItem, envelope: bool) -> Option<(Level, Vec<f32>)> {
+        #[cfg(test)]
+        RENDERS.with(|n| n.set(n.get() + 1));
         let sr = self.sr;
         // the clip alone on a track of the same kind: no neighbours, no transitions
         let mut alone = Track::new(self.track.id, self.track.kind, self.track.name.clone());
@@ -349,6 +368,10 @@ fn before_listening(project: &Project, track: &Track, item: &TrackItem, sources:
     if item.essential.as_ref().is_some_and(|e| e.kind != AudioType::Dialogue) {
         return Err("audio type is not dialogue");
     }
+    // a loudness value needs one whole measuring block: said as it is, not as "no speech found"
+    if item.duration.seconds() < MIN_CLIP_S {
+        return Err("too short to measure");
+    }
     Ok(mono)
 }
 
@@ -414,7 +437,7 @@ fn level_speech(s: &mut Session, p: &Value) -> Result<Value> {
     let ids = clips_p(s, p)?;
     let seq_id = s.state.active_sequence.ok_or(EngineError::NoSequence)?;
     let heard = RefCell::new(std::mem::take(&mut s.level_speech_heard).of(&s.project));
-    let heard_before = dry.then_some(&heard);
+    let heard_before = Some(&heard);
     // measure first (read-only), then write every gain and curve in one undo step
     let (rows, writes) = {
         let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
@@ -450,10 +473,9 @@ fn level_speech(s: &mut Session, p: &Value) -> Result<Value> {
         }
         for x in &mut probes {
             if let Ok(mono) = x.heard {
-                // the envelope is kept only where this render is the one a curve is made from
-                let curve_from_here =
-                    ask.strength > 0.0 && volume_plays(x.item) && x.item.effect("volume").and_then(|e| e.param("level")).is_some_and(|l| !l.is_animated());
-                x.level = Ear { project: &s.project, track: x.track, sr, sources: &provider, mono, heard: heard_before }.listen(x.item, curve_from_here);
+                // with its envelope, whatever the strength: the dialog opens without one, and a strength set
+                // there makes its curve from this render instead of listening to the clip again
+                x.level = Ear { project: &s.project, track: x.track, sr, sources: &provider, mono, heard: heard_before, pool: &s.media }.listen(x.item, true);
             }
         }
         let speech: Vec<f64> = probes.iter().filter_map(|x| x.level.as_ref()).map(|(l, _)| l.lufs).filter(|l| *l >= SPEECH_FLOOR_LUFS).collect();
@@ -486,7 +508,7 @@ fn level_speech(s: &mut Session, p: &Value) -> Result<Value> {
                 rows.push(row);
                 continue;
             }
-            let ear = Ear { project: &s.project, track, sr, sources: &provider, mono, heard: heard_before };
+            let ear = Ear { project: &s.project, track, sr, sources: &provider, mono, heard: heard_before, pool: &s.media };
             let (curve, curved) = plan_curve(&ear, item, &ask, env);
             // with a curve the gain is worked out from the level the clip plays at with it
             let heard_at = curved.as_ref().unwrap_or(&level);
@@ -538,9 +560,8 @@ fn level_speech(s: &mut Session, p: &Value) -> Result<Value> {
         }
         (rows, writes)
     };
-    if dry {
-        s.level_speech_heard = Heard { project: Arc::downgrade(&s.project), levels: heard.into_inner() };
-    }
+    // kept for the next run on this project, also when this one is refused below
+    s.level_speech_heard = Heard { project: Arc::downgrade(&s.project), levels: heard.into_inner() };
     if !dry {
         if writes.is_empty() {
             return Err(bad(CMD, "nothing to change: every clip is at the target already or was left alone"));

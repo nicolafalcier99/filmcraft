@@ -327,11 +327,11 @@ pub(super) fn paint(app: &FilmcraftApp, cx: &ContentPainterCx<'_>, face: &ClipFa
         let sx = cx.style_cx();
         let tokens = &sx.tokens;
         // fx badge at the end of the name band: the clip's negative while an effect is on, grey while all are off
-        if (it.has_standard_effects() || it.has_modified_intrinsics()) && w > 40.0 {
+        if let Some(switched_on) = (w > 40.0).then(|| it.fx_badge()).flatten() {
             // The badge stands on the clip's label fill, as the lane paints it.
             let palette = super::label_palette(app).0;
             let fill = palette[usize::from(info.label.unwrap_or_default().0) % palette.len()];
-            let badge = fx_badge(tokens, it.has_effects_switched_on(), fill.into(), sx.contrast());
+            let badge = fx_badge(tokens, switched_on, fill.into(), sx.contrast());
             let pad = tokens.space.pad.control;
             cx.with_draw(|draw| {
                 let run = TextRun::new("fx").role(TypeRole::Caption).color(sx.color(badge.letters));

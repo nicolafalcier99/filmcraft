@@ -464,3 +464,200 @@ fn the_guide_teaches_manifests_that_load_and_names_every_allowed_command() {
     Plugins::seed(&dir);
     assert_eq!(std::fs::read_to_string(dir.join(FOLDER).join(GUIDE_FILE)).unwrap(), GUIDE);
 }
+
+#[test]
+fn a_press_that_changes_nothing_leaves_the_project_as_it_was_saved() {
+    let mut s = fade_demo();
+    s.saved_revision = s.revision;
+    assert!(!s.is_dirty(), "premise: the project counts as saved");
+    s.state.selection.clear();
+    assert!(fade(&mut s, json!({})).is_err(), "nothing is selected");
+    assert!(!s.is_dirty(), "a press without a selection is no change to save");
+    s.state.selection = vec![clips(&s, TrackKind::Video, 1)[0]];
+    assert!(fade(&mut s, json!({"fadeIn": false, "fadeOut": false})).is_err(), "nothing is asked for");
+    assert!(!s.is_dirty(), "a press with nothing to do is no change to save");
+    // a press that works is one
+    fade(&mut s, json!({})).unwrap();
+    assert!(s.is_dirty());
+}
+
+#[test]
+fn a_reason_never_shows_more_than_a_short_clean_piece_of_the_manifest() {
+    // an unknown key is quoted by the reader: 50,000 letters and a character that turns the text around
+    let long_key = format!("{}\u{202E}evil", "k".repeat(50_000));
+    let text = format!(r#"{{"schema":1,"id":"a","name":"A",{}:1}}"#, json!(long_key));
+    let why = manifest::Manifest::parse(text.as_bytes()).unwrap_err();
+    assert!(why.chars().count() <= 300, "the reason is {} characters long", why.chars().count());
+    assert!(!why.contains('\u{202E}'), "the reason keeps a hidden character");
+    // so is a wrong type
+    let text = format!(r#"{{"schema":1,"id":"a","name":{{"x":{}}}}}"#, json!("n".repeat(50_000)));
+    let why = manifest::Manifest::parse(text.as_bytes()).unwrap_err();
+    assert!(why.chars().count() <= 300, "the reason is {} characters long", why.chars().count());
+}
+
+#[test]
+fn parameter_names_and_texts_with_hidden_characters_are_refused() {
+    let step = |params: Value| one_action("p", "", &json!({"command": "clip.rename", "target": "selectedClips", "params": params}).to_string());
+    assert!(manifest::Manifest::parse(step(json!({"name": "Opening shot"})).as_bytes()).is_ok(), "premise: a plain name loads");
+    for (what, params) in [
+        ("a parameter name of 5,000 letters", json!({"n".repeat(5_000): "a"})),
+        ("a parameter name with a hidden character", json!({"na\u{202E}me": "a"})),
+        ("a parameter name with a control character", json!({"na\u{7}me": "a"})),
+        ("a text that turns itself around", json!({"name": "shot\u{202E}vom.exe"})),
+        ("a text with a control character", json!({"name": "shot\u{0}"})),
+        ("a hidden character one level down", json!({"name": "ok", "more": {"deep": ["\u{200B}"]}})),
+    ] {
+        assert!(manifest::Manifest::parse(step(params).as_bytes()).is_err(), "{what} was accepted");
+    }
+}
+
+#[test]
+fn a_file_path_without_a_root_is_refused_where_no_free_text_belongs() {
+    let step = |command: &str, params: Value| one_action("p", "", &json!({"command": command, "target": "selectedClips", "params": params}).to_string());
+    // what names an effect, a parameter, a label or a setting is never a text with a separator, a folder step or a drive
+    for path in ["Movies/secret.mov", "a\\b.mov", "..", ".", "C:a.mov", "~someone"] {
+        let text = step("effects.apply", json!({"effect": path}));
+        assert!(manifest::Manifest::parse(text.as_bytes()).is_err(), "`effect` took {path}");
+        let text = step("edit.label", json!({"label": path}));
+        assert!(manifest::Manifest::parse(text.as_bytes()).is_err(), "`label` took {path}");
+    }
+    // words are no path: a letter and a colon before a space, a "~" before words
+    for words in ["Q: What now?", "~5 minutes"] {
+        let text = step("effects.setParam", json!({"param": "text", "value": words}));
+        assert!(manifest::Manifest::parse(text.as_bytes()).is_ok(), "the words `{words}` were refused as a value");
+    }
+    for path in ["C:a.mov", "C:", "~someone", "Movies/secret.mov"] {
+        let text = step("effects.setParam", json!({"param": "text", "value": path}));
+        assert!(manifest::Manifest::parse(text.as_bytes()).is_err(), "`value` took {path}");
+    }
+    // a clip's name and a marker's words stay free text
+    for name in ["Intro / Outro", "Take 2: wide", "50% slower"] {
+        let text = step("clip.rename", json!({"name": name}));
+        assert!(manifest::Manifest::parse(text.as_bytes()).is_ok(), "the name `{name}` was refused");
+    }
+    // typed into a text control and put into such a parameter, it is refused at the press
+    let typed = one_action(
+        "typed",
+        r#"{"type":"text","id":"t","label":"Effect"}"#,
+        r#"{"command":"effects.apply","target":"selectedClips","params":{"effect":"{t}"}}"#,
+    );
+    let mut s = demo(&data_dir(&[("typed", &typed)]));
+    s.state.selection = vec![clips(&s, TrackKind::Video, 0)[0]];
+    let before = Arc::clone(&s.project);
+    let e = s.execute("plugins.run", json!({"plugin": "typed", "values": {"t": "Movies/secret.mov"}})).unwrap_err().to_string();
+    assert!(e.contains("path"), "{e}");
+    assert!(Arc::ptr_eq(&before, &s.project));
+}
+
+#[test]
+fn a_press_is_its_own_undo_step_even_when_a_step_asks_to_join_the_last_one() {
+    let turn = one_action("turn", "", r#"{"command":"effects.setParam","target":"selectedClips","params":{"param":"rotation","value":20,"merge":true}}"#);
+    let mut s = demo(&data_dir(&[("turn", &turn)]));
+    let clip = clips(&s, TrackKind::Video, 0)[0];
+    s.state.selection = vec![clip];
+    // the user's own drag of the same value, left open for more of the same drag
+    s.execute("effects.setParam", json!({"clip": clip.0, "param": "rotation", "value": 10, "merge": true})).unwrap();
+    let (dragged, steps) = (Arc::clone(&s.project), s.history.undo.len());
+    s.execute("plugins.run", json!({"plugin": "turn"})).unwrap();
+    assert!(*s.project != *dragged, "premise: the press changes the value");
+    assert_eq!(s.history.undo.len(), steps + 1, "the press has its own undo step");
+    let pressed = Arc::clone(&s.project);
+    // and a drag after the press does not join the press
+    s.execute("effects.setParam", json!({"clip": clip.0, "param": "rotation", "value": 30, "merge": true})).unwrap();
+    assert_eq!(s.history.undo.len(), steps + 2, "the next drag has its own undo step");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(*s.project == *pressed, "one undo takes the later drag back");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(*s.project == *dragged, "the next undo takes the press back and leaves the first drag");
+}
+
+/// A value that could not be saved is written at the next try, also when that try sends the same value again.
+#[test]
+fn a_value_that_could_not_be_saved_is_saved_at_the_next_try() {
+    let dir = data_dir(&[(EXAMPLE_FOLDER, EXAMPLE_MANIFEST)]);
+    let mut s = demo(&dir);
+    // a folder stands where the file is written first
+    let blocked = dir.join(format!("{STATE_FILE}.tmp"));
+    std::fs::create_dir(&blocked).unwrap();
+    let set = json!({"plugin": FADE, "values": {"frames": 9}});
+    assert!(s.execute("plugins.setValues", set.clone()).is_err(), "premise: the save fails");
+    std::fs::remove_dir(&blocked).unwrap();
+    s.execute("plugins.setValues", set).unwrap();
+    let mut again = demo(&dir);
+    again.plugins.set_dir(&dir);
+    assert_eq!(plugin(again.plugins.list()["plugins"].as_array().unwrap(), EXAMPLE_FOLDER)["controls"][0]["value"], json!(9), "the value is on disk");
+}
+
+#[test]
+fn the_list_is_built_once_until_something_in_it_changes() {
+    let mut s = fade_demo();
+    let first = s.plugins.list();
+    assert!(Arc::ptr_eq(&first, &s.plugins.list()), "asked twice, built once");
+    s.execute("plugins.setValues", json!({"plugin": FADE, "values": {"frames": 9}})).unwrap();
+    let second = s.plugins.list();
+    assert!(!Arc::ptr_eq(&first, &second), "a new value is a new list");
+    assert_eq!(plugin(second["plugins"].as_array().unwrap(), EXAMPLE_FOLDER)["controls"][0]["value"], json!(9), "{second}");
+    s.execute("plugins.setEnabled", json!({"plugin": FADE, "enabled": false})).unwrap();
+    assert_eq!(plugin(s.plugins.list()["plugins"].as_array().unwrap(), EXAMPLE_FOLDER)["enabled"], json!(false));
+    s.execute("plugins.reset", json!({"plugin": FADE})).unwrap();
+    assert_ne!(plugin(s.plugins.list()["plugins"].as_array().unwrap(), EXAMPLE_FOLDER)["controls"][0]["value"], json!(9));
+    let before_reload = s.plugins.list();
+    s.execute("plugins.reload", json!({})).unwrap();
+    assert!(!Arc::ptr_eq(&before_reload, &s.plugins.list()), "Reload reads again");
+}
+
+#[test]
+fn a_value_that_is_already_stored_does_not_write_the_file_again() {
+    let dir = data_dir(&[(EXAMPLE_FOLDER, EXAMPLE_MANIFEST)]);
+    let mut s = demo(&dir);
+    let file = dir.join(STATE_FILE);
+    s.execute("plugins.setValues", json!({"plugin": FADE, "values": {"frames": 9}})).unwrap();
+    let written = std::fs::read(&file).unwrap();
+    // the file is taken away: a second write would bring it back
+    std::fs::remove_file(&file).unwrap();
+    s.execute("plugins.setValues", json!({"plugin": FADE, "values": {"frames": 9}})).unwrap();
+    assert!(!file.exists(), "the same value was written again");
+    s.execute("plugins.setValues", json!({"plugin": FADE, "values": {"frames": 10}})).unwrap();
+    assert_ne!(std::fs::read(&file).unwrap(), written, "a new value is written");
+}
+
+/// The Plug-ins panel names its parts after the plug-in: `plugins.<plug-in>.enabled` and `.reset` are its switch and
+/// its Reset button, `plugins.search`, `.reload`, `.openFolder` and `.broken.<folder>` are the panel's own. A manifest
+/// cannot take one of those names, for a control or for itself: two parts with one name could not be told apart by a
+/// script, and a press meant for Reset would run the plug-in's own button.
+#[test]
+fn ids_that_would_name_a_part_of_the_panel_are_refused() {
+    const STEP: &str = r#"{"command":"edit.label","target":"selectedClips","params":{"label":"Violet"}}"#;
+    // a dot in a control id: `plugins.a.b.enabled` would be the switch of plug-in `a.b` and a control of plug-in `a`
+    for control in ["enabled", "reset", "b.enabled"] {
+        let text = one_action("fine", &format!(r#"{{"type":"checkbox","id":"{control}","label":"Loud"}}"#), STEP);
+        let e = manifest::Manifest::parse(text.as_bytes()).err().unwrap_or_else(|| panic!("a control named `{control}` was accepted"));
+        assert!(e.contains(control), "the reason names the id: {e}");
+    }
+    for plugin in ["search", "reload", "openFolder", "broken", "broken.mine"] {
+        let e = manifest::Manifest::parse(one_action(plugin, "", STEP).as_bytes()).err().unwrap_or_else(|| panic!("a plug-in named `{plugin}` was accepted"));
+        assert!(e.contains(plugin), "the reason names the id: {e}");
+    }
+    // ids that only look alike are fine, and so is a dot in a plug-in's own id
+    let fine = one_action("me.broken-search", r#"{"type":"checkbox","id":"enabled2","label":"Loud"}"#, STEP);
+    assert!(manifest::Manifest::parse(fine.as_bytes()).is_ok());
+}
+
+/// A Plug-ins folder that is itself a link is not read, and the list says why: an empty list alone reads as "no
+/// plug-ins yet", with advice that cannot work.
+#[cfg(unix)]
+#[test]
+fn a_plug_ins_folder_that_is_a_link_is_not_read_and_says_so() {
+    let good = one_action("linked", "", r#"{"command":"edit.label","target":"selectedClips","params":{"label":"Violet"}}"#);
+    let outside = data_dir(&[("linked", &good)]);
+    let dir = tmp_dir("plugins-root-link");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::os::unix::fs::symlink(outside.join(FOLDER), dir.join(FOLDER)).unwrap();
+    let mut s = demo(&dir);
+    let list = s.execute("plugins.list", json!({})).unwrap();
+    assert_eq!(list["plugins"], json!([]), "nothing behind the link is loaded: {list}");
+    assert!(list["folderError"].as_str().is_some_and(|why| why.contains("link")), "the list says why it is empty: {list}");
+    // a real folder has no such reason
+    let real = demo(&outside).execute("plugins.list", json!({})).unwrap();
+    assert!(real["folderError"].is_null() && real["plugins"].as_array().is_some_and(|p| p.len() == 1), "{real}");
+}

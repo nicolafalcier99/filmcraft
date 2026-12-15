@@ -55,6 +55,25 @@ fn space_plays_after_a_click_on_a_control() {
     }
 }
 
+/// A click on a track beside its clips (its header, the empty part of its lane) puts the keys on the track's row:
+/// Space still plays and stops.
+#[test]
+fn space_plays_after_a_click_on_a_track_beside_its_clips() {
+    for (what, along) in [("the header", 0.18), ("the empty lane", 0.95)] {
+        let (mut d, _) = with_a_clip_shown();
+        // the demo's top video track holds no clip
+        let row = egui_rect(d.expect_rect("timeline.track.V3"));
+        let at = egui::pos2(row.left() + row.width() * along, row.center().y);
+        d.ok("ui.click", json!({"x": at.x, "y": at.y}));
+        d.frames(2);
+        let focus = d.ok("ui.inspect", json!({}))["keyboardFocus"]["elementIds"].to_string();
+        assert!(focus.contains("timeline.track.V3"), "premise: the click on {what} put the keys on the track's row, not on {focus}");
+        assert!(!d.app().playback.playing, "{what}: nothing plays before the key");
+        assert!(space(&mut d), "{what}: Space plays after a click on it");
+        assert!(!space(&mut d), "{what}: and stops again");
+    }
+}
+
 /// With the keys on the Program picture, Space plays whichever tool is picked after: a timeline tool (Razor, Ripple)
 /// hosts nothing on the picture, and the picture still leaves Space to the transport.
 #[test]

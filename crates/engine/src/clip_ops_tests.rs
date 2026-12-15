@@ -1809,6 +1809,64 @@ fn crossing_fades_on_a_locked_track_are_left_alone() {
     assert_eq!(s.active_sequence().unwrap().audio_tracks[0].transitions, before);
 }
 
+/// Fades that already cross on a clip, as a project made before fades shared their clip can hold them, are not
+/// rewritten by an edit that leaves that clip and its fades alone. (An edit of the clip itself makes them share it:
+/// `fades_at_both_ends_of_a_clip_never_cross`.)
+#[test]
+fn crossing_fades_from_before_stay_when_something_else_is_edited() {
+    let mut s = Session::default();
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    let seq = s.state.active_sequence.unwrap();
+    let rate = s.active_sequence().unwrap().settings.frame_rate;
+    let clip = s.active_sequence().unwrap().audio_tracks[0].items[0].clone();
+    let frames = rate.frame_at(clip.duration);
+    for edge in ["in", "out"] {
+        s.execute("sequence.applyAudioTransition", json!({"clip": clip.id.0, "edge": edge, "frames": 5})).unwrap();
+    }
+    let track = &mut std::sync::Arc::make_mut(&mut s.project).sequence_mut(seq).unwrap().audio_tracks[0];
+    track.transitions.iter_mut().find(|x| x.to == Some(clip.id)).unwrap().duration = rate.tick_of(frames - 2);
+    let crossed = track.transitions.clone();
+    let fades = |s: &Session| s.active_sequence().unwrap().audio_tracks[0].transitions.clone();
+    // edits elsewhere in the sequence: another track, and another clip of the same track
+    let other = s.active_sequence().unwrap().video_tracks[0].items[0].id.0;
+    s.execute("clip.rename", json!({"clips": [other], "name": "Renamed"})).unwrap();
+    s.execute("sequence.applyVideoTransition", json!({"clip": other, "edge": "in", "frames": 5})).unwrap();
+    let neighbour = s.active_sequence().unwrap().audio_tracks[0].items[1].id.0;
+    s.execute("clip.rename", json!({"clips": [neighbour], "name": "Renamed too"})).unwrap();
+    assert_eq!(fades(&s), crossed, "the crossing fades of the untouched clip are as they were saved");
+}
+
+/// Putting a transition where one already is replaces that one in its room: the transition at the other end of the
+/// clip stays as long as it was, however often the first is replaced.
+#[test]
+fn replacing_a_fade_leaves_the_one_at_the_other_end_as_it_is() {
+    let mut s = Session::default();
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    s.execute("edit.selectAll", json!({})).unwrap();
+    let item = s.active_sequence().unwrap().audio_tracks[0].items[0].item.0;
+    s.execute("edit.clear", json!({})).unwrap();
+    let rate = s.active_sequence().unwrap().settings.frame_rate;
+    s.execute("timeline.place", json!({"item": item, "track": "A1", "time": 0, "sourceIn": 0, "duration": rate.tick_of(40).0, "video": false})).unwrap();
+    let clip = s.active_sequence().unwrap().audio_tracks[0].items[0].id.0;
+    let fades = |s: &Session| -> Vec<(i64, i64)> {
+        let t = &s.active_sequence().unwrap().audio_tracks[0];
+        let mut f: Vec<_> = t.transitions.iter().map(|x| (rate.frame_at(x.start), rate.frame_at(x.end()))).collect();
+        f.sort_unstable();
+        f
+    };
+    for edge in ["in", "out"] {
+        s.execute("sequence.applyAudioTransition", json!({"clip": clip, "edge": edge, "frames": 30})).unwrap();
+    }
+    assert_eq!(fades(&s), [(0, 20), (20, 40)], "premise: the two share the clip");
+    for edge in ["out", "out", "in", "in", "out"] {
+        s.execute("sequence.applyAudioTransition", json!({"clip": clip, "edge": edge, "frames": 30})).unwrap();
+        assert_eq!(fades(&s), [(0, 20), (20, 40)], "after the fade {edge} was put there again");
+    }
+    // a shorter one put in its place is as short as asked, and the other end still does not move
+    s.execute("sequence.applyAudioTransition", json!({"clip": clip, "edge": "out", "frames": 10})).unwrap();
+    assert_eq!(fades(&s), [(0, 20), (30, 40)]);
+}
+
 /// The fx badge is on while an effect it stands for works on the clip: an effect switched off no longer counts, and a
 /// clip whose every such effect is off still carries them (the badge stays, drawn as off).
 #[test]
@@ -1817,20 +1875,25 @@ fn a_clip_with_its_effects_switched_off_has_no_effect_switched_on() {
     let clip = v1(&s)[0].id;
     let it = |s: &Session| s.active_sequence().unwrap().find_item(clip).unwrap().1.clone();
     assert!(!it(&s).has_effects_switched_on(), "a clip without effects");
+    assert_eq!(it(&s).fx_badge(), None, "and it has no badge");
 
     s.state.selection = vec![clip];
     s.execute("effects.apply", json!({"effect": "gaussian_blur"})).unwrap();
     assert!(it(&s).has_effects_switched_on(), "a standard effect is on");
+    assert_eq!(it(&s).fx_badge(), Some(true), "the badge is on with it");
     let blur = it(&s).effects.iter().position(|e| e.effect == "gaussian_blur").unwrap();
     s.execute("effects.toggleEnabled", json!({"clip": clip.0, "index": blur})).unwrap();
     assert!(it(&s).has_standard_effects(), "the clip still carries the effect");
     assert!(!it(&s).has_effects_switched_on(), "its only effect is off");
+    assert_eq!(it(&s).fx_badge(), Some(false), "the badge stays, as off");
 
     s.execute("effects.setParam", json!({"clip": clip.0, "effect": "motion", "param": "rotation", "value": 12.0})).unwrap();
     assert!(it(&s).has_effects_switched_on(), "a changed intrinsic counts as the effects do");
+    assert_eq!(it(&s).fx_badge(), Some(true), "for the badge too");
     let motion = it(&s).effects.iter().position(|e| e.effect == "motion").unwrap();
     s.execute("effects.toggleEnabled", json!({"clip": clip.0, "index": motion})).unwrap();
     assert!(it(&s).has_modified_intrinsics() && !it(&s).has_effects_switched_on(), "and is off with its switch");
+    assert_eq!(it(&s).fx_badge(), Some(false), "the badge is off with every effect it stands for off");
 }
 
 fn clip_count(s: &Session) -> usize {
@@ -1883,6 +1946,54 @@ fn a_copied_effect_is_pasted_over_the_same_effect_of_another_clip() {
     s.execute("edit.copy", json!({})).unwrap();
     s.execute("edit.paste", json!({})).unwrap();
     assert!(clip_count(&s) > clips, "a clip copy replaces the copied effect");
+}
+
+/// A copied effect goes onto the selected clips only. An effect that is still selected on another clip (one that
+/// Effect Controls no longer shows) does not make that clip a target, and neither is the clip it was copied from.
+#[test]
+fn a_copied_effect_is_pasted_on_the_selected_clips_only() {
+    let mut s = demo();
+    let (a, b, c) = (v1(&s)[0].clone(), v1(&s)[2].clone(), v1(&s)[4].clone());
+    let blurs = |s: &Session, id: u64| clip(s, id).effects.iter().filter(|e| e.effect == "gaussian_blur").count();
+    s.execute("effects.apply", json!({"clips": [a.id.0], "effect": "gaussian_blur"})).unwrap();
+    s.execute("effects.select", json!({"clip": a.id.0, "effect": "gaussian_blur"})).unwrap();
+    s.execute("effects.copy", json!({})).unwrap();
+    // an effect of a third clip is pressed, then another clip is selected in the Timeline
+    s.execute("effects.select", json!({"clip": c.id.0, "effect": "motion"})).unwrap();
+    select(&mut s, &[b.id.0]);
+    assert_eq!(s.state.selected_effect.as_ref().map(|e| e.clip.0), Some(c.id.0), "premise: the third clip's effect is still the selected one");
+    let pasted = s.execute("edit.paste", json!({})).unwrap();
+    assert_eq!(pasted["clips"], 1, "{pasted}");
+    assert_eq!((blurs(&s, b.id.0), blurs(&s, c.id.0)), (1, 0), "the selected clip takes the effect, the other one stays as it was");
+
+    // the clip the effect was copied from keeps what was changed on it after the copy
+    s.execute("effects.select", json!({"clip": a.id.0, "effect": "motion"})).unwrap();
+    s.execute("effects.copy", json!({})).unwrap();
+    s.execute("effects.setParam", json!({"clip": a.id.0, "effect": "motion", "param": "rotation", "value": 45.0})).unwrap();
+    select(&mut s, &[b.id.0]);
+    s.execute("edit.paste", json!({})).unwrap();
+    assert_eq!(f64_param(&clip(&s, a.id.0), "motion", "rotation"), 45.0, "the copied clip is not selected, so nothing is pasted on it");
+    assert_eq!(f64_param(&clip(&s, b.id.0), "motion", "rotation"), 0.0, "the selected clip takes the copied value");
+}
+
+/// A copied effect that none of the selected clips can take is refused with the reason: no undo step that undoes
+/// nothing, and the project does not count as changed.
+#[test]
+fn a_copied_effect_that_no_selected_clip_can_take_is_refused() {
+    let mut s = demo();
+    s.state.linked_selection = false;
+    let a = v1(&s)[0].clone();
+    let sound = s.active_sequence().unwrap().audio_tracks[0].items[0].clone();
+    s.execute("effects.select", json!({"clip": a.id.0, "effect": "motion"})).unwrap();
+    s.execute("effects.copy", json!({})).unwrap();
+    select(&mut s, &[sound.id.0]);
+    s.execute("effects.select", json!({"none": true})).unwrap();
+    s.saved_revision = s.revision;
+    let (steps, before) = (s.history.undo.len(), std::sync::Arc::clone(&s.project));
+    let e = s.execute("edit.paste", json!({})).unwrap_err().to_string();
+    assert!(e.contains("video"), "the reason says which clips take it: {e}");
+    assert_eq!(s.history.undo.len(), steps, "no undo step");
+    assert!(std::sync::Arc::ptr_eq(&before, &s.project) && !s.is_dirty(), "nothing changed");
 }
 
 /// A copied effect that the other clip does not have is added to it, as Paste Attributes adds one.

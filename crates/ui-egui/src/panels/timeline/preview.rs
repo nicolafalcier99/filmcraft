@@ -168,7 +168,7 @@ impl Preview {
                     _ => {}
                 },
                 TimelineEdit::Line { owner, edit, .. } => match edit {
-                    EditEvent::Update { value, .. } => next.line = Some(LineGesture::of(app, *owner, value)),
+                    EditEvent::Update { value, .. } => next.line = Some(LineGesture::of(app, *owner, value, edit.id())),
                     EditEvent::Commit { .. } | EditEvent::Cancel { .. } | EditEvent::Set { .. } => next.line = None,
                     _ => {}
                 },
@@ -227,7 +227,8 @@ impl Preview {
 }
 
 impl LineGesture {
-    fn of(app: &FilmcraftApp, owner: LineOwner, edit: &ValueLineEdit) -> Self {
+    /// `gesture` is the id of the drag `edit` is of.
+    fn of(app: &FilmcraftApp, owner: LineOwner, edit: &ValueLineEdit, gesture: Option<craft::behavior::GestureId>) -> Self {
         let position = match edit {
             ValueLineEdit::Level { position, .. } | ValueLineEdit::MoveKey { position, .. } | ValueLineEdit::AddKey { position, .. } => Some(*position),
             _ => None,
@@ -238,7 +239,9 @@ impl LineGesture {
             tlf!("{db} dB", db = format!("{db:+.2}"))
         };
         LineGesture {
-            tip: position.and_then(|p| match &app.volumes_drag {
+            // only the drag that moves several clips reads so: one left from a drag that never ended (its lane went
+            // away under the pointer) says nothing about this one
+            tip: position.and_then(|p| match app.volumes_drag.as_ref().filter(|drag| gesture == Some(drag.id)) {
                 Some(drag) => Some(change(drag, p)),
                 None => line_tip(app, owner, p),
             }),

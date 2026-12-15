@@ -132,6 +132,13 @@ impl SteadyTexts {
 
     /// The value last shown under `key`, or `make`'s when that is [`SteadyTexts::EVERY`] old at
     /// `now` or was made as another type. Values no longer asked for (their job ended) are let go.
+    /// The value [`SteadyTexts::sample`] would give for `key` at `now` without making one: for a caller whose `make`
+    /// needs what it cannot lend while this is borrowed, or is costly to set up.
+    pub fn fresh<V: Clone + Send + 'static>(&self, key: &str, now: f64) -> Option<V> {
+        let (at, value) = self.0.get(key)?;
+        (*at..*at + Self::EVERY).contains(&now).then(|| value.downcast_ref::<V>().cloned()).flatten()
+    }
+
     pub fn sample<V: Clone + Send + 'static>(&mut self, key: &str, now: f64, make: impl FnOnce() -> V) -> V {
         self.0.retain(|_, (at, _)| (*at..*at + 10.0 * Self::EVERY).contains(&now));
         if let Some((at, value)) = self.0.get(key)

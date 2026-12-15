@@ -63,30 +63,51 @@ impl Alignment {
 /// is its clip's edge. A transition at the other end of one of its clips ends that room, or where the
 /// two already cross, leaves it as it is now. `None` when its clips are gone.
 pub fn bounds(track: &Track, tr: &Transition) -> Option<(Tick, Tick, Tick)> {
-    if let Some(span) = track.multicam_fade_span(tr) {
-        let cut = if tr.to.is_some() { span.start } else { span.end() };
-        return Some((span.start, cut, span.end()));
+    let ((lo, cut, hi), multicam) = clip_bounds(track, tr)?;
+    if multicam {
+        return Some((lo, cut, hi));
     }
-    let from = tr.from.and_then(|c| track.item(c));
-    let to = tr.to.and_then(|c| track.item(c));
-    let (lo, cut, hi) = match (from, to) {
-        (Some(f), Some(t)) => (f.start, t.start, t.end()),
-        (None, Some(t)) => (t.start, t.start, t.end()),
-        (Some(f), None) => (f.start, f.end(), f.end()),
-        (None, None) => return None,
-    };
     let (before, after) = neighbours(track, tr);
     let lo = before.map_or(lo, |x| lo.max(x.end().min(tr.start)));
     let hi = after.map_or(hi, |x| hi.min(x.start.max(tr.end())));
     Some((lo, cut, hi))
 }
 
+/// The cut a transition sits at, the middle of its [`bounds`], for a caller that needs no more: the transitions at the
+/// other ends of its clips are not looked for.
+pub fn cut(track: &Track, tr: &Transition) -> Option<Tick> {
+    clip_bounds(track, tr).map(|((_, cut, _), _)| cut)
+}
+
+/// [`bounds`] as the transition's own clips give them, before a transition at the other end of one of them ends the
+/// room; and whether it is a fade of a multicamera clip, which those do not narrow.
+fn clip_bounds(track: &Track, tr: &Transition) -> Option<((Tick, Tick, Tick), bool)> {
+    if let Some(span) = track.multicam_fade_span(tr) {
+        let cut = if tr.to.is_some() { span.start } else { span.end() };
+        return Some(((span.start, cut, span.end()), true));
+    }
+    let from = tr.from.and_then(|c| track.item(c));
+    let to = tr.to.and_then(|c| track.item(c));
+    Some((
+        match (from, to) {
+            (Some(f), Some(t)) => (f.start, t.start, t.end()),
+            (None, Some(t)) => (t.start, t.start, t.end()),
+            (Some(f), None) => (f.start, f.end(), f.end()),
+            (None, None) => return None,
+        },
+        false,
+    ))
+}
+
 /// The transitions at the other ends of the clips `tr` joins: the one at its outgoing clip's start and the one at its
 /// incoming clip's end. Fades of a multicamera clip are not among them: they may cross.
+/// A clip end can hold two (a crossfade that ends at the cut beside the clip's own fade): the one that reaches
+/// furthest into the clip is the neighbour, as in [`keep_apart`].
 fn neighbours<'a>(track: &'a Track, tr: &Transition) -> (Option<&'a Transition>, Option<&'a Transition>) {
-    let find =
-        |wanted: &dyn Fn(&Transition) -> bool| track.transitions.iter().find(|x| x.id != tr.id && wanted(x)).filter(|x| track.multicam_fade_span(x).is_none());
-    (find(&|x| tr.from.is_some() && x.to == tr.from), find(&|x| tr.to.is_some() && x.from == tr.to))
+    let others = || track.transitions.iter().filter(|x| x.id != tr.id && track.multicam_fade_span(x).is_none());
+    let before = others().filter(|x| tr.from.is_some() && x.to == tr.from).max_by_key(|x| x.end());
+    let after = others().filter(|x| tr.to.is_some() && x.from == tr.to).min_by_key(|x| x.start);
+    (before, after)
 }
 
 /// How much of a clip of `length` the transition at its start keeps, when it covers `head` of the clip and the one at
@@ -115,14 +136,41 @@ pub(crate) fn stored_alignment(tr: &Transition, cut: Tick, frame: Tick) -> Trans
 /// Shortens the transitions at the two ends of a clip that cross on it, as an edit that made the clip shorter or a
 /// paste can leave them, so they meet ([`share`]). Crossed, neither could be resized: each covered the other's end.
 pub fn keep_apart(track: &mut Track, frame: Tick) {
+    keep_apart_since(track, None, frame);
+}
+
+/// [`keep_apart`] after an edit, where `before` is the track as it was: a clip that kept its place and its two
+/// transitions is left alone. Fades that crossed before the edit (a project made before they shared their clip can
+/// hold them) are so not rewritten by an edit elsewhere on the track; one of the clip or of its transitions shares.
+pub fn keep_apart_since(track: &mut Track, before: Option<&Track>, frame: Tick) {
     if track.transitions.len() < 2 {
         return;
     }
-    let at_start: HashMap<_, _> = track.transitions.iter().enumerate().filter_map(|(n, x)| Some((x.to?, n))).collect();
-    let at_end: HashMap<_, _> = track.transitions.iter().enumerate().filter_map(|(n, x)| Some((x.from?, n))).collect();
+    // of two transitions at one end of a clip, the one that reaches furthest into it (see `neighbours`)
+    let (mut at_start, mut at_end) = (HashMap::new(), HashMap::new());
+    for (n, x) in track.transitions.iter().enumerate() {
+        if let Some(to) = x.to {
+            let held = at_start.entry(to).or_insert(n);
+            if x.end() > track.transitions[*held].end() {
+                *held = n;
+            }
+        }
+        if let Some(from) = x.from {
+            let held = at_end.entry(from).or_insert(n);
+            if x.start < track.transitions[*held].start {
+                *held = n;
+            }
+        }
+    }
     for item in track.items.iter().filter(|i| i.multicam.is_none()) {
         let (Some(&head), Some(&tail)) = (at_start.get(&item.id), at_end.get(&item.id)) else { continue };
         let (first, last) = (&track.transitions[head], &track.transitions[tail]);
+        if let Some(old) = before {
+            let same = |x: &Transition| old.transitions.iter().find(|o| o.id == x.id) == Some(x);
+            if old.item(item.id).is_some_and(|o| (o.start, o.duration) == (item.start, item.duration)) && same(first) && same(last) {
+                continue;
+            }
+        }
         let Some(keep) = share(item.duration, first.end() - item.start, item.end() - last.start, frame) else { continue };
         let meet = item.start + keep;
         let first = &mut track.transitions[head];
@@ -137,18 +185,34 @@ pub fn keep_apart(track: &mut Track, frame: Tick) {
 }
 
 /// `tr`, a transition about to be added, as long as the ones at the other ends of its clips leave it: it shares a clip
-/// that is too short for both. One centred on its cut stays centred.
+/// that is too short for both. One centred on its cut stays centred. Where `tr` takes the place of a transition
+/// that is already there, it gets that one's room and no more: the transitions at the other ends stay as they are,
+/// however often the place is filled again.
 pub fn fit(track: &Track, tr: &Transition, frame: Tick) -> Transition {
     let mut out = tr.clone();
     let plain = |c: Option<filmcraft_project::ClipId>| c.and_then(|c| track.item(c)).filter(|i| i.multicam.is_none());
+    // the one `add_transition` takes away for `tr`
+    let replaced = track.transitions.iter().find(|x| x.id != tr.id && x.from == tr.from && x.to == tr.to && x.range().overlaps(&tr.range()));
     let (before, after) = neighbours(track, tr);
-    if let (Some(x), Some(clip)) = (before, plain(tr.from))
+    let mut end = tr.end();
+    if let (Some(x), Some(_)) = (before, plain(tr.from))
+        && let Some(old) = replaced
+        && x.end() <= old.start
+        && x.end() > out.start
+    {
+        out.start = x.end();
+    } else if let (Some(x), Some(clip)) = (before, plain(tr.from))
         && let Some(keep) = share(clip.duration, x.end() - clip.start, clip.end() - tr.start, frame)
     {
         out.start = clip.start + keep;
     }
-    let mut end = tr.end();
-    if let (Some(x), Some(clip)) = (after, plain(tr.to))
+    if let (Some(x), Some(_)) = (after, plain(tr.to))
+        && let Some(old) = replaced
+        && x.start >= old.end()
+        && x.start < end
+    {
+        end = x.start;
+    } else if let (Some(x), Some(clip)) = (after, plain(tr.to))
         && let Some(keep) = share(clip.duration, tr.end() - clip.start, clip.end() - x.start, frame)
     {
         end = clip.start + keep;
@@ -270,28 +334,33 @@ pub fn set_span(seq: &mut Sequence, id: TransitionId, start: Tick, duration: Tic
 /// its clip-edge end, and does not slide. Always clamped to where it may be ([`bounds`], over the
 /// cut, at least one `frame`). `None` when its clips are gone.
 pub fn drag_span(track: &Track, tr: &Transition, edge: Option<Edge>, delta: Tick, frame: Tick) -> Option<(Tick, Tick)> {
-    let (lo, cut, hi) = bounds(track, tr)?;
+    Some(drag_span_within(tr, bounds(track, tr)?, edge, delta, frame))
+}
+
+/// [`drag_span`] of a transition whose [`bounds`] the caller has: one that asks for several drags of one transition
+/// (the reach of both its ends) looks for the bounds once.
+pub fn drag_span_within(tr: &Transition, (lo, cut, hi): (Tick, Tick, Tick), edge: Option<Edge>, delta: Tick, frame: Tick) -> (Tick, Tick) {
     let frame = frame.max(Tick(1));
     let (s0, e0, d0) = (tr.start, tr.end(), tr.duration);
     let one_sided = tr.from.is_none() || tr.to.is_none();
-    let unchanged = Some((s0, d0));
+    let unchanged = (s0, d0);
     match edge {
         None if one_sided => unchanged,
         None => {
             let (min_s, max_s) = (lo.max(cut - d0), (hi - d0).min(cut));
-            if min_s > max_s { unchanged } else { Some(((s0 + delta).clamp(min_s, max_s), d0)) }
+            if min_s > max_s { unchanged } else { ((s0 + delta).clamp(min_s, max_s), d0) }
         }
         Some(Edge::In) if tr.from.is_none() => unchanged,
         Some(Edge::In) => {
             let max_s = cut.min(e0 - frame).max(lo);
             let st = (s0 + delta).clamp(lo, max_s);
-            Some((st, e0 - st))
+            (st, e0 - st)
         }
         Some(Edge::Out) if tr.to.is_none() => unchanged,
         Some(Edge::Out) => {
             let min_e = cut.max(s0 + frame).min(hi);
             let en = (e0 + delta).clamp(min_e, hi);
-            Some((s0, en - s0))
+            (s0, en - s0)
         }
     }
 }
@@ -522,6 +591,41 @@ mod tests {
         assert_eq!(drag(&q, 4, Some(Edge::Out), 1), (48, 8));
         assert_eq!(drag(&q, 4, Some(Edge::Out), -5), (48, 3));
         assert_eq!(drag(&q, 5, Some(Edge::In), 6), (55, 3));
+    }
+
+    /// With two transitions at one end of a clip (a crossfade that ends at the cut beside the clip's own fade in), the
+    /// one that reaches furthest into the clip is the one the other end's transition stops at.
+    #[test]
+    fn of_two_transitions_at_a_clip_end_the_one_reaching_into_the_clip_counts() {
+        let mut q = short(3, 4);
+        q.video_tracks[0].transitions.insert(0, transition(6, 40, 8, Some(1), Some(2)));
+        assert_eq!(drag(&q, 5, Some(Edge::In), -100), (51, 7), "the fade out stops at the fade in, not at the cut");
+        // and crossing ones share the clip with that one
+        let mut q = short(8, 9);
+        q.video_tracks[0].transitions.push(transition(6, 40, 8, Some(1), Some(2)));
+        keep_apart(&mut q.video_tracks[0], f(1));
+        assert_eq!((span(&q, 4), span(&q, 5), span(&q, 6)), ((f(48), f(5)), (f(53), f(5)), (f(40), f(8))));
+    }
+
+    /// After an edit only what it changed is looked at: a clip that kept its place and its two transitions keeps
+    /// them as they are, crossing or not.
+    #[test]
+    fn crossing_transitions_the_edit_did_not_touch_stay() {
+        let old = short(8, 9);
+        let mut q = old.clone();
+        keep_apart_since(&mut q.video_tracks[0], Some(&old.video_tracks[0]), f(1));
+        assert_eq!(q, old, "nothing changed, nothing shared");
+        // the clip got shorter
+        let mut q = old.clone();
+        q.video_tracks[0].items[1].duration = f(9);
+        q.video_tracks[0].transitions[1].start = f(48);
+        keep_apart_since(&mut q.video_tracks[0], Some(&old.video_tracks[0]), f(1));
+        assert!(span(&q, 4).0 + span(&q, 4).1 <= span(&q, 5).0, "{:?} {:?}", span(&q, 4), span(&q, 5));
+        // one of its transitions got longer
+        let mut q = old.clone();
+        q.video_tracks[0].transitions[0].duration = f(9);
+        keep_apart_since(&mut q.video_tracks[0], Some(&old.video_tracks[0]), f(1));
+        assert!(span(&q, 4).0 + span(&q, 4).1 <= span(&q, 5).0, "{:?} {:?}", span(&q, 4), span(&q, 5));
     }
 
     /// Two transitions that cross on a clip share it by their lengths, each at least a frame.

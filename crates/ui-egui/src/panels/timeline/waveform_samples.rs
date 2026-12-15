@@ -102,7 +102,8 @@ impl SampleCache {
             Some(seq) => ((item, 0), app.tl.peaks.sequence_content(app, item), seq.settings.sample_rate, seq.duration()),
             None => {
                 let media = project.resolve_media(item)?.1;
-                ((item, stream), 0, media.info.audio_streams.get(stream)?.sample_rate, media.info.duration)
+                // a file read again after it changed, or relinked, is another sound: its blocks are read again
+                ((item, stream), app.tl.peaks.source_generation(app, item), media.info.audio_streams.get(stream)?.sample_rate, media.info.duration)
             }
         };
         let samples = Samples { cache: self, stream, content, rate: f64::from(rate.max(1)) };

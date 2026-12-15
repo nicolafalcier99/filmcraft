@@ -56,8 +56,11 @@ impl Default for SafeZones {
     }
 }
 
+/// The layout that ships with the app, read once: every session starts with it, and many sessions are made only to
+/// take their state.
 fn built_in() -> Vec<Entry> {
-    vec![Entry { file: None, layout: Layout::parse_built_in(BUILT_IN).map(Arc::new) }]
+    static PARSED: std::sync::LazyLock<std::result::Result<Arc<Layout>, String>> = std::sync::LazyLock::new(|| Layout::parse_built_in(BUILT_IN).map(Arc::new));
+    vec![Entry { file: None, layout: PARSED.clone() }]
 }
 
 impl SafeZones {

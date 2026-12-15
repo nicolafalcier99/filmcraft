@@ -472,12 +472,96 @@ fn a_dry_run_listens_to_a_clip_once_until_the_project_changes() {
     let third = plan(&mut s, -20.0);
     let (was, now) = (num(row(&first, clips[0]), "measuredLufs"), num(row(&third, clips[0]), "measuredLufs"));
     assert!((was - now - 6.0).abs() <= 0.3, "the clip turned down by 6 dB read {was} LUFS and reads {now}");
-    // the run that changes the project listens for itself
+    // the run that changes the project makes a new one: what was heard of the old project no longer counts
     let before = s.level_speech_heard.len();
     s.execute(CMD, json!({"clips": ids, "target": -20.0})).unwrap();
     let after = plan(&mut s, -20.0);
     assert!(s.level_speech_heard.len() <= before, "what was heard of the old project is dropped");
     assert!(after["changed"].as_u64().unwrap_or_default() == 0, "a second run changes nothing: {after}");
+}
+
+fn renders() -> usize {
+    crate::level_speech::RENDERS.with(|n| n.get())
+}
+
+/// OK after the dialog's dry run listens to nothing again: the plan the user saw is the one that is written. A run
+/// that is refused keeps what was heard for the next change of a field.
+#[test]
+fn the_run_goes_by_what_the_dry_run_just_heard() {
+    let (mut s, clips) = three_sentences();
+    let ids: Vec<u64> = clips.iter().map(|c| c.0).collect();
+    let dry = s.execute(CMD, json!({"clips": ids, "target": -20.0, "strength": 50, "dryRun": true})).unwrap();
+    let heard = renders();
+    assert!(heard >= clips.len(), "premise: the dry run listened to each clip");
+    let real = s.execute(CMD, json!({"clips": ids, "target": -20.0, "strength": 50})).unwrap();
+    assert_eq!(renders(), heard, "the run that writes listened to nothing again");
+    assert_eq!(dry["clips"], real["clips"], "and wrote the plan the dry run showed");
+
+    // a run that is refused: what was heard stays for the next dry run
+    let mut s = session(2, "Standard");
+    let silent = place(&mut s, "silence", stereo_wav(&vec![0.0; 2 * SR as usize]), "A1", 0.0);
+    s.execute(CMD, json!({"clips": [silent.0], "dryRun": true})).unwrap();
+    let heard = renders();
+    assert!(s.execute(CMD, json!({"clips": [silent.0]})).is_err(), "premise: nothing to change");
+    s.execute(CMD, json!({"clips": [silent.0], "dryRun": true})).unwrap();
+    assert_eq!(renders(), heard, "the clip is not listened to again after a refused run");
+}
+
+/// What was heard of a clip is the sound of the file as the pool read it then. A file read again after it changed on
+/// disk, or a relink, is another sound under the same project: the run listens to it again, and writes the gain for
+/// what plays now.
+#[test]
+fn a_file_read_again_is_listened_to_again() {
+    let mut s = session(2, "Standard");
+    let clip = place(&mut s, "take", stereo_wav(&speech(4.0, 0.1, |_| true)), "A1", 0.0);
+    let dry = s.execute(CMD, json!({"clips": [clip.0], "target": -20.0, "dryRun": true})).unwrap();
+    let quiet_gain = num(row(&dry, clip), "gainDb");
+    let heard = renders();
+    // the same item now reads a louder recording: the project is as it was
+    let media = item(&s, clip).item;
+    let louder = s.media.open_bytes("take.wav", stereo_wav(&speech(4.0, 0.4, |_| true))).unwrap();
+    s.media.insert(media, louder);
+    let real = s.execute(CMD, json!({"clips": [clip.0], "target": -20.0})).unwrap();
+    assert!(renders() > heard, "the clip is listened to again");
+    let gain = num(row(&real, clip), "gainDb");
+    assert!(gain < quiet_gain - 6.0, "the louder recording gets less gain than the quiet one was planned: {gain} dB against {quiet_gain} dB");
+}
+
+/// Setting a strength after the dialog opened (its first plan has none) listens only to the clips with their new
+/// curve: the clips as they are were heard already.
+#[test]
+fn a_strength_set_later_does_not_listen_to_the_clips_as_they_are_again() {
+    let (mut s, clips) = three_sentences();
+    let ids: Vec<u64> = clips.iter().map(|c| c.0).collect();
+    s.execute(CMD, json!({"clips": ids, "target": -20.0, "dryRun": true})).unwrap();
+    let heard = renders();
+    let plan = s.execute(CMD, json!({"clips": ids, "target": -20.0, "strength": 50, "dryRun": true})).unwrap();
+    let curves = rows(&plan).iter().filter(|x| x["curve"] == "written").count();
+    assert_eq!(renders() - heard, curves, "one render for each clip with a new curve, none for a clip as it is");
+}
+
+/// A dry run changes nothing, so it is no edit: it is not written to the command journal (the dialog asks for one at
+/// every change of a field), and with that it does not end a running trim or a held switching pass as an edit does.
+#[test]
+fn a_dry_run_is_no_edit() {
+    let (mut s, clips) = three_sentences();
+    let ids: Vec<u64> = clips.iter().map(|c| c.0).collect();
+    let journal = s.journal.len();
+    s.execute(CMD, json!({"clips": ids, "target": -20.0, "dryRun": true})).unwrap();
+    assert_eq!(s.journal.len(), journal, "the dry run is not journaled");
+    s.execute(CMD, json!({"clips": ids, "target": -20.0})).unwrap();
+    assert_eq!(s.journal.len(), journal + 1, "the run that levels is");
+}
+
+/// A clip too short for a loudness value (under 0.4 s) says so; it is not passed off as a clip without speech.
+#[test]
+fn a_clip_too_short_to_measure_says_so() {
+    let mut s = session(2, "Standard");
+    let yes = place(&mut s, "yes", stereo_wav(&speech(0.35, 0.5, |_| true)), "A1", 0.0);
+    let sentence = place(&mut s, "sentence", stereo_wav(&speech(3.0, 0.5, |_| true)), "A1", 2.0);
+    let r = s.execute(CMD, json!({"clips": [yes.0, sentence.0], "target": -20.0, "dryRun": true})).unwrap();
+    assert_eq!(skipped(&r, yes), "too short to measure");
+    assert!(row(&r, sentence)["skipped"].is_null(), "the sentence beside it is levelled: {}", row(&r, sentence));
 }
 
 /// A fade-out drawn by hand: two keyframes on the Volume level.

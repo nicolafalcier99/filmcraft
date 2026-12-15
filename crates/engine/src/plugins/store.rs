@@ -27,7 +27,7 @@ pub struct Found {
 }
 
 /// What is remembered about one plug-in between starts.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Saved {
     #[serde(default = "yes")]
     pub enabled: bool,
@@ -52,14 +52,31 @@ struct StateFile {
     plugins: BTreeMap<String, Saved>,
 }
 
-/// The folders of `root` in name order, and whether some were left out (over [`MAX_PLUGINS`]).
-pub fn scan(root: &Path) -> (Vec<Found>, bool) {
+/// What [`scan`] found.
+#[derive(Default)]
+pub struct Scan {
+    /// The folders of the root in name order.
+    pub found: Vec<Found>,
+    /// Some were left out (over [`MAX_PLUGINS`]).
+    pub truncated: bool,
+    /// Why the root itself was not read, when it is there and was not: an empty list alone would read as "no
+    /// plug-ins yet".
+    pub error: Option<String>,
+}
+
+/// The plug-in folders of `root`. A root that is not there yet is an empty list, with no reason.
+pub fn scan(root: &Path) -> Scan {
+    let unread = |why: String| Scan { error: Some(why), ..Scan::default() };
     // the Plug-ins folder itself must be a real folder too
-    if !std::fs::symlink_metadata(root).is_ok_and(|m| m.is_dir()) {
-        return (Vec::new(), false);
+    match std::fs::symlink_metadata(root) {
+        Err(_) => return Scan::default(),
+        Ok(m) if m.file_type().is_symlink() => return unread(format!("the {FOLDER} folder is a link, and links are not followed: make it a real folder")),
+        Ok(m) if !m.is_dir() => return unread(format!("{FOLDER} is not a folder")),
+        Ok(_) => {}
     }
-    let Ok(entries) = std::fs::read_dir(root) else {
-        return (Vec::new(), false);
+    let entries = match std::fs::read_dir(root) {
+        Ok(entries) => entries,
+        Err(e) => return unread(format!("the {FOLDER} folder cannot be read ({})", e.kind())),
     };
     let mut names: Vec<String> = entries
         .flatten()
@@ -70,7 +87,7 @@ pub fn scan(root: &Path) -> (Vec<Found>, bool) {
     names.sort_by_key(|n| n.to_lowercase());
     let truncated = names.len() > MAX_PLUGINS;
     names.truncate(MAX_PLUGINS);
-    (names.into_iter().map(|folder| Found { manifest: read_manifest(&root.join(&folder)), folder }).collect(), truncated)
+    Scan { found: names.into_iter().map(|folder| Found { manifest: read_manifest(&root.join(&folder)), folder }).collect(), truncated, error: None }
 }
 
 fn read_manifest(dir: &Path) -> Result<Manifest, String> {
@@ -123,11 +140,15 @@ pub fn load_state(data_dir: &Path) -> BTreeMap<String, Saved> {
 /// Write the remembered plug-ins. Those in `loaded` are always kept; others only while the file
 /// stays small.
 pub fn save_state(data_dir: &Path, saved: &BTreeMap<String, Saved>, loaded: &[&str]) -> std::io::Result<()> {
-    let mut plugins = saved.clone();
-    if plugins.len() > MAX_REMEMBERED {
-        plugins.retain(|id, _| loaded.contains(&id.as_str()));
+    /// [`StateFile`] for writing: it borrows the map, so a save copies nothing.
+    #[derive(Serialize)]
+    struct Written<'a> {
+        version: u32,
+        plugins: BTreeMap<&'a str, &'a Saved>,
     }
-    let text = serde_json::to_vec_pretty(&StateFile { version: STATE_VERSION, plugins }).map_err(std::io::Error::other)?;
+    let keep_all = saved.len() <= MAX_REMEMBERED;
+    let plugins = saved.iter().filter(|(id, _)| keep_all || loaded.contains(&id.as_str())).map(|(id, s)| (id.as_str(), s)).collect();
+    let text = serde_json::to_vec_pretty(&Written { version: STATE_VERSION, plugins }).map_err(std::io::Error::other)?;
     let path = data_dir.join(STATE_FILE);
     let tmp = data_dir.join(format!("{STATE_FILE}.tmp"));
     std::fs::write(&tmp, text)?;

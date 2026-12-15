@@ -306,3 +306,78 @@ fn ctrl_c_then_ctrl_v_pastes_clips_not_lingering_files() {
     assert_eq!(d.clips().iter().filter(|c| c.0 == 'V' && c.3 == first.3).count(), n + 1);
     assert!(!d.clips().iter().any(|c| c.3.contains("stale")));
 }
+
+/// The Rotation of `clip`'s Motion.
+fn rotation(d: &mut Driver, clip: u64) -> f64 {
+    let q = d.app().session.active_sequence().unwrap().clone();
+    let (_, item) = q.find_item(filmcraft_project::ClipId(clip)).unwrap();
+    item.effect("motion").unwrap().param("rotation").unwrap().value.as_f64().unwrap()
+}
+
+/// Copy of an effect in Effect Controls is a copy like that of clips: files another app copied before it are not what
+/// Paste in the Timeline places next. The effect is pasted onto the clip picked there.
+#[test]
+fn an_effect_copy_then_ctrl_v_pastes_the_effect_not_lingering_files() {
+    let mut d = Driver::demo("effect-copy-linger");
+    let png = d.dir.join("stale.png");
+    image::RgbaImage::from_pixel(8, 8, image::Rgba([0, 200, 0, 255])).save(&png).unwrap();
+    d.files(&png);
+    let video: Vec<u64> = d.clips().into_iter().filter(|c| c.0 == 'V' && c.1 == 0).map(|c| c.2).collect();
+    let (a, b) = (video[0], video[1]);
+    let run = |d: &mut Driver, command: &str, params: serde_json::Value| d.ok("engine.execute", json!({"command": command, "params": params}));
+    run(&mut d, "effects.setParam", json!({"clip": a, "effect": "motion", "param": "rotation", "value": 45.0}));
+    run(&mut d, "timeline.select", json!({"clips": [a]}));
+    run(&mut d, "effects.select", json!({"clip": a, "effect": "motion"}));
+    d.ok("ui.set", json!({"focused": "EffectControls"}));
+    d.frames(2);
+    d.harness.input_mut().events.extend([egui::Event::ModifiersChanged(egui::Modifiers::COMMAND), egui::Event::Copy]);
+    d.frames(1);
+    d.harness.input_mut().events.push(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+    d.frames(2);
+    assert!(d.app().session.state.clipboard.is_empty(), "premise: the effect was copied, not the clip");
+    // the next step of the user: press the clip to paste on, in the Timeline
+    run(&mut d, "timeline.select", json!({"clips": [b]}));
+    d.ok("ui.set", json!({"focused": "Timeline"}));
+    d.frames(2);
+    let count = d.clips().len();
+    d.ctrl_v_with_text();
+    assert!(!d.clips().iter().any(|c| c.3.contains("stale")), "the file copied before the effect is not placed");
+    assert_eq!(d.clips().len(), count, "Paste places no clip");
+    assert!((rotation(&mut d, b) - 45.0).abs() < 1e-6, "the copied Motion is on the second clip: {}", rotation(&mut d, b));
+}
+
+/// Copy in Effect Controls copies an effect only of a clip the panel shows. An effect pressed earlier on another clip
+/// is not what the keys mean: they copy the selected clip, as in the Timeline.
+#[test]
+fn copy_in_effect_controls_with_an_effect_of_a_clip_not_shown_copies_the_clip() {
+    let mut d = Driver::demo("effect-copy-stale");
+    let video: Vec<u64> = d.clips().into_iter().filter(|c| c.0 == 'V' && c.1 == 0).map(|c| c.2).collect();
+    let (a, b) = (video[0], video[1]);
+    let run = |d: &mut Driver, command: &str, params: serde_json::Value| d.ok("engine.execute", json!({"command": command, "params": params}));
+    run(&mut d, "effects.setParam", json!({"clip": a, "effect": "motion", "param": "rotation", "value": 45.0}));
+    run(&mut d, "timeline.select", json!({"clips": [a]}));
+    run(&mut d, "effects.select", json!({"clip": a, "effect": "motion"}));
+    run(&mut d, "timeline.select", json!({"clips": [b]}));
+    d.ok("ui.set", json!({"focused": "EffectControls"}));
+    d.frames(2);
+    let stale = d.app().session.state.selected_effect.as_ref().map(|e| e.clip.0);
+    assert_eq!(stale, Some(a), "premise: the effect pressed on the first clip is still the selected one");
+    assert!(d.ok("ui.menu.list", json!({})).as_array().unwrap().iter().any(|i| i["id"] == "edit.copy" && i["enabled"] == json!(true)));
+    d.harness.input_mut().events.extend([egui::Event::ModifiersChanged(egui::Modifiers::COMMAND), egui::Event::Copy]);
+    d.frames(1);
+    d.harness.input_mut().events.push(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+    d.frames(2);
+    let copied: Vec<u64> = d.app().session.state.clipboard.iter().map(|(_, _, c)| c.id.0).collect();
+    assert!(copied.contains(&b), "the selected clip was copied, not the other clip's effect: {copied:?}");
+    // Paste places that clip; it does not put the first clip's Motion on the second
+    d.ok("ui.set", json!({"focused": "Timeline"}));
+    d.frames(2);
+    let count = d.clips().len();
+    d.ctrl_v_with_text();
+    assert!(d.clips().len() > count, "Paste places the copied clip");
+    // the pasted clip may lie over the second one, so every other clip is looked at: none took the first clip's Motion
+    let others: Vec<u64> = d.clips().into_iter().filter(|c| c.0 == 'V' && c.2 != a).map(|c| c.2).collect();
+    for clip in others {
+        assert!(rotation(&mut d, clip).abs() < 1e-6, "clip {clip} has the first clip's Motion: {}", rotation(&mut d, clip));
+    }
+}

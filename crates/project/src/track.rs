@@ -246,6 +246,21 @@ impl TrackItem {
     pub fn has_modified_intrinsics(&self) -> bool {
         self.effects.iter().any(is_modified_intrinsic)
     }
+    /// The fx badge of the clip, in one walk of its effects: `None` with no effect the badge stands for (a standard
+    /// effect or a changed intrinsic), else whether one of them is switched on
+    /// ([`has_effects_switched_on`](Self::has_effects_switched_on)).
+    pub fn fx_badge(&self) -> Option<bool> {
+        let mut badge = None;
+        for e in &self.effects {
+            if is_standard_effect(e) || is_modified_intrinsic(e) {
+                if e.enabled {
+                    return Some(true);
+                }
+                badge = Some(false);
+            }
+        }
+        badge
+    }
 }
 
 /// A standard (non-intrinsic) effect that is no graphic layer.
@@ -255,10 +270,10 @@ fn is_standard_effect(e: &EffectInstance) -> bool {
 
 /// An intrinsic effect that is animated, masked or moved off its defaults.
 fn is_modified_intrinsic(e: &EffectInstance) -> bool {
-    e.def().is_some_and(|d| d.intrinsic)
-        && (e.is_animated()
-            || !e.masks.is_empty()
-            || e.def().is_some_and(|d| d.params.iter().any(|p| e.params.get(p.id).is_some_and(|v| !param_eq_default(&v.value, &p.default)))))
+    e.def().is_some_and(|d| {
+        d.intrinsic
+            && (e.is_animated() || !e.masks.is_empty() || d.params.iter().any(|p| e.params.get(p.id).is_some_and(|v| !param_eq_default(&v.value, &p.default))))
+    })
 }
 
 fn param_eq_default(v: &ParamValue, d: &ParamValue) -> bool {

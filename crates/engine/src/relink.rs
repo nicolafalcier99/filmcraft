@@ -26,6 +26,8 @@ use crate::media_pool::OfflineChange;
 use crate::{EngineError, MediaPool, Result, Services, Session};
 
 mod versions;
+#[cfg(test)]
+pub(crate) use versions::MAX_FILES as MAX_VERSION_FILES;
 
 /// Bytes hashed at each end of the file.
 pub const FINGERPRINT_SPAN: usize = 1 << 20;
@@ -529,11 +531,17 @@ fn rename_for_file(proj: &mut Project, users: &[ItemId], item: ItemId, new: &str
     let Some(MediaRef::File { path: old }) = it.as_media().map(|m| &m.media) else { return };
     let Some(name) = name_for_file(&it.name, old, new) else { return };
     let was = it.name.clone();
-    let sequences: Vec<ItemId> = proj.sequences().map(|q| q.id).collect();
+    if name == was {
+        return;
+    }
+    let named = |clip: &filmcraft_project::TrackItem| clip.name == was && (clip.item == item || users.contains(&clip.item));
+    // only the sequences that show such a clip: taking a sequence to change it copies it for the undo step
+    let shows = |q: &&filmcraft_project::ProjectItem| q.as_sequence().is_some_and(|sequence| sequence.all_tracks().flat_map(|track| &track.items).any(named));
+    let sequences: Vec<ItemId> = proj.sequences().filter(shows).map(|q| q.id).collect();
     for id in sequences {
         let Some(sequence) = proj.sequence_mut(id) else { continue };
         for clip in sequence.all_tracks_mut().flat_map(|track| &mut track.items) {
-            if clip.name == was && (clip.item == item || users.contains(&clip.item)) {
+            if named(clip) {
                 clip.name.clone_from(&name);
             }
         }

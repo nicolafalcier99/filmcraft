@@ -525,7 +525,7 @@ pub(crate) fn state_of(app: &FilmcraftApp, id: &str) -> (bool, Option<bool>) {
         // The Script panel copies its selected rows as a section and pastes text or a section (`route`); the engine's
         // clipboard says nothing about either.
         "edit.copy" if app.ui.focused == PanelKind::Script => app.ui.script.selected_lines.is_some(),
-        "edit.copy" if app.ui.focused == PanelKind::EffectControls && app.session.state.selected_effect.is_some() => true,
+        "edit.copy" if app.ui.focused == PanelKind::EffectControls && shown_effect_is_selected(app) => true,
         "edit.paste" if app.ui.focused == PanelKind::Script => true,
         // Help's practice has its own history, and its example clip is no project clip.
         "edit.undo" | "edit.redo" if app.ui.focused == PanelKind::Script && crate::panels::script::history_enabled(app, id).is_some() => {
@@ -767,13 +767,18 @@ fn route_command(
     }
     // Copy with an effect selected in Effect Controls, the panel that has the keyboard, copies that effect and not its
     // clip: Paste then goes over the same effect of the clip picked next. A focused text field took its Copy above.
+    // An effect selected on a clip the panel no longer shows is not what the keys mean: they copy the clip.
     if !app.engine_call
         && app.ui.focused == PanelKind::EffectControls
         && id == "edit.copy"
         && params.as_object().is_none_or(|map| map.is_empty())
-        && app.session.state.selected_effect.is_some()
+        && shown_effect_is_selected(app)
     {
-        return app.session.execute("effects.copy", json!({})).map_err(|e| e.to_string());
+        let copied = app.session.execute("effects.copy", json!({})).map_err(|e| e.to_string());
+        if copied.is_ok() {
+            put_effect_name_on_system_clipboard(app, ctx);
+        }
+        return copied;
     }
     if app.ui.focused == PanelKind::Script && params.as_object().is_none_or(|map| map.is_empty()) && matches!(id, "edit.copy" | "edit.paste") {
         // An open row or label editor pastes its own text (its Copy is the text field's, above): the menu's click and
@@ -1455,6 +1460,25 @@ enum Media {
 /// system clipboard holds text (an empty clipboard sends no paste at all, #199). Put the copied
 /// clip names there, like other editors put their own data on the clipboard, so Ctrl+V pastes the
 /// clips right after a copy.
+/// An effect is selected in Effect Controls on a clip the panel shows: the selection the user sees there. One made on a
+/// clip picked before stays in the session and is shown nowhere.
+fn shown_effect_is_selected(app: &FilmcraftApp) -> bool {
+    app.session
+        .state
+        .selected_effect
+        .as_ref()
+        .is_some_and(|sel| crate::panels::effect_controls::selected_clips(app).iter().any(|(clip, _, _)| *clip == sel.clip))
+}
+
+/// The copied effect's name goes to the system clipboard as text, as the names of copied clips do: Paste in the
+/// Timeline places files or an image another app copied only when they are newer than our copy, so without it a
+/// screenshot taken before the effect was copied would be pasted in the effect's place.
+fn put_effect_name_on_system_clipboard(app: &FilmcraftApp, ctx: &egui::Context) {
+    let Some(copy) = app.session.state.effect_clipboard.as_ref() else { return };
+    let name = copy.effect.def().map_or(copy.effect.effect.as_str(), |def| crate::i18n::t(def.name)).to_owned();
+    craft::ui::runtime::commands::ClipboardHandle::of(ctx).put(&[craft::ui::runtime::commands::ClipItem::Text(name.into())]);
+}
+
 fn put_clip_names_on_system_clipboard(app: &FilmcraftApp, ctx: &egui::Context) {
     let names: Vec<&str> = app.session.state.clipboard.iter().map(|(_, _, c)| c.name.as_str()).collect();
     if names.is_empty() {

@@ -582,9 +582,10 @@ pub struct EditorState {
     pub caption_clipboard: Vec<(usize, filmcraft_project::Caption)>,
     /// The effect copied in Effect Controls (`effects.copy`), with the clip it was on (its keyframes are in that
     /// clip's media time) and the kind of that clip's track. Copying clips or captions empties it, and copying an
-    /// effect empties those, so Paste takes whichever was copied last.
+    /// effect empties those, so Paste takes whichever was copied last. Shared, not owned: this state is copied at
+    /// every edit, and the copied clip with all its effects is not copied along.
     #[serde(skip)]
-    pub effect_clipboard: Option<Box<EffectCopy>>,
+    pub effect_clipboard: Option<Arc<EffectCopy>>,
     /// The last Edit ▸ Find… (Find Next continues it).
     #[serde(default)]
     pub find: Option<project_tools::FindState>,
@@ -1263,9 +1264,11 @@ impl Session {
     /// Every edit passes through here too: a transition whose clip the edit removed, or whose two
     /// clips it moved apart, goes away (`filmcraft_edit::remove_orphan_transitions`), whichever
     /// command made the edit; two that it left crossing on one clip share that clip
-    /// (`filmcraft_edit::transitions::keep_apart`), unless its track is locked. Sequences the edit
-    /// did not touch are left as they are (the edit cloned only what it changed, so this costs
-    /// nothing for them).
+    /// (`filmcraft_edit::transitions::keep_apart_since`), unless its track is locked. A clip the
+    /// edit left where it was, with the transitions it had, keeps them as they are: fades that
+    /// already crossed in a project from before are not changed under an edit elsewhere. Sequences
+    /// the edit did not touch are left as they are (the edit cloned only what it changed, so this
+    /// costs nothing for them).
     fn tidy_transitions(&self, edited: &mut Project) {
         for (id, it) in &mut edited.items {
             let filmcraft_project::ItemKind::Sequence(q) = &mut it.kind else { continue };
@@ -1273,10 +1276,19 @@ impl Session {
                 continue;
             }
             let frame = q.settings.frame_rate.sane().frame_duration();
+            let old = match self.project.items.get(id).map(|o| &o.kind) {
+                Some(filmcraft_project::ItemKind::Sequence(o)) => Some(Arc::clone(o)),
+                _ => None,
+            };
             for t in Arc::make_mut(q).all_tracks_mut() {
                 filmcraft_edit::remove_orphan_transitions(t);
                 if !t.locked {
-                    filmcraft_edit::transitions::keep_apart(t, frame);
+                    let before = old.as_ref().map(|o| o.track(t.id));
+                    // a track the sequence did not have before is new work: all of it is looked at
+                    match before {
+                        Some(Some(was)) => filmcraft_edit::transitions::keep_apart_since(t, Some(was), frame),
+                        _ => filmcraft_edit::transitions::keep_apart(t, frame),
+                    }
                 }
             }
         }

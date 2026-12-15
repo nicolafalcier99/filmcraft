@@ -47,7 +47,7 @@ next to it; the others keep working.
 | Key | Meaning |
 |---|---|
 | `schema` | Always `1`. |
-| `id` | Your own short id: letters, digits, dots, dashes, underscores. Two plug-ins cannot share one. |
+| `id` | Your own short id: letters, digits, dots, dashes, underscores. Two plug-ins cannot share one. The panel uses `search`, `reload`, `openFolder` and `broken` for its own parts: an id cannot be one of them, or start with `broken.`. |
 | `name` | Shown in the panel and as the name of the undo step. Up to 80 characters. |
 | `description`, `version`, `author` | Optional texts. |
 | `controls` | What the panel draws. Up to 32. |
@@ -55,7 +55,7 @@ next to it; the others keep working.
 
 ## Controls
 
-Every control has a `type`, an `id` and a `label`.
+Every control has a `type`, an `id` and a `label`. A control id is letters, digits, dashes and underscores (no dots). `enabled` and `reset` cannot be control ids: the panel uses them for the switch and the Reset button of every plug-in.
 
 | `type` | Extra keys | Value given to commands |
 |---|---|---|
@@ -122,8 +122,10 @@ nothing that opens, saves, deletes or exports files, changes settings, quits the
 - A `plugin.json` larger than 64 KB, or with more controls, actions or steps than the limits above.
 - A command that is not in the list.
 - A parameter that is a file path or an address: a parameter called `path`, `file`, `folder`, `url` and the
-  like, and a text that starts like a path (`/`, `~/`, `./`, `../`, `C:\`) or holds `://`. This also holds for
-  what you type into a text control.
+  like, and a text that starts like a path (`/`, `~/`, `./`, `../`, `C:\`) or holds `://`. Outside a clip's name
+  and a marker's name and comment, a text with `/` or `\` in it, `.`, `..`, a drive (`C:a.mov`) and a home folder
+  (`~someone`) are refused too; words such as `Q: What now?` or `~5 minutes` are not. This also holds for what
+  you type into a text control.
 - Hidden or control characters in names and labels.
 - A plug-in folder or a `plugin.json` that is a link to somewhere else.
 
@@ -141,3 +143,7 @@ plugins.reload
 ```
 
 `values` in `plugins.run` are used for that run only. `plugins.setValues` remembers them.
+
+`plugins.list` answers the plug-ins, the broken ones with their reason, and `folderError`: why the Plug-ins folder
+itself cannot be used (it is a link to somewhere else, it is not a folder, it cannot be read). It is `null` when the
+folder is fine or is not there yet.

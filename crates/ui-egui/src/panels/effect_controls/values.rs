@@ -95,6 +95,7 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, target: &ParamTarg
                 .step(0.1)
                 .scrub_step(0.5)
                 .unit_kind(UnitKind::Degrees)
+                .plain_edit(true)
                 .size(craft::theme::ControlSize::Sm)
                 .look(FieldLook::Inline)
                 .fit(NumberFit::Value)

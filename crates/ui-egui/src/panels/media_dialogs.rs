@@ -133,13 +133,13 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
                     let (replace, refused): (Vec<&Replacement>, Vec<&Replacement>) = found.rows.iter().partition(|row| row.problems.is_empty());
                     if !replace.is_empty() {
                         rows.push(Param::section(tl!("Replace")));
-                        rows.extend(replace.iter().map(|row| Param::new(row.key(), row.pair(), ParamKind::bool(true))));
+                        rows.extend(replace.iter().map(|row| Param::new(row.key(), row.pair(), ParamKind::bool(found.ticked()))));
                     }
                     if !refused.is_empty() {
                         rows.push(Param::section(tl!("Not Replaced")));
                         rows.extend(refused.iter().map(|row| Param::read_only_text(format!("refused.{}", row.item), row.pair(), row.problems.join("; "))));
                     }
-                    let any = replace.iter().any(|row| fields.bool(&row.key()).unwrap_or(true));
+                    let any = replace.iter().any(|row| fields.bool(&row.key()).unwrap_or(found.ticked()));
                     ParamDialog::command("replaceFromFolder", tl!("Replace From Folder"), rows)
                         .values(Bind::bound(fields))
                         .ok_enabled(any)
@@ -356,18 +356,26 @@ impl Replacement {
 struct Replacements {
     rows: Vec<Replacement>,
     summary: String,
+    /// The folder holds more files than were read: a newer version may be among the others.
+    cut: bool,
 }
 
 impl Replacements {
+    /// Whether a pair starts ticked: not when the folder was not read whole, as the file it names may not be the
+    /// newest then. The user ticks what they have checked.
+    fn ticked(&self) -> bool {
+        !self.cut
+    }
+
     /// A dry run of `media.replaceFromFolder` for `items` in `folder`.
     fn find(app: &mut FilmcraftApp, items: &[u64], folder: &str) -> Self {
         if folder.is_empty() {
-            return Self { rows: Vec::new(), summary: tl!("Choose the folder that holds the new files.").to_string() };
+            return Self { rows: Vec::new(), summary: tl!("Choose the folder that holds the new files.").to_string(), cut: false };
         }
         let folder = filmcraft_engine::export_tools::expand_home(folder);
         let listed = match app.session.execute("media.replaceFromFolder", json!({"items": items, "folder": folder, "dryRun": true})) {
             Ok(listed) => listed,
-            Err(error) => return Self { rows: Vec::new(), summary: error.to_string() },
+            Err(error) => return Self { rows: Vec::new(), summary: error.to_string(), cut: false },
         };
         let text = |row: &Value, key: &str| row[key].as_str().unwrap_or_default().to_owned();
         let rows: Vec<Replacement> = listed["pairs"]
@@ -396,8 +404,14 @@ impl Replacements {
         if none > 0 {
             parts.push(tlf!("{n} with no newer file", n = none));
         }
-        let summary = if rows.is_empty() { tl!("This folder has no newer file for these clips.").to_string() } else { parts.join(", ") };
-        Self { rows, summary }
+        let mut summary = if rows.is_empty() { tl!("This folder has no newer file for these clips.").to_string() } else { parts.join(", ") };
+        let cut = listed["truncated"].as_bool().unwrap_or(false);
+        if cut {
+            summary.push_str(". ");
+            summary
+                .push_str(tl!("Only the first 20,000 files of this folder were read: a newer file may be among the others. Choose a folder with fewer files."));
+        }
+        Self { rows, summary, cut }
     }
 }
 
@@ -466,7 +480,7 @@ impl super::command_forms::FormOwner for ReplaceFromFolderForm {
         // exactly the pairs the list showed ticked
         let pairs: Vec<Value> = {
             let found = self.found.lock().unwrap_or_else(PoisonError::into_inner);
-            let ticked = |row: &&Replacement| row.problems.is_empty() && result.fields.bool(&row.key()).unwrap_or(true);
+            let ticked = |row: &&Replacement| row.problems.is_empty() && result.fields.bool(&row.key()).unwrap_or(found.ticked());
             found.rows.iter().filter(ticked).map(|row| json!({"item": row.item, "path": row.to})).collect()
         };
         let asked = pairs.len();

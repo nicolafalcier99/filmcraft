@@ -547,24 +547,22 @@ fn volumes(app: &mut FilmcraftApp, owner: LineOwner, event: &EditEvent<ValueLine
         ValueLineEdit::Level { position, .. } | ValueLineEdit::MoveKey { position, .. } => Some(*position),
         _ => None,
     };
+    // a new drag of any line ends what an earlier one left: a drag whose lane went away under the pointer closed
+    // with no event
+    if matches!(event, EditEvent::Begin { .. }) {
+        app.volumes_drag = None;
+    }
     if let (LineOwner::Clip(clip), true, EditEvent::Begin { id, before: Mixed::Same(edit), .. }) = (owner, shift, event)
         && let Some(from) = position(edit)
     {
         app.volumes_drag = VolumesDrag::begin(&app.session, *id, ClipId(clip.0), db(from));
     }
-    let Some(drag) = app.volumes_drag.clone().filter(|drag| event.id() == Some(drag.id)) else { return false };
+    let Some(drag) = app.volumes_drag.as_ref().filter(|drag| event.id() == Some(drag.id)) else { return false };
     match event {
         EditEvent::Update { value, .. } => {
             let Some(to) = position(value) else { return true };
-            let by = drag.change(db(to));
-            let levels: Vec<Value> = drag
-                .levels
-                .iter()
-                .map(|(clip, (time, level))| {
-                    let value = (level + by).clamp(*FADER_RANGE.start(), *FADER_RANGE.end());
-                    json!({"clip": clip.0, "mediaTime": time.map(|t| t.0), "value": value})
-                })
-                .collect();
+            let levels: Vec<Value> =
+                drag.moved(db(to)).map(|(clip, time, value)| json!({"clip": clip.0, "mediaTime": time.map(|t| t.0), "value": value})).collect();
             // a key of its own for each gesture: the first update starts a new undo step
             let key = format!("{:?}", drag.id);
             if let Err(error) = crate::value_edit::run(app, event, "effects.setVolumes", json!({"levels": levels}), &key) {
