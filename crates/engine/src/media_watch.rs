@@ -43,11 +43,24 @@
 //! is not taken as seen: nothing could read it, so it is still owed when the media comes back (an
 //! undo of Make Offline), also when the media went offline or came back while a look ran.
 //!
+//! A Craft Link file (`.craftlink`, a composition of an EffectCraft project as media) is a few
+//! lines that stay as they are while the project they name is saved. Its stamp is the link file's
+//! with the project's folded in ([`stamp`], `filmcraft_link::watch::combined_stamp`), in every look
+//! and in every record a look or a read anew leaves ([`as_seen`]), so a save of the project is a
+//! change of the item's file like any other: the link is opened again, the item takes the
+//! composition's new details, and the view is refreshed. The look's worker thread first has the
+//! other application's helper read the saved project ([`warm_links`]), so the open that follows on
+//! the interface's thread does not wait for that. A record made elsewhere (an import, a
+//! relink) holds the link file's own stamp, so the next look reads the link once more and records
+//! it as seen. A proxy made from a link file never proves current against such a record, so the
+//! link itself plays.
+//!
 //! [`MediaInfo`]: filmcraft_media::MediaInfo
 //! [`MediaClip::last_read`]: filmcraft_project::MediaClip::last_read
 //! [`MediaClip::proxy_is_stale`]: filmcraft_project::MediaClip::proxy_is_stale
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -77,8 +90,27 @@ pub type MediaScan = Arc<Mutex<Option<Vec<(String, Option<Stamp>)>>>>;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn stamp(path: &str) -> Option<Stamp> {
+    // A Craft Link file never changes while the project it names is saved again and again: its
+    // stamp is taken with that project's folded in, so every look sees a save there as a change of
+    // the item's file. None for any other file, and for a link file that isn't there.
+    if let Some((size, modified)) = filmcraft_link::watch::combined_stamp(Path::new(path)) {
+        return Some(Stamp::new(size, modified));
+    }
     let meta = std::fs::metadata(path).ok()?;
     Some(Stamp::new(meta.len(), meta.modified().ok()?))
+}
+
+/// `read`, a read of `file`, as the watcher keeps it: a read of a Craft Link file with the stamp
+/// the watcher's look took of it (`seen`, [`stamp`]: the link file's with its project's folded in)
+/// in place of the link file's own, which the open recorded. Each look compares its stamp with the
+/// records of the items on the path, so a record of the link file's own stamp would read as a file
+/// changed since at every look, and the link would be opened again every few seconds. Any other
+/// file's read is left as it is.
+fn as_seen(mut read: FileRecord, file: &str, seen: Option<Stamp>) -> FileRecord {
+    if seen.is_some() && filmcraft_link::watch::is_link_file(Path::new(file)) {
+        read.stamp = seen;
+    }
+    read
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -144,7 +176,10 @@ fn read_due(due: Vec<Due>, services: &dyn Services, progress: &filmcraft_export:
         }
         let record = read
             .entry(d.stat.file.clone())
-            .or_insert_with(|| crate::media_pool::read_record(&d.file, services, Identify::IfReadable).unwrap_or_else(|_| d.stat.clone()))
+            .or_insert_with(|| {
+                crate::media_pool::read_record(&d.file, services, Identify::IfReadable)
+                    .map_or_else(|_| d.stat.clone(), |opened| as_seen(opened, &d.file, d.stat.stamp))
+            })
             .clone();
         progress.done.fetch_add(1, Ordering::Relaxed);
         reads.push((d, record));
@@ -173,6 +208,46 @@ pub fn has_media_files(p: &Project) -> bool {
     p.items.values().any(|i| matches!(&i.kind, ItemKind::Media(m) if !m.offline && matches!(m.media, MediaRef::File { .. })))
 }
 
+/// Whether `p` has a Craft Link item to watch (made-offline ones aside): a media item whose file is
+/// named as a link file. The interface's check before a look at the link files alone
+/// ([`Session::start_link_scan`]).
+pub fn has_link_files(p: &Project) -> bool {
+    p.items.values().any(|i| match &i.kind {
+        ItemKind::Media(m) if !m.offline => match &m.media {
+            MediaRef::File { path } => filmcraft_link::watch::is_link_file(Path::new(path)),
+            _ => false,
+        },
+        _ => false,
+    })
+}
+
+/// On a look's worker thread, before its stamps reach the interface: have the other application's
+/// helper read the project of each Craft Link file the look's result will have read again
+/// (`filmcraft_link::watch::warm`, which waits for the helper). The refresh then opens that link on
+/// the interface's thread ([`Session::poll_media_scan`]) against a project the helper holds
+/// already. `looked` is each item path of the look, the file the pool opens there and its stamp
+/// now; `last_seen` is what was seen of the link files when the look began. A link file is told as
+/// changed as [`Session::apply_media_stamps`] tells it: its stamp moved since the last look, or an
+/// item on it records the file the latest read at the path names at another stamp, and media not
+/// made offline is there to read it. So one that would not open, which keeps the stamp it was seen
+/// with, is not asked for again at every look.
+fn warm_links(p: &Project, last_seen: &HashMap<String, Seen>, looked: &[(String, String, Option<Stamp>)]) {
+    for (path, file, now) in looked {
+        let (Some(now), Some(seen)) = (now, last_seen.get(path)) else { continue };
+        if !filmcraft_link::watch::is_link_file(Path::new(file)) {
+            continue;
+        }
+        let names_it = |m: &&filmcraft_project::MediaClip| !m.offline && matches!(&m.media, MediaRef::File { path: named } if named == path);
+        // what each item on the path (made-offline ones aside) records of its file
+        let reads: Vec<Option<&FileRecord>> = p.items.values().filter_map(|it| it.as_media()).filter(names_it).map(|m| m.last_read.as_ref()).collect();
+        let moved = !reads.is_empty() && seen.stamp.is_some_and(|last| last != *now);
+        let behind = seen.read.as_ref().is_some_and(|latest| reads.iter().flatten().any(|r| r.file == latest.file && r.stamp.is_some_and(|s| s != *now)));
+        if moved || behind {
+            filmcraft_link::watch::warm(Path::new(file));
+        }
+    }
+}
+
 /// `media.refreshChanged`: stamp the project's media files now and read the changed ones again.
 pub(crate) fn refresh_changed(s: &mut Session, _: &Value) -> Result<Value> {
     let now = media_files(&s.project, &s.media).into_iter().map(|(p, file)| (p, stamp(&file))).collect();
@@ -183,14 +258,39 @@ impl Session {
     /// Start stamping the project's media files on a worker thread, unless a look is still
     /// running (or the build has no files to look at: the web app).
     pub fn start_media_scan(&mut self) {
-        if self.media_scan.is_some() || cfg!(target_arch = "wasm32") || !has_media_files(&self.project) {
+        self.start_scan(false);
+    }
+
+    /// [`Self::start_media_scan`] for the project's Craft Link files alone ([`has_link_files`]): a
+    /// look at a few small files, light enough to take every second or two, so a save in the other
+    /// application shows while both windows are in view. Its result is applied as any look's is
+    /// ([`Self::poll_media_scan`]); the files it leaves out keep what was last seen of them.
+    pub fn start_link_scan(&mut self) {
+        self.start_scan(true);
+    }
+
+    fn start_scan(&mut self, links_only: bool) {
+        let nothing_to_watch = if links_only { !has_link_files(&self.project) } else { !has_media_files(&self.project) };
+        if self.media_scan.is_some() || cfg!(target_arch = "wasm32") || nothing_to_watch {
             return;
         }
         let (project, pool) = (self.project.clone(), self.media.clone());
+        // what was last seen of the link files: the worker tells a changed one by it ([`warm_links`])
+        let links = self.media_stamps.iter().filter(|(path, _)| filmcraft_link::watch::is_link_file(Path::new(path.as_str())));
+        let last_seen: HashMap<String, Seen> = links.map(|(path, seen)| (path.clone(), seen.clone())).collect();
         let slot: MediaScan = Arc::default();
         let out = slot.clone();
         let spawned = std::thread::Builder::new().name("media-watch".into()).spawn(move || {
-            let stamps = media_files(&project, &pool).into_iter().map(|(p, file)| (p, stamp(&file))).collect();
+            let files = media_files(&project, &pool).into_iter().filter(|(_, file)| !links_only || filmcraft_link::watch::is_link_file(Path::new(file)));
+            let looked: Vec<(String, String, Option<Stamp>)> = files
+                .map(|(p, file)| {
+                    let now = stamp(&file);
+                    (p, file, now)
+                })
+                .collect();
+            // before the interface's thread opens a changed link: the helper reads its project here
+            warm_links(&project, &last_seen, &looked);
+            let stamps = looked.into_iter().map(|(p, _, now)| (p, now)).collect();
             *out.lock().unwrap_or_else(PoisonError::into_inner) = Some(stamps);
         });
         if spawned.is_ok() {
@@ -293,6 +393,7 @@ impl Session {
             // info is what a new import would get, and the record is what that open read.
             match self.media.open_recorded(m, &file, &it.name, &*self.services, Identify::IfReadable) {
                 Ok((src, record)) => {
+                    let record = as_seen(record, &file, Some(*stamp));
                     let mut info = src.info().clone();
                     if info.kind == filmcraft_media::MediaKind::Still
                         && let Some(v) = info.video.as_mut()
@@ -544,5 +645,39 @@ impl Session {
                 self.media.drop_sources(id, OfflineChange::Keep);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod craft_link_tests {
+    use super::{FileRecord, Stamp, as_seen, stamp};
+
+    /// The link file's own stamp, as any other file's is taken.
+    fn own_stamp(path: &std::path::Path) -> Stamp {
+        let meta = std::fs::metadata(path).unwrap();
+        Stamp::new(meta.len(), meta.modified().unwrap())
+    }
+
+    #[test]
+    fn a_save_of_the_linked_project_moves_the_stamp_of_its_link_file() {
+        let root = tempfile::tempdir().unwrap();
+        let (link, project) = (root.path().join("intro.craftlink"), root.path().join("intro.ecproj"));
+        std::fs::write(&link, br#"{"craftLink":1,"app":"effectcraft","project":"intro.ecproj","target":"12","name":"Intro"}"#).unwrap();
+        std::fs::write(&project, b"first save").unwrap();
+        let (link_path, project_path) = (link.to_string_lossy().into_owned(), project.to_string_lossy().into_owned());
+        let own = own_stamp(&link);
+        let first = stamp(&link_path).expect("the link file is there");
+        assert_ne!(first, own, "the project's stamp is folded in");
+        // a save of another length, so the stamp moves whatever the clock's step
+        std::fs::write(&project, b"second save, longer").unwrap();
+        let second = stamp(&link_path).expect("the link file is there");
+        assert_ne!(second, first, "a save of the project is a change of the link file");
+        assert_eq!(own_stamp(&link), own, "the link file itself is as it was");
+        assert_eq!(stamp(&project_path), Some(own_stamp(&project)), "any other file keeps its own stamp");
+        // what a look records of a link file is the stamp it saw, so the next look finds nothing new
+        let read = FileRecord { file: link_path.clone(), stamp: Some(own), identity: None };
+        assert_eq!(as_seen(read.clone(), &link_path, Some(second)).stamp, Some(second));
+        let other = FileRecord { file: project_path.clone(), stamp: Some(own_stamp(&project)), identity: None };
+        assert_eq!(as_seen(other.clone(), &project_path, Some(second)), other, "another file's read is left as read");
     }
 }

@@ -1988,6 +1988,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-link"
+version = "0.21.1"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "craft-math"
 version = "0.1.0"
 dependencies = [
@@ -3774,6 +3782,7 @@ dependencies = [
  "filmcraft-export",
  "filmcraft-format",
  "filmcraft-gpu",
+ "filmcraft-link-host",
  "filmcraft-platform",
  "filmcraft-project",
  "filmcraft-render",
@@ -3848,6 +3857,7 @@ dependencies = [
  "filmcraft-engine",
  "filmcraft-export",
  "filmcraft-gpu",
+ "filmcraft-link-host",
  "filmcraft-media",
  "filmcraft-platform",
  "filmcraft-project",
@@ -3933,6 +3943,7 @@ dependencies = [
  "craft-asr",
  "craft-docpath",
  "craft-docx",
+ "craft-link",
  "craft-media",
  "craft-wordmodel",
  "craft-xml",
@@ -3950,6 +3961,7 @@ dependencies = [
  "filmcraft-geom",
  "filmcraft-interchange",
  "filmcraft-isobmff",
+ "filmcraft-link",
  "filmcraft-media",
  "filmcraft-project",
  "filmcraft-render",
@@ -4107,6 +4119,38 @@ dependencies = [
  "filmcraft-testkit",
  "proptest",
  "serde_json",
+]
+
+[[package]]
+name = "filmcraft-link"
+version = "0.21.1"
+dependencies = [
+ "craft-link",
+ "filmcraft-color",
+ "filmcraft-frame",
+ "filmcraft-media",
+ "filmcraft-time",
+ "log",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "filmcraft-link-host"
+version = "0.21.1"
+dependencies = [
+ "craft-link",
+ "filmcraft-engine",
+ "filmcraft-format",
+ "filmcraft-frame",
+ "filmcraft-media",
+ "filmcraft-project",
+ "filmcraft-render",
+ "filmcraft-testkit",
+ "filmcraft-time",
+ "log",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -4288,6 +4332,7 @@ dependencies = [
  "craft",
  "craft-asr",
  "craft-behavior",
+ "craft-link",
  "craft-ui",
  "display-info",
  "eframe",

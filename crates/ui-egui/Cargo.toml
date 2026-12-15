@@ -52,6 +52,8 @@ filmcraft-text = { workspace = true }
 filmcraft-captions = { workspace = true }
 filmcraft-audio-dsp = { workspace = true }
 filmcraft-engine = { workspace = true }
+# Craft Link: the Import EffectCraft Composition form reads a project's compositions.
+craft-link = { workspace = true }
 filmcraft-export = { workspace = true }
 filmcraft-gpu = { workspace = true }
 filmcraft-scopes = { workspace = true }

@@ -32,6 +32,7 @@ pub(crate) mod level_speech;
 pub mod lumetri;
 pub mod masks;
 pub mod media_browser;
+pub mod craft_link;
 pub mod media_dialogs;
 pub(crate) mod menu_commands;
 pub mod menu_dialogs;

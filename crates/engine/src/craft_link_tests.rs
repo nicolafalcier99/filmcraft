@@ -1,0 +1,351 @@
+//! Craft Link through the command interface (`link.*`, `crate::craft_link`): an EffectCraft
+//! composition listed, imported as a `.craftlink` bin item beside the saved project, taken back by
+//! undo, and read again by the media watch when its project file is saved.
+//!
+//! The other application is played by craft-link's fake helper (`crates/craft-link/examples/
+//! fake_helper.rs`): every project it opens holds one target, id "1" named "Fake", 64x36 at 25/1,
+//! 50 frames, stereo. Build it first: `cargo build -p craft-link --examples`. A test that needs it
+//! says so on stderr and passes when it is not built.
+//!
+//! Each test runs its body in a process of its own (this test binary again, asked for that one
+//! test), whose environment names the helper in `CRAFT_LINK_EFFECTCRAFT`. Which EffectCraft is
+//! started is one answer for a whole process, and the setting is not safe to use here: every
+//! session that starts auto-save applies its own (empty) setting over it
+//! (`craft_link_settings::apply`), other tests of this binary do so on other threads, and with
+//! no helper named the search goes on to the applications installed on the machine. A test must
+//! never start those. The environment variable wins over the setting, and the child's is its own.
+
+use std::path::{Path, PathBuf};
+
+use craft_link::{App, LinkFile};
+use filmcraft_project::{ItemId, MediaRef};
+use filmcraft_testkit::with_deadline;
+use filmcraft_time::FrameRate;
+use serde_json::{Value, json};
+
+use crate::Session;
+use crate::media_test_util::tmp_dir;
+
+const FAKE_HELPER: &str = "fake_helper";
+
+/// The environment variable that names EffectCraft's binary (`craft_link::locate`).
+const HELPER_VARIABLE: &str = "CRAFT_LINK_EFFECTCRAFT";
+
+/// Set in the process that runs a test's body.
+const CHILD_VARIABLE: &str = "CRAFT_LINK_TEST_CHILD";
+
+/// A test waits on other processes: one that never answers fails the test instead of holding the
+/// build line. Far above what a run takes, so a slow machine fails nothing.
+const DEADLINE_SECS: u64 = 300;
+
+/// Ends the helper when a test's body is over.
+struct EndHelper;
+
+impl Drop for EndHelper {
+    fn drop(&mut self) {
+        craft_link::client::shutdown_all();
+    }
+}
+
+/// What `CRAFT_LINK_EFFECTCRAFT` names in this process.
+fn environment_helper() -> Option<PathBuf> {
+    std::env::var_os(HELPER_VARIABLE).filter(|v| !v.is_empty()).map(PathBuf::from)
+}
+
+/// Where a built fake helper is: the test's own profile first, in this workspace's target folder
+/// (or `CARGO_TARGET_DIR`), then EffectCraft's, which builds the same source.
+fn fake_helper_path() -> Option<PathBuf> {
+    if let Some(named) = std::env::var_os("CRAFT_LINK_FAKE_HELPER").filter(|v| !v.is_empty()).map(PathBuf::from) {
+        return named.is_file().then_some(named);
+    }
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut targets: Vec<PathBuf> = Vec::new();
+    if let Some(dir) = std::env::var_os("CARGO_TARGET_DIR").filter(|v| !v.is_empty()) {
+        targets.push(PathBuf::from(dir));
+    }
+    targets.push(manifest.join("../../target"));
+    targets.push(manifest.join("../../../../../EffectCraft/link/src/target"));
+    let profiles = if cfg!(debug_assertions) { ["debug", "release"] } else { ["release", "debug"] };
+    let file = format!("{FAKE_HELPER}{}", std::env::consts::EXE_SUFFIX);
+    for target in &targets {
+        for profile in profiles {
+            let p = target.join(profile).join("examples").join(file.as_str());
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
+/// Run the test `name` of this file again in a process of its own, with `helper` as EffectCraft,
+/// and fail with what it printed when it failed there. `name` is the test function's own name.
+fn run_in_child(name: &str, helper: &Path) {
+    let exact = format!("craft_link_tests::{name}");
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", exact.as_str(), "--nocapture"])
+        .env(CHILD_VARIABLE, "1")
+        .env(HELPER_VARIABLE, helper)
+        .output()
+        .unwrap();
+    let (stdout, stderr) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(out.status.success(), "{name} failed in its own process:\n{stdout}\n{stderr}");
+    assert!(stdout.contains("1 passed"), "the process ran no test, is {exact} still its name?\n{stdout}\n{stderr}");
+}
+
+/// True in the process whose EffectCraft is the fake helper: the caller runs its body. False in
+/// the process the test run started: the body ran in a child and passed, or the fake helper is
+/// not built and the test is skipped with a note.
+fn with_fake_helper(name: &str) -> bool {
+    if std::env::var_os(CHILD_VARIABLE).is_some() {
+        return true;
+    }
+    match fake_helper_path() {
+        Some(helper) => run_in_child(name, &helper),
+        None => eprintln!("craft link: {name} skipped: the fake helper is not built (cargo build -p craft-link --examples)"),
+    }
+    false
+}
+
+/// [`with_fake_helper`] with a program that is no helper as EffectCraft.
+fn with_no_helper(name: &str) -> bool {
+    if std::env::var_os(CHILD_VARIABLE).is_some() {
+        return true;
+    }
+    match silent_program() {
+        Some(program) => run_in_child(name, &program),
+        None => eprintln!("craft link: {name} skipped: no program that ends at once on this system"),
+    }
+    false
+}
+
+/// A program that exists and ends at once without a word: an application with no Craft Link.
+fn silent_program() -> Option<PathBuf> {
+    ["/usr/bin/false", "/bin/false"].into_iter().map(PathBuf::from).find(|p| p.is_file())
+}
+
+/// A saved FilmCraft project in a new folder, and an EffectCraft project file in a folder of its
+/// own inside it (the fake helper serves a file that holds no specification as its target "Fake"):
+/// (session, project folder, the `.ecproj`).
+fn saved_session(name: &str) -> (Session, PathBuf, PathBuf) {
+    let root = tmp_dir(name);
+    let graphics = root.join("Graphics");
+    std::fs::create_dir_all(&graphics).unwrap();
+    let ecproj = graphics.join("fake.ecproj");
+    std::fs::write(&ecproj, b"{\"fake\":1}").unwrap();
+    let mut s = Session::default();
+    s.execute("file.saveAs", json!({"path": root.join("p.fcproj").to_string_lossy()})).unwrap();
+    (s, root, ecproj)
+}
+
+/// `link.importComposition` for target "1" of `ecproj`.
+fn import(s: &mut Session, ecproj: &Path) -> crate::Result<Value> {
+    s.execute("link.importComposition", json!({"project": ecproj.to_string_lossy(), "targets": ["1"]}))
+}
+
+/// Every link file in `dir` and the folders below it.
+fn link_files_under(dir: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut folders = vec![dir.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).unwrap().filter_map(|e| e.ok()) {
+            let path = entry.path();
+            if path.is_dir() {
+                folders.push(path);
+            } else if craft_link::linkfile::is_link_file(&path) {
+                found.push(path);
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+fn item_ids(s: &Session) -> Vec<ItemId> {
+    s.project.items.keys().copied().collect()
+}
+
+/// Import target "1" of `ecproj`: the one item the command added.
+fn import_fake(s: &mut Session, ecproj: &Path) -> ItemId {
+    let before = item_ids(s);
+    let r = import(s, ecproj).unwrap();
+    let added: Vec<ItemId> = item_ids(s).into_iter().filter(|i| !before.contains(i)).collect();
+    assert_eq!(added.len(), 1, "one composition, one item: {r}");
+    added[0]
+}
+
+/// The first object anywhere in `v` that `is` accepts.
+fn find_object<'a>(v: &'a Value, is: &dyn Fn(&serde_json::Map<String, Value>) -> bool) -> Option<&'a Value> {
+    match v {
+        Value::Object(m) if is(m) => Some(v),
+        Value::Object(m) => m.values().find_map(|c| find_object(c, is)),
+        Value::Array(a) => a.iter().find_map(|c| find_object(c, is)),
+        _ => None,
+    }
+}
+
+/// Whether any text anywhere in `v` holds `part`.
+fn says(v: &Value, part: &str) -> bool {
+    match v {
+        Value::String(s) => s.contains(part),
+        Value::Object(m) => m.values().any(|c| says(c, part)),
+        Value::Array(a) => a.iter().any(|c| says(c, part)),
+        _ => false,
+    }
+}
+
+fn refresh(s: &mut Session) -> Value {
+    s.execute("media.refreshChanged", json!({})).unwrap()
+}
+
+fn same_file(a: &Path, b: &Path) -> bool {
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
+}
+
+#[test]
+fn the_compositions_of_a_project_are_listed() {
+    with_deadline(DEADLINE_SECS, || {
+        if !with_fake_helper("the_compositions_of_a_project_are_listed") {
+            return;
+        }
+        let _end = EndHelper;
+        let (mut s, root, ecproj) = saved_session("link-list");
+        let before = s.project.clone();
+        let r = s.execute("link.listTargets", json!({"project": ecproj.to_string_lossy()})).unwrap();
+        let text = |m: &serde_json::Map<String, Value>, key: &str| m.get(key).and_then(Value::as_str).map(str::to_string);
+        let is_fake = |m: &serde_json::Map<String, Value>| text(m, "id").as_deref() == Some("1") && text(m, "name").as_deref() == Some("Fake");
+        let target = find_object(&r, &is_fake).unwrap_or_else(|| panic!("target 1 \"Fake\" is not in the answer: {r}"));
+        assert_eq!(target["width"], 64, "{target}");
+        assert_eq!(target["height"], 36, "{target}");
+        assert_eq!(target["frames"], 50, "{target}");
+        assert_eq!(target["frameRate"], json!({"num": 25, "den": 1}), "{target}");
+        assert_eq!(target["audio"]["channels"], 2, "stereo: {target}");
+        assert_eq!(*s.project, *before, "listing changes nothing");
+        assert!(!s.is_dirty());
+        assert!(link_files_under(&root).is_empty(), "and writes nothing");
+    });
+}
+
+#[test]
+fn an_imported_composition_is_a_link_file_beside_the_project_and_a_bin_item_and_undo_takes_it_back() {
+    with_deadline(DEADLINE_SECS, || {
+        if !with_fake_helper("an_imported_composition_is_a_link_file_beside_the_project_and_a_bin_item_and_undo_takes_it_back") {
+            return;
+        }
+        let _end = EndHelper;
+        let (mut s, root, ecproj) = saved_session("link-import");
+        let undo = s.history.undo.len();
+        let item = import_fake(&mut s, &ecproj);
+
+        // The link file: beside the saved project (or in a folder beside it), not beside the
+        // EffectCraft project.
+        let files = link_files_under(&root);
+        assert_eq!(files.len(), 1, "one link file for one composition: {files:?}");
+        let folder = files[0].parent().unwrap();
+        assert!(folder == root || folder.parent() == Some(root.as_path()), "beside the saved project: {}", files[0].display());
+        assert!(folder != ecproj.parent().unwrap(), "not beside the EffectCraft project: {}", files[0].display());
+        let link = LinkFile::read(&files[0]).unwrap();
+        assert_eq!(link.craft_link, 1);
+        assert_eq!(link.app, App::Effectcraft);
+        assert_eq!(link.target, "1");
+        assert_eq!(link.name, "Fake");
+        assert!(same_file(&link.project_path(&files[0]), &ecproj), "the link names the EffectCraft project: {}", link.project);
+
+        // The bin item: media on the link file, with the composition's size, rate, length and sound.
+        let mut in_bins = Vec::new();
+        s.project.root.all_items(&mut in_bins);
+        assert!(in_bins.contains(&item), "the item is in the bin");
+        let m = s.project.item(item).unwrap().as_media().expect("a linked composition is media").clone();
+        let MediaRef::File { path } = &m.media else { panic!("the item is not on a file") };
+        assert!(same_file(Path::new(path), &files[0]), "the item's file is the link file: {path}");
+        let v = m.info.video.as_ref().expect("the composition has a picture");
+        assert_eq!((v.width, v.height), (64, 36));
+        assert_eq!(v.frame_rate, FrameRate::FPS_25);
+        assert_eq!(m.info.duration, FrameRate::FPS_25.tick_of(50), "50 frames at 25 fps");
+        assert_eq!(s.project.item(item).unwrap().duration(), FrameRate::FPS_25.tick_of(50));
+        assert_eq!(m.info.audio_streams.first().map(|a| a.channels), Some(2), "stereo");
+        assert!(!m.offline);
+
+        // One undo step, and undo takes the item back.
+        assert_eq!(s.history.undo.len(), undo + 1, "the import is one undo step");
+        assert!(s.undo().is_some());
+        assert!(s.project.item(item).is_none(), "undo removes the item");
+        let mut in_bins = Vec::new();
+        s.project.root.all_items(&mut in_bins);
+        assert!(!in_bins.contains(&item));
+        assert!(s.redo().is_some());
+        assert!(s.project.item(item).is_some(), "redo brings it back");
+    });
+}
+
+#[test]
+fn status_reports_the_helper() {
+    with_deadline(DEADLINE_SECS, || {
+        if !with_fake_helper("status_reports_the_helper") {
+            return;
+        }
+        let _end = EndHelper;
+        let helper = environment_helper().expect("the child's environment names the helper");
+        let mut s = Session::default();
+        let r = s.execute("link.status", json!({})).unwrap();
+        assert_eq!(r["found"].as_bool(), Some(true), "{r}");
+        assert_eq!(r["ready"].as_bool(), Some(true), "the helper answered: {r}");
+        assert!(says(&r, &helper.to_string_lossy()) || says(&r, FAKE_HELPER), "the answer names the helper {}: {r}", helper.display());
+        assert!(!s.is_dirty(), "asking changes nothing");
+    });
+}
+
+#[test]
+fn importing_with_no_helper_says_why_and_changes_nothing() {
+    with_deadline(DEADLINE_SECS, || {
+        if !with_no_helper("importing_with_no_helper_says_why_and_changes_nothing") {
+            return;
+        }
+        let _end = EndHelper;
+        let (mut s, root, ecproj) = saved_session("link-no-helper");
+        let before = s.project.clone();
+        let (undo, revision) = (s.history.undo.len(), s.revision);
+        let e = import(&mut s, &ecproj).unwrap_err().to_string();
+        assert!(e.contains("EffectCraft"), "the sentence names the application to install: {e}");
+        assert!(!e.contains("unknown command") && !e.contains("invalid parameters"), "it is the link that failed, not the call: {e}");
+        assert_eq!(*s.project, *before, "the project is as it was");
+        assert_eq!(s.history.undo.len(), undo, "no undo step");
+        assert_eq!(s.revision, revision);
+        assert!(!s.is_dirty());
+        assert!(link_files_under(&root).is_empty(), "no link file is left behind");
+        let status = s.execute("link.status", json!({})).unwrap();
+        assert_eq!(status["ready"].as_bool(), Some(false), "and the status does not call it ready: {status}");
+    });
+}
+
+#[test]
+fn the_media_watch_reads_a_linked_item_again_when_its_project_is_saved() {
+    with_deadline(DEADLINE_SECS, || {
+        if !with_fake_helper("the_media_watch_reads_a_linked_item_again_when_its_project_is_saved") {
+            return;
+        }
+        let _end = EndHelper;
+        let (mut s, _, ecproj) = saved_session("link-watch");
+        let item = import_fake(&mut s, &ecproj);
+        assert!(crate::media_watch::has_media_files(&s.project), "a linked item is watched like a file");
+        // The first look may read the link once more (the import recorded the link file's own
+        // stamp); from then on a look finds nothing until the project is saved.
+        refresh(&mut s);
+        assert_eq!(refresh(&mut s), json!({"refreshed": []}), "nothing changed yet");
+        let undo = s.history.undo.len();
+        // EffectCraft saves: another size and a later time, so the stamp moves on any file system.
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        std::fs::write(&ecproj, b"{\"fake\":2,\"saved\":\"again\"}").unwrap();
+        let r = refresh(&mut s);
+        let refreshed: Vec<u64> = r["refreshed"].as_array().map(|a| a.iter().filter_map(Value::as_u64).collect()).unwrap_or_default();
+        assert!(refreshed.contains(&item.0), "the linked item is read again: {r}");
+        assert_eq!(s.history.undo.len(), undo, "the file changed, not the edit");
+        let m = s.project.item(item).unwrap().as_media().unwrap().clone();
+        assert_eq!(m.info.video.as_ref().map(|v| (v.width, v.height)), Some((64, 36)), "still the composition");
+        assert_eq!(m.info.duration, FrameRate::FPS_25.tick_of(50));
+        assert_eq!(refresh(&mut s), json!({"refreshed": []}), "acted on once");
+    });
+}

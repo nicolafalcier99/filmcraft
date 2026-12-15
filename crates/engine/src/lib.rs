@@ -15,6 +15,10 @@ pub mod autosave;
 pub mod captions;
 pub mod clip_ops;
 pub mod color;
+pub mod craft_link;
+pub mod craft_link_open;
+pub mod craft_link_replace;
+pub mod craft_link_settings;
 pub mod commands;
 pub mod demo;
 pub mod doc_path;
@@ -899,6 +903,7 @@ impl Session {
         // a restart restores the persisted Selection Follows Playhead toggle (#3089)
         self.state.selection_follows_playhead = self.prefs.timeline.selection_follows_playhead;
         self.prefs.apply_hardware_decoding();
+        self.prefs.craft_link.apply();
         self.media.set_use_proxies(self.prefs.media.enable_proxies);
         self.shortcuts.set_dir(&cfg.data_dir);
         self.presets.set_dir(&cfg.data_dir);
@@ -995,12 +1000,17 @@ impl Session {
     pub fn set_prefs(&mut self, p: autosave::Preferences) -> std::io::Result<()> {
         let cache_changed = self.prefs.media_cache != p.media_cache;
         let decoding_changed = self.prefs.playback.hardware_decoding != p.playback.hardware_decoding;
+        let link_changed = self.prefs.craft_link != p.craft_link;
         self.prefs = p;
         // the session mirrors the persisted Selection Follows Playhead toggle (#3089)
         self.state.selection_follows_playhead = self.prefs.timeline.selection_follows_playhead;
         // The switch is process-wide: a change of another setting leaves it as it is.
         if decoding_changed {
             self.prefs.apply_hardware_decoding();
+        }
+        // Which EffectCraft Craft Link starts is process-wide too.
+        if link_changed {
+            self.prefs.craft_link.apply();
         }
         if cache_changed {
             self.apply_media_cache();
@@ -1788,6 +1798,8 @@ mod clip_mismatch_tests;
 mod clip_ops_tests;
 #[cfg(test)]
 mod color_tests;
+#[cfg(test)]
+mod craft_link_tests;
 #[cfg(test)]
 mod essential_sound_tests;
 #[cfg(test)]

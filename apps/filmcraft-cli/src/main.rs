@@ -31,6 +31,7 @@ macro_rules! out {
 }
 
 mod args;
+mod link_serve;
 mod probe;
 mod project_lock;
 
@@ -325,8 +326,18 @@ fn absolute(path: &str) -> String {
     std::path::absolute(path).ok().and_then(|p| p.into_os_string().into_string().ok()).unwrap_or_else(|| path.to_string())
 }
 
+fn main() -> std::process::ExitCode {
+    // Craft Link helper (started by EffectCraft): before the async runtime and the argument parsing,
+    // and before anything is written to standard output, which carries only the link's answers.
+    if link_serve::wanted(std::env::args_os().skip(1)) {
+        return link_serve::run();
+    }
+    cli_main();
+    std::process::ExitCode::SUCCESS
+}
+
 #[tokio::main]
-async fn main() {
+async fn cli_main() {
     cli().await;
     if STDOUT_ERROR.load(Ordering::Relaxed) {
         std::process::exit(1);

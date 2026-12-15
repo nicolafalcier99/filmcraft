@@ -39,6 +39,7 @@ mod control_server;
 mod dev_icon;
 mod graphics;
 mod launch_profile;
+mod link_serve;
 mod nightly_session;
 mod process_identity;
 mod profile_root;
@@ -199,6 +200,15 @@ fn reject_nightly_cli_overrides(nightly: bool, launch: &Launch) {
 }
 
 fn main() -> eframe::Result {
+    // Craft Link helper (started by EffectCraft): no window, no launch profile, no logger or log file,
+    // no update helper, no graphics test, no settings, no auto-save, no recovery. Standard output
+    // carries only the link's answers, so this is before anything that could print or start.
+    if link_serve::wanted(std::env::args_os().skip(1)) {
+        if link_serve::run() != std::process::ExitCode::SUCCESS {
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
     let Some(arguments) = prepare_launch() else { return Ok(()) };
     let nightly = launch_profile::current().is_nightly();
     // Windows: the update helper is a copy of this program started with `--finish-update`. A

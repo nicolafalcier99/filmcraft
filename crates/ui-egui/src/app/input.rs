@@ -121,6 +121,8 @@ impl FilmcraftApp {
             let _ = crate::menus::invoke(self, ctx, "file.open", json!({"path": project}));
             return Vec::new();
         }
+        // an EffectCraft project among them goes to Craft Link; the media beside it imports as usual
+        let paths = self.link_effectcraft_projects(ctx, paths, bin);
         if paths.is_empty() {
             return Vec::new();
         }
@@ -150,9 +152,37 @@ impl FilmcraftApp {
             }
         }
     }
+
+    /// Takes the EffectCraft projects out of `paths` (dropped or picked files) and gives the first
+    /// to Craft Link, which lists its compositions to link into `bin`, as File ▸ Craft Link ▸ Import
+    /// EffectCraft Composition… does for a project it asks for. The other paths come back, to be
+    /// imported as before. One list is open at a time: further projects are counted in the status
+    /// line, and so is a Craft Link that can't take the project.
+    pub(crate) fn link_effectcraft_projects(&mut self, ctx: &egui::Context, paths: Vec<String>, bin: BinId) -> Vec<String> {
+        let (projects, rest): (Vec<String>, Vec<String>) = paths.into_iter().partition(|path| is_effectcraft_project(path));
+        let Some(project) = projects.first() else { return rest };
+        match crate::menus::invoke(self, ctx, CRAFT_LINK_IMPORT, json!({"project": project, "bin": bin.0})) {
+            Ok(_) if projects.len() > 1 => {
+                self.ui.status = tlf!("Craft Link takes one EffectCraft project at a time: {n} more left out", n = projects.len().saturating_sub(1));
+            }
+            Ok(_) => {}
+            Err(e) => self.ui.status = e,
+        }
+        rest
+    }
 }
+
+/// The command a dropped or picked EffectCraft project is handed to, with `project` (its path) and
+/// `bin`, and without `targets`: the Craft Link dialog lists the project's compositions.
+const CRAFT_LINK_IMPORT: &str = "link.importComposition";
 
 /// Whether a dropped file is a FilmCraft project (opened, not imported).
 fn is_project_file(path: &str) -> bool {
     std::path::Path::new(path).extension().is_some_and(|e| e.eq_ignore_ascii_case("fcproj"))
+}
+
+/// Whether a dropped or picked file is an EffectCraft project (its compositions are linked, the
+/// file itself is not imported).
+fn is_effectcraft_project(path: &str) -> bool {
+    std::path::Path::new(path).extension().is_some_and(|e| e.eq_ignore_ascii_case("ecproj"))
 }

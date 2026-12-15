@@ -1133,7 +1133,7 @@ fn import_source(
     // the reel the file names (a QuickTime timecode track's source name) is the clip's Tape Name
     let reel = src.reel();
     // Settings ▸ Labels ▸ Label Defaults
-    let label = s.prefs.labels.for_media(info.kind, info.has_video(), info.has_audio());
+    let label = crate::craft_link_settings::label_for_import(&s.prefs.labels, path, info.kind, info.has_video(), info.has_audio());
     // Settings ▸ Media ▸ Indeterminate Media Timebase: the frame rate stills report
     if info.kind == filmcraft_media::MediaKind::Still
         && let Some(v) = info.video.as_mut()
@@ -1179,6 +1179,51 @@ pub(crate) fn import_label(paths: &[String]) -> String {
     }
 }
 
+/// Craft Link's files in `file.import` (a dynamic link to EffectCraft): the items made of `path`
+/// and what was not linked, each with the path, or `None` for any other file. An EffectCraft
+/// project (`.ecproj`) is no media file: `link.importComposition` lists its compositions and links
+/// them, and where that command is missing or fails its error is the answer; the file is never
+/// read as media or as a timeline document. A Craft Link file (`.craftlink`) is a movie whatever
+/// reader the host has: it opens by its path (the project it names is relative to its own folder),
+/// never from its bytes alone.
+fn import_craft_link(s: &mut Session, path: &str, bin: Option<filmcraft_project::BinId>) -> Option<(Vec<u64>, Vec<String>)> {
+    let ext = std::path::Path::new(path).extension()?.to_string_lossy().to_ascii_lowercase();
+    match ext.as_str() {
+        "ecproj" => {
+            // the command takes a full path; a command line gives the path as it was typed
+            let mut q = json!({"project": crate::doc_path::spelled_out(path)});
+            if let Some(b) = bin {
+                q["bin"] = json!(b.0);
+            }
+            Some(match s.execute("link.importComposition", q) {
+                Ok(r) => {
+                    let items: Vec<u64> = r["items"].as_array().into_iter().flatten().filter_map(Value::as_u64).collect();
+                    // a composition that was not linked while others were is said too
+                    let mut failed: Vec<String> =
+                        r["errors"].as_array().into_iter().flatten().filter_map(Value::as_str).map(|e| format!("{path}: {e}")).collect();
+                    if items.is_empty() && failed.is_empty() {
+                        failed.push(format!("{path}: its compositions are linked already"));
+                    }
+                    (items, failed)
+                }
+                Err(e) => (Vec::new(), vec![format!("{path}: {e}")]),
+            })
+        }
+        "craftlink" => {
+            // A link file is a small regular file. Anything else under the name (a folder, a pipe,
+            // a device, a file too large to be one) is refused before it is opened or read whole.
+            if std::fs::metadata(path).is_ok_and(|m| !m.is_file() || m.len() > ::craft_link::linkfile::MAX_LINK_FILE) {
+                return Some((Vec::new(), vec![format!("{path}: not a Craft Link file")]));
+            }
+            Some(match import_streamed(s, path, bin) {
+                Ok(id) => (vec![id.0], Vec::new()),
+                Err(e) => (Vec::new(), vec![format!("{path}: {e}")]),
+            })
+        }
+        _ => None,
+    }
+}
+
 /// `file.import`'s work on `paths`, with the ingest and transcription they start.
 fn import_paths(
     s: &mut Session,
@@ -1198,6 +1243,13 @@ fn import_paths(
     let as_sequence = p.get("imageSequence").and_then(Value::as_bool).unwrap_or(false);
     let detect = !as_sequence && s.prefs.media.import_image_sequences && paths.len() == 1;
     for path in paths {
+        // Craft Link's files go their own way; why one was not linked is reported with its path, as
+        // for any other file.
+        if let Some((linked, failed)) = import_craft_link(s, &path, bin) {
+            ids.extend(linked);
+            errors.extend(failed);
+            continue;
+        }
         // A project file merges natively, even when the Media Browser asks for image sequences.
         if crate::project_import::is_project_file(&path) {
             match crate::project_import::import(s, &path, bin) {
@@ -4541,6 +4593,9 @@ fn build() -> Vec<CommandSpec> {
     v.extend(crate::paste_media::commands());
     v.extend(crate::script_commands::commands());
     v.extend(crate::marker_find::commands());
+    v.extend(crate::craft_link::commands());
+    v.extend(crate::craft_link_open::commands());
+    v.extend(crate::craft_link_replace::commands());
     // Edit ▸ Label ▸ <colour>, Paste Attributes, subclips, Video / Audio Options, Replace With Clip…
     // and their menu order
     crate::clip_ops::apply_layout(&mut v);

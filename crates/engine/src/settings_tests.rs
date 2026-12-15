@@ -159,7 +159,9 @@ fn categories_follow_premiere_order() {
             "timeline",
             "trim",
             // FilmCraft's own: the agent settings, after the reference categories
-            "integrations"
+            "integrations",
+            // and Craft Link: which EffectCraft serves linked compositions
+            "craftLink"
         ]
     );
 }
