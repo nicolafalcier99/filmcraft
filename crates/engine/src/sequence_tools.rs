@@ -370,7 +370,10 @@ fn go_to_gap(s: &mut Session, p: &Value, next: bool, in_track: bool) -> Result<V
     } else {
         edit::through::sequence_gaps(q)
     };
-    let starts = gaps.iter().map(|g| g.start);
+    // the playhead stays on frames: a gap that starts between two frames (audio edited between
+    // frames) is reached at the frame it starts in, so compare on that frame
+    let rate = q.settings.frame_rate;
+    let starts = gaps.iter().map(|g| rate.snap(g.start));
     let hit = if next { starts.filter(|g| *g > t).min() } else { starts.filter(|g| *g < t).max() };
     match hit {
         Some(g) => {

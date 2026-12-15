@@ -397,7 +397,7 @@ impl EssentialSound {
     }
     /// Panner balance this state sets (`None` when Pan is not in use).
     pub fn pan_value(&self) -> Option<f64> {
-        self.kind.has(Section::Pan).then_some(if self.pan.enabled { self.pan.value } else { 0.0 })
+        (self.kind.has(Section::Pan) && self.pan.enabled).then_some(self.pan.value)
     }
 
     /// The clip effects these settings call for, in processing order, with their parameter values.
@@ -879,6 +879,29 @@ mod tests {
         assert_eq!(it.gain_db, 2.0);
         assert_eq!(it.effect("volume").unwrap().f64_at("level", Tick::ZERO), 0.0);
         assert_eq!(it.effect("panner").unwrap().f64_at("balance", Tick::ZERO), 0.0);
+    }
+
+    #[test]
+    fn type_change_leaves_an_unused_pan_alone() {
+        let mut it = clip();
+        it.effect_mut("panner").and_then(|e| e.param_mut("balance")).unwrap().set_at(Tick::ZERO, ParamValue::Float(-50.0));
+        let before = it.effect("panner").unwrap().f64_at("balance", Tick::ZERO);
+        assert_ne!(before, 0.0, "the clip starts panned off centre");
+        // into SFX (Pan section off), from SFX to Dialogue, then cleared
+        let sfx = EssentialSound::new(AudioType::Sfx);
+        assert!(!sfx.pan.enabled);
+        it.essential = Some(sfx.clone());
+        apply(&mut it, None, Tick::ZERO);
+        assert_eq!(it.effect("panner").unwrap().f64_at("balance", Tick::ZERO), before);
+        let dialogue = EssentialSound::new(AudioType::Dialogue);
+        it.essential = Some(dialogue.clone());
+        apply(&mut it, Some(&sfx), Tick::ZERO);
+        assert_eq!(it.effect("panner").unwrap().f64_at("balance", Tick::ZERO), before);
+        it.essential = Some(sfx.clone());
+        apply(&mut it, Some(&dialogue), Tick::ZERO);
+        it.essential = None;
+        apply(&mut it, Some(&sfx), Tick::ZERO);
+        assert_eq!(it.effect("panner").unwrap().f64_at("balance", Tick::ZERO), before);
     }
 
     #[test]

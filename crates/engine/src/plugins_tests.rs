@@ -550,6 +550,26 @@ fn a_file_path_without_a_root_is_refused_where_no_free_text_belongs() {
 }
 
 #[test]
+fn a_typed_value_with_braces_is_used_as_typed() {
+    let controls = r#"{"type":"text","id":"a","label":"A"},{"type":"text","id":"b","label":"B"}"#;
+    let rename = |name: &str| json!({"command": "clip.rename", "target": "selectedClips", "params": {"name": name}}).to_string();
+    let ab = one_action("ab", controls, &rename("{a}-{b}"));
+    let ba = one_action("ba", controls, &rename("{b}-{a}"));
+    let whole = one_action("whole", controls, &rename("{a}"));
+    let mut s = demo(&data_dir(&[("ab", &ab), ("ba", &ba), ("whole", &whole)]));
+    let clip = clips(&s, TrackKind::Video, 0)[0];
+    // a control's text that reads like a placeholder of the other control
+    let (a, b) = ("{b}{b}", "Q");
+    // the text comes out as typed, whatever the order of the placeholders in the step
+    for (id, wanted) in [("ab", format!("{a}-{b}")), ("ba", format!("{b}-{a}")), ("whole", a.to_string())] {
+        s.state.selection = vec![clip];
+        s.execute("plugins.run", json!({"plugin": id, "values": {"a": a, "b": b}})).unwrap();
+        let name = s.active_sequence().unwrap().find_item(clip).unwrap().1.name.clone();
+        assert_eq!(name, wanted, "`{id}` put the typed text in as it was typed");
+    }
+}
+
+#[test]
 fn a_press_is_its_own_undo_step_even_when_a_step_asks_to_join_the_last_one() {
     let turn = one_action("turn", "", r#"{"command":"effects.setParam","target":"selectedClips","params":{"param":"rotation","value":20,"merge":true}}"#);
     let mut s = demo(&data_dir(&[("turn", &turn)]));
@@ -643,6 +663,50 @@ fn ids_that_would_name_a_part_of_the_panel_are_refused() {
     assert!(manifest::Manifest::parse(fine.as_bytes()).is_ok());
 }
 
+/// A dot in a plug-in id is fine, but not one that makes the id the name of a part of another plug-in: `col.x` would
+/// be the section of `col.x` and the control `x` of `col`, `col.enabled` the section of one and the switch of the other.
+#[test]
+fn plugin_ids_never_take_the_automation_key_of_another_plugin() {
+    const STEP: &str = r#"{"command":"edit.label","target":"selectedClips","params":{"label":"Violet"}}"#;
+    let col = one_action("col", r#"{"type":"checkbox","id":"x","label":"Loud"}"#, STEP);
+    let col_x = one_action("col.x", "", STEP);
+    let col_enabled = one_action("col.enabled", "", STEP);
+    let col_reset = one_action("col.reset", "", STEP);
+    let col_go = one_action("col.go.picker", "", STEP);
+    let other = one_action("col.other", "", STEP);
+    let dir = data_dir(&[
+        (EXAMPLE_FOLDER, EXAMPLE_MANIFEST),
+        ("col_a", &col),
+        ("col_b", &col_x),
+        ("col_c", &col_enabled),
+        ("col_d", &col_reset),
+        ("col_e", &col_go),
+        ("col_f", &other),
+    ]);
+    let mut s = demo(&dir);
+    let list = listed(&mut s);
+    // every part the panel names after a working plug-in, as the panel builds it
+    let mut keys = Vec::new();
+    for p in list.iter().filter(|p| p["error"].is_null()) {
+        let id = p["id"].as_str().unwrap();
+        keys.push(format!("plugins.{id}"));
+        keys.extend(["enabled", "reset"].map(|part| format!("plugins.{id}.{part}")));
+        keys.extend(p["controls"].as_array().unwrap().iter().map(|c| format!("plugins.{id}.{}", c["id"].as_str().unwrap())));
+    }
+    let mut unique = keys.clone();
+    unique.sort();
+    unique.dedup();
+    assert_eq!(unique.len(), keys.len(), "two parts of the panel share a name: {keys:?}");
+    for folder in ["col_b", "col_c", "col_d", "col_e"] {
+        let why = plugin(&list, folder)["error"].as_str().unwrap_or_else(|| panic!("the plug-in in `{folder}` was loaded: {list:?}"));
+        assert!(why.contains("`col`") && why.contains("col_a"), "the reason names the other plug-in and its folder: {why}");
+    }
+    // the first one, an id with a dot that names no part, and the example still load
+    for folder in ["col_a", "col_f", EXAMPLE_FOLDER] {
+        assert!(plugin(&list, folder)["error"].is_null(), "the plug-in in `{folder}` was refused: {list:?}");
+    }
+}
+
 /// A Plug-ins folder that is itself a link is not read, and the list says why: an empty list alone reads as "no
 /// plug-ins yet", with advice that cannot work.
 #[cfg(unix)]
@@ -660,4 +724,23 @@ fn a_plug_ins_folder_that_is_a_link_is_not_read_and_says_so() {
     // a real folder has no such reason
     let real = demo(&outside).execute("plugins.list", json!({})).unwrap();
     assert!(real["folderError"].is_null() && real["plugins"].as_array().is_some_and(|p| p.len() == 1), "{real}");
+}
+
+/// Each `{id}` is filled in once with its control's value, and a value is never searched again: text defaults that
+/// hold each other's placeholders cannot grow the text with every placeholder until it eats the memory.
+#[test]
+fn a_filled_text_is_built_in_one_pass_and_never_grows_past_the_limit() {
+    let fill = |repeats: usize| {
+        let (a, b) = ("{b}".repeat(repeats), "{a}".repeat(repeats));
+        let controls = format!(r#"{{"type":"text","id":"a","label":"A","default":"{a}"}},{{"type":"text","id":"b","label":"B","default":"{b}"}}"#);
+        let text = one_action("loop", &controls, r#"{"command":"clip.rename","target":"selectedClips","params":{"name":"{a}{b}"}}"#);
+        let m = manifest::Manifest::parse(text.as_bytes()).unwrap();
+        (a + &b, m.actions[0].steps[0].fill(&m.defaults()))
+    };
+    let (joined, short) = fill(10);
+    assert_eq!(short.unwrap()["name"], json!(joined), "each value is put in once, as it is");
+    let (joined, long) = fill(300);
+    assert!(joined.chars().count() > manifest::MAX_TEXT);
+    let why = long.unwrap_err();
+    assert!(why.contains(&manifest::MAX_TEXT.to_string()), "a text past the limit is refused: {why}");
 }

@@ -328,6 +328,74 @@ fn transform_effect_handles_and_double_click_selection() {
     assert_eq!(d.selected_effect(), json!({"clip": under, "effect": "motion", "instance": 0}));
 }
 
+/// Holds `handle` and moves it along the line to the anchor point, past it and back to the press
+/// point, reading `effect`'s `param` after each move: past the anchor point the box keeps its
+/// smallest size instead of flipping, and back at the press the value is the one at the press,
+/// before the release, which leaves one undo step.
+fn scale_through_the_anchor(d: &mut Driver, clip: u64, effect: &str, param: &str, handle: &str) {
+    let s0 = d.num(clip, effect, param);
+    let h = d.center(&format!("program.transform.handle.{handle}"));
+    let a = d.center("program.transform.anchor");
+    let at = |t: f64| (h.0 + (a.0 - h.0) * t, h.1 + (a.1 - h.1) * t);
+    let undo = d.undo_len();
+    d.ok("ui.click", json!({"x": h.0, "y": h.1, "hold": true}));
+    d.frames(2);
+    let read = |d: &mut Driver, t: f64| {
+        let (x, y) = at(t);
+        d.ok("ui.move", json!({"x": x, "y": y}));
+        d.frames(2);
+        d.num(clip, effect, param)
+    };
+    let half = read(d, 0.5);
+    assert!(half < s0, "{param} shrinks on the way in: {s0} → {half}");
+    let past: Vec<f64> = [1.3, 1.8, 1.3].iter().map(|&t| read(d, t)).collect();
+    for s in &past {
+        assert!(*s < 0.02 * s0, "{param} {s} past the anchor point stays at its smallest ({s0} at the press, {past:?})");
+    }
+    let back = read(d, 0.5);
+    assert!(back > past[2] && (back - half).abs() <= 0.005 * s0, "{param} grows again under the pointer: {back} (was {half})");
+    let end = read(d, 0.0);
+    assert!((end - s0).abs() <= 0.005 * s0, "{param} {end} back at the press point, {s0} at the press");
+    d.ok("ui.release", json!({"x": h.0, "y": h.1}));
+    d.frames(2);
+    assert!((d.num(clip, effect, param) - end).abs() <= 1e-9, "the release keeps the value");
+    assert_eq!(d.undo_len(), undo + 1, "one undo step per drag");
+}
+
+/// A corner or side handle dragged through the anchor point and back keeps following the pointer
+/// (Motion with Uniform Scale on and off, and the Transform effect).
+#[test]
+fn a_scale_handle_dragged_through_the_anchor_stops_there_and_follows_back() {
+    let mut d = Driver::demo();
+    let (clip, _) = d.first_clip();
+    d.exec("effects.setParam", json!({"clip": clip, "effect": "motion", "param": "scale", "value": 50.0}));
+    d.frames(2);
+    d.click("effectControls.effect.motion");
+    scale_through_the_anchor(&mut d, clip, "motion", "scale", "2");
+    scale_through_the_anchor(&mut d, clip, "motion", "scale", "0");
+
+    // Uniform Scale off: a side handle sets the width alone
+    d.exec("effects.setParam", json!({"clip": clip, "effect": "motion", "param": "uniform_scale", "value": false}));
+    d.exec("effects.setParam", json!({"clip": clip, "effect": "motion", "param": "scale_width", "value": 50.0}));
+    d.exec("effects.setParam", json!({"clip": clip, "effect": "motion", "param": "scale", "value": 50.0}));
+    d.frames(2);
+    scale_through_the_anchor(&mut d, clip, "motion", "scale_width", "5");
+    assert_eq!(d.num(clip, "motion", "scale"), 50.0);
+
+    // the Transform effect inside a full-size Motion
+    d.exec("effects.setParam", json!({"clip": clip, "effect": "motion", "param": "uniform_scale", "value": true}));
+    d.exec("effects.setParam", json!({"clip": clip, "effect": "motion", "param": "scale", "value": 100.0}));
+    d.exec("effects.apply", json!({"clips": [clip], "effect": "transform"}));
+    d.exec("effects.setParam", json!({"clip": clip, "effect": "transform", "param": "scale_height", "value": 50.0}));
+    d.frames(2);
+    for fx in ["motion", "opacity", "time_remap"] {
+        d.click(&format!("effectControls.effect.{fx}.twirl"));
+    }
+    d.click("effectControls.effect.transform");
+    assert_eq!(d.selected_effect(), json!({"clip": clip, "effect": "transform", "instance": 0}));
+    scale_through_the_anchor(&mut d, clip, "transform", "scale_height", "2");
+}
+
 /// Backspace with an effect selected in Effect Controls removes that effect, not the clip (#1354);
 /// Motion cannot be removed and the clip stays too.
 #[test]

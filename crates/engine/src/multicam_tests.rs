@@ -1295,3 +1295,43 @@ fn audio_sync_against_a_long_stereo_clip() {
     let dt = (a[1].anchor - a[0].anchor).0 as f64 / TICKS_PER_SECOND as f64;
     assert!((dt + 100.0).abs() < 0.05, "{dt}");
 }
+
+/// The picture the Trim and Slip monitors ask for one side: its angle of the multi-camera source at
+/// its media frame.
+fn monitor_picture(s: &Session, side: &Value) -> Vec<u8> {
+    let item = ItemId(side["item"].as_u64().unwrap());
+    let angle = side["angle"].as_u64().unwrap_or_else(|| panic!("a multi-camera side names its angle: {side}")) as usize;
+    let t = s.project.item_rate(item).tick_of(side["mediaFrame"].as_i64().unwrap());
+    let provider = s.media.provider(s.project.clone(), s.services.clone());
+    filmcraft_render::multicam::render_angle_thumbnail(&s.project, item, angle, t, 1.0, &provider).unwrap().over_black_rgba8()
+}
+
+/// The Trim and Slip monitors show the camera each side of a multi-camera cut uses, as the Program
+/// monitor does, not the whole source composited (its top camera).
+#[test]
+fn trim_and_slip_monitor_sides_show_their_angle() {
+    let (mut s, _, _, _) = mc_session("switch");
+    s.execute("multicam.recordStart", json!({"frame": 0})).unwrap();
+    s.execute("multicam.cut", json!({"camera": 2, "frame": 24})).unwrap();
+    s.execute("multicam.recordStop", json!({"frame": 48})).unwrap();
+    let (out_clip, in_clip, cut, angles) = {
+        let q = s.active_sequence().unwrap();
+        let v = &q.video_tracks[0].items;
+        (v[0].id, v[1].id, v[1].start, [v[0].multicam.unwrap().angle, v[1].multicam.unwrap().angle])
+    };
+    assert_ne!(angles[0], angles[1], "the cut switches cameras");
+    let cut_frame = s.sequence_rate().frame_at(cut);
+    s.execute("trim.selectEditPoint", json!({"clip": out_clip.0, "edge": "out", "kind": "roll"})).unwrap();
+    let info = s.execute("trim.monitor", json!({})).unwrap();
+    assert_eq!((&info["outgoing"]["angle"], &info["incoming"]["angle"]), (&json!(angles[0]), &json!(angles[1])), "{info}");
+    let (out_pic, in_pic) = (monitor_picture(&s, &info["outgoing"]), monitor_picture(&s, &info["incoming"]));
+    let slip = s.execute("timeline.slipPreview", json!({"clip": in_clip.0, "deltaFrames": 0})).unwrap();
+    assert_eq!((&slip["previous"]["angle"], &slip["in"]["angle"]), (&json!(angles[0]), &json!(angles[1])), "{slip}");
+    let (prev_pic, slip_in_pic) = (monitor_picture(&s, &slip["previous"]), monitor_picture(&s, &slip["in"]));
+    let (before, at) = (frame(&mut s, cut_frame - 1), frame(&mut s, cut_frame));
+    assert!(psnr(&before, &at) < 40.0, "the two cameras look different");
+    assert!(psnr(&out_pic, &before) > 40.0, "Trim monitor Out = Program before the cut");
+    assert!(psnr(&in_pic, &at) > 40.0, "Trim monitor In = Program at the cut");
+    assert!(psnr(&prev_pic, &before) > 40.0, "Slip monitor previous = Program before the cut");
+    assert!(psnr(&slip_in_pic, &at) > 40.0, "Slip monitor in = Program at the cut");
+}

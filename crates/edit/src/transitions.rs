@@ -270,10 +270,12 @@ fn find(seq: &Sequence, id: TransitionId) -> Option<(&Track, &Transition)> {
 }
 
 /// Where a transition would start for `duration` and `align`, keeping its cut (and, for Center
-/// at Cut / Custom Start, its centre; `snap` puts a centred start on a frame).
+/// at Cut / Custom Start, its centre; `snap` puts a centred start on a frame, or as far past one
+/// as a cut between two frames is). A Custom Start one whose centre would take it off its cut
+/// stops with one end on the cut instead.
 pub fn start_for(seq: &Sequence, id: TransitionId, duration: Tick, align: Alignment, frame: Tick, snap: impl Fn(Tick) -> Tick) -> Option<Tick> {
     let (track, tr) = find(seq, id)?;
-    let (_, cut, _) = bounds(track, tr)?;
+    let (lo, cut, hi) = bounds(track, tr)?;
     let one_sided = alignment(tr, cut, frame);
     let align = match one_sided {
         Alignment::Start | Alignment::End if tr.from.is_none() || tr.to.is_none() => one_sided,
@@ -282,9 +284,19 @@ pub fn start_for(seq: &Sequence, id: TransitionId, duration: Tick, align: Alignm
     Some(match align {
         Alignment::Start => cut,
         Alignment::End => cut - duration,
-        Alignment::Center => snap(cut - duration.mul_ratio(1, 2)),
-        // Custom Start: the ends move equally, around where it is now
-        Alignment::Custom => snap(tr.start + tr.duration.mul_ratio(1, 2) - duration.mul_ratio(1, 2)),
+        // an audio cut between two frames keeps its part frame: snapping the start itself
+        // would pull the transition up to a whole frame off the cut
+        Alignment::Center => {
+            let on_frame = snap(cut);
+            snap(on_frame - duration.mul_ratio(1, 2)) + (cut - on_frame)
+        }
+        // Custom Start: the ends move equally, around where it is now, as far as it stays over
+        // its cut and inside its room
+        Alignment::Custom => {
+            let st = snap(tr.start + tr.duration.mul_ratio(1, 2) - duration.mul_ratio(1, 2));
+            let (min_s, max_s) = (lo.max(cut - duration), (hi - duration).min(cut));
+            if min_s > max_s { st } else { st.max(min_s).min(max_s) }
+        }
     })
 }
 
@@ -495,6 +507,56 @@ mod tests {
         let mut q = seq();
         set_span(&mut q, TransitionId(1), f(40), f(20), f(1), f(1)).unwrap();
         assert_eq!(start_for(&q, TransitionId(1), f(10), Alignment::Custom, f(1), |t| R.snap(t)), Some(f(45)));
+    }
+
+    #[test]
+    fn custom_start_shorter_stays_over_its_cut() {
+        // the cut on a frame and between two frames; the centre well after it and well before it
+        for off in [Tick::ZERO, Tick(f(1).0 / 3)] {
+            for start in [46, 26] {
+                let mut q = seq();
+                let t = &mut q.video_tracks[0];
+                t.items[0].duration += off;
+                t.items[1].start += off;
+                t.items[1].duration -= off;
+                set_span(&mut q, TransitionId(1), f(start), f(24), f(1), f(1)).unwrap();
+                let (t, x) = find(&q, TransitionId(1)).unwrap();
+                let (lo, cut, hi) = bounds(t, x).unwrap();
+                let mut n = 1;
+                while f(n) <= hi - lo {
+                    let st = start_for(&q, TransitionId(1), f(n), Alignment::Custom, f(1), |t| R.snap(t)).unwrap();
+                    assert!(st <= cut && cut <= st + f(n), "{off:?} {start} {n}: {st:?} leaves the cut {cut:?}");
+                    let mut c = q.clone();
+                    assert!(set_span(&mut c, TransitionId(1), st, f(n), f(1), f(1)).is_ok(), "{off:?} {start} {n}");
+                    n += 1;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn center_at_a_cut_between_frames_stays_centred() {
+        let frame = f(1);
+        for part in [Tick(1), frame.mul_ratio(1, 2), frame.mul_ratio(3, 5), frame - Tick(1)] {
+            // an audio cut rolled between two frames: c1 ends and c2 starts part of a frame past 48
+            let cut = f(48) + part;
+            let mut q = seq();
+            let t = &mut q.video_tracks[0];
+            t.items[0].duration = cut - t.items[0].start;
+            t.items[1].duration = t.items[1].end() - cut;
+            t.items[1].start = cut;
+            t.transitions[0].start = cut - f(12);
+            assert_eq!(align(&q, 1), Alignment::Center);
+            for n in [10, 11, 13, 24] {
+                let st = start_for(&q, TransitionId(1), f(n), Alignment::Center, frame, |t| R.snap(t)).unwrap();
+                assert!((st.0 * 2 + f(n).0 - cut.0 * 2).abs() <= frame.0, "{part} {n}: starts at {st}");
+                let mut moved = q.clone();
+                set_span(&mut moved, TransitionId(1), st, f(n), frame, frame).unwrap();
+                assert_eq!(align(&moved, 1), Alignment::Center, "{part} {n}");
+                // choosing Center at Cut again changes nothing
+                assert_eq!(start_for(&moved, TransitionId(1), f(n), Alignment::Center, frame, |t| R.snap(t)), Some(st), "{part} {n}");
+            }
+        }
     }
 
     #[test]

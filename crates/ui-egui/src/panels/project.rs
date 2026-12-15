@@ -1073,8 +1073,17 @@ fn apply_events(
                 app.import_into(ctx, paths.iter().map(|path| path.to_string_lossy().into_owned()).collect(), bin);
             }
             BinEvent::Remove(keys) => {
-                app.ui.project_panel.rename = None;
-                actions.push(("project.delete".into(), json!({"items": ids_of(&keys)})));
+                // Delete acts on the selection. With no selected row in sight the list falls back to its keyboard
+                // lead, which a closed bin leaves on whatever row took its place: a delete that holds nothing the
+                // user selected removes nothing.
+                let selected = |key: &ProjectKey| match key {
+                    ProjectKey::Item(id) => app.session.state.project_selection.iter().any(|item| item.0 == *id),
+                    ProjectKey::Bin(bin) => app.ui.project_panel.selected_bin == Some(*bin),
+                };
+                if keys.iter().any(selected) {
+                    app.ui.project_panel.rename = None;
+                    actions.push(("project.delete".into(), json!({"items": ids_of(&keys)})));
+                }
             }
             BinEvent::Scrub { key: ProjectKey::Item(id), fraction, .. } => {
                 if let Some(time) = crate::panels::project_views::hover_time(&app.session.project, ItemId(id), fraction) {

@@ -1076,17 +1076,25 @@ fn set_ducking(s: &mut Session, p: &Value) -> Result<Value> {
             Some(ids)
         }
     };
+    let def = find_effect(pm::DUCKING_EFFECT).ok_or_else(|| bad(CMD, "Ducking is not available"))?;
     let mut numbers = Vec::new();
     for (key, param) in DUCK_NUMBERS {
         if let Some(v) = p.get(key) {
-            numbers.push((param, v.as_f64().ok_or_else(|| bad(CMD, format!("`{key}` must be a number")))?));
+            let v = v.as_f64().ok_or_else(|| bad(CMD, format!("`{key}` must be a number")))?;
+            // the amount is how far the strip goes down: "-12 dB" clamped to the range would duck nothing
+            if param == "amount"
+                && let Some(filmcraft_project::ParamKind::Float { min, max, .. }) = def.param(param).map(|d| &d.kind)
+                && v < *min
+            {
+                return Err(bad(CMD, format!("`{key}` is how far the strip goes down: {min} to {max} dB, not negative")));
+            }
+            numbers.push((param, v));
         }
     }
     let existing = ducking_slot(&tr);
     if existing.is_none() && tr.effects.len() >= pm::MAX_INSERTS {
         return Err(bad(CMD, format!("no free effect slot: all {} are in use", pm::MAX_INSERTS)));
     }
-    let def = find_effect(pm::DUCKING_EFFECT).ok_or_else(|| bad(CMD, "Ducking is not available"))?;
     let (slot, created) = match existing {
         Some(i) => (i, false),
         None => (tr.effects.len(), true),

@@ -90,7 +90,7 @@ fn defaults() -> AppDefaults {
 /// saved highlight colour (`appearance.highlightColor`): the chosen fields over FilmCraft's
 /// defaults, the theme of the mode shown (a `System` mode with no answer from the OS shows light,
 /// as `RootEnv::resolved_for` resolves it), the highlight as the accent ([`accent`]), the app's
-/// sizes, held shortcut keys that repeat, FilmCraft's document tabs (the Timeline's sequence
+/// sizes, held shortcut keys that repeat, text fields that give up the keyboard on Escape, FilmCraft's document tabs (the Timeline's sequence
 /// tabs): labels on the panel surface, the shown one underlined, as production drew them, and
 /// number fields that write their step's decimals in full ("0.0", "1.00"), and marker flags whose
 /// names show in their tooltips, as production did.
@@ -110,6 +110,9 @@ pub fn root_env(selection: &Accepted, system: &SystemState, highlight: &str) -> 
     env.text_size = chosen.text_size;
     env.sizes = Arc::clone(&SIZES);
     env.shortcuts_repeat = true;
+    // Escape in a text field ends its typing and gives the keyboard back to the window, so the next key is a shortcut
+    // (C picks the Razor), not a letter typed into the field.
+    env.escape_leaves_fields = true;
     // Production's dialogs open with nothing focused, except the few that ask for their field (a rename).
     env.dialog_focus = DialogFocus::Unfocused;
     // Production's pages and canvases stand on a plain surface, with no pattern over the surround.

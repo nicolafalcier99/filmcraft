@@ -204,7 +204,8 @@ fn export_cube(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"clip": clip.0, "path": path, "size": size, "bytes": text.len(), "leftOut": left_out}))
 }
 
-/// The target clip and the index of its Color Grading effect (applying Color Grading when missing).
+/// The target clip and the index of its Color Grading effect (applying Color Grading when missing,
+/// as an undo step of its own: callers run it and their edit in one [`Session::edit_group`]).
 pub(crate) fn lumetri_clip(s: &mut Session, p: &Value, cmd: &str) -> Result<(ClipId, usize)> {
     let seq = s.active_sequence().ok_or_else(|| bad(cmd, "no active sequence"))?;
     let video = |c: &ClipId| seq.find_item(*c).is_some_and(|(t, _)| seq.track(t).is_some_and(|t| t.kind == TrackKind::Video));
@@ -237,7 +238,13 @@ pub(crate) fn set_lumetri_param(s: &mut Session, clip: ClipId, idx: usize, param
     Ok(())
 }
 
+/// One undo step with the LUT it imports and the Color Grading it applies to a clip without one.
 fn set_lut(s: &mut Session, p: &Value, param: &str) -> Result<Value> {
+    let label = if param == "input_lut" { "Input LUT" } else { "Creative Look" };
+    s.edit_group(label, |s| set_clip_lut(s, p, param, label))
+}
+
+fn set_clip_lut(s: &mut Session, p: &Value, param: &str, label: &str) -> Result<Value> {
     let cmd = if param == "input_lut" { "lumetri.setInputLut" } else { "lumetri.setLook" };
     let r = match (str_p(p, "path"), str_p(p, "lut")) {
         (Some(path), _) => {
@@ -251,7 +258,7 @@ fn set_lut(s: &mut Session, p: &Value, param: &str) -> Result<Value> {
         return Err(bad(cmd, format!("unknown LUT `{r}`")));
     }
     let (clip, idx) = lumetri_clip(s, p, cmd)?;
-    set_lumetri_param(s, clip, idx, param, ParamValue::Text(r.clone()), if param == "input_lut" { "Input LUT" } else { "Creative Look" })?;
+    set_lumetri_param(s, clip, idx, param, ParamValue::Text(r.clone()), label)?;
     Ok(json!({"clip": clip.0, "lut": r, "name": filmcraft_render::luts::label(Some(&s.project), &r)}))
 }
 
@@ -266,14 +273,18 @@ fn set_section(s: &mut Session, p: &Value) -> Result<Value> {
         "vignette" => "vignette_on",
         o => return Err(bad("lumetri.setSection", format!("unknown section `{o}`"))),
     };
-    let (clip, idx) = lumetri_clip(s, p, "lumetri.setSection")?;
-    let cur = s
-        .active_sequence()
-        .and_then(|q| q.find_item(clip))
-        .and_then(|(_, it)| it.effects.get(idx).and_then(|e| e.param(param)).and_then(|v| v.value.as_bool()))
-        .unwrap_or(param != "hsl_on");
-    let v = bool_p(p, "on").unwrap_or(!cur);
-    set_lumetri_param(s, clip, idx, param, ParamValue::Bool(v), "Color Grading Section")?;
+    // one undo step with the Color Grading it applies to a clip without one
+    let (clip, v) = s.edit_group("Color Grading Section", |s| {
+        let (clip, idx) = lumetri_clip(s, p, "lumetri.setSection")?;
+        let cur = s
+            .active_sequence()
+            .and_then(|q| q.find_item(clip))
+            .and_then(|(_, it)| it.effects.get(idx).and_then(|e| e.param(param)).and_then(|v| v.value.as_bool()))
+            .unwrap_or(param != "hsl_on");
+        let v = bool_p(p, "on").unwrap_or(!cur);
+        set_lumetri_param(s, clip, idx, param, ParamValue::Bool(v), "Color Grading Section")?;
+        Ok((clip, v))
+    })?;
     Ok(json!({"clip": clip.0, "param": param, "on": v}))
 }
 
@@ -513,8 +524,13 @@ fn preset_thumbnails(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// Color Grading ▸ Color Wheels & Match ▸ Apply Match (see `filmcraft_render::color_match`): match the
 /// clip at the playhead to the sequence frame at the reference time. Sets the three wheels, their
-/// lightness and Basic saturation in one undo step.
+/// lightness and Basic saturation in one undo step, with the Color Grading it applies to a clip
+/// without one (taken back when the match is refused).
 fn apply_match(s: &mut Session, p: &Value) -> Result<Value> {
+    s.edit_group("Apply Match", |s| match_clip(s, p))
+}
+
+fn match_clip(s: &mut Session, p: &Value) -> Result<Value> {
     let (clip, idx) = lumetri_clip(s, p, "lumetri.applyMatch")?;
     let seq_id = s.state.active_sequence.ok_or_else(|| bad("lumetri.applyMatch", "no active sequence"))?;
     let reference_t = time_p(s, p, "reference").ok_or_else(|| bad("lumetri.applyMatch", "need `referenceTime`, `referenceFrame` or `referenceTimecode`"))?;

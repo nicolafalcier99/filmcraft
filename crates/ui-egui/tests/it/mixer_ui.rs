@@ -161,6 +161,22 @@ fn audio_gain_dialog_normalizes_the_selection() {
     assert!(d.ok("ui.inspect", json!({}))["dialogs"].as_array().is_some_and(Vec::is_empty), "dialog closed");
 }
 
+/// The Audio Gain dialog draws each of its options by name beside its dB field: the options with a field beside them
+/// used to be used up by the dialog's measuring run and drawn as bare fields.
+#[test]
+fn audio_gain_dialog_draws_its_option_names() {
+    let mut d = Driver::demo();
+    let seq = d.exec("sequence.inspect", json!({}));
+    let clip = seq["audio"][0]["items"][0]["clip"].as_u64().unwrap();
+    d.exec("timeline.select", json!({"clips": [clip]}));
+    d.ok("ui.menu.invoke", json!({"id": "clip.audioGain"}));
+    d.frames(6);
+    let painted: Vec<String> = crate::support::painted_texts(&d.harness).iter().map(|shape| shape.galley.text().to_owned()).collect();
+    for name in ["Set Gain to", "Adjust Gain by"] {
+        assert!(painted.iter().any(|t| t.trim_end_matches(':') == name), "the option '{name}' is drawn: {painted:?}");
+    }
+}
+
 /// #1062: after Stop, the meter must finish its release without pointer events, then let the
 /// window sleep. Run only frames requested by egui; forcing frames would hide the original bug.
 #[test]

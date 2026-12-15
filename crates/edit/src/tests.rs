@@ -140,6 +140,26 @@ fn insert_ripples_sync_locked_tracks() {
 }
 
 #[test]
+fn insert_of_a_between_frames_audio_clip_moves_video_by_whole_frames() {
+    let mut fx = Fx::new();
+    let (v1, a1, a2) = (fx.v(0), fx.a(0), fx.a(1));
+    let v = fx.put(v1, 150, 20, 0);
+    let a = fx.put(a2, 150, 20, 0);
+    let mut it = fx.item(100, 30, 0);
+    it.duration += Tick(f(1).0 / 3);
+    let len = it.duration;
+    let mut n = fx.next;
+    insert(&mut fx.seq, vec![(a1, it)], &mut Fx::ctx(&mut n)).unwrap();
+    fx.next = n;
+    let clip = fx.seq.find_item(v).unwrap().1;
+    assert_eq!(R.snap(clip.start), clip.start, "video starts on a frame");
+    assert_eq!(R.snap(clip.end()), clip.end(), "video ends on a frame");
+    let shift = clip.start - f(150);
+    assert!(shift >= len && shift - len < f(1), "the gap is the audio rounded up to a frame: {shift:?} for {len:?}");
+    assert_eq!(fx.seq.find_item(a).unwrap().1.start - f(150), shift, "later audio moves with the video");
+}
+
+#[test]
 fn razor_keeps_content_continuous() {
     let mut fx = Fx::new();
     let v1 = fx.v(0);
@@ -1645,4 +1665,65 @@ fn ripple_delete_of_an_unknown_clip_changes_nothing() {
     let before = fx.seq.clone();
     assert_eq!(ripple_delete_items(&mut fx.seq, &[a, ClipId(999_999)]), Err(EditError::NoItem(ClipId(999_999))));
     assert_eq!(fx.seq, before);
+}
+
+fn off_frame_media(_: ItemId) -> Option<Tick> {
+    Some(f(100) + Tick(f(1).0 / 3))
+}
+
+/// A picture edge stays on the frame grid: a trim of a video clip asked between two frames, or stopped by media that
+/// ends between two frames, lands on the whole frame inside its limit. An audio clip keeps the time it was given.
+#[test]
+fn a_video_trim_lands_on_a_frame_inside_its_limit() {
+    for video in [true, false] {
+        let mut fx = Fx::new();
+        let track = if video { fx.v(0) } else { fx.a(0) };
+        let clip = fx.put(track, 0, 50, 0);
+        let mut n = fx.next;
+        let mut ctx = EditCtx { next_id: &mut n, media_duration: &off_frame_media, media_start: &|_| Tick::ZERO, min_duration: f(1) };
+        // past the media's end, which stands a third of a frame after frame 100
+        let d = trim(&mut fx.seq, clip, Edge::Out, TrimMode::Regular, f(80), &mut ctx).unwrap();
+        let it = fx.seq.find_item(clip).unwrap().1.clone();
+        assert!(it.source_out() <= off_frame_media(ItemId(1)).unwrap(), "the clip stays inside its media");
+        if video {
+            assert_eq!(R.snap(it.end()), it.end(), "the picture ends on a frame: {d:?}");
+            assert_eq!(it.end(), f(100), "on the last whole frame of its media");
+        } else {
+            assert_eq!(it.source_out(), off_frame_media(ItemId(1)).unwrap(), "the sound reaches the media's very end");
+        }
+        // a trim asked between two frames
+        let mut ctx = EditCtx { next_id: &mut n, media_duration: &off_frame_media, media_start: &|_| Tick::ZERO, min_duration: f(1) };
+        trim(&mut fx.seq, clip, Edge::In, TrimMode::Regular, f(3) + Tick(f(1).0 / 3), &mut ctx).unwrap();
+        let it = fx.seq.find_item(clip).unwrap().1.clone();
+        if video {
+            assert_eq!(R.snap(it.start), it.start, "the picture starts on a frame");
+        } else {
+            assert_eq!(it.start, f(3) + Tick(f(1).0 / 3), "the sound starts where it was asked");
+        }
+        fx.seq.check().unwrap();
+    }
+}
+
+/// A speed change keeps a picture's edges on frames: a length that is no whole number of frames at the new speed is
+/// rounded to the nearest frame, and a ripple moves the later clips by whole frames. Sound alone keeps its exact length.
+#[test]
+fn a_speed_change_keeps_the_picture_on_frames() {
+    for (video, ripple) in [(true, false), (true, true), (false, false)] {
+        let mut fx = Fx::new();
+        let track = if video { fx.v(0) } else { fx.a(0) };
+        let clip = fx.put(track, 0, 107, 0);
+        let later = fx.put(track, 300, 10, 0);
+        let mut n = fx.next;
+        set_speed(&mut fx.seq, clip, 2.0, false, ripple, &mut Fx::ctx(&mut n)).unwrap();
+        let it = fx.seq.find_item(clip).unwrap().1.clone();
+        let next = fx.seq.find_item(later).unwrap().1.clone();
+        if video {
+            assert_eq!(R.snap(it.end()), it.end(), "ripple {ripple}: the picture ends on a frame: {:?}", it.end());
+            assert_eq!(R.snap(next.start), next.start, "ripple {ripple}: the later clip starts on a frame");
+            assert!((it.duration - Tick(f(107).0 / 2)).0.abs() <= f(1).0 / 2, "ripple {ripple}: about half as long");
+        } else {
+            assert_eq!(it.duration, Tick(f(107).0 / 2), "the sound is exactly half as long");
+        }
+        fx.seq.check().unwrap();
+    }
 }

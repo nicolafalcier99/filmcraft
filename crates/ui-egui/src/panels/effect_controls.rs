@@ -6,7 +6,7 @@ use craft::ui::sections::DropAction;
 use egui::Rect;
 #[cfg(test)]
 use egui::vec2;
-use filmcraft_project::{ClipId, EffectInstance, ParamDef, ParamValue, TrackItem, TrackKind};
+use filmcraft_project::{ClipId, EffectInstance, Param, ParamDef, ParamValue, TrackItem, TrackKind};
 use filmcraft_time::Tick;
 use serde_json::json;
 
@@ -71,6 +71,28 @@ mod timeline_time_tests {
 /// The clip's media time the panel shows its values at: the playhead's, held inside the clip.
 pub(crate) fn effect_time_now(it: &TrackItem, ph: Tick) -> Tick {
     it.effect_time_at(ph.clamp(it.start, (it.end() - Tick(1)).max(it.start)))
+}
+
+/// What a keyframe navigator steps to from the playhead, as media times of `p`'s keys.
+pub(crate) struct KeyNav {
+    /// The last key before the playhead's frame.
+    pub(crate) previous: Option<Tick>,
+    /// The first key after the playhead's frame.
+    pub(crate) next: Option<Tick>,
+    /// The key on the playhead's frame, the one Add/Remove removes.
+    pub(crate) here: Option<Tick>,
+}
+
+/// The keys of `p` on `it` around the playhead. A key stands on the playhead's frame when it is between that frame and
+/// the next: an audio clip moved by part of a frame puts its keys between frames, where the playhead, which stands on
+/// frames, never is.
+pub(crate) fn key_nav(app: &FilmcraftApp, it: &TrackItem, p: &Param) -> KeyNav {
+    let (ph, rate) = (app.session.playhead(), app.session.sequence_rate());
+    let mt = effect_time_now(it, ph);
+    // the media time at the next frame: before `mt` in a reversed clip, `mt` itself in a held frame or past the clip
+    let after = effect_time_now(it, rate.tick_of(rate.frame_at(ph).saturating_add(1)));
+    let here = p.keyframes.iter().map(|k| k.time).filter(|&k| k == mt || (k > mt.min(after) && k < mt.max(after))).min_by_key(|&k| (k - mt).abs());
+    KeyNav { previous: p.prev_keyframe(mt), next: p.next_keyframe(mt.max(after - Tick(1))), here }
 }
 
 /// Edit ▸ Select All (⌘A) with Effect Controls focused selects every keyframe the panel shows

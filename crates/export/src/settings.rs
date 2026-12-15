@@ -599,6 +599,12 @@ impl ExportSettings {
         self.format.is_image_sequence()
     }
 
+    /// The maximum bitrate (kbit/s) a variable-rate encode at `target` kbit/s uses: the set maximum when it is at
+    /// least the target, else 1.5 times the target.
+    pub fn peak_kbps(&self, target: u32) -> u32 {
+        self.max_bitrate_kbps.filter(|m| *m >= target).unwrap_or_else(|| (u64::from(target) * 3 / 2).min(u64::from(u32::MAX)) as u32)
+    }
+
     /// Output size, rate, audio format and bitrate for a sequence of `seq_w`×`seq_h` at `seq_rate`.
     pub fn resolve(&self, seq_w: u32, seq_h: u32, seq_rate: FrameRate, seq_sr: u32) -> Resolved {
         let (mut w, mut h) = match self.frame_size {
@@ -618,7 +624,7 @@ impl ExportSettings {
         .max(100);
         let max = match self.bitrate_mode {
             BitrateMode::Cbr => target,
-            _ => self.max_bitrate_kbps.filter(|m| *m >= target).unwrap_or_else(|| (u64::from(target) * 3 / 2).min(u64::from(u32::MAX)) as u32),
+            _ => self.peak_kbps(target),
         };
         let keyint = self.keyframe_distance.filter(|k| *k > 0).unwrap_or_else(|| (fps * 2.0).round().max(1.0) as u32);
         let channels = match self.audio.channels {

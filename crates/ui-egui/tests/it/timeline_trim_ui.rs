@@ -707,3 +707,31 @@ fn alt_dragging_an_edge_trims_only_that_side_of_a_link() {
         }
     }
 }
+
+/// A trim dragged into the neighbouring clip shows where the release lands: the edge stops at the neighbour while the
+/// drag is held, as the trim the release applies stops there. The drag used to show the clip over the neighbour and
+/// then change nothing.
+#[test]
+fn a_trim_dragged_into_the_neighbour_is_shown_where_the_release_lands() {
+    let mut d = Driver::demo_snap_off();
+    let (city, dunes) = (d.v1_clip(CITY), d.v1_clip(DUNES));
+    assert_eq!(d.span(city).1, d.span(dunes).0, "premise: the two clips share a cut");
+    let (cut, _, y) = d.edges(dunes);
+    let s0 = d.span(dunes).0;
+    let (from, to) = (pos2(cut + 3.0, y), pos2(cut - 150.0, y));
+    let push = |d: &mut Driver, e: egui::Event| d.harness.input_mut().events.push(e);
+    push(&mut d, egui::Event::PointerMoved(from));
+    d.frames(1);
+    push(&mut d, egui::Event::PointerButton { pos: from, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() });
+    d.frames(1);
+    for i in 1..=60 {
+        push(&mut d, egui::Event::PointerMoved(from + (to - from) * (i as f32 / 60.0)));
+        d.frames(1);
+    }
+    assert!(d.app().tl.preview.is_running(), "the trim is still running");
+    let shown = d.app().tl.preview.delta(ClipId(dunes)).expect("a running trim of the clip");
+    push(&mut d, egui::Event::PointerButton { pos: to, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() });
+    d.frames(2);
+    assert_eq!(d.span(dunes).0 - s0, shown.0, "the release lands where the drag showed the edge");
+    assert!(d.span(dunes).0 >= d.span(city).1, "the edge stops at the neighbour");
+}

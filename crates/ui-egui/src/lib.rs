@@ -232,6 +232,9 @@ pub struct FilmcraftApp {
     /// The mask corners as the running roundness drag shows them: the mask is rounded once, on
     /// release, so the widget is bound to its own live radius until then.
     pub(crate) corner_drag: Option<Vec<craft::draw::ui::corner::CornerTarget>>,
+    /// The mask feather and expansion handles as the running drag shows them, with the mask they belong to (its
+    /// undo merge key): their distances stay the press's until the drag ends.
+    pub(crate) offset_drag: Option<(String, Vec<craft::draw::ui::offset::OffsetHandle>)>,
     /// What a capture holds in place of the live values.
     pub holds: control_holds::CaptureHolds,
     /// The relink command and its params of a web Locate pick while it is open; never saved.

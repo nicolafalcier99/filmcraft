@@ -817,6 +817,29 @@ fn insert_frame_hold_segment_ripples_sequence_markers() {
     }
 }
 
+/// With Ripple Sequence Markers on, a rippling Speed/Duration moves the markers after the clip with
+/// the later clips, as ripple trim and ripple delete do; a marker before the clip stays.
+#[test]
+fn speed_duration_ripple_moves_later_sequence_markers() {
+    let mut s = demo();
+    s.state.ripple_sequence_markers = true;
+    let rate = s.sequence_rate();
+    let c = v1(&s)[1].clone();
+    let marks = [("speed before", c.start - rate.tick_of(1)), ("speed after", c.end() + rate.tick_of(3))];
+    for (name, at) in marks {
+        s.execute("markers.add", json!({"time": at.0, "name": name})).unwrap();
+    }
+    let at = |s: &Session, name: &str| s.active_sequence().unwrap().markers.iter().find(|m| m.name == name).map(|m| m.start);
+    select(&mut s, &[c.id.0]);
+    s.execute("clip.speedDuration", json!({"speed": 50.0, "ripple": true})).unwrap();
+    let slowed = clip(&s, c.id.0);
+    assert!(slowed.end() > c.end(), "the slowed clip is longer");
+    assert_eq!(at(&s, "speed before"), Some(marks[0].1), "a marker before the clip stays");
+    assert_eq!(at(&s, "speed after").map(|t| t - slowed.end()), Some(marks[1].1 - c.end()), "a later marker keeps its distance from the clip's end");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(at(&s, "speed after"), Some(marks[1].1), "one undo puts the marker back");
+}
+
 #[test]
 fn field_options_and_time_interpolation_are_stored() {
     let mut s = demo();
@@ -2011,4 +2034,34 @@ fn a_copied_effect_is_added_to_a_clip_without_it() {
     // a second paste goes over the one it has
     s.execute("edit.paste", json!({})).unwrap();
     assert_eq!(clip(&s, b.id.0).effects.iter().filter(|e| e.effect == "gaussian_blur").count(), 1, "pasted over it, not beside it");
+}
+
+#[test]
+fn paste_keeps_video_on_frames_when_the_earliest_copied_clip_is_between_frames_audio() {
+    for cmd in ["edit.copy", "edit.cut"] {
+        let mut s = demo();
+        let rate = s.sequence_rate();
+        let a1 = s.active_sequence().unwrap().audio_tracks[0].items.clone();
+        let (v, a) = (v1(&s)[5].clone(), a1[5].clone());
+        assert_eq!(v.link, a.link, "the last video clip and its audio are a linked pair");
+        // free room before the pair, then move only the audio's In a third of a frame earlier
+        let before = [v1(&s)[4].id.0, a1[4].id.0];
+        s.execute("timeline.delete", json!({"clips": before})).unwrap();
+        let delta = -(rate.frame_duration().0 / 3);
+        s.execute("timeline.trim", json!({"clip": a.id.0, "edge": "in", "mode": "regular", "delta": delta, "linked": false})).unwrap();
+        let (v, a) = (clip(&s, v.id.0), clip(&s, a.id.0));
+        assert!(a.start < v.start && rate.snap(a.start) != a.start, "the audio starts between frames, before the video");
+        select(&mut s, &[v.id.0, a.id.0]);
+        s.execute(cmd, json!({})).unwrap();
+        let end = s.active_sequence().unwrap().duration();
+        let at = rate.snap(end) + rate.tick_of(48);
+        s.set_playhead(at);
+        s.execute("edit.paste", json!({})).unwrap();
+        let q = s.active_sequence().unwrap();
+        let pasted = |items: &[TrackItem]| items.iter().find(|i| i.start >= at && i.id != v.id && i.id != a.id).cloned().unwrap();
+        let (pv, pa) = (pasted(&q.video_tracks[0].items), pasted(&q.audio_tracks[0].items));
+        assert_eq!(rate.snap(pv.start), pv.start, "{cmd}: the pasted video starts on a frame");
+        assert_eq!(rate.snap(pv.end()), pv.end(), "{cmd}: the pasted video ends on a frame");
+        assert_eq!(pv.start - pa.start, v.start - a.start, "{cmd}: the audio keeps its offset from the video");
+    }
 }

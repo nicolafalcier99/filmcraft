@@ -257,7 +257,9 @@ fn quick_actions(app: &mut FilmcraftApp, ui: &mut egui::Ui, project_open: bool) 
         .automation_key("header.volume")
         .show(ui);
     if project_open && clicked(&volume) {
-        app.ui.status = tl!("Master volume: use the Audio Track Mixer").into();
+        // The master volume is the Audio Track Mixer's: from Home or another page, the editor shows it.
+        app.set_mode(Mode::Edit);
+        app.show_panel(crate::dock::PanelKind::AudioTrackMixer);
     }
 }
 

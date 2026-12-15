@@ -105,6 +105,38 @@ fn unmarked_clip_drags_full_length_without_creating_marks() {
     assert!(m.mark_in.is_none() && m.mark_out.is_none());
 }
 
+/// A subclip dragged from the Source monitor lands as the subclip, as Overwrite places it: its clips keep the trim
+/// limits of a subclip that restricts trims, where the parent media would let a trim run past its end.
+#[test]
+fn subclip_drag_places_the_subclip_and_keeps_its_trim_limits() {
+    use filmcraft_engine::{clip_ops::source_view, project::ItemId};
+    for control in ["source.drag.video", "source.drag.both", "source.picture"] {
+        let mut h = harness(5);
+        let made = h.state_mut().session.execute("clip.makeSubclip", json!({"item":5,"startFrame":20,"endFrame":60,"restrictTrims":true})).unwrap();
+        let sub = ItemId(made["item"].as_u64().unwrap());
+        h.state_mut().session.execute("source.open", json!({"item":sub.0})).unwrap();
+        step(&mut h);
+        let range = source_view(&h.state().session, sub).unwrap().selected_range();
+        drag(&mut h, control, false, false);
+        let q = h.state().session.active_sequence().unwrap();
+        let clips: Vec<_> = q.all_tracks().flat_map(|t| t.items.iter()).collect();
+        assert!(!clips.is_empty(), "{control}: {}", h.state().ui.status);
+        for c in &clips {
+            assert_eq!(c.item, sub, "{control}: the clip refers to the subclip, not its parent");
+            assert_eq!(c.source_in, range.start, "{control}");
+        }
+        let clip = q.video_tracks[0].items[0].clone();
+        let placed_end = clip.source_in + clip.duration;
+        let trimmed = h.state_mut().session.execute("timeline.trim", json!({"clip":clip.id.0,"edge":"out","deltaFrames":30})).is_ok();
+        let q = h.state().session.active_sequence().unwrap();
+        let after = q.video_tracks[0].items.iter().find(|c| c.id == clip.id).unwrap();
+        assert!(
+            after.source_in + after.duration <= range.end().max(placed_end),
+            "{control}: a trim past the subclip's end stays inside it (trim accepted: {trimmed})"
+        );
+    }
+}
+
 #[test]
 fn audio_file_drag_places_only_audio() {
     let mut h = harness(11);
@@ -178,6 +210,29 @@ fn a_drag_along_the_bar_of_an_unmarked_clip_scrubs() {
     assert!(pressed < halfway && halfway < further, "the playhead follows the drag: {pressed:?}, {halfway:?}, {further:?}");
     assert!(monitor::range_draft(h.state(), Which::Source).is_none(), "no range is dragged");
     assert_eq!(h.state().session.project.to_json(), before, "and the clip gets no marks");
+}
+
+/// A held scrub of the Source bar that reaches past the clip's end stops on its last frame and still follows the
+/// pointer back: the bar proposes no time the Source monitor would refuse, so the scrub does not end there and jump to
+/// the pointer on release.
+#[test]
+fn a_source_scrub_that_touched_the_end_still_follows_the_pointer_back() {
+    let mut h = harness(5);
+    let view = filmcraft_engine::clip_ops::source_view(&h.state().session, filmcraft_engine::project::ItemId(5)).unwrap();
+    let last = view.rate.snap((view.end - view.rate.frame_duration()).max(view.start));
+    let bar = control_rect(&h, "source.scrubBar");
+    let at = |share: f32| egui::pos2(bar.left() + bar.width() * share, bar.center().y);
+    let playhead = |h: &Harness<'static, FilmcraftApp>| h.state().session.state.source_playhead;
+    pointer(&mut h, at(0.5), Some(true));
+    let half = playhead(&h);
+    pointer(&mut h, egui::pos2(bar.right() - 1.0, bar.center().y), None);
+    pointer(&mut h, egui::pos2(bar.right() + 20.0, bar.center().y), None);
+    assert_eq!(playhead(&h), last, "past the end the playhead stands on the last frame");
+    pointer(&mut h, at(0.25), None);
+    let back = playhead(&h);
+    assert!(back < half, "back at a quarter of the bar the playhead follows the pointer: {back:?}, {half:?} at half the bar");
+    pointer(&mut h, at(0.25), Some(false));
+    assert_eq!(playhead(&h), back, "the release adds no jump");
 }
 
 /// A press on the Source waveform and a drag along it scrubs, whether the hand moves in small steps or fast: the

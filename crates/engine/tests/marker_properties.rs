@@ -518,3 +518,39 @@ fn custom_marker_filters_share_show_all_and_reject_invalid_updates() {
     s.execute("markers.showAllMarkerColors", json!({})).unwrap();
     assert!(s.state.hidden_custom_marker_colors.is_empty());
 }
+
+/// A marker between two frames (after a frame-rate change or a sub-frame audio ripple) stands on
+/// the frame it is drawn on: Go to Next Marker passes each one in turn, Go to Previous Marker
+/// mirrors it, and Clear Selected Marker removes the marker on the playhead's frame.
+#[test]
+fn marker_navigation_and_clear_treat_markers_between_frames_as_on_their_frame() {
+    let mut s = Session::default();
+    s.execute("file.newSequence", json!({})).unwrap();
+    let rate = s.sequence_rate();
+    let half = rate.frame_duration().0 / 2;
+    assert!(half > 0);
+    for frame in [10, 20, 30] {
+        s.execute("markers.add", json!({"time": rate.tick_of(frame).0 + half})).unwrap();
+    }
+    let markers: Vec<_> = s.active_sequence().unwrap().markers.iter().map(|m| m.start).collect();
+    assert!(markers.iter().all(|m| rate.snap(*m) != *m), "the markers stand between two frames");
+    let mut visited = Vec::new();
+    for _ in 0..markers.len() {
+        s.execute("markers.goNext", json!({})).unwrap();
+        visited.push(s.playhead());
+    }
+    let frames: Vec<_> = markers.iter().map(|m| rate.snap(*m)).collect();
+    assert_eq!(visited, frames, "each Go to Next Marker lands on the following marker's frame");
+    let mut back = Vec::new();
+    for _ in 1..markers.len() {
+        s.execute("markers.goPrev", json!({})).unwrap();
+        back.push(s.playhead());
+    }
+    assert!(back.windows(2).all(|w| w[0] > w[1]), "each Go to Previous Marker moves back: {back:?}");
+    assert_eq!(back.first(), frames.get(frames.len() - 2));
+    let count = s.active_sequence().unwrap().markers.len();
+    s.execute("markers.clearCurrent", json!({})).unwrap();
+    let left = s.active_sequence().unwrap().markers.clone();
+    assert_eq!(left.len() + 1, count, "Clear Selected Marker removes the marker on the playhead's frame");
+    assert!(left.iter().all(|m| rate.frame_at(m.start) != rate.frame_at(s.playhead())));
+}

@@ -946,7 +946,9 @@ impl Session {
             return;
         }
         if dirty {
-            p.send_dirty(self.project.clone(), self.media.clone(), self.revision, self.path.clone());
+            // a file still at an older schema is overwritten first by File > Save, which keeps its backup
+            let save_project = self.loaded_schema >= filmcraft_format::SCHEMA_VERSION;
+            p.send_dirty(self.project.clone(), self.media.clone(), self.revision, self.path.clone(), save_project);
         } else {
             p.send_clean();
         }
@@ -1544,7 +1546,8 @@ impl Session {
     }
 
     fn fix_media_after_history_change(&mut self, origin: Option<&str>, previous: &Project) {
-        if matches!(origin, Some("file.import" | "mediaBrowser.import" | "file.importFromMediaBrowser")) {
+        let imported = matches!(origin, Some("file.import" | "mediaBrowser.import" | "file.importFromMediaBrowser"));
+        if imported {
             for id in previous.items.keys().filter(|id| !self.project.items.contains_key(id)) {
                 self.media.remove(*id);
             }
@@ -1558,6 +1561,27 @@ impl Session {
         let offline_in = |p: &Project, id: ItemId| p.item(id).and_then(|it| it.as_media()).is_some_and(|m| m.offline);
         let moved: std::collections::BTreeSet<ItemId> =
             self.project.items.keys().chain(previous.items.keys()).copied().filter(|id| offline_in(&self.project, *id) != offline_in(previous, *id)).collect();
+        // The swap may also move the file an item reads (an undone or redone Link Media or
+        // Replace Footage) with its flag left as it was: the pool's record of the file read before
+        // (missing, unreadable) does not speak for the other one. Let go of it, so the next open
+        // writes the record of the file the item reads now, and rescan which media is missing.
+        let relinked: std::collections::BTreeSet<ItemId> = self
+            .project
+            .items
+            .keys()
+            .copied()
+            .filter(|id| !moved.contains(id))
+            .filter(|id| {
+                let (now, before) = (self.project.item(*id).and_then(|it| it.as_media()), previous.item(*id).and_then(|it| it.as_media()));
+                now.zip(before).is_some_and(|(now, before)| now.media != before.media)
+            })
+            .collect();
+        for id in &relinked {
+            self.media.let_go(*id, MediaPool::made_offline_status(&self.project, *id).map_or(OfflineChange::Clear, OfflineChange::Set));
+        }
+        if !relinked.is_empty() && !imported {
+            relink::refresh(self);
+        }
         for id in moved {
             // The record says the flag as the swap left it: a job that queued from the other
             // side's snapshot is superseded by it, not the other way round.

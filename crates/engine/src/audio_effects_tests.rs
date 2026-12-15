@@ -140,3 +140,26 @@ fn ducking_cannot_go_on_a_clip() {
     assert_eq!(*s.project, *before, "nothing changed");
     s.execute("mixer.addInsert", json!({"strip": "A2", "effect": "ducking"})).expect("on a track it goes");
 }
+
+/// `effects.remove` with an index the clip does not have is an error, and records no undo step.
+#[test]
+fn effects_remove_past_the_end_is_an_error_without_a_step() {
+    let mut s = demo();
+    let clip = a1_clip(&s);
+    s.execute("effects.apply", json!({"clips": [clip], "effect": "Mute"})).unwrap();
+    let ids =
+        |s: &Session| -> Vec<String> { s.active_sequence().unwrap().find_item(ClipId(clip)).unwrap().1.effects.iter().map(|e| e.effect.clone()).collect() };
+    let before = ids(&s);
+    let n = before.len();
+    let undo_len = s.history.undo.len();
+    for index in [n, n + 99] {
+        let err = s.execute("effects.remove", json!({"clip": clip, "index": index})).unwrap_err();
+        assert!(err.to_string().contains(&format!("index {index}")), "{err}");
+        assert_eq!(s.history.undo.len(), undo_len, "no undo step for index {index}");
+        assert_eq!(ids(&s), before, "nothing removed for index {index}");
+    }
+    // the last one, the applied effect, still goes, as one step
+    s.execute("effects.remove", json!({"clip": clip, "index": n - 1})).unwrap();
+    assert_eq!(ids(&s).len(), n - 1);
+    assert_eq!(s.history.undo.len(), undo_len + 1);
+}

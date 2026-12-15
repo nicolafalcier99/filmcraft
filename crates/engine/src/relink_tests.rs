@@ -88,6 +88,28 @@ fn moved_media_opens_offline_and_relinks_others_by_folder() {
 }
 
 #[test]
+fn undo_and_redo_of_a_relink_leave_no_stale_offline_record() {
+    let root = tmp_dir("relink-undo-record");
+    let (path, items) = saved_project(&root);
+    let moved = root.join("Moved").join("Media");
+    std::fs::create_dir_all(moved.parent().unwrap()).unwrap();
+    std::fs::rename(root.join("Media"), &moved).unwrap();
+    let mut s = open(&path);
+    // What the Project panel's badge reads: the missing list and the pool's record.
+    let online = |s: &Session| items.iter().all(|i| !s.offline.missing.contains(i) && s.media.offline_status(*i).is_none());
+    s.execute("media.relink", json!({"item": items[0].0, "path": moved.join("a.mov").to_string_lossy()})).unwrap();
+    assert!(online(&s), "relinked media is online");
+    s.execute("edit.undo", json!({})).unwrap();
+    // A view opens the old, missing paths and records them.
+    frame_rgba(&mut s, 3, 1.0);
+    assert!(items.iter().all(|i| s.offline.missing.contains(i)), "undo brings the missing paths back: {:?}", s.offline.missing);
+    s.execute("edit.redo", json!({})).unwrap();
+    let records: Vec<_> = items.iter().map(|i| s.media.offline_status(*i)).collect();
+    assert!(online(&s), "redo links the files again, before any view opens them: missing {:?}, records {records:?}", s.offline.missing);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
 fn auto_relink_by_prefix_and_by_folder_search() {
     let root = tmp_dir("relink-auto");
     let (path, items) = saved_project(&root);

@@ -210,6 +210,15 @@ impl Manifest {
         self.actions.iter().find(|a| a.id == id)
     }
 
+    /// Whether the Plug-ins panel names a part of this plug-in `plugins.<id>…`: its switch, its Reset button or a
+    /// control (and what is under it, such as a colour's picker). A plug-in with that id would share the name.
+    pub fn names_part(&self, id: &str) -> bool {
+        id.strip_prefix(self.id.as_str())
+            .and_then(|rest| rest.strip_prefix('.'))
+            .and_then(|rest| rest.split('.').next())
+            .is_some_and(|part| PLUGIN_PARTS.contains(&part) || self.control(part).is_some())
+    }
+
     /// The default value of every control that holds one.
     pub fn defaults(&self) -> Map<String, Value> {
         self.controls.iter().filter_map(|c| Some((c.id.clone(), c.default_value()?))).collect()
@@ -560,10 +569,14 @@ fn path_refusal(key: &str) -> String {
     format!("`{key}` would be a file path or an address, and plug-ins may not give one to a command")
 }
 
+fn too_long(key: &str) -> String {
+    format!("the text of `{key}` is longer than {MAX_TEXT} characters")
+}
+
 /// One literal text of a parameter: `key` is the parameter it sits under.
 fn check_literal(key: &str, text: &str) -> Result<(), String> {
     if text.chars().count() > MAX_TEXT {
-        return Err(format!("the text of `{key}` is longer than {MAX_TEXT} characters"));
+        return Err(too_long(key));
     }
     // an effect value is a number, a switch, a color or an option name, and the other parameters outside the
     // free texts are names too: never a text with a separator, so nothing that could name a file reaches a
@@ -636,16 +649,34 @@ fn fill(key: &str, value: &Value, values: &Map<String, Value>) -> Result<Value, 
             // the whole text is one placeholder: the value keeps its type (a number stays a number)
             let filled = match names.as_slice() {
                 [name] if text.len() == name.len() + 2 => values.get(*name).cloned().unwrap_or(Value::Null),
+                // one pass over the manifest's text: a value put in is never searched again, so a value that holds
+                // a placeholder stays as it is, and the text stops growing once it is past the limit
                 _ => {
-                    let mut out = text.clone();
-                    for name in &names {
-                        let shown = match values.get(*name) {
-                            Some(Value::String(s)) => s.clone(),
-                            Some(other) => other.to_string(),
-                            None => String::new(),
-                        };
-                        out = out.replace(&format!("{{{name}}}"), &shown);
+                    let mut out = String::new();
+                    let mut rest = text.as_str();
+                    while let Some(open) = rest.find('{') {
+                        let after = &rest[open + 1..];
+                        match after.find('}') {
+                            Some(close) if is_id(&after[..close]) => {
+                                out.push_str(&rest[..open]);
+                                match values.get(&after[..close]) {
+                                    Some(Value::String(s)) => out.push_str(s),
+                                    Some(other) => out.push_str(&other.to_string()),
+                                    None => {}
+                                }
+                                rest = &after[close + 1..];
+                            }
+                            _ => {
+                                out.push_str(&rest[..=open]);
+                                rest = after;
+                            }
+                        }
+                        // a character is at most 4 bytes: past this many bytes the text is surely too long
+                        if out.len() > 4 * MAX_TEXT {
+                            return Err(too_long(key));
+                        }
                     }
+                    out.push_str(rest);
                     Value::String(out)
                 }
             };

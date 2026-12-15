@@ -80,8 +80,17 @@ impl Plugins {
         let store::Scan { found, truncated, error } = store::scan(&root);
         let mut entries: Vec<Entry> = Vec::with_capacity(found.len());
         for f in found {
-            let manifest = f.manifest.and_then(|m| match entries.iter().find(|e| e.manifest.as_ref().is_ok_and(|other| other.id == m.id)) {
-                Some(first) => Err(format!("the id `{}` is already used by the plug-in in the folder `{}`", m.id, first.folder)),
+            // the panel names a plug-in's parts by joining ids with dots: `col.x` would share `plugins.col.x` with the
+            // control `x` of `col`, so an id that names a part of a plug-in already loaded is refused like a second `col`
+            let clash = |e: &Entry, m: &Manifest| e.manifest.as_ref().is_ok_and(|other| other.id == m.id || other.names_part(&m.id) || m.names_part(&other.id));
+            let manifest = f.manifest.and_then(|m| match entries.iter().find(|&e| clash(e, &m)) {
+                Some(first) => match &first.manifest {
+                    Ok(other) if other.id != m.id => Err(format!(
+                        "the id `{}` would give the Plug-ins panel a part with the same name as a part of `{}`, the plug-in in the folder `{}`: choose another id",
+                        m.id, other.id, first.folder
+                    )),
+                    _ => Err(format!("the id `{}` is already used by the plug-in in the folder `{}`", m.id, first.folder)),
+                },
                 None => Ok(m),
             });
             entries.push(Entry { folder: f.folder, manifest });

@@ -237,7 +237,8 @@ fn scroll(ctx: &egui::Context, p: &Value) -> Result<(), String> {
 /// `prefix`, in tree order: `{id: key, widgetId, rect: [x, y, w, h] | null, label}` (`widgetId` the
 /// node's id as `ui.focus`, `ui.click` and `ui.inspect` name it, decimal), the main window's
 /// first, then those of each floating window in its own OS window, which also carry `window`
-/// (`n` in `panel.float.<n>`) and a rect in that window's coordinates.
+/// (`n` in `panel.float.<n>`) and a rect in that window's coordinates. A toggle (a check box, a
+/// switch, a toggle button or chip) also carries `toggled`: `true`, `false` or `"mixed"`.
 fn elements(app: &FilmcraftApp, ctx: &egui::Context, prefix: &str) -> Result<Value, String> {
     let host = WindowHost::of(ctx);
     let main = host.access_tree_view(ViewportId::ROOT).ok_or_else(|| craft::automation::access::NO_TREE.to_owned())?;
@@ -262,6 +263,12 @@ fn elements(app: &FilmcraftApp, ctx: &egui::Context, prefix: &str) -> Result<Val
             let rect = tree.bounds_of(node).map(|r| [r.min.x, r.min.y, r.width(), r.height()]);
             let enabled = !tree.is_disabled_key(node);
             let mut row = json!({"id": key, "widgetId": node.raw().to_string(), "rect": rect, "label": tree.name_of(node), "value": tree.value_of(node), "enabled": enabled, "selected": tree.selected_of(node)});
+            if let Some(toggled) = tree.toggled_of(node) {
+                row["toggled"] = match toggled {
+                    craft::behavior::Mixed::Same(on) => json!(on),
+                    craft::behavior::Mixed::Mixed => json!("mixed"),
+                };
+            }
             if let Some(window) = window {
                 row["window"] = json!(window);
             }

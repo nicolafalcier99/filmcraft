@@ -1,5 +1,6 @@
 //! The time strip and the waveform under a monitor.
 
+use craft::behavior::EditEvent;
 use craft::timeline::{
     FollowMode, TimeView,
     ui::{DragEvent, MarkerEdit, MarkerStrip, RangeGrab, RulerLook, RulerWithMarkers, TimelineRuler, TimelineView, WaveData, WaveformStrip},
@@ -88,6 +89,10 @@ pub(crate) fn strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, ctx
             (ctx.mark_in, ctx.mark_out)
         }
     });
+    // The Source monitor keeps its playhead on its clip, from the start to the last frame (`source.setPlayhead`): the
+    // bar proposes no other time, or a scrub that reached past the end would end there and jump on release.
+    let last = ctx.rate.snap((ctx.end - ctx.rate.frame_duration()).max(ctx.origin)).max(ctx.origin);
+    let scrub_limits = (which == Which::Source).then_some((ctx.origin, last));
     let mut marker_output = None;
     let mut ruler_output = None;
     TimelineView::new(tl!("Time"), Bind::bound(&mut time_view), ctx.format, ctx.end)
@@ -100,7 +105,7 @@ pub(crate) fn strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, ctx
         .show(ui, |ui, _| {
             Stack::new().fill_width().gap(Gap::Section).show(ui, |ui, _| {
                 let strip = MarkerStrip::new(tl!("Markers"), &shown).automation_key(prefix);
-                let ruler = TimelineRuler::new(tl!("Time ruler"), Bind::bound(&mut playhead))
+                let mut ruler = TimelineRuler::new(tl!("Time ruler"), Bind::bound(&mut playhead))
                     .look(RulerLook::Monitor)
                     .in_out(marks)
                     .in_out_fixed(fixed)
@@ -109,6 +114,9 @@ pub(crate) fn strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, ctx
                     .playhead_key(format!("{prefix}.playhead"))
                     .range_keys(format!("{prefix}.range.in"), format!("{prefix}.range.out"))
                     .range_body_key(format!("{prefix}.range.body"));
+                if let Some(limits) = scrub_limits {
+                    ruler = ruler.scrub_limits(limits);
+                }
                 // Production's flags stood on the scrub bar's top (`MarkerPlacement::InRuler`, set at the root).
                 let (strip, ruler) = RulerWithMarkers::new(strip, ruler).show(ui);
                 marker_output = Some(strip);
@@ -141,8 +149,24 @@ pub(crate) fn strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, ctx
                         seek(app, which, ctx.rate.snap(start.max(Tick::ZERO)));
                     }
                 }
+                MarkerEdit::Delete(id) => {
+                    let mut params = owner.params();
+                    params["marker"] = json!(id.0);
+                    exec(app, "markers.delete", params);
+                }
                 _ => {}
             }
+        }
+        // A drag of a flag or an end moves the marker, as on the Timeline ruler: a moved start lands on a frame, a start
+        // the gesture left alone (an end-handle drag) stays exactly where it was, even between frames.
+        if let Some(EditEvent::Commit { after: span, .. } | EditEvent::Set { after: span, .. }) = &output.span {
+            let unmoved = markers.iter().any(|m| m.id.0 == span.id.0 && m.start == span.start);
+            let start = if unmoved { span.start } else { ctx.rate.snap_nearest(span.start).max(Tick::ZERO) };
+            let mut params = owner.params();
+            params["marker"] = json!(span.id.0);
+            params["time"] = json!(start.0);
+            params["durationFrames"] = json!(ctx.rate.frame_at(span.duration));
+            exec(app, "markers.edit", params);
         }
         if let Some(id) = output.context {
             let anchor = match craft::ui::runtime::pointer::hover_point_in(ui.ctx(), output.response.rect) {
@@ -181,7 +205,12 @@ fn seek(app: &mut FilmcraftApp, which: Which, time: Tick) {
         app.stop_for_scrub();
     }
     let command = if which == Which::Source { "source.setPlayhead" } else { "playhead.set" };
-    if let Err(e) = app.session.execute(command, json!({"time": time.0})) {
+    exec(app, command, json!({"time": time.0}));
+}
+
+/// Runs `command`; a refusal shows in the status bar.
+fn exec(app: &mut FilmcraftApp, command: &str, params: serde_json::Value) {
+    if let Err(e) = app.session.execute(command, params) {
         app.ui.status = e.to_string();
     }
 }

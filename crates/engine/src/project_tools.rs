@@ -109,8 +109,16 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
                 if paths.is_empty() {
                     return Err(bad("file.importFromMediaBrowser", "select files in the Media Browser"));
                 }
-                let seq = p.get("imageSequence").and_then(Value::as_bool).unwrap_or(false);
-                s.execute("file.import", json!({"paths": paths, "imageSequence": seq, "bin": p.get("bin")}))
+                // as the panel's Import: its Import as Image Sequence switch unless `imageSequence`
+                // is given, and a folder becomes a bin
+                let mut q = json!({"paths": paths});
+                if let Some(b) = p.get("bin") {
+                    q["bin"] = b.clone();
+                }
+                if let Some(v) = p.get("imageSequence") {
+                    q["imageSequence"] = v.clone();
+                }
+                s.execute("mediaBrowser.import", q)
             },
         ),
         // File ▸ Import with "Image Sequence" checked (the UI asks for the first frame).

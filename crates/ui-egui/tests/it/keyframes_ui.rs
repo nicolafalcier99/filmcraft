@@ -593,3 +593,41 @@ fn a_zoom_belongs_to_its_clip() {
     d.exec("timeline.select", json!({"clips": [clip.id]}));
     assert!(d.zoomed().1 < 0.6, "the first clip keeps its zoom: {:?}", d.zoomed());
 }
+
+/// An audio clip moved by part of a frame puts its keys between frames, where the playhead never stands: Next still
+/// steps from key to key, Previous is there on a key's frame, and Add/Remove on a key's frame removes that key instead
+/// of adding a twin beside it.
+#[test]
+fn the_navigator_steps_through_keys_between_frames() {
+    const LEVEL: &str = "effectControls.volume.level";
+    let (mut d, _) = Driver::demo();
+    let (clip, track, start) = {
+        let seq = d.harness.state().session.active_sequence().unwrap();
+        let track = seq.audio_tracks.iter().find(|t| t.items.iter().any(|i| i.name == "Ambient_Score.wav")).expect("the music's track");
+        let it = track.items.iter().find(|i| i.name == "Ambient_Score.wav").unwrap();
+        (Clip { id: it.id.0 }, track.id.0, it.start.0)
+    };
+    let rate = d.harness.state().session.sequence_rate();
+    let frame = rate.frame_duration().0;
+    for n in [10, 20, 30] {
+        d.exec("playhead.set", json!({"time": start + n * frame}));
+        d.exec("effects.addKeyframe", json!({"clip": clip.id, "effect": "volume", "param": "level"}));
+    }
+    d.exec("timeline.move", json!({"moves": [{"clip": clip.id, "track": track, "time": start + frame * 2 / 5}], "insert": false, "linked": false}));
+    let moved = d.harness.state().session.active_sequence().unwrap().find_item(ClipId(clip.id)).unwrap().1.start;
+    assert_ne!(rate.snap(moved), moved, "the music stands between two frames");
+    d.exec("timeline.select", json!({"clips": [clip.id], "linked": false}));
+    d.seek(0.0);
+    d.reveal(&format!("{LEVEL}.nextKeyframe"));
+    let mut stops = Vec::new();
+    for _ in 0..3 {
+        d.click(&format!("{LEVEL}.nextKeyframe"));
+        stops.push(d.playhead());
+    }
+    assert!(stops.windows(2).all(|w| w[0] < w[1]), "each Next goes on to the next key: {stops:?}");
+    assert_eq!(d.find_element(&format!("{LEVEL}.prevKeyframe")).expect("Previous")["enabled"], json!(true), "Previous steps back from the last key");
+    let before = d.parameter(&clip, "volume", "level").keyframes.iter().map(|k| k.time).collect::<Vec<_>>();
+    d.click(&format!("{LEVEL}.addKeyframe"));
+    let after = d.parameter(&clip, "volume", "level").keyframes.iter().map(|k| k.time).collect::<Vec<_>>();
+    assert!(after.len() < before.len() && after.iter().all(|k| before.contains(k)), "Add/Remove on a key's frame removes it: {before:?} to {after:?}");
+}

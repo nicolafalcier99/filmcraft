@@ -1241,6 +1241,40 @@ fn ripple_trim_to_playhead_follows_the_selection() {
     assert_eq!(linked, Some(ph), "its linked sound on A1 is trimmed with it");
 }
 
+/// Q, W, ⌥Q and ⌥W with a sound edge between frames nearest the playhead: only sound may be
+/// edited between frames, so every picture is still cut and moved on whole frames.
+#[test]
+fn trim_to_playhead_keeps_pictures_on_frames_when_a_sound_edge_is_between_frames() {
+    for (cmd, next) in [("trim.ripplePrevious", false), ("trim.rippleNext", true), ("trim.previous", false), ("trim.next", true)] {
+        let mut s = demo();
+        let rate = s.sequence_rate();
+        let fd = rate.frame_duration();
+        let on_frame = |t: Tick| rate.snap(t) == t;
+        let (_, cut, _) = v1(&s)[1];
+        // the sound at the second picture clip's In: its In (Q) or the previous sound's Out (W)
+        // moves a tenth of a frame toward the playhead, without its picture
+        let q = s.active_sequence().unwrap();
+        let sound = q.audio_tracks[0].items.iter().find(|i| if next { i.end() == cut } else { i.start == cut }).map(|i| i.id).unwrap();
+        let delta = if next { -fd.0 / 10 } else { fd.0 / 10 };
+        let edge = if next { "out" } else { "in" };
+        s.execute("timeline.trim", json!({"clip": sound.0, "edge": edge, "mode": "regular", "delta": delta, "linked": false})).unwrap();
+        let (_, moved) = s.active_sequence().unwrap().find_item(sound).unwrap();
+        assert!(!on_frame(if next { moved.end() } else { moved.start }), "{cmd}: the sound edge is between frames");
+        let ph = if next { cut - rate.tick_of(9) } else { cut + rate.tick_of(6) };
+        s.execute("playhead.set", json!({"time": ph.0})).unwrap();
+        let r = s.execute(cmd, json!({})).unwrap();
+        let range = [0, 1].map(|n| Tick(r["range"][n].as_i64().unwrap()));
+        assert!(range[0] < range[1], "{cmd}: something was removed");
+        assert!(range.iter().all(|t| on_frame(*t)), "{cmd}: the range {range:?} is on frames");
+        for t in &s.active_sequence().unwrap().video_tracks {
+            for i in &t.items {
+                assert!(on_frame(i.start) && on_frame(i.end()), "{cmd}: picture clip {} at {:?}..{:?} is on frames", i.id.0, i.start, i.end());
+                assert!(i.duration >= fd, "{cmd}: picture clip {} is at least a frame long", i.id.0);
+            }
+        }
+    }
+}
+
 #[test]
 fn empty_items_do_not_panic_keyframe_commands() {
     let mut s = demo();
@@ -1505,6 +1539,45 @@ fn transition_duration_alignment_and_position() {
     assert_eq!(*s.project, before);
 }
 
+/// Edit Audio Between Frames: on an audio cut between two frames, dragging the free end of a Start at Cut or End at
+/// Cut transition moves that end by whole frames; the end on the cut stays on it and the alignment stays.
+#[test]
+fn dragging_a_transition_end_keeps_a_cut_between_frames() {
+    let mut s = demo();
+    let frame = s.sequence_rate().frame_duration();
+    let (tid, left, right) = s
+        .active_sequence()
+        .unwrap()
+        .audio_tracks
+        .iter()
+        .find_map(|t| t.transitions.iter().find(|x| x.from.is_some() && x.to.is_some()).map(|x| (x.id.0, x.from.unwrap().0, x.to.unwrap().0)))
+        .expect("the demo has an audio transition between two clips");
+    s.execute("timeline.roll", json!({"left": left, "right": right, "delta": -(frame.0 * 2 / 5), "followLinks": false})).unwrap();
+    let cut = s.active_sequence().unwrap().audio_tracks.iter().find_map(|t| t.item(ClipId(right))).unwrap().start;
+    assert_ne!(cut.0 % frame.0, 0, "the cut sits between two frames");
+    let set = |s: &mut Session, p: Value| {
+        let mut p = p;
+        p["transition"] = json!(tid);
+        s.execute("sequence.setTransition", p)
+    };
+    let span = |r: &Value| (Tick(r["start"].as_i64().unwrap()), Tick(r["duration"].as_i64().unwrap()));
+    // Start at Cut: the end is dragged later
+    let (st, d) = span(&set(&mut s, json!({"align": "start"})).unwrap());
+    assert_eq!(st, cut);
+    let r = set(&mut s, json!({"start": st.0, "duration": (d + frame + frame).0})).unwrap();
+    let (st2, d2) = span(&r);
+    assert_eq!((st2, r["align"].as_str()), (cut, Some("start")), "the start stays on the cut");
+    assert!(d2 > d, "the end moved");
+    // End at Cut: the beginning is dragged earlier
+    let (st, d) = span(&set(&mut s, json!({"align": "end"})).unwrap());
+    assert_eq!(st + d, cut);
+    let r = set(&mut s, json!({"start": (st - frame - frame).0, "duration": (d + frame + frame).0})).unwrap();
+    let (st2, d2) = span(&r);
+    assert_eq!((st2 + d2, r["align"].as_str()), (cut, Some("end")), "the end stays on the cut");
+    assert!(st2 < st, "the beginning moved");
+    assert_eq!(d2.0 % frame.0, 0, "by whole frames");
+}
+
 /// Applying a transition with `align`: Start at Cut begins on the cut, End at Cut ends on it,
 /// Center at Cut (default) centres it; the stored alignment matches where it sits.
 #[test]
@@ -1588,6 +1661,52 @@ fn a_fade_sits_on_a_clip_edge_that_stands_between_two_frames() {
     };
     assert_eq!(fade("in").start, start, "the fade in starts where the clip starts");
     assert_eq!(fade("out").end(), end, "the fade out ends where the clip ends");
+}
+
+/// Mark Selection and Mark Clip on an audio clip whose edges stand between two frames (Edit Audio Between
+/// Frames) put In and Out on the frames the clip touches, so Extract still cuts the video on frames.
+#[test]
+fn marking_a_clip_that_stands_between_two_frames_marks_on_frames() {
+    let rate = demo().sequence_rate();
+    let fd = rate.frame_duration();
+    let on_frame = |t: Tick| rate.snap(t) == t;
+    for command in ["markers.markSelection", "markers.markClip"] {
+        let mut s = demo();
+        let (music, overlay, picture, sound) = {
+            let q = s.active_sequence().unwrap();
+            (lone_audio_clip(&s).1, q.video_tracks[1].items[0].id, q.video_tracks[0].items[1].id, q.audio_tracks[0].items[1].id)
+        };
+        s.execute("timeline.delete", json!({"clips": [music.0, overlay.0]})).unwrap();
+        let off = Tick(fd.0 / 3);
+        s.execute("timeline.trim", json!({"clip": sound.0, "edge": "in", "mode": "regular", "delta": off.0, "linked": false})).unwrap();
+        s.execute("timeline.trim", json!({"clip": sound.0, "edge": "out", "mode": "regular", "delta": -off.0, "linked": false})).unwrap();
+        let (start, end) = {
+            let item = s.active_sequence().unwrap().find_item(sound).unwrap().1;
+            (item.start, item.end())
+        };
+        assert!(!on_frame(start) && !on_frame(end), "both edges stand between two frames");
+        if command == "markers.markSelection" {
+            s.execute("timeline.select", json!({"clips": [sound.0], "linked": false})).unwrap();
+        } else {
+            // the sound alone under the playhead
+            s.execute("sequence.linkedSelection", json!({"on": false})).unwrap();
+            s.execute("timeline.delete", json!({"clips": [picture.0]})).unwrap();
+            s.execute("playhead.set", json!({"time": (start + Tick((end - start).0 / 2)).0})).unwrap();
+        }
+        s.execute(command, json!({})).unwrap();
+        let (mark_in, mark_out) = {
+            let q = s.active_sequence().unwrap();
+            (q.mark_in.unwrap(), q.mark_out.unwrap())
+        };
+        assert!(on_frame(mark_in) && on_frame(mark_out), "{command}: In and Out stand on frames");
+        assert!(mark_in <= start && mark_in + fd > start, "{command}: In is the frame the clip starts in");
+        assert!(mark_out < end && mark_out + fd >= end, "{command}: Out is the last frame the clip touches");
+        s.execute("sequence.extract", json!({})).unwrap();
+        let q = s.active_sequence().unwrap();
+        for item in q.video_tracks.iter().flat_map(|t| t.items.iter()) {
+            assert!(on_frame(item.start) && on_frame(item.end()), "{command}: Extract keeps the video on frames");
+        }
+    }
 }
 
 /// #484: Enable flips each selected clip on its own, as in Premiere. With one enabled and one

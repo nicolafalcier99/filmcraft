@@ -193,6 +193,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, p: PanelKind, rect: egui:
             if script::with_example_monitor(app, |preview| monitor::show(preview, ui, rect, monitor::Which::Source)).is_none() {
                 monitor::show(app, ui, rect, monitor::Which::Source);
             }
+            monitor::item_drop(app, ui, rect);
         }
         PanelKind::Timeline => timeline::show(app, ui, rect),
         PanelKind::Project => project::show(app, ui, project::Panel::Main),

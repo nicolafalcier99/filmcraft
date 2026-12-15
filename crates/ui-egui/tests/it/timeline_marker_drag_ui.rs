@@ -163,3 +163,48 @@ fn a_range_ending_off_screen_has_no_end_handle_at_the_ruler_edge() {
     let m = marker(&d, id);
     assert_eq!((m.start, m.duration), (before.start, before.duration), "the clipped band edge is not the marker's end");
 }
+
+/// The monitors' time bars move a dragged flag's marker as the Timeline ruler does, instead of springing back on release.
+#[test]
+fn a_drag_on_a_program_monitor_flag_moves_the_marker() {
+    let mut d = Driver::demo();
+    let id = add(&mut d, 0, "Program");
+    let before = marker(&d, id);
+    let rate = d.harness.state().session.sequence_rate();
+    let (x, y) = d.centre(&format!("program.marker.{id}"));
+    d.ok("ui.drag", json!({"from": {"x": x, "y": y}, "to": {"x": x + 100.0, "y": y}, "steps": 10}));
+    d.frames(3);
+    let m = marker(&d, id);
+    assert!(m.start > before.start, "moved right: {:?} -> {:?}", before.start, m.start);
+    assert_eq!(rate.snap_nearest(m.start), m.start, "lands on a frame");
+    assert_eq!(m.duration, before.duration, "a move keeps the duration");
+    let moved = d.rect(&format!("program.marker.{id}"));
+    assert!((moved[0] + moved[2] / 2.0 - (x + 100.0)).abs() < 20.0, "the flag stays near the release point: {moved:?}");
+    d.exec("edit.undo", json!({}));
+    d.frames(2);
+    assert_eq!(marker(&d, id).start, before.start, "one undo step");
+}
+
+#[test]
+fn a_drag_on_a_source_monitor_flag_moves_the_clip_marker() {
+    let mut d = Driver::demo();
+    d.exec("source.open", json!({"item": 5}));
+    let id = d.exec("markers.add", json!({"target": "source", "time": filmcraft_time::TICKS_PER_SECOND, "name": "Source"}))["marker"].as_u64().unwrap();
+    d.frames(3);
+    let source = |d: &Driver| {
+        let view = filmcraft_engine::clip_ops::source_view(&d.harness.state().session, filmcraft_project::ItemId(5)).unwrap();
+        (view.rate, view.markers.iter().find(|m| m.id.0 == id).unwrap().clone())
+    };
+    let (rate, before) = source(&d);
+    let sequence = d.harness.state().session.active_sequence().unwrap().markers.clone();
+    let (x, y) = d.centre(&format!("source.marker.{id}"));
+    d.ok("ui.drag", json!({"from": {"x": x, "y": y}, "to": {"x": x + 100.0, "y": y}, "steps": 10}));
+    d.frames(3);
+    let (_, m) = source(&d);
+    assert!(m.start > before.start, "moved right: {:?} -> {:?}", before.start, m.start);
+    assert_eq!(rate.snap_nearest(m.start), m.start, "lands on a frame");
+    assert_eq!(d.harness.state().session.active_sequence().unwrap().markers, sequence, "the sequence's markers stay");
+    d.exec("edit.undo", json!({}));
+    d.frames(2);
+    assert_eq!(source(&d).1.start, before.start, "one undo step");
+}

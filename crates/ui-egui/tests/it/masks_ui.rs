@@ -116,6 +116,71 @@ fn create_and_edit_masks_on_the_monitor() {
     d.shot("mask-edited");
 }
 
+/// The selected mask's `key` (`feather` or `expansion`) read while the button stays down on the handle `id`: after a
+/// first move that starts the drag, after each of `out` moves of `dy` points, then after each of `back` moves back.
+/// Returns the readings and the value after the release.
+fn held_offset_readings(d: &mut Driver, id: &str, key: &str, dy: f64, out: usize, back: usize) -> (Vec<f64>, f64) {
+    let read = |d: &mut Driver| d.masks()[0][key].as_f64().unwrap();
+    let (x, mut y) = d.center(id);
+    d.ok("ui.click", json!({"x": x, "y": y, "hold": true}));
+    d.frames(2);
+    y += 2.0 * dy;
+    d.ok("ui.move", json!({"x": x, "y": y}));
+    d.frames(2);
+    let mut seen = vec![read(d)];
+    for i in 0..out + back {
+        y += if i < out { dy } else { -dy };
+        d.ok("ui.move", json!({"x": x, "y": y}));
+        d.frames(2);
+        seen.push(read(d));
+    }
+    d.ok("ui.release", json!({"x": x, "y": y}));
+    d.frames(3);
+    (seen, read(d))
+}
+
+/// The feather and expansion handles follow the pointer for the whole press, each move as much as the last, and back
+/// again; the release keeps the last value shown, as one undo step. The host binds the handles' distances from the live
+/// feather and expansion, which once ended the drag after its first step.
+#[test]
+fn feather_and_expansion_handles_follow_the_pointer_for_the_whole_press() {
+    let mut d = Driver::demo();
+    d.ok("ui.set", json!({"workspace": "Effects"}));
+    let seq = d.exec("sequence.inspect", json!({}));
+    let clip = &seq["video"][0]["items"][0];
+    let (id, start, dur) = (clip["clip"].as_u64().unwrap(), clip["start"].as_i64().unwrap(), clip["duration"].as_i64().unwrap());
+    d.exec("playhead.set", json!({"time": start + dur / 2}));
+    d.exec("timeline.select", json!({"clips": [id]}));
+    d.frames(3);
+    d.exec("masks.add", json!({"clip": id, "effect": "opacity", "shape": "rectangle"}));
+    d.exec("masks.select", json!({"clip": id, "effect": "opacity", "mask": 0}));
+    d.frames(3);
+    let history = |d: &mut Driver| d.exec("history.list", json!({}))["undo"].as_array().unwrap().len();
+
+    let mut steps = Vec::new();
+    // feather outward = up, expansion outward = down
+    for (handle, key, dy) in [("program.mask.offset.0", "feather", -5.0), ("program.mask.offset.1", "expansion", 5.0)] {
+        let undo0 = history(&mut d);
+        let (out, back) = (6, 3);
+        let (seen, released) = held_offset_readings(&mut d, handle, key, dy, out, back);
+        let step = (seen[out] - seen[0]) / out as f64;
+        assert!(step > 0.0, "{key} grows outward: {seen:?}");
+        for w in seen[..=out].windows(2) {
+            assert!(w[1] > w[0], "{key} follows every move outward: {seen:?}");
+            assert!((w[1] - w[0] - step).abs() < step * 0.25, "{key} moves as much each step: {seen:?}");
+        }
+        for w in seen[out..].windows(2) {
+            assert!(w[1] < w[0], "{key} follows every move back: {seen:?}");
+        }
+        assert!((seen[out + back] - seen[out - back]).abs() < step * 0.25, "{key} comes back with the pointer: {seen:?}");
+        assert!((released - seen[out + back]).abs() < 1e-6, "the release keeps the last {key} shown: {released} {seen:?}");
+        assert_eq!(history(&mut d), undo0 + 1, "one undo step per {key} drag");
+        steps.push(step);
+    }
+    let ratio = steps[0] / steps[1];
+    assert!(ratio > 1.6 && ratio < 2.4, "the feather moves at twice the expansion's rate: {ratio}");
+}
+
 /// A mask's properties stand in their effect's property column, as production's did: the mask's stopwatches line up
 /// with the effect's own, so a mask's longer names keep the same room.
 #[test]

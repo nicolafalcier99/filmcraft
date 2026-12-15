@@ -844,6 +844,9 @@ struct Snapshot {
     media: Arc<crate::MediaPool>,
     revision: u64,
     path: Option<String>,
+    /// False while the file at `path` is still at an older schema: only File > Save keeps its
+    /// backup before the first overwrite, so Auto Save leaves the project file alone until then.
+    save_project: bool,
 }
 
 enum Msg {
@@ -991,8 +994,8 @@ impl Persistence {
         })
     }
 
-    pub(crate) fn send_dirty(&self, project: Arc<Project>, media: Arc<crate::MediaPool>, revision: u64, path: Option<String>) {
-        self.send(Msg::Dirty(Snapshot { project, media, revision, path }));
+    pub(crate) fn send_dirty(&self, project: Arc<Project>, media: Arc<crate::MediaPool>, revision: u64, path: Option<String>, save_project: bool) {
+        self.send(Msg::Dirty(Snapshot { project, media, revision, path, save_project }));
     }
 
     pub(crate) fn send_clean(&self) {
@@ -1315,6 +1318,7 @@ impl Worker {
                 self.autosaved = s.revision;
                 let _ = self.events.send(WorkerEvent::AutoSaved { path: path.clone(), revision: s.revision, unix, serialize_ms, write_ms, bytes: bytes.len() });
                 if self.prefs.save_current_project
+                    && s.save_project
                     && let Some(p) = &s.path
                 {
                     let stored = crate::doc_path::project_for_document(&s.project, Some(p.as_str()), |x| s.media.follow(x));
@@ -1510,6 +1514,52 @@ mod worker_failure_tests {
         let saved = s.execute("file.autoSaveNow", json!({})).unwrap();
         assert!(Path::new(saved["path"].as_str().unwrap()).is_file());
         assert!(s.is_dirty(), "auto-save should not mark the foreground project saved");
+        s.shutdown();
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Armed by `manual_save_lands_after_an_auto_save_under_way`: the worker's next clock reading (in
+    /// `auto_save`, after it took its snapshot) waits there until the test lets it go.
+    static HOLD: std::sync::Mutex<Option<(Sender<()>, Receiver<()>)>> = std::sync::Mutex::new(None);
+
+    fn held_clock(_: i64) -> i32 {
+        let hold = HOLD.lock().unwrap().take();
+        if let Some((reached, go)) = hold {
+            reached.send(()).unwrap();
+            go.recv().unwrap();
+        }
+        0
+    }
+
+    #[test]
+    fn manual_save_lands_after_an_auto_save_under_way() {
+        let (mut s, dir) = session("save-race", held_clock);
+        let path = dir.join("race.fcproj");
+        s.execute("file.saveAs", json!({"path": path.to_string_lossy()})).unwrap();
+        s.execute("prefs.set", json!({"key": "autoSave.saveCurrentProject", "value": true})).unwrap();
+        s.execute("sequence.addEdit", json!({"seconds": 1.0})).unwrap();
+        let older = s.project.clone();
+        let (reached, at_hold) = channel();
+        let (release, go) = channel();
+        *HOLD.lock().unwrap() = Some((reached, go));
+        let (reply, auto_saved) = channel();
+        s.persistence.as_ref().unwrap().tx.send(Msg::AutoSaveNow(reply)).unwrap();
+        at_hold.recv_timeout(Duration::from_secs(10)).unwrap();
+        // edited and saved while the worker is still writing the older revision
+        s.execute("sequence.addEdit", json!({"seconds": 2.0})).unwrap();
+        assert_ne!(*s.project, *older);
+        let releaser = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            release.send(()).unwrap();
+        });
+        s.execute("file.save", json!({})).unwrap();
+        releaser.join().unwrap();
+        assert!(auto_saved.recv_timeout(Duration::from_secs(10)).unwrap().is_ok());
+        s.poll_persistence();
+        let loaded = filmcraft_format::decode(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(loaded.project, *s.project, "the file holds what Save wrote, not the older auto-save");
+        assert!(!s.is_dirty());
+        assert_eq!(s.saved_revision, s.revision);
         s.shutdown();
         fs::remove_dir_all(dir).unwrap();
     }

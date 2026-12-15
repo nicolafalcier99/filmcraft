@@ -70,13 +70,17 @@ fn edits_on(seq: &Sequence, tracks: Option<&[TrackId]>) -> Vec<Tick> {
 }
 
 /// Go to the next / previous edit point: on the targeted tracks (`any` = false; all tracks when
-/// none is targeted) or on any track.
+/// none is targeted) or on any track. Edit points are compared on the frame the playhead parks
+/// on, so an edge between two frames (Edit Audio Between Frames) is a stop like any other and
+/// the next press moves on from it.
 pub fn go_to_edit(s: &mut Session, next: bool, any: bool) -> Result<Value> {
     let t = s.playhead();
     let tg = s.targeting().targeted;
     let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
     let only = (!any && !tg.is_empty()).then_some(tg.as_slice());
-    let edits = edits_on(seq, only);
+    let rate = seq.settings.frame_rate;
+    let mut edits: Vec<Tick> = edits_on(seq, only).into_iter().map(|e| rate.snap(e)).collect();
+    edits.dedup();
     let e = if next { edits.into_iter().find(|e| *e > t) } else { edits.into_iter().rev().find(|e| *e < t) };
     if let Some(e) = e {
         s.set_playhead(e);
