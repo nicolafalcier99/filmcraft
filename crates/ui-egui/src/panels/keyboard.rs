@@ -45,6 +45,9 @@ pub struct KeysState {
     /// The maximized frame (Maximize or Restore Frame); None = the normal layout. The dock shows it as the
     /// `DockArea` prop `maximized`.
     pub maximized: Option<PanelKind>,
+    /// The maximized frame takes the whole width of the window only (Maximize or Restore Active Frame Width): the
+    /// panels above and below it stay, the ones beside it step aside. Read only while `maximized` is set.
+    pub maximized_width: bool,
     /// Track heights before Expand / Minimize All Tracks (pressing again restores them).
     pub saved_heights: Option<[f32; 2]>,
 }
@@ -60,6 +63,7 @@ macro_rules! uic {
 pub const COMMANDS: &[UiCommand] = &[
     uic!("window.maximizeFrame", "Maximize or Restore Active Frame", [], Some("Shift+`")),
     uic!("window.maximizeFrameUnderCursor", "Maximize or Restore Frame Under Cursor", [], Some("`")),
+    uic!("window.maximizeFrameWidth", "Maximize or Restore Active Frame Width", ["Window"], Some("Alt+Shift+`")),
     uic!("window.toggleFullScreen", "Toggle Full Screen", ["View"], None),
     uic!("view.monitorFullScreen", "Full Screen on Monitor", ["View"], None),
     uic!("view.restoreProgramMonitor", "Restore Program Monitor", ["View"], None),
@@ -155,6 +159,10 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
     }
     let r = match id {
         "window.maximizeFrame" => Ok(toggle_maximize(app, app.ui.focused)),
+        "window.maximizeFrameWidth" => {
+            let p = params.get("panel").and_then(Value::as_str).and_then(PanelKind::from_name).unwrap_or(app.ui.focused);
+            Ok(set_maximized(app, p, true))
+        }
         "window.maximizeFrameUnderCursor" => {
             let p =
                 params.get("panel").and_then(Value::as_str).and_then(PanelKind::from_name).or_else(|| panel_under_pointer(app, ctx)).unwrap_or(app.ui.focused);
@@ -691,14 +699,22 @@ fn apply_pending_monitor_fullscreen_for(app: &FilmcraftApp, ctx: &egui::Context,
 /// Restore Frame). Only a docked panel maximizes; a maximized panel that has since been closed or
 /// floated counts as restored.
 pub(crate) fn toggle_maximize(app: &mut FilmcraftApp, p: PanelKind) -> Value {
+    set_maximized(app, p, false)
+}
+
+/// Maximize `p` whole, or with `width` across the window's width only; the same command again restores the layout,
+/// and the other one takes over from it. Only a docked panel maximizes.
+fn set_maximized(app: &mut FilmcraftApp, p: PanelKind, width: bool) -> Value {
     use crate::dock::LayoutExt as _;
     let current = app.ui.keys.maximized.filter(|q| app.ui.dock.is_docked(*q));
-    app.ui.keys.maximized = if current.is_some() || !app.ui.dock.is_docked(p) { None } else { Some(p) };
+    let restore = current.is_some() && app.ui.keys.maximized_width == width;
+    app.ui.keys.maximized = if restore || !app.ui.dock.is_docked(p) { None } else { Some(p) };
+    app.ui.keys.maximized_width = width && app.ui.keys.maximized.is_some();
     if let Some(p) = app.ui.keys.maximized {
         let _ = app.apply_dock(craft::behavior::dock::Action::activate(p));
         app.ui.focused = p;
     }
-    json!({"maximized": app.ui.keys.maximized.map(|p| p.context_name())})
+    json!({"maximized": app.ui.keys.maximized.map(|p| p.context_name()), "width": app.ui.keys.maximized_width})
 }
 
 /// The visible panel under the pointer, from the dock's own hit query: the window holding the pointer answers with
