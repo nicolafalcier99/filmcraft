@@ -16,6 +16,7 @@ use craft::ui::runtime::env::Env;
 use egui::{Response, Ui};
 use serde_json::json;
 
+use super::switch_glyphs;
 use crate::FilmcraftApp;
 
 /// Shows the Nest toggle, the toolbar's lead member, lit while sequences edit in as nests. The response
@@ -35,7 +36,8 @@ pub(crate) fn nest(ui: &mut Ui, on: bool) -> Response {
 /// goes back through the lead slot to [`after`], which runs View ▸ Dynamic Audio Waveforms.
 pub(crate) fn dynamic_waveforms(ui: &mut Ui, on: bool) -> Response {
     ToggleButton::new(tl!("Dynamic Audio Waveforms"), Bind::given(on))
-        .icon(IconSpec::svg(IconId::new("audio")))
+        .icon(IconSpec::glyph(&switch_glyphs::LINEAR_WAVE))
+        .on_icon(IconSpec::glyph(&switch_glyphs::DECIBEL_WAVE))
         .icon_only()
         .automation_key("timeline.toggle.dynamicWaveforms")
         .show(ui)
@@ -48,7 +50,8 @@ pub(crate) fn dynamic_waveforms(ui: &mut Ui, on: bool) -> Response {
 /// back through the lead slot to [`after`], which runs View ▸ Centered Audio Waveforms.
 pub(crate) fn centered_waveforms(ui: &mut Ui, on: bool) -> Response {
     ToggleButton::new(tl!("Centered Audio Waveforms"), Bind::given(on))
-        .icon(IconSpec::svg(IconId::new("align_edge_vcenter")))
+        .icon(IconSpec::glyph(&switch_glyphs::STANDING_WAVE))
+        .on_icon(IconSpec::glyph(&switch_glyphs::CENTERED_WAVE))
         .icon_only()
         .automation_key("timeline.toggle.centeredWaveforms")
         .show(ui)
@@ -61,7 +64,8 @@ pub(crate) fn centered_waveforms(ui: &mut Ui, on: bool) -> Response {
 /// slot to [`after`], which runs View ▸ Edit Audio Between Frames.
 pub(crate) fn audio_between_frames(ui: &mut Ui, on: bool) -> Response {
     ToggleButton::new(tl!("Edit Audio Between Frames"), Bind::given(on))
-        .icon(IconSpec::svg(IconId::new("ruler")))
+        .icon(IconSpec::glyph(&switch_glyphs::ON_FRAMES))
+        .on_icon(IconSpec::glyph(&switch_glyphs::BETWEEN_FRAMES))
         .icon_only()
         .automation_key("timeline.toggle.audioBetweenFrames")
         .show(ui)
