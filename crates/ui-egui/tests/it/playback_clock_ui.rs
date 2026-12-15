@@ -147,6 +147,53 @@ fn the_playing_mark_is_a_dot_that_tells_the_dropped_frames() {
     crate::support::save_snapshot(&mut d, 2, "playing-mark-dropping.png");
 }
 
+/// The playing mark also tells a play that is slow to start and one that drops most of its frames, by name and in
+/// the text pointing at it shows, not by colour alone; when the picture keeps up again the mark says so.
+#[test]
+fn the_playing_mark_tells_a_slow_start_and_a_play_that_drops_most_frames() {
+    use crate::support::Drive as _;
+    use egui_kittest::kittest::{By, NodeT as _, Queryable as _};
+    const MARK: &str = "program.playback.mark";
+    fn named(d: &Driver, start: &str) -> bool {
+        d.harness.query_all(By::new().predicate(|n| n.author_id() == Some(MARK))).any(|n| n.accesskit_node().label().is_some_and(|l| l.starts_with(start)))
+    }
+    fn told(d: &Driver, text: &str) -> bool {
+        d.harness
+            .query_all(By::new().predicate(|n| n.author_id() == Some(MARK)))
+            .any(|n| n.accesskit_node().description().is_some_and(|said| said.contains(text)))
+    }
+    let mut d = <Driver as crate::support::Launch>::open(demo_session(), crate::support::with_snapshots(crate::support::builder()));
+    d.ok("ui.set", json!({"playback": {"hold": true}}));
+    d.frames(3);
+    assert!(named(&d, "Playing in time"), "premise: a play that keeps up");
+
+    // the wait for the first frames ran out
+    d.app().playback.meter.start(1.0);
+    d.app().playback.meter.started_late();
+    d.frames(3);
+    assert!(named(&d, "Slow to start"), "its name says the play is slow to start");
+    assert!(told(&d, "Slow to start") && told(&d, "Dropped frames: 0"), "and so does the text pointing at it shows");
+    crate::support::save_snapshot(&mut d, 2, "playing-mark-slow-start.png");
+
+    // a long run of frames that never showed
+    for frame in 0..200 {
+        d.app().playback.meter.refresh(frame, false);
+    }
+    d.frames(3);
+    assert!(named(&d, "Dropping most frames"), "its name says most frames are dropped");
+    assert!(told(&d, "Dropping most frames") && told(&d, "Dropped frames: "), "and so does the text pointing at it shows");
+    let [_, _, w, h] = d.expect_rect(MARK);
+    assert!(w > 0.0 && w <= h * 1.01, "still a dot: {w} x {h}");
+    crate::support::save_snapshot(&mut d, 2, "playing-mark-dropping-most.png");
+
+    // the picture keeps up again
+    for frame in 200..400 {
+        d.app().playback.meter.refresh(frame, true);
+    }
+    d.frames(3);
+    assert!(named(&d, "Dropping frames"), "its name says frames were dropped, no longer most of them");
+}
+
 /// Control: a device that plays keeps driving the clock (0.1 s of audio per poll).
 #[test]
 fn a_playing_audio_device_drives_the_clock() {
