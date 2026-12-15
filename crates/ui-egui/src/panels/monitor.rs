@@ -340,6 +340,9 @@ fn picture_canvas(app: &mut FilmcraftApp, ui: &mut egui::Ui, picture: PicturePas
                         hosted = Some(ToolHost::new().run(ui, &pass, tool));
                     }
                 }
+                // The picture keeps the arrows as nudges for the tools and controls on it; one that none of them took
+                // steps the playhead, as from the scrub bar. Up and Down and the arrows with Cmd, Ctrl or Alt stay unused.
+                step_on_arrows(app, ui, &body.env, which);
             }
             // No tool host ran on this picture: a timeline tool (Razor, Ripple, Slip) hosts nothing here, and the
             // reference and cinema views host none. The host is what passes the canvas's hold keys on, so without one
@@ -944,4 +947,23 @@ pub fn quantize_scale(s: f32) -> f32 {
 pub fn fit(area: Rect, w: f32, h: f32) -> Rect {
     let s = (area.width() / w).min(area.height() / h);
     Rect::from_center_size(area.center(), vec2(w * s, h * s))
+}
+
+/// An arrow no tool on the picture took steps the monitor's playhead: Left and Right by a frame, with Shift by five.
+/// The picture keeps the arrows as nudges for its tools, so without this a click on the picture left them doing nothing.
+fn step_on_arrows(app: &mut FilmcraftApp, ui: &egui::Ui, env: &craft::ui::runtime::env::EnvView<'_>, which: Which) {
+    let Some((direction, mods)) = craft::ui::canvas::canvas_space(env).and_then(|space| space.take_nudge(ui.ctx())) else { return };
+    if direction.y != 0.0 || direction.x == 0.0 || mods.cmd || mods.ctrl || mods.alt {
+        return;
+    }
+    let command = match (direction.x < 0.0, mods.shift) {
+        (false, false) => "playhead.stepForward",
+        (true, false) => "playhead.stepBack",
+        (false, true) => "playhead.stepForward5",
+        (true, true) => "playhead.stepBack5",
+    };
+    let params = json!({"monitor": if which == Which::Source { "source" } else { "program" }});
+    if let Err(e) = crate::menus::invoke(app, &ui.ctx().clone(), command, params) {
+        app.ui.status = e;
+    }
 }

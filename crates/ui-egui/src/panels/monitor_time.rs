@@ -89,6 +89,10 @@ pub(crate) fn strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, ctx
             (ctx.mark_in, ctx.mark_out)
         }
     });
+    // The Source monitor keeps its playhead on its clip, from the start to the last frame (`source.setPlayhead`): the
+    // bar proposes no other time, or a scrub that reached past the end would end there and jump on release.
+    let last = ctx.rate.snap((ctx.end - ctx.rate.frame_duration()).max(ctx.origin)).max(ctx.origin);
+    let scrub_limits = (which == Which::Source).then_some((ctx.origin, last));
     let mut marker_output = None;
     let mut ruler_output = None;
     TimelineView::new(tl!("Time"), Bind::bound(&mut time_view), ctx.format, ctx.end)
@@ -101,7 +105,7 @@ pub(crate) fn strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, ctx
         .show(ui, |ui, _| {
             Stack::new().fill_width().gap(Gap::Section).show(ui, |ui, _| {
                 let strip = MarkerStrip::new(tl!("Markers"), &shown).automation_key(prefix);
-                let ruler = TimelineRuler::new(tl!("Time ruler"), Bind::bound(&mut playhead))
+                let mut ruler = TimelineRuler::new(tl!("Time ruler"), Bind::bound(&mut playhead))
                     .look(RulerLook::Monitor)
                     .in_out(marks)
                     .in_out_fixed(fixed)
@@ -110,6 +114,9 @@ pub(crate) fn strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, ctx
                     .playhead_key(format!("{prefix}.playhead"))
                     .range_keys(format!("{prefix}.range.in"), format!("{prefix}.range.out"))
                     .range_body_key(format!("{prefix}.range.body"));
+                if let Some(limits) = scrub_limits {
+                    ruler = ruler.scrub_limits(limits);
+                }
                 // Production's flags stood on the scrub bar's top (`MarkerPlacement::InRuler`, set at the root).
                 let (strip, ruler) = RulerWithMarkers::new(strip, ruler).show(ui);
                 marker_output = Some(strip);

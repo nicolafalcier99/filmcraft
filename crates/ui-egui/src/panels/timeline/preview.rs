@@ -369,6 +369,16 @@ impl ClipGesture {
             }
             ClipEdit::Trim { clip, edge, kind, delta, linked } => {
                 let clip = &app_clip(*clip);
+                // a trim stops where the engine's trim does, as the commit: at a neighbour, at the media's end, and on a
+                // whole frame for a picture
+                let mode = match kind {
+                    TrimKind::Trim => Some(filmcraft_edit::TrimMode::Regular),
+                    TrimKind::Ripple => Some(filmcraft_edit::TrimMode::Ripple),
+                    _ => None,
+                };
+                let delta = &mode
+                    .and_then(|mode| filmcraft_engine::commands::trim_delta_linked(&app.session, *clip, engine_edge(*edge), mode, *delta, *linked).ok())
+                    .unwrap_or(*delta);
                 for c in Self::partners(app, *clip, *linked) {
                     if let Some((_, it)) = seq.find_item(c) {
                         g.edge_moved(it, engine_edge(*edge), *delta);
@@ -575,9 +585,14 @@ mod tests {
         let (app, seq) = demo();
         let music = music(&seq);
         for (edge, delta) in [(ClipEdge::In, 5), (ClipEdge::Out, -5), (ClipEdge::In, -1)] {
-            let delta = Tick(delta * TICKS_PER_SECOND);
-            let p = update(&app, ClipEdit::Trim { clip: fw_clip(music.id), edge, kind: TrimKind::Trim, delta, linked: true });
+            let asked = Tick(delta * TICKS_PER_SECOND);
+            let p = update(&app, ClipEdit::Trim { clip: fw_clip(music.id), edge, kind: TrimKind::Trim, delta: asked, linked: true });
             let shown = p.item(music.id).expect("the trimmed clip is drawn from its edited item");
+            // The preview shows the trim the release makes: the music starts the sequence, so its In edge stops at 0.
+            let delta =
+                filmcraft_engine::commands::trim_delta_linked(&app.session, music.id, engine_edge(edge), filmcraft_edit::TrimMode::Regular, asked, true)
+                    .unwrap();
+            assert!(edge == ClipEdge::Out || music.start + delta >= Tick::ZERO, "the release keeps the clip inside the sequence");
             let want = match edge {
                 ClipEdge::In => (music.start + delta, music.duration - delta, None),
                 ClipEdge::Out => (music.start, music.duration + delta, None),

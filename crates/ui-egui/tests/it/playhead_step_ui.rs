@@ -86,3 +86,33 @@ fn stepping_while_stopped_leaves_the_transport_alone() {
     assert!(!harness.state().playback.playing);
     assert_eq!(harness.state().session.playhead(), rate.tick_of(25));
 }
+
+crate::support::driver!(PictureDriver);
+
+/// After a click on the Program picture the arrows step the playhead, as after a click on the scrub bar: with no tool
+/// on the picture taking them as nudges, they are the app's step keys, not swallowed by the picture.
+#[test]
+fn arrows_step_the_playhead_after_a_click_on_the_program_picture() {
+    use crate::support::{Drive, Launch};
+    let mut d = PictureDriver::demo();
+    let rate = d.app().session.sequence_rate();
+    d.app().session.set_playhead(rate.tick_of(24));
+    d.frames(2);
+    let els = d.ok("ui.elements", json!({"prefix": "program.picture"}));
+    let el = els.as_array().expect("elements").iter().find(|e| e["id"] == "program.picture").expect("the Program picture").clone();
+    let r: Vec<f64> = el["rect"].as_array().expect("rect").iter().filter_map(serde_json::Value::as_f64).collect();
+    d.ok("ui.click", json!({"x": r[0] + r[2] / 2.0, "y": r[1] + r[3] / 2.0}));
+    d.frames(2);
+    let p0 = d.app().session.playhead();
+    let frame = |d: &mut PictureDriver| rate.frame_at(d.app().session.playhead()) - rate.frame_at(p0);
+    d.ok("ui.key", json!({"key": "ArrowRight"}));
+    d.frames(2);
+    assert_eq!(frame(&mut d), 1, "Right steps one frame after a click on the picture");
+    d.ok("ui.key", json!({"key": "ArrowLeft"}));
+    d.frames(2);
+    assert_eq!(frame(&mut d), 0, "Left steps back");
+    d.ok("ui.key", json!({"key": "Shift+ArrowRight"}));
+    d.frames(2);
+    let many = i64::from(d.app().session.prefs.playback.step_many_frames);
+    assert_eq!(frame(&mut d), many, "Shift+Right steps many frames");
+}

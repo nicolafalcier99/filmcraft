@@ -57,3 +57,44 @@ fn unlinked_rate_stretch_leaves_the_partner_alone() {
     assert_eq!(state(&s, video).1, before_v.1 + s.sequence_rate().tick_of(12));
     assert_eq!(state(&s, sound).1, before_a.1 + s.sequence_rate().tick_of(12), "the linked audio follows");
 }
+
+/// A picture edge stays on the frame grid through a linked trim: a delta asked between two frames, and a trim stopped
+/// by a partner whose edge stands between two frames (sound trimmed apart with Alt), move the pair by whole frames, so
+/// the sound keeps its offset from the picture.
+#[test]
+fn a_linked_trim_keeps_the_picture_on_frames() {
+    let on_frame = |s: &Session, id: ClipId| {
+        let rate = s.sequence_rate();
+        let (start, duration, _) = state(s, id);
+        rate.snap(start) == start && rate.snap(start + duration) == start + duration
+    };
+    for mode in ["regular", "ripple"] {
+        for edge in ["in", "out"] {
+            // a delta asked between two frames, on either clip of the pair
+            for clip in [0, 1] {
+                let (mut s, video, sound) = linked_pair();
+                let rate = s.sequence_rate();
+                let off = rate.tick_of(3) + Tick(1001);
+                let delta = if edge == "in" { off } else { -off };
+                let target = if clip == 0 { video } else { sound };
+                s.execute("timeline.trim", json!({"clip": target.0, "edge": edge, "mode": mode, "delta": delta.0})).unwrap();
+                assert!(on_frame(&s, video), "{mode} {edge} of clip {clip}: the picture stays on frames: {:?}", state(&s, video));
+                assert_eq!(state(&s, video).1, state(&s, sound).1, "{mode} {edge} of clip {clip}: the pair keeps one length");
+            }
+            // a partner's limit between two frames: the sound's end a tenth of a frame short of the picture's
+            let (mut s, video, sound) = linked_pair();
+            let rate = s.sequence_rate();
+            let tenth = Tick(rate.frame_duration().0 / 10);
+            let sound_edge = if edge == "in" { tenth } else { -tenth };
+            s.execute("timeline.trim", json!({"clip": sound.0, "edge": edge, "mode": "regular", "delta": sound_edge.0, "linked": false})).unwrap();
+            let offset =
+                |s: &Session| (state(s, sound).0 - state(s, video).0, (state(s, sound).0 + state(s, sound).1) - (state(s, video).0 + state(s, video).1));
+            let before = offset(&s);
+            let far = rate.tick_of(10_000);
+            let delta = if edge == "in" { far } else { -far };
+            s.execute("timeline.trim", json!({"clip": video.0, "edge": edge, "mode": mode, "delta": delta.0})).unwrap();
+            assert!(on_frame(&s, video), "{mode} {edge} to the limit: the picture stays on frames: {:?}", state(&s, video));
+            assert_eq!(offset(&s), before, "{mode} {edge} to the limit: the sound keeps its offset from the picture");
+        }
+    }
+}

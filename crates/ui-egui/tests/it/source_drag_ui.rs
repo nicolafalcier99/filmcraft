@@ -212,6 +212,29 @@ fn a_drag_along_the_bar_of_an_unmarked_clip_scrubs() {
     assert_eq!(h.state().session.project.to_json(), before, "and the clip gets no marks");
 }
 
+/// A held scrub of the Source bar that reaches past the clip's end stops on its last frame and still follows the
+/// pointer back: the bar proposes no time the Source monitor would refuse, so the scrub does not end there and jump to
+/// the pointer on release.
+#[test]
+fn a_source_scrub_that_touched_the_end_still_follows_the_pointer_back() {
+    let mut h = harness(5);
+    let view = filmcraft_engine::clip_ops::source_view(&h.state().session, filmcraft_engine::project::ItemId(5)).unwrap();
+    let last = view.rate.snap((view.end - view.rate.frame_duration()).max(view.start));
+    let bar = control_rect(&h, "source.scrubBar");
+    let at = |share: f32| egui::pos2(bar.left() + bar.width() * share, bar.center().y);
+    let playhead = |h: &Harness<'static, FilmcraftApp>| h.state().session.state.source_playhead;
+    pointer(&mut h, at(0.5), Some(true));
+    let half = playhead(&h);
+    pointer(&mut h, egui::pos2(bar.right() - 1.0, bar.center().y), None);
+    pointer(&mut h, egui::pos2(bar.right() + 20.0, bar.center().y), None);
+    assert_eq!(playhead(&h), last, "past the end the playhead stands on the last frame");
+    pointer(&mut h, at(0.25), None);
+    let back = playhead(&h);
+    assert!(back < half, "back at a quarter of the bar the playhead follows the pointer: {back:?}, {half:?} at half the bar");
+    pointer(&mut h, at(0.25), Some(false));
+    assert_eq!(playhead(&h), back, "the release adds no jump");
+}
+
 /// A press on the Source waveform and a drag along it scrubs, whether the hand moves in small steps or fast: the
 /// playhead follows to where the pointer is.
 #[test]

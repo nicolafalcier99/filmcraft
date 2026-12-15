@@ -976,6 +976,13 @@ fn clamp_trim_linked(q: &filmcraft_project::Sequence, clips: &[ClipId], edge: Ed
     if !any {
         return Err(edit::EditError::Locked.into());
     }
+    // A picture in the group stands on frames: a partner's limit between two frames (sound trimmed apart with Alt)
+    // stops the whole group on the frame inside it, so each clip keeps its offset and the picture stays on the grid.
+    let frame = q.settings.frame_rate.frame_duration();
+    let picture = clips.iter().any(|c| q.find_item(*c).and_then(|(t, _)| q.track(t)).is_some_and(|t| t.kind != TrackKind::Audio));
+    if picture && frame > Tick::ZERO {
+        d = Tick(d.0 / frame.0 * frame.0);
+    }
     Ok(d)
 }
 

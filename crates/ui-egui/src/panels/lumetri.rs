@@ -468,7 +468,14 @@ fn param_slider(
     };
     let factor = 10f64.powi(decimals as i32);
     for event in &output.edit.events {
-        let value = (event.value().copied().unwrap_or(value) * factor).round() / factor;
+        // A running drag sends the slider's own value: a rounded one comes back as a change by the app and ends the
+        // drag. The value it ends on, or one set in one step, is rounded to the decimals shown.
+        let own = event.value().copied().unwrap_or(value);
+        let value = if matches!(event, craft::behavior::EditEvent::Commit { .. } | craft::behavior::EditEvent::Set { .. }) {
+            (own * factor).round() / factor
+        } else {
+            own
+        };
         let key = format!("param:{}:{idx}:{id}", clip.0);
         if let Err(err) = crate::value_edit::run(app, event, "effects.setParam", json!({"clip": clip.0, "effect": idx, "param": id, "value": value}), &key) {
             app.ui.status = err;

@@ -26,7 +26,7 @@ pub mod transitions;
 
 use std::collections::{HashMap, HashSet};
 
-use filmcraft_project::{CaptionTrack, ClipId, ItemId, Sequence, Track, TrackId, TrackItem, Transition, TransitionId};
+use filmcraft_project::{CaptionTrack, ClipId, ItemId, Sequence, Track, TrackId, TrackItem, TrackKind, Transition, TransitionId};
 use filmcraft_time::{FrameRate, Tick, TimeRange};
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -826,6 +826,15 @@ pub fn clamp_trim(seq: &Sequence, clip: ClipId, edge: Edge, mode: TrimMode, delt
             d = d.clamp(lo, hi.max(lo));
         }
     }
+    // A picture's edges stand on frames: a trim asked between two frames, or stopped by media or a neighbour that ends
+    // between two frames, moves the edge by whole frames, toward zero so it stays inside the limit. Audio keeps the
+    // time it was given (Edit Audio Between Frames).
+    if tr.kind != TrackKind::Audio {
+        let frame = seq.settings.frame_rate.frame_duration();
+        if frame > Tick::ZERO {
+            d = Tick(d.0 / frame.0 * frame.0);
+        }
+    }
     Ok(d)
 }
 
@@ -1326,6 +1335,10 @@ pub fn set_speed_group(seq: &mut Sequence, clips: &[ClipId], speed: f64, reverse
         unlocked_track(seq, *clip)?;
     }
     let mut work = seq.clone();
+    // A picture in the group stands on frames: every member's new length is rounded to the nearest whole frame, so
+    // the picture ends on one, a ripple moves the later material by whole frames and the sound keeps the picture's length.
+    let picture = clips.iter().any(|c| work.find_item(*c).and_then(|(t, _)| work.track(t)).is_some_and(|t| t.kind != TrackKind::Audio));
+    let rate = work.settings.frame_rate;
     // per member track: where its later material starts, and by how much the member's length changed
     let mut origins: Vec<(TrackId, Tick, Tick)> = Vec::new();
     for clip in clips {
@@ -1337,6 +1350,9 @@ pub fn set_speed_group(seq: &mut Sequence, clips: &[ClipId], speed: f64, reverse
         // a tiny speed saturates the cast: keep the clip's end representable
         let room = Tick(Tick::MAX.0.saturating_sub(it.start.0.max(0)));
         let mut new_dur = Tick((src_len.0 as f64 / speed).round() as i64).min(room).max(ctx.min_duration);
+        if picture {
+            new_dur = rate.snap_nearest(new_dur).min(room).max(ctx.min_duration);
+        }
         let old_end = it.end();
         let tr = work.track(tid).ok_or(EditError::NoTrack(tid))?;
         let (_, next_start) = neighbours(tr, *clip);

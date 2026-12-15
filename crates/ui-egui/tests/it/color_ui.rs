@@ -665,3 +665,41 @@ fn effect_controls_lut_browse_skips_a_slot_another_effect_took() {
     assert_eq!(e["params"]["input_lut"]["value"], json!("Text(\"\")"), "the Lumetri that moved into the slot keeps its LUT: {e}");
     assert!(d.harness.state().ui.status.contains("effects changed"), "{}", d.harness.state().ui.status);
 }
+
+/// A Lumetri slider follows the pointer for the whole of a held drag, both ways: the value it sends while the drag
+/// runs is the slider's own, so the drag is not ended as a change by the app. A rounded value used to end it after the
+/// first step.
+#[test]
+fn a_lumetri_slider_follows_a_held_drag_both_ways() {
+    let mut d = Driver::demo();
+    d.ok("ui.set", json!({"workspace": "Color"}));
+    d.frames(3);
+    let clip = select_first_clip(&mut d);
+    d.exec("effects.apply", json!({"clips": [clip], "effect": "lumetri"}));
+    d.frames(3);
+    d.wait_for("lumetri.param.temperature.track");
+    let r = d.element("lumetri.param.temperature.track").unwrap();
+    let at = |share: f32| egui::pos2(r[0] + r[2] * share, r[1] + r[3] / 2.0);
+    let value = |d: &mut Driver| {
+        let e = lumetri(d, clip);
+        let text = e["params"]["temperature"]["value"].as_str().map(str::to_owned).unwrap_or_default();
+        text.trim_start_matches("Float(").trim_end_matches(')').parse::<f64>().unwrap_or_else(|_| panic!("a number: {e}"))
+    };
+    let push = |d: &mut Driver, e: egui::Event| d.harness.input_mut().events.push(e);
+    let press = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    push(&mut d, egui::Event::PointerMoved(at(0.5)));
+    d.frames(1);
+    push(&mut d, press(at(0.5), true));
+    d.frames(2);
+    let mut seen = Vec::new();
+    for share in [0.6, 0.7, 0.8, 0.6, 0.4, 0.3] {
+        push(&mut d, egui::Event::PointerMoved(at(share)));
+        d.frames(2);
+        seen.push(value(&mut d));
+    }
+    push(&mut d, press(at(0.3), false));
+    d.frames(2);
+    assert!(seen[0] < seen[1] && seen[1] < seen[2], "the value follows the drag right: {seen:?}");
+    assert!(seen[3] < seen[2] && seen[4] < seen[3] && seen[5] < seen[4], "and back left: {seen:?}");
+    assert!((value(&mut d) - seen[5]).abs() < 0.11, "the release keeps where the drag ended: {seen:?}");
+}
