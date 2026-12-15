@@ -8,7 +8,7 @@
 //!   `linkMedia.exactName`, `linkMedia.search`, `linkMedia.candidate.<n>`, `linkMedia.preview`,
 //!   `linkMedia.link`, `linkMedia.locate`, `linkMedia.offline`, `linkMedia.offlineAll`, `linkMedia.cancel`.
 //! - Make Offline: `makeOffline.deleteFiles.keep`, `makeOffline.deleteFiles.delete`, `makeOffline.ok`, `makeOffline.cancel`.
-//! - Replace From Folder: `replaceFromFolder.folder`, `replaceFromFolder.folder.browse`, `replaceFromFolder.pair.<item>`,
+//! - Replace From Folder: `replaceFromFolder.folder`, `replaceFromFolder.folder.browse`, `replaceFromFolder.find`, `replaceFromFolder.pair.<item>`,
 //!   `replaceFromFolder.ok`, `replaceFromFolder.cancel`.
 //! - Create Proxies: `proxies.preset.<id>`, `proxies.destination`, `proxies.destination.browse`, `proxies.ok`, `proxies.cancel`.
 //! - Project Manager: `pm.seq.<id>`, `pm.mode.<collect|consolidate>`, `pm.preset.<id>`, `pm.excludeUnused`,
@@ -112,7 +112,7 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
                 .and_then(|id| project.item(filmcraft_project::ItemId(*id)).and_then(file))
                 .and_then(|path| std::path::Path::new(&path).parent().map(|dir| dir.to_string_lossy().into_owned()))
                 .unwrap_or_default();
-            let found = Arc::new(Mutex::new(Replacements::default()));
+            let found = Arc::new(Mutex::new(Replacements::not_read(&folder)));
             let form = HostedParamDialog::command(ctx, "replaceFromFolder", DialogFields::new(), {
                 let (found, folder) = (found.clone(), folder.clone());
                 move |fields| {
@@ -128,7 +128,7 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
                         Param::new("folder", tl!("Folder"), ParamKind::text(folder.clone()))
                             .browse(craft::ui::runtime::requests::PathKind::Folder)
                             .hide_caption(),
-                        Param::read_only_text("found", "", found.summary.clone()).full_width(),
+                        Param::read_only_text("found", "", found.summary.clone()).hide_caption().action("find", tl!("Find New Files")),
                     ];
                     let (replace, refused): (Vec<&Replacement>, Vec<&Replacement>) = found.rows.iter().partition(|row| row.problems.is_empty());
                     if !replace.is_empty() {
@@ -146,7 +146,7 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
                         .shaped(super::command_forms::width(super::command_forms::MENU_DIALOG))
                 }
             });
-            let owner = ReplaceFromFolderForm { items, epoch: app.session.document_epoch, folder, looked_in: None, typed: None, found };
+            let owner = ReplaceFromFolderForm { items, epoch: app.session.document_epoch, folder, looked_in: None, found };
             super::command_forms::open(app, ctx, form, Box::new(owner))
         })),
         "media.createProxies" => Some(enabled(app, id).and_then(|_| {
@@ -367,10 +367,17 @@ impl Replacements {
         !self.cut
     }
 
+    /// No list yet: `folder` is read when the user asks for it, as a folder is walked and its files are opened,
+    /// which holds the window for a large one.
+    fn not_read(folder: &str) -> Self {
+        let summary = if folder.is_empty() { tl!("Choose the folder that holds the new files.") } else { tl!("This folder has not been read yet.") };
+        Self { rows: Vec::new(), summary: summary.to_string(), cut: false }
+    }
+
     /// A dry run of `media.replaceFromFolder` for `items` in `folder`.
     fn find(app: &mut FilmcraftApp, items: &[u64], folder: &str) -> Self {
         if folder.is_empty() {
-            return Self { rows: Vec::new(), summary: tl!("Choose the folder that holds the new files.").to_string(), cut: false };
+            return Self::not_read(folder);
         }
         let folder = filmcraft_engine::export_tools::expand_home(folder);
         let listed = match app.session.execute("media.replaceFromFolder", json!({"items": items, "folder": folder, "dryRun": true})) {
@@ -422,60 +429,46 @@ struct ReplaceFromFolderForm {
     epoch: u64,
     /// The folder the dialog opened on, which the field holds until it is edited.
     folder: String,
-    /// The folder the list was last made from.
+    /// The folder the list on screen was made from; none while no folder has been read, or the field names another.
     looked_in: Option<String>,
-    /// The text of the folder field that waits to be looked up, and the time it was first seen.
-    typed: Option<(String, f64)>,
     found: Arc<Mutex<Replacements>>,
 }
-
-/// How long (seconds) the folder field's text rests before its folder is looked up: a folder is
-/// walked and its files are opened, which is too much for every key of a path being typed.
-const TYPING_REST_S: f64 = 0.4;
 
 impl ReplaceFromFolderForm {
     /// Make the list for `folder`.
     fn look_in(&mut self, app: &mut FilmcraftApp, folder: String) {
         *self.found.lock().unwrap_or_else(PoisonError::into_inner) = Replacements::find(app, &self.items, &folder);
         self.looked_in = Some(folder);
-        self.typed = None;
     }
 }
 
 impl super::command_forms::FormOwner for ReplaceFromFolderForm {
-    fn each_pass(&mut self, app: &mut FilmcraftApp, ctx: &egui::Context, form: &mut HostedParamDialog) -> super::command_forms::ActionDone {
+    fn each_pass(&mut self, app: &mut FilmcraftApp, _: &egui::Context, form: &mut HostedParamDialog) -> super::command_forms::ActionDone {
         if app.session.document_epoch != self.epoch {
             return super::command_forms::ActionDone::Close;
         }
+        // a list is of the folder that was read: once the field names another, it goes
         let folder = form.fields().text("folder").unwrap_or(&self.folder).trim().to_owned();
-        if self.looked_in.as_deref() == Some(folder.as_str()) {
-            self.typed = None;
-            return super::command_forms::ActionDone::Stay;
+        if self.looked_in.as_ref().is_some_and(|read| *read != folder) {
+            *self.found.lock().unwrap_or_else(PoisonError::into_inner) = Replacements::not_read(&folder);
+            self.looked_in = None;
         }
-        // the list the dialog opens with is made at once; a folder being typed is looked up when its text rests
-        let now = ctx.input(|i| i.time);
-        let rested = match &self.typed {
-            Some((text, since)) if *text == folder => now - since >= TYPING_REST_S,
-            _ => {
-                self.typed = Some((folder.clone(), now));
-                false
-            }
-        };
-        if self.looked_in.is_none() || rested {
+        super::command_forms::ActionDone::Stay
+    }
+
+    fn action(&mut self, app: &mut FilmcraftApp, form: &mut HostedParamDialog, id: &str) -> super::command_forms::ActionDone {
+        if id == "find" {
+            let folder = form.fields().text("folder").unwrap_or(&self.folder).trim().to_owned();
             self.look_in(app, folder);
-        } else {
-            ctx.request_repaint_after(std::time::Duration::from_secs_f64(TYPING_REST_S));
         }
         super::command_forms::ActionDone::Stay
     }
 
     fn accept(&mut self, app: &mut FilmcraftApp, _: &egui::Context, result: &ParamResult) -> super::command_forms::Accepted {
-        // OK while the list is still of another folder than the field names: the list is made for
-        // that folder first, and nothing is replaced from the list it was
+        // OK with no list of the folder the field names: nothing is replaced from a folder that was not read
         let folder = result.fields.text("folder").unwrap_or(&self.folder).trim().to_owned();
         if self.looked_in.as_deref() != Some(folder.as_str()) {
-            self.look_in(app, folder);
-            return super::command_forms::Accepted::Refused(tl!("The list is now of the folder in the field. Check it, then press OK.").to_string());
+            return super::command_forms::Accepted::Refused(tl!("Press Find New Files to read this folder first.").to_string());
         }
         // exactly the pairs the list showed ticked
         let pairs: Vec<Value> = {
