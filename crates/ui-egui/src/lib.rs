@@ -55,6 +55,7 @@ pub mod control_holds;
 pub mod dock;
 mod dock_ui;
 mod drag;
+pub mod drag_watch;
 pub mod exit_hook;
 /// Thumbnail textures kept before the least recently used are freed (each is up to 320 px wide).
 const MAX_THUMB_TEXTURES: usize = 512;
@@ -370,6 +371,8 @@ pub struct FilmcraftApp {
     pub(crate) dock_frame_input: bool,
     /// Whether the previous frame's first pass had input events.
     pub(crate) dock_last_frame_input: bool,
+    /// What the log is told about playhead drags and idle redrawing (`drag_watch`).
+    pub(crate) watch: drag_watch::Watch,
     /// Explicit automation mode: native widget input and native menu commands are excluded.
     pub(crate) control_input_only: bool,
     /// Set while a control-channel `engine.execute` runs: a command whose menu form opens a
