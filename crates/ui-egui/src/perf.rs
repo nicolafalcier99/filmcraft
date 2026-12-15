@@ -17,6 +17,7 @@ pub fn stats(app: &FilmcraftApp) -> Value {
         "shown": shown,
         "dropped": dropped,
         "dropRate": if shown + dropped == 0 { 0.0 } else { dropped as f64 / (shown + dropped) as f64 },
+        "health": app.playback.meter.health().id(),
         "resolution": app.ui.program.res.label(),
         "draftDecode": app.session.prefs.playback.draft_decode,
     });

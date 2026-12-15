@@ -285,6 +285,10 @@ impl FilmcraftApp {
             let since = if since < 0.0 { now } else { since };
             self.playback.preroll = Some(since);
             if self.playback.preroll_ready || now - since >= self.session.prefs.playback.start_wait() {
+                if !self.playback.preroll_ready {
+                    // the wait ran out: the Program monitor's mark tells the slow start
+                    self.playback.meter.started_late();
+                }
                 self.end_preroll(now);
             } else {
                 ctx.request_repaint();

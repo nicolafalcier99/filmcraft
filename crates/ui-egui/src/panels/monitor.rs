@@ -282,7 +282,8 @@ fn picture_canvas(app: &mut FilmcraftApp, ui: &mut egui::Ui, picture: PicturePas
     // the safe zones, owned for the paint closure; never in the cinema view or the comparison reference
     let zones = if reference || cinema { None } else { crate::panels::safe_zones::plan(app, which) };
     // how many frames this play has dropped, while the Program monitor plays: its playing mark
-    let dropped = (which == Which::Program && !reference && !cinema && app.program_playing()).then(|| app.playback.meter.counts().1);
+    let dropped =
+        (which == Which::Program && !reference && !cinema && app.program_playing()).then(|| (app.playback.meter.health(), app.playback.meter.counts().1));
     let mut hosted = None;
     let mut background = false;
     let mut source_double_click = false;
@@ -378,16 +379,27 @@ fn picture_canvas(app: &mut FilmcraftApp, ui: &mut egui::Ui, picture: PicturePas
             for (rect, id, label) in zone_marks {
                 crate::automation::access_region(ui, &id, rect, &label);
             }
-            if let Some(dropped) = dropped {
+            if let Some((health, dropped)) = dropped {
+                use crate::frames::PlaybackHealth;
                 use craft::ui::contract::Gap;
                 use craft::ui::display::Icon;
                 use craft::ui::primitives::IconSpec;
-                let (dot, label) = if dropped > 0 { (&DROPPING, tl!("Dropping frames")) } else { (&IN_TIME, tl!("Playing in time")) };
+                let (dot, label) = match health {
+                    PlaybackHealth::InTime => (&IN_TIME, tl!("Playing in time")),
+                    PlaybackHealth::Dropping => (&DROPPING, tl!("Dropping frames")),
+                    PlaybackHealth::DroppingMost => (&BEHIND, tl!("Dropping most frames")),
+                    PlaybackHealth::SlowStart => (&BEHIND, tl!("Slow to start")),
+                };
                 // In the picture area's top start corner: a dot that changes colour and no words over the picture. Its
-                // words are its name, and pointing at it tells how many frames this play has dropped.
+                // words are its name, and pointing at it tells how many frames this play has dropped; a play that is
+                // behind says so there too, so the red dot is not told by colour alone.
                 Stack::new().fill().pad(Pad::Control).show_at(ui, body.rect, |ui, _| {
                     Row::new().fill_width().gap(Gap::Tight).show(ui, |ui, _| {
-                        let told = tlf!("Dropped frames: {n}", n = dropped);
+                        let told = match health {
+                            PlaybackHealth::InTime | PlaybackHealth::Dropping => tlf!("Dropped frames: {n}", n = dropped),
+                            PlaybackHealth::DroppingMost => tlf!("Dropping most frames. Dropped frames: {n}", n = dropped),
+                            PlaybackHealth::SlowStart => tlf!("Slow to start. Dropped frames: {n}", n = dropped),
+                        };
                         let mark = Icon::new(IconSpec::glyph(dot)).label(label).tooltip(told.clone()).automation_key("program.playback.mark").show(ui);
                         // The canvas takes the pointer over the whole picture, so the dot's own tooltip never opens
                         // there: the same text shows at the pointer while it rests on the dot.
@@ -472,10 +484,13 @@ enum PlayDot {
     InTime,
     /// Frames were dropped in this play: `status.warn.solid`.
     Dropping,
+    /// The play is slow to start or drops most of its frames: `status.bad.solid`.
+    Behind,
 }
 
 const IN_TIME: PlayDot = PlayDot::InTime;
 const DROPPING: PlayDot = PlayDot::Dropping;
+const BEHIND: PlayDot = PlayDot::Behind;
 
 /// The disc's radius as a share of the icon's square.
 const PLAY_DOT: f32 = 0.3;
@@ -488,6 +503,7 @@ impl craft::ui::primitives::Glyph for PlayDot {
         let color = match self {
             PlayDot::InTime => status.good.solid,
             PlayDot::Dropping => status.warn.solid,
+            PlayDot::Behind => status.bad.solid,
         };
         painter.circle_filled(rect.center(), rect.width().min(rect.height()) * PLAY_DOT, craft::ui::style::rgba_color(color));
     }
