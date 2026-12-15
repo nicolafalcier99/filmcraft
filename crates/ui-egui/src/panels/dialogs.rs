@@ -18,8 +18,9 @@ pub(crate) fn host(ctx: &egui::Context) -> craft::ui::shell::WindowDialogs {
 /// The hosted dialogs whose footer stands at the end edge: production laid their buttons out right to left, Cancel
 /// then the accented OK at the window's end edge (Sequence Settings, Add Tracks, Set Transition Duration, Export Frame,
 /// Keyboard Shortcuts), where the root's footer (`appearance::root_env`) stands at the start as production's other
-/// dialogs did.
-const END_FOOTERS: &[&str] = &["sequenceSettings", "addTracks", "transitionDuration", "exportFrame", "shortcuts"];
+/// dialogs did. Import EffectCraft Composition (Craft Link, `panels::craft_link`) adds to the project as Add Tracks and
+/// Sequence Settings do, and stands its Cancel and Import with them.
+const END_FOOTERS: &[&str] = &["sequenceSettings", "addTracks", "transitionDuration", "exportFrame", "shortcuts", "craftLinkImport"];
 
 /// The look of a prompt production drew as one of its small egui windows rather than a message box (the error window,
 /// the failed-link notice): the form dialogs' title bar and footer.

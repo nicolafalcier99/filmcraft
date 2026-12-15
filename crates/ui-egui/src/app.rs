@@ -546,6 +546,8 @@ impl eframe::App for FilmcraftApp {
     /// Under `--control-input-only` the runtime drops the window system's input
     /// (`WindowInput::Dropped`).
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        // Craft Link: the release a system drag out of the window took from it
+        crate::craft_link_drag::release_after_drag(ctx, raw_input);
         crate::framework::before_input(ctx, self);
         self.native_window_focused = Some(raw_input.focused);
         crate::framework::restore_dropped_paste_press(ctx, raw_input);
@@ -556,6 +558,9 @@ impl eframe::App for FilmcraftApp {
     /// Eframe's hidden logic callback: run the logic pass. The root window's close path runs last.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.logic_inner(ctx);
+        // Craft Link: sequences dragged out of the window become a system drag of their link files
+        crate::craft_link_drag::watch(self, ctx);
+        crate::craft_link_drag::serve(self, ctx);
         crate::framework::close_path(ctx, self);
     }
 

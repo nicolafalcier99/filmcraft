@@ -1130,6 +1130,8 @@ fn import_source(
     bin: Option<filmcraft_project::BinId>,
 ) -> Result<ItemId> {
     let mut info = src.info().clone();
+    // a Craft Link item is named after its composition; the link file shows in its details only
+    let name = crate::craft_link::item_name(path, &info.name).unwrap_or(name);
     // the reel the file names (a QuickTime timecode track's source name) is the clip's Tape Name
     let reel = src.reel();
     // Settings ▸ Labels ▸ Label Defaults
@@ -4596,6 +4598,7 @@ fn build() -> Vec<CommandSpec> {
     v.extend(crate::craft_link::commands());
     v.extend(crate::craft_link_open::commands());
     v.extend(crate::craft_link_replace::commands());
+    crate::craft_link_copy::register(&mut v);
     // Edit ▸ Label ▸ <colour>, Paste Attributes, subclips, Video / Audio Options, Replace With Clip…
     // and their menu order
     crate::clip_ops::apply_layout(&mut v);

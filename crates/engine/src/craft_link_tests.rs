@@ -321,6 +321,21 @@ fn importing_with_no_helper_says_why_and_changes_nothing() {
     });
 }
 
+/// An import is not a change on disk: the look that follows it must not read the link again (and
+/// tell the user that a media item changed on disk in place of what was imported).
+#[test]
+fn the_first_look_after_an_import_finds_nothing_new() {
+    with_deadline(DEADLINE_SECS, || {
+        if !with_fake_helper("the_first_look_after_an_import_finds_nothing_new") {
+            return;
+        }
+        let _end = EndHelper;
+        let (mut s, _, ecproj) = saved_session("link-first-look");
+        import_fake(&mut s, &ecproj);
+        assert_eq!(refresh(&mut s), json!({"refreshed": []}), "nothing was saved since the import");
+    });
+}
+
 #[test]
 fn the_media_watch_reads_a_linked_item_again_when_its_project_is_saved() {
     with_deadline(DEADLINE_SECS, || {
@@ -331,8 +346,8 @@ fn the_media_watch_reads_a_linked_item_again_when_its_project_is_saved() {
         let (mut s, _, ecproj) = saved_session("link-watch");
         let item = import_fake(&mut s, &ecproj);
         assert!(crate::media_watch::has_media_files(&s.project), "a linked item is watched like a file");
-        // The first look may read the link once more (the import recorded the link file's own
-        // stamp); from then on a look finds nothing until the project is saved.
+        // A look finds nothing until the project is saved (the first one after an import too:
+        // `the_first_look_after_an_import_finds_nothing_new`).
         refresh(&mut s);
         assert_eq!(refresh(&mut s), json!({"refreshed": []}), "nothing changed yet");
         let undo = s.history.undo.len();
@@ -347,5 +362,97 @@ fn the_media_watch_reads_a_linked_item_again_when_its_project_is_saved() {
         assert_eq!(m.info.video.as_ref().map(|v| (v.width, v.height)), Some((64, 36)), "still the composition");
         assert_eq!(m.info.duration, FrameRate::FPS_25.tick_of(50));
         assert_eq!(refresh(&mut s), json!({"refreshed": []}), "acted on once");
+    });
+}
+
+/// A new sequence with the linked item of `ecproj` placed at its start: (item, the clips placed).
+fn placed_fake(s: &mut Session, ecproj: &Path) -> (ItemId, Vec<filmcraft_project::ClipId>) {
+    let item = import_fake(s, ecproj);
+    s.execute("file.newSequence", json!({"name": "Cut"})).unwrap();
+    let r = s.execute("timeline.place", json!({"item": item.0, "time": 0})).unwrap();
+    let clips: Vec<filmcraft_project::ClipId> = r["clips"].as_array().into_iter().flatten().filter_map(Value::as_u64).map(filmcraft_project::ClipId).collect();
+    assert!(!clips.is_empty(), "the linked item is placed: {r}");
+    (item, clips)
+}
+
+/// Like a dynamic link anywhere: the bin item and its clips carry the composition's name; the
+/// `.craftlink` file is only the item's file, in its details.
+#[test]
+fn a_linked_item_and_its_clips_are_named_after_the_composition() {
+    with_deadline(DEADLINE_SECS, || {
+        if !with_fake_helper("a_linked_item_and_its_clips_are_named_after_the_composition") {
+            return;
+        }
+        let _end = EndHelper;
+        let (mut s, _, ecproj) = saved_session("link-names");
+        let (item, clips) = placed_fake(&mut s, &ecproj);
+        let it = s.project.item(item).unwrap();
+        assert_eq!(it.name, "Fake", "the bin item shows the composition");
+        let MediaRef::File { path } = &it.as_media().unwrap().media else { panic!("the item is not on a file") };
+        assert!(craft_link::linkfile::is_link_file(Path::new(path)), "its file is still the link file: {path}");
+        let seq = s.active_sequence().unwrap();
+        let all = seq.video_tracks.iter().chain(seq.audio_tracks.iter()).flat_map(|t| t.items.iter());
+        let names: Vec<&str> = all.filter(|c| clips.contains(&c.id)).map(|c| c.name.as_str()).collect();
+        assert!(!names.is_empty(), "the clips are on the tracks");
+        assert!(names.iter().all(|n| *n == it.name && !n.contains(".craftlink")), "every clip shows the composition: {names:?}");
+    });
+}
+
+/// A clip that IS a linked composition is changed with Edit Original: the replace row is grey for
+/// it, and the command, asked anyway, refuses with that sentence before anything is written.
+#[test]
+fn a_linked_clip_is_not_replaced_with_a_new_composition() {
+    with_deadline(DEADLINE_SECS, || {
+        if !with_fake_helper("a_linked_clip_is_not_replaced_with_a_new_composition") {
+            return;
+        }
+        let _end = EndHelper;
+        let (mut s, root, ecproj) = saved_session("link-no-replace");
+        let (_, clips) = placed_fake(&mut s, &ecproj);
+        s.execute("timeline.select", json!({"clips": clips.iter().map(|c| c.0).collect::<Vec<_>>()})).unwrap();
+        assert!(!s.state.selection.is_empty(), "the linked clip is selected");
+        let id = crate::craft_link_replace::COMMAND;
+        assert!(!s.is_enabled(id), "the replace row is disabled on a linked composition");
+        let links_before = link_files_under(&root);
+        let (undo, before) = (s.history.undo.len(), s.project.clone());
+        let e = s.execute(id, json!({})).unwrap_err().to_string();
+        assert!(e.contains("linked composition already") && e.contains("Edit Original"), "a plain sentence: {e}");
+        assert_eq!(*s.project, *before, "nothing changed");
+        assert_eq!(s.history.undo.len(), undo);
+        assert_eq!(link_files_under(&root), links_before, "no file written");
+    });
+}
+
+/// A composition renamed in EffectCraft and saved: the media watch's look (what the window does when it comes back to
+/// the front) renames the bin item and its clips that still show the old name, and the project counts as changed.
+#[test]
+fn a_composition_renamed_in_effectcraft_renames_its_item_and_clips() {
+    with_deadline(DEADLINE_SECS, || {
+        if !with_fake_helper("a_composition_renamed_in_effectcraft_renames_its_item_and_clips") {
+            return;
+        }
+        let _end = EndHelper;
+        let (mut s, _, ecproj) = saved_session("link-rename");
+        let (item, clips) = placed_fake(&mut s, &ecproj);
+        s.execute("file.save", json!({})).unwrap();
+        refresh(&mut s);
+        assert!(!s.is_dirty(), "the premise: saved");
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        let spec = craft_link::CreateSpec {
+            name: "Main Title".into(),
+            width: 64,
+            height: 36,
+            frame_rate: craft_link::Rate { num: 25, den: 1 },
+            frames: 50,
+            layers: Vec::new(),
+        };
+        std::fs::write(&ecproj, serde_json::to_vec(&spec).unwrap()).unwrap();
+        let r = refresh(&mut s);
+        assert!(r["refreshed"].as_array().is_some_and(|a| a.contains(&json!(item.0))), "read again: {r}");
+        assert_eq!(s.project.item(item).unwrap().name, "Main Title", "the bin item follows the composition");
+        let seq = s.active_sequence().unwrap();
+        let names: Vec<&str> = seq.all_tracks().flat_map(|t| t.items.iter()).filter(|c| clips.contains(&c.id)).map(|c| c.name.as_str()).collect();
+        assert!(!names.is_empty() && names.iter().all(|n| *n == "Main Title"), "the clips follow: {names:?}");
+        assert!(s.is_dirty(), "the new names are a change to save");
     });
 }

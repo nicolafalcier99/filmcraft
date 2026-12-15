@@ -292,6 +292,12 @@ fn replace_with_composition(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(other("this needs the desktop app: EffectCraft runs beside FilmCraft".to_string()));
     }
     let seq_id = s.state.active_sequence.ok_or(EngineError::NoSequence)?;
+    // a linked composition is refused first, whatever else is wrong: it is changed in EffectCraft
+    let asked = clips_p(s, p);
+    let linked = s.active_sequence().and_then(|seq| seq.video_tracks.iter().flat_map(|t| t.items.iter()).find(|it| asked.contains(&it.id) && is_linked(s, it)));
+    if let Some(it) = linked {
+        return Err(other(format!("the clip \"{}\" is a linked composition already; use Edit Original to change it", it.name)));
+    }
     // every refusal comes before the first file is written
     let folder = link_folder(s)?;
     let plan = plan(s, p)?;
@@ -370,6 +376,27 @@ fn replace_with_composition(s: &mut Session, p: &Value) -> Result<Value> {
     }))
 }
 
+/// Whether the clip's source is a linked composition already (a `.craftlink` file).
+fn is_linked(s: &Session, it: &TrackItem) -> bool {
+    let media = s.project.item(it.item).and_then(|pi| pi.as_media()).map(|m| &m.media);
+    matches!(media, Some(MediaRef::File { path }) if craft_link::linkfile::is_link_file(Path::new(path)))
+}
+
+/// The menu row's rule: selected video clips, none of them a linked composition already (that
+/// one is changed with Edit Original, as the command itself says when it is asked anyway).
+fn can_replace(s: &Session) -> std::result::Result<(), String> {
+    has_selection(s)?;
+    let seq = s.active_sequence().ok_or("no sequence")?;
+    let video: Vec<&TrackItem> = seq.video_tracks.iter().flat_map(|t| t.items.iter()).filter(|it| s.state.selection.contains(&it.id)).collect();
+    if video.is_empty() {
+        return Err("no video clips selected".into());
+    }
+    if video.iter().any(|it| is_linked(s, it)) {
+        return Err("a selected clip is a linked composition already; use Edit Original to change it".into());
+    }
+    Ok(())
+}
+
 pub(crate) fn commands() -> Vec<CommandSpec> {
     vec![CommandSpec {
         id: COMMAND,
@@ -377,7 +404,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         menu: &["Clip"],
         shortcut: None,
         params: r#"{"clips":[id]?} (the selected video clips and the audio linked to them become one EffectCraft composition, linked back as one clip)"#,
-        enabled: has_selection,
+        enabled: can_replace,
         run: replace_with_composition,
         journal: true,
         named: crate::commands::NamedKeys::NONE,

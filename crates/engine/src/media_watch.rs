@@ -90,14 +90,26 @@ pub type MediaScan = Arc<Mutex<Option<Vec<(String, Option<Stamp>)>>>>;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn stamp(path: &str) -> Option<Stamp> {
-    // A Craft Link file never changes while the project it names is saved again and again: its
-    // stamp is taken with that project's folded in, so every look sees a save there as a change of
-    // the item's file. None for any other file, and for a link file that isn't there.
-    if let Some((size, modified)) = filmcraft_link::watch::combined_stamp(Path::new(path)) {
-        return Some(Stamp::new(size, modified));
+    if let Some(link) = link_stamp(path) {
+        return Some(link);
     }
     let meta = std::fs::metadata(path).ok()?;
     Some(Stamp::new(meta.len(), meta.modified().ok()?))
+}
+
+/// The stamp a look takes of a Craft Link file. Such a file never changes while the project it names
+/// is saved again and again: its stamp is taken with that project's folded in, so every look sees a
+/// save there as a change of the item's file. None for any other file, and for a link file that
+/// isn't there.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn link_stamp(path: &str) -> Option<Stamp> {
+    filmcraft_link::watch::combined_stamp(Path::new(path)).map(|(size, modified)| Stamp::new(size, modified))
+}
+
+/// The web build starts no other application: it has no Craft Link file to stamp.
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn link_stamp(_: &str) -> Option<Stamp> {
+    None
 }
 
 /// `read`, a read of `file`, as the watcher keeps it: a read of a Craft Link file with the stamp
@@ -415,8 +427,12 @@ impl Session {
         }
         let p = Arc::make_mut(&mut self.project);
         let mut refreshed: Vec<ItemId> = Vec::new();
+        let mut renames: Vec<(ItemId, String, String)> = Vec::new();
         for (id, path, info, record, identity, src) in fresh {
-            if let Some(m) = p.item_mut(id).and_then(|i| i.as_media_mut()) {
+            let Some(it) = p.item_mut(id) else { continue };
+            // a linked composition renamed in EffectCraft: the item follows, unless the user named it
+            let new_name = it.as_media().and_then(|m| crate::craft_link::renamed(&it.name, &path, &m.info.name, &info.name));
+            if let Some(m) = it.as_media_mut() {
                 m.info = info;
                 m.last_read = Some(record);
                 if identity.is_some() {
@@ -425,6 +441,12 @@ impl Session {
                 self.media.insert_reopened_file(id, &path, src, m.interpret.raw);
                 refreshed.push(id);
             }
+            if let Some(name) = new_name {
+                renames.push((id, std::mem::replace(&mut it.name, name.clone()), name));
+            }
+        }
+        for (id, was, name) in &renames {
+            crate::craft_link::rename_clips(p, *id, was, name);
         }
         // Every other item at a path read takes its read. One whose file won't open lets go of
         // the source opened from the file before, so it shows the file as it is (the slate, until
@@ -432,6 +454,10 @@ impl Session {
         // from that file is stale. Its identity is kept: Make Offline trusts it as the file the
         // project imported or linked.
         self.give_reads(reads);
+        if !renames.is_empty() {
+            // a name that is seen and saved: the project changed
+            self.bump();
+        }
         self.bump_view();
         Ok(json!({"refreshed": refreshed.iter().map(|i| i.0).collect::<Vec<_>>()}))
     }

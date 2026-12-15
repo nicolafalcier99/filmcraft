@@ -398,6 +398,19 @@ fn place_files(app: &mut FilmcraftApp, ctx: &egui::Context, spot: &Spot, files: 
     if paths.is_empty() {
         return;
     }
+    // Craft Link: an EffectCraft project opens Import EffectCraft Composition, whose chosen compositions are placed
+    // at the drop point; a `.craftlink` among the rest imports and places as any media file
+    let (projects, paths) = crate::craft_link_clipboard::split_projects(paths);
+    if let Some(project) = projects.first() {
+        let place = place_params(app, spot);
+        let bin = app.import_bin().0;
+        if let Err(e) = crate::panels::craft_link::open_import_placed(app, ctx, project, Some(bin), place) {
+            fail(app, e);
+        }
+    }
+    if paths.is_empty() {
+        return;
+    }
     let items = app.import_paths(ctx, paths);
     place_imported(app, ctx, spot, &items);
 }
@@ -431,18 +444,21 @@ fn place_imported(app: &mut FilmcraftApp, ctx: &egui::Context, spot: &Spot, item
     if items.is_empty() {
         return;
     }
-    let params = {
-        let Some(seq) = app.session.active_sequence() else { return };
-        let track = spot.track.and_then(|id| seq.track(TrackId(id.0))).or_else(|| seq.video_tracks.first());
-        let Some(track) = track else { return };
-        let Some(index) = seq.tracks(track.kind).iter().position(|t| t.id == track.id) else { return };
-        let (video, audio) = pair(seq, track.kind, index, track.id.0);
-        let ids: Vec<u64> = items.iter().map(|i| i.0).collect();
-        json!({"items": ids, "track": video, "audioTrack": audio, "time": spot.at.0, "insert": false})
-    };
+    let Some(mut params) = place_params(app, spot) else { return };
+    params["items"] = json!(items.iter().map(|i| i.0).collect::<Vec<_>>());
     if let Err(e) = crate::panels::clip_mismatch::execute(app, ctx, "timeline.place", params) {
         fail(app, e);
     }
+}
+
+/// The `timeline.place` params of a drop at `spot`, over the dropped-on row and its pair, without `items`; none
+/// without a sequence or a track.
+fn place_params(app: &FilmcraftApp, spot: &Spot) -> Option<Value> {
+    let seq = app.session.active_sequence()?;
+    let track = spot.track.and_then(|id| seq.track(TrackId(id.0))).or_else(|| seq.video_tracks.first())?;
+    let index = seq.tracks(track.kind).iter().position(|t| t.id == track.id)?;
+    let (video, audio) = pair(seq, track.kind, index, track.id.0);
+    Some(json!({"track": video, "audioTrack": audio, "time": spot.at.0, "insert": false}))
 }
 
 /// What a drop on the empty Timeline carries.
@@ -507,6 +523,18 @@ pub(crate) fn empty_apply(app: &mut FilmcraftApp, ctx: &egui::Context, drop: Emp
             }
         }
         EmptyDrop::Paths(paths) => {
+            // Craft Link: an EffectCraft project opens Import EffectCraft Composition; Import makes a sequence from
+            // the chosen compositions
+            let (projects, paths) = crate::craft_link_clipboard::split_projects(paths);
+            if let Some(project) = projects.first() {
+                let bin = app.import_bin().0;
+                if let Err(e) = crate::panels::craft_link::open_import_placed(app, ctx, project, Some(bin), Some(json!({}))) {
+                    fail(app, e);
+                }
+            }
+            if paths.is_empty() {
+                return;
+            }
             let items = app.import_paths(ctx, paths);
             sequence_from(app, &items);
         }

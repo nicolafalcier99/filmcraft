@@ -133,9 +133,9 @@ fn a_frame_has_four_bytes_a_pixel_at_the_sequence_size() {
     assert_eq!((first.width, first.height), (target.width, target.height), "max_side 0 is full size");
     assert_eq!(first.rgba.len(), bytes_of(first.width, first.height));
     assert_eq!(first.stamp, stamp);
-    assert!(first.rgba.chunks_exact(4).all(|pixel| pixel[3] == 255), "a frame that is not asked transparent is opaque");
+    assert!(first.rgba.as_chunks::<4>().0.iter().all(|pixel| pixel[3] == 255), "a frame that is not asked transparent is opaque");
     let corner = &first.rgba[..4];
-    assert!(first.rgba.chunks_exact(4).any(|pixel| pixel != corner), "colour bars are more than one colour: the picture was drawn");
+    assert!(first.rgba.as_chunks::<4>().0.iter().any(|pixel| pixel != corner), "colour bars are more than one colour: the picture was drawn");
 
     // A frame before 0 is the first frame, a frame past the end is the last one.
     let before = host.frame(&fx.path, &target.id, -5, 0, false).unwrap();

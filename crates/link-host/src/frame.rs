@@ -217,10 +217,10 @@ mod tests {
         assert_eq!((clear.width, clear.height, clear.stamp), (W, H, STAMP));
         assert_eq!(clear.rgba.len(), (W * H * 4) as usize);
         assert_eq!(clear.alpha, Alpha::Straight);
-        assert!(clear.rgba.chunks_exact(4).all(|px| px[3] == 0), "nothing is drawn in the gap");
+        assert!(clear.rgba.as_chunks::<4>().0.iter().all(|px| px[3] == 0), "nothing is drawn in the gap");
         let black = ask(&p, seq, &map, 0, 0, false);
         assert_eq!((black.width, black.height, black.alpha), (W, H, Alpha::Opaque));
-        assert!(black.rgba.chunks_exact(4).all(|px| px == [0, 0, 0, 255]), "the gap over black");
+        assert!(black.rgba.as_chunks::<4>().0.iter().all(|px| *px == [0, 0, 0, 255]), "the gap over black");
     }
 
     #[test]
@@ -231,7 +231,7 @@ mod tests {
             assert_eq!(red.rgba.len(), (W * H * 4) as usize);
             let [r, g, b, a] = pixel_at(&red, W / 2, H / 2);
             assert!(r > 200 && g < 50 && b < 50 && a == 255, "red in the middle: {:?}", [r, g, b, a]);
-            let all_opaque = red.rgba.chunks_exact(4).all(|px| px[3] == 255);
+            let all_opaque = red.rgba.as_chunks::<4>().0.iter().all(|px| px[3] == 255);
             assert_eq!(red.alpha == Alpha::Opaque, all_opaque);
             assert_ne!(red.alpha, Alpha::Premultiplied);
         }
