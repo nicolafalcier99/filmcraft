@@ -122,6 +122,7 @@ impl FilmcraftApp {
             dock_key_focus: None,
             dock_frame_input: false,
             dock_last_frame_input: false,
+            watch: Default::default(),
             control_input_only: false,
             engine_call: false,
             native_window_focused: None,
@@ -448,6 +449,7 @@ impl FilmcraftApp {
     /// Draw one real UI pass. Establish the UI clock offset once, run first-pass input handling
     /// and draw panels under a panic guard.
     fn ui_inner(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        let pass_began = self.clock_start.elapsed();
         if self.ui_clock_offset.is_none() {
             let egui_time = ui.ctx().input(|input| input.time);
             if egui_time.is_finite() {
@@ -520,6 +522,21 @@ impl FilmcraftApp {
         }
         // Answers the input waiters and issues the screenshots of the pass.
         self.control_after_pass(&ctx);
+        self.watch_pass(&ctx, pass_began);
+    }
+
+    /// Hands the facts of the pass that began at `began` to the drag watch and logs what it reports.
+    fn watch_pass(&mut self, ctx: &egui::Context, began: std::time::Duration) {
+        let ms = self.clock_start.elapsed().saturating_sub(began).as_secs_f64() * 1000.0;
+        let (down, pointer_x, input) = ctx.input(|i| (i.pointer.primary_down(), i.pointer.latest_pos().map(|pos| pos.x), !i.events.is_empty()));
+        let pass = crate::drag_watch::Pass { now: self.now(), ms, down, pointer_x, playhead: self.session.playhead().0, playing: self.playback.playing, input };
+        for report in self.watch.pass(pass, || ctx.repaint_causes().iter().map(crate::drag_watch::cause).collect()) {
+            if report.trouble() {
+                log::warn!("{report}");
+            } else {
+                log::info!("{report}");
+            }
+        }
     }
 }
 

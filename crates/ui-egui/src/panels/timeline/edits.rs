@@ -352,6 +352,13 @@ fn open_clip(app: &mut FilmcraftApp, clip: craft::timeline::ClipId) {
 }
 
 fn playhead(app: &mut FilmcraftApp, event: &EditEvent<Tick>) {
+    use crate::drag_watch::RulerEvent;
+    app.watch.ruler(match event {
+        EditEvent::Begin { .. } => RulerEvent::Begin,
+        EditEvent::Commit { .. } => RulerEvent::Commit,
+        EditEvent::Cancel { .. } => RulerEvent::Cancel,
+        _ => RulerEvent::Update,
+    });
     match event {
         EditEvent::Begin { .. } => {
             // the Source monitor runs on its own clock; `stop_for_scrub` leaves it alone
