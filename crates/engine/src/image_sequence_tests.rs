@@ -419,3 +419,27 @@ fn a_folder_imported_as_an_image_sequence_gives_its_frames() {
     assert!(errors.len() == 1 && errors[0].as_str().unwrap().contains("2 Premiere projects"), "{r}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// File ▸ Import from Media Browser imports as the panel's Import does: with Import as Image
+/// Sequence on, selected frames give one sequence, and a folder becomes a bin.
+#[test]
+fn the_menu_import_matches_the_media_browser_import() {
+    let dir = tmp_dir("imgseq-menu");
+    let frames = write_frames(&dir, "shot_", &[1, 2, 3, 4], "png");
+    let folder = dir.to_string_lossy().to_string();
+    let run = |command: &str, paths: &[String], seq: bool| {
+        let mut s = Session::default();
+        s.execute("mediaBrowser.settings", json!({"importAsImageSequence": seq})).unwrap();
+        let r = s.execute(command, json!({"paths": paths})).unwrap_or_else(|e| panic!("{command}: {e}"));
+        (r, s.project.items.len())
+    };
+    for (paths, seq) in [(frames[..3].to_vec(), true), (vec![folder], false)] {
+        let (panel, panel_items) = run("mediaBrowser.import", &paths, seq);
+        let (menu, menu_items) = run("file.importFromMediaBrowser", &paths, seq);
+        assert_eq!(menu_items, panel_items, "{menu} vs {panel}");
+        for key in ["items", "bins", "imageSequences"] {
+            assert_eq!(menu[key].as_array().map(Vec::len), panel[key].as_array().map(Vec::len), "{key}: {menu} vs {panel}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

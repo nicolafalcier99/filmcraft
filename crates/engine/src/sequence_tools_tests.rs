@@ -92,6 +92,49 @@ fn go_to_gap_in_sequence_and_in_track() {
     assert_eq!(s.playhead(), f(&s, 48));
 }
 
+/// Audio edited between frames leaves gaps that start between two frames: Go to Gap moves on to
+/// each later gap in turn instead of sticking on the frame of the first one.
+#[test]
+fn gap_navigation_passes_gaps_that_start_between_frames() {
+    let (mut s, bars) = fresh();
+    let rate = s.sequence_rate();
+    let fd = rate.frame_duration();
+    // the sound alone on A1, 0–144, cut into five pieces; the 2nd and 4th are lifted
+    s.execute("timeline.place", json!({"item": bars, "track": "A1", "time": 0, "sourceIn": 0, "duration": f(&s, 144).0})).unwrap();
+    let cuts = [f(&s, 48) + Tick(fd.0 / 3), f(&s, 72), f(&s, 96) + Tick(fd.0 * 2 / 3), f(&s, 120)];
+    for t in cuts {
+        s.execute("timeline.razor", json!({"time": t.0, "track": "A1"})).unwrap();
+    }
+    let q = s.active_sequence().unwrap();
+    let lift: Vec<u64> = q.audio_tracks.iter().flat_map(|tr| &tr.items).filter(|it| it.start == cuts[0] || it.start == cuts[2]).map(|it| it.id.0).collect();
+    assert_eq!(lift.len(), 2, "the razor keeps the cuts between frames");
+    s.execute("edit.clear", json!({"clips": lift})).unwrap();
+    let starts = [cuts[0], cuts[2]];
+    assert!(starts.iter().all(|g| rate.snap(*g) != *g), "both gaps start between frames");
+    for cmd in ["sequence.goToNextGapInTrack", "sequence.goToNextGap"] {
+        s.execute("playhead.set", json!({"frame": 0})).unwrap();
+        let mut stops: Vec<Tick> = Vec::new();
+        for _ in 0..starts.len() + 2 {
+            let r = s.execute(cmd, if cmd.ends_with("InTrack") { json!({"track": "A1"}) } else { json!({}) }).unwrap();
+            let Some(t) = r["time"].as_i64() else { break };
+            assert!(stops.last().is_none_or(|last| Tick(t) > *last), "{cmd} stuck at {t} after {stops:?}");
+            stops.push(Tick(t));
+        }
+        assert_eq!(stops, starts.map(|g| rate.snap(g)).to_vec(), "{cmd} stops on the frame of each gap, in order");
+    }
+    for cmd in ["sequence.goToPrevGapInTrack", "sequence.goToPrevGap"] {
+        s.execute("playhead.set", json!({"frame": 144})).unwrap();
+        let mut stops: Vec<Tick> = Vec::new();
+        for _ in 0..starts.len() + 2 {
+            let r = s.execute(cmd, if cmd.ends_with("InTrack") { json!({"track": "A1"}) } else { json!({}) }).unwrap();
+            let Some(t) = r["time"].as_i64() else { break };
+            assert!(stops.last().is_none_or(|last| Tick(t) < *last), "{cmd} stuck at {t} after {stops:?}");
+            stops.push(Tick(t));
+        }
+        assert_eq!(stops, starts.map(|g| rate.snap(g)).iter().rev().copied().collect::<Vec<_>>(), "{cmd} stops on the frame of each gap, in order");
+    }
+}
+
 #[test]
 fn reverse_match_frame_finds_the_source_frame() {
     let (mut s, bars) = fresh();

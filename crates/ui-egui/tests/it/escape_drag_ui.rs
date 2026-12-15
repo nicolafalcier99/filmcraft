@@ -1,6 +1,7 @@
 //! Escape during a drag abandons it (#580): moving a clip on the Timeline, a value drag in
 //! Properties, and the Media Browser and Program panel gestures. Each test also makes the same drag
-//! without Escape, so it shows the drag would otherwise have done something.
+//! without Escape, so it shows the drag would otherwise have done something. Undo and Redo during a
+//! Timeline drag leave the edits before it alone.
 
 use crate::support::{Drive, Launch, driver, f32x4};
 use serde_json::json;
@@ -39,6 +40,26 @@ impl Driver {
         self.send(button(to, false));
         self.frames(4);
     }
+    /// A left-button drag in 12 steps with the key `key` pressed half way through the control channel, the button
+    /// still down.
+    fn drag_keying(&mut self, from: egui::Pos2, to: egui::Pos2, key: &str) {
+        let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        self.send(egui::Event::PointerMoved(from));
+        self.send(button(from, true));
+        for k in 1..=12 {
+            self.send(egui::Event::PointerMoved(from.lerp(to, k as f32 / 12.0)));
+            if k == 6 {
+                self.call("ui.key", json!({"key": key}));
+            }
+        }
+        self.send(button(to, false));
+        self.frames(4);
+    }
+    fn history(&mut self) -> (Vec<serde_json::Value>, Vec<serde_json::Value>) {
+        let list = self.ok("engine.execute", json!({"command": "history.list", "params": {}}));
+        let labels = |key: &str| list[key].as_array().cloned().unwrap_or_default();
+        (labels("undo"), labels("redo"))
+    }
     fn project(&self) -> String {
         self.harness.state().session.project.to_json().to_string()
     }
@@ -65,6 +86,37 @@ fn escape_puts_a_moved_timeline_clip_back() {
     assert!(d.harness.state().session.state.selection.contains(&clip), "the clip is still selected (with its linked audio)");
     d.drag(from, to, false);
     assert_ne!(d.project(), before, "without Escape the same drag moves the clip");
+}
+
+/// Undo and Redo pressed while a Timeline drag holds the button leave the edits before the drag alone: the drag is not
+/// yet an edit, so they would take back or redo the step before it, and its release would then empty Redo.
+#[test]
+fn undo_and_redo_during_a_timeline_drag_keep_the_edits_before_it() {
+    let mut d = Driver::demo();
+    let clip = d.harness.state().session.active_sequence().unwrap().video_tracks[0].items[0].id;
+    d.ok("engine.execute", json!({"command": "timeline.select", "params": {"clips": [clip.0]}}));
+    let from = centre(d.rect(&format!("timeline.clip.{}", clip.0)));
+    let to = from + egui::vec2(120.0, 0.0);
+    let (start, _) = d.history();
+    d.ok("engine.execute", json!({"command": "markers.add", "params": {"target": "program", "time": 105_945_840_000_u64, "name": "m"}}));
+    let (marked, _) = d.history();
+    assert_eq!(marked.len(), start.len() + 1, "Add Marker is one step");
+    let before_drag = d.project();
+    d.drag_keying(from, to, "Cmd+Z");
+    let (undo, redo) = d.history();
+    assert!(undo.starts_with(&marked), "Undo during the drag kept the marker: {undo:?}");
+    assert_eq!(undo.len(), marked.len() + 1, "the drag's own step lands on top");
+    assert!(redo.is_empty());
+    assert_ne!(d.project(), before_drag, "the drag moved the clip");
+
+    d.ok("engine.execute", json!({"command": "edit.undo", "params": {}}));
+    d.ok("engine.execute", json!({"command": "edit.undo", "params": {}}));
+    let (undone, waiting) = d.history();
+    assert_eq!(undone, start, "both steps taken back");
+    assert_eq!(waiting.len(), 2, "both wait to be redone");
+    d.drag_keying(from, to, "Cmd+Shift+Z");
+    let (undo, _) = d.history();
+    assert_eq!(undo.len(), undone.len() + 1, "Redo during the drag redid nothing, only the drag's step was added: {undo:?}");
 }
 
 /// Escape during a drag of a Properties value restores the value, leaves nothing on the undo

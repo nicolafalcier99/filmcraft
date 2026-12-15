@@ -15,7 +15,7 @@ use crate::{FilmcraftApp, drag::DragPayload};
 /// The source range and streams carried by a drag.
 #[derive(Clone, Copy, Debug)]
 pub struct SourceDrag {
-    /// The media item.
+    /// The item in the Source monitor: a subclip stays itself, so its clips keep its trim limits.
     pub item: ItemId,
     /// The selected source range.
     pub range: TimeRange,
@@ -67,8 +67,9 @@ pub(crate) fn payload(app: &FilmcraftApp, video: bool, audio: bool) -> Option<So
     let media = app.session.project.item(view.media)?;
     let video = video && media.has_video();
     let audio = audio && media.has_audio();
+    // the range is in the parent's media time, which `timeline.place` takes for a subclip, as Insert and Overwrite do
     let range = view.selected_range();
-    ((video || audio) && range.duration.0 > 0).then_some(SourceDrag { item: view.media, range, video, audio })
+    ((video || audio) && range.duration.0 > 0).then_some(SourceDrag { item: view.item, range, video, audio })
 }
 
 /// Show the video, audio and combined drag sources.

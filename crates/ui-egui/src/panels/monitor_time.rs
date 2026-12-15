@@ -1,5 +1,6 @@
 //! The time strip and the waveform under a monitor.
 
+use craft::behavior::EditEvent;
 use craft::timeline::{
     FollowMode, TimeView,
     ui::{DragEvent, MarkerEdit, MarkerStrip, RangeGrab, RulerLook, RulerWithMarkers, TimelineRuler, TimelineView, WaveData, WaveformStrip},
@@ -141,8 +142,24 @@ pub(crate) fn strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, ctx
                         seek(app, which, ctx.rate.snap(start.max(Tick::ZERO)));
                     }
                 }
+                MarkerEdit::Delete(id) => {
+                    let mut params = owner.params();
+                    params["marker"] = json!(id.0);
+                    exec(app, "markers.delete", params);
+                }
                 _ => {}
             }
+        }
+        // A drag of a flag or an end moves the marker, as on the Timeline ruler: a moved start lands on a frame, a start
+        // the gesture left alone (an end-handle drag) stays exactly where it was, even between frames.
+        if let Some(EditEvent::Commit { after: span, .. } | EditEvent::Set { after: span, .. }) = &output.span {
+            let unmoved = markers.iter().any(|m| m.id.0 == span.id.0 && m.start == span.start);
+            let start = if unmoved { span.start } else { ctx.rate.snap_nearest(span.start).max(Tick::ZERO) };
+            let mut params = owner.params();
+            params["marker"] = json!(span.id.0);
+            params["time"] = json!(start.0);
+            params["durationFrames"] = json!(ctx.rate.frame_at(span.duration));
+            exec(app, "markers.edit", params);
         }
         if let Some(id) = output.context {
             let anchor = match craft::ui::runtime::pointer::hover_point_in(ui.ctx(), output.response.rect) {
@@ -181,7 +198,12 @@ fn seek(app: &mut FilmcraftApp, which: Which, time: Tick) {
         app.stop_for_scrub();
     }
     let command = if which == Which::Source { "source.setPlayhead" } else { "playhead.set" };
-    if let Err(e) = app.session.execute(command, json!({"time": time.0})) {
+    exec(app, command, json!({"time": time.0}));
+}
+
+/// Runs `command`; a refusal shows in the status bar.
+fn exec(app: &mut FilmcraftApp, command: &str, params: serde_json::Value) {
+    if let Err(e) = app.session.execute(command, params) {
         app.ui.status = e.to_string();
     }
 }

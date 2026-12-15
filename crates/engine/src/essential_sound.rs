@@ -420,7 +420,12 @@ fn generate_ducking(s: &mut Session, p: &Value) -> Result<Value> {
         let abs: Vec<(f64, f64)> = regions.iter().map(|(x, y)| (start_s + x, start_s + y)).collect();
         let lvl = it.effect("volume").and_then(|e| e.param("level"));
         let base = match lvl {
-            Some(p) if p.is_animated() => p.keyframes.iter().filter_map(|k| k.value.as_f64()).fold(f64::NEG_INFINITY, f64::max),
+            Some(p) if p.is_animated() => {
+                let top = p.keyframes.iter().filter_map(|k| k.value.as_f64()).fold(f64::NEG_INFINITY, f64::max);
+                // an earlier Generate left the un-ducked base as the static value: when its trigger
+                // covered the whole clip, every keyframe is ducked and `top` is not the base
+                if d.enabled { top.max(p.value.as_f64().unwrap_or(top)) } else { top }
+            }
             Some(p) => p.value.as_f64().unwrap_or(0.0),
             None => 0.0,
         };

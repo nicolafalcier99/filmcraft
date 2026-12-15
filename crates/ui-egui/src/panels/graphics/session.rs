@@ -31,12 +31,20 @@ pub(crate) fn start(app: &mut FilmcraftApp, clip: u64, layer: usize, sel: TextSe
         focus: true,
         focus_passes: 0,
         epoch: Some(app.session.document_epoch),
+        created: None,
     });
 }
 
-/// Keep the edited text and end the session.
+/// Keep the edited text and end the session. A layer the Type tool made that ends its session with no text is taken
+/// back, with the clip made for it, and neither undo nor redo keeps it.
 pub(crate) fn end(app: &mut FilmcraftApp) {
-    app.ui.gfx_edit = None;
+    let Some(edit) = app.ui.gfx_edit.take() else { return };
+    if let Some(mark) = edit.created
+        && edit.epoch == Some(app.session.document_epoch)
+        && current_layer_text(&app.session, edit.clip, edit.layer).is_some_and(str::is_empty)
+    {
+        app.session.revert_to(mark);
+    }
 }
 
 /// Return the nonempty selected character range for the requested layer.
@@ -80,6 +88,11 @@ pub(crate) fn control_offsets(app: &FilmcraftApp) -> Option<(usize, usize)> {
 fn resolve_gfx_edit(session: &Session, ed: &GfxEdit) -> Option<(usize, u64, u64)> {
     let seq = session.active_sequence()?;
     let (_, it) = seq.find_item(ClipId(ed.clip))?;
+    // the text is edited where it shows: a playhead before the clip's start or at or past its end leaves no text to type into
+    let playhead = session.playhead();
+    if playhead < it.start || playhead >= it.end() {
+        return None;
+    }
     let indices = layer_indices(&it.effects);
     let resolved = if ed.uid != 0 {
         indices.iter().position(|&ei| it.effects.get(ei).and_then(|e| e.layer.as_ref()).is_some_and(|x| x.uid == ed.uid))
@@ -105,7 +118,7 @@ fn resolve_gfx_edit(session: &Session, ed: &GfxEdit) -> Option<(usize, u64, u64)
 }
 
 /// Follow the edited layer through reorders, deletions and undo, and drop the session when its
-/// layer or document is gone, whether or not the monitor is drawn.
+/// layer or document is gone or the playhead has left its clip, whether or not the monitor is drawn.
 pub(crate) fn reconcile(app: &mut FilmcraftApp) {
     let Some(ed) = app.ui.gfx_edit.clone() else { return };
     let epoch = app.session.document_epoch;

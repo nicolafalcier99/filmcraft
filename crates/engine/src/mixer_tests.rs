@@ -844,6 +844,23 @@ fn set_ducking_refusals() {
     assert_eq!(duck_of(&s, 1).unwrap().param("amount").unwrap().value, ParamValue::Float(20.0));
 }
 
+/// "-12 dB" is the natural way to ask for a cut; clamped into the range it became 0 dB, an "ok" that ducked nothing.
+#[test]
+fn set_ducking_refuses_a_negative_amount() {
+    let mut s = demo();
+    let (min, max) = duck_range("amount");
+    let range = format!("{min} to {max}");
+    // on a strip without Ducking: nothing is added
+    refused(&mut s, json!({"strip": "A2", "listen": ["A1"], "amountDb": -12.0}), &range);
+    assert!(duck_of(&s, 1).is_none());
+    // on a strip with one: its amount stays
+    s.execute("mixer.setDucking", json!({"strip": "A2", "listen": ["A1"], "amountDb": 20.0})).unwrap();
+    refused(&mut s, json!({"strip": "A2", "amountDb": -12.0}), &range);
+    // a positive amount still ducks
+    let r = s.execute("mixer.setDucking", json!({"strip": "A2", "amountDb": 12.0})).unwrap();
+    assert!(r["amountDb"].as_f64().unwrap() > min, "{r}");
+}
+
 #[test]
 fn ducking_is_one_undo_step_and_remove_takes_it_away() {
     let mut s = demo();

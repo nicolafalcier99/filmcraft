@@ -30,6 +30,18 @@ fn lumetri_text(s: &Session, clip: ClipId, p: &str) -> String {
     }
 }
 
+fn effect_names(s: &Session, clip: ClipId) -> Vec<String> {
+    let q = s.active_sequence().unwrap();
+    q.find_item(clip).unwrap().1.effects.iter().map(|e| e.effect.clone()).collect()
+}
+
+/// The middle of the last V1 clip other than `clip` (a different shot, for Apply Match).
+fn other_shot(s: &Session, clip: ClipId) -> filmcraft_time::Tick {
+    let q = s.active_sequence().unwrap();
+    let other = q.video_tracks[0].items.iter().rfind(|i| i.id != clip).unwrap();
+    other.start + filmcraft_time::Tick(other.duration.0 / 2)
+}
+
 fn mean(img: &filmcraft_render::Image) -> [f32; 3] {
     assert!(img.px.iter().any(|v| *v > 0.01), "blank render");
     let mut m = [0f64; 3];
@@ -51,6 +63,7 @@ fn tmp(name: &str) -> String {
 fn import_lut_set_input_and_look_then_undo() {
     let mut s = demo();
     let clip = pick_clip(&mut s);
+    let effects = effect_names(&s, clip);
     let before = mean(&s.render_program(0.125).unwrap());
     // a LUT that swaps red and blue
     let path = tmp("swap.cube");
@@ -82,11 +95,13 @@ fn import_lut_set_input_and_look_then_undo() {
     let js = serde_json::to_string(&*s.project).unwrap();
     let back: filmcraft_project::Project = serde_json::from_str(&js).unwrap();
     assert_eq!(back.luts, s.project.luts);
-    // undo the look, the section toggles and the input LUT
+    // undo the look, the section toggles and the input LUT, which takes its import and the Color
+    // Grading it applied with it
     for _ in 0..4 {
         s.execute("edit.undo", json!({})).unwrap();
     }
-    assert_eq!(lumetri_text(&s, clip, "look_lut"), "");
+    assert_eq!(effect_names(&s, clip), effects);
+    assert!(s.project.luts.is_empty());
     let _ = std::fs::remove_file(&path);
 }
 
@@ -135,10 +150,8 @@ fn set_param_fills_in_parameters_missing_from_old_instances() {
 fn apply_match_grades_the_clip_towards_the_reference() {
     let mut s = demo();
     let clip = pick_clip(&mut s);
-    let q = s.active_sequence().unwrap();
-    // reference: the middle of the last clip on V1 (a different shot)
-    let other = q.video_tracks[0].items.iter().rfind(|i| i.id != clip).unwrap();
-    let reference = other.start + filmcraft_time::Tick(other.duration.0 / 2);
+    let effects = effect_names(&s, clip);
+    let reference = other_shot(&s, clip);
     let r = s.execute("lumetri.applyMatch", json!({"referenceTime": reference.0, "faceDetection": true})).unwrap();
     let (before, after) = (r["distanceBefore"].as_f64().unwrap(), r["distanceAfter"].as_f64().unwrap());
     assert!(after < before * 0.8, "match improves the statistics distance: {r}");
@@ -148,15 +161,41 @@ fn apply_match_grades_the_clip_towards_the_reference() {
         .iter()
         .any(|w| e.param(w).and_then(|p| p.value.as_vec2()).is_some_and(|v| v.x.abs() + v.y.abs() > 1e-3));
     assert!(moved, "{r}");
-    // one undo step
+    // one undo step, with the Color Grading it applied
     s.execute("edit.undo", json!({})).unwrap();
-    let q = s.active_sequence().unwrap();
-    let e = q.find_item(clip).unwrap().1.effects.iter().find(|e| e.effect == "lumetri").unwrap();
-    assert_eq!(e.param("wheel_midtones").and_then(|p| p.value.as_vec2()).map(|v| v.x), Some(0.0));
-    // a reference inside the clip itself is refused
+    assert_eq!(effect_names(&s, clip), effects);
+    // a reference inside the clip itself is refused, and leaves no Color Grading behind
     let inside = s.playhead();
     assert!(s.execute("lumetri.applyMatch", json!({"referenceTime": inside.0})).is_err());
     assert!(s.execute("lumetri.applyMatch", json!({})).is_err());
+    assert_eq!(effect_names(&s, clip), effects);
+}
+
+/// A Color Grading command on a clip without Color Grading applies it in the command's own undo
+/// step: one undo gives the clip back as it was, and redo brings the whole command back.
+#[test]
+fn lumetri_commands_on_a_clip_without_grading_are_one_undo_step() {
+    for cmd in ["lumetri.setInputLut", "lumetri.setLook", "lumetri.setSection", "lumetri.applyMatch"] {
+        let mut s = demo();
+        let clip = pick_clip(&mut s);
+        let before = effect_names(&s, clip);
+        assert!(!before.iter().any(|e| e == "lumetri"), "{cmd}: the clip starts without Color Grading: {before:?}");
+        let params = match cmd {
+            "lumetri.setSection" => json!({"clip": clip.0, "section": "vignette"}),
+            "lumetri.applyMatch" => json!({"clip": clip.0, "referenceTime": other_shot(&s, clip).0}),
+            _ => json!({"clip": clip.0, "lut": ""}),
+        };
+        let steps = s.history.undo.len();
+        s.execute(cmd, params).unwrap();
+        let after = effect_names(&s, clip);
+        assert!(after.iter().any(|e| e == "lumetri"), "{cmd}: {after:?}");
+        assert_eq!(s.history.undo.len(), steps + 1, "{cmd} is one undo step");
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(effect_names(&s, clip), before, "{cmd}: one undo takes the Color Grading back too");
+        assert_eq!(s.history.undo.len(), steps);
+        s.execute("edit.redo", json!({})).unwrap();
+        assert_eq!(effect_names(&s, clip), after, "{cmd}: redo brings it back");
+    }
 }
 
 #[test]

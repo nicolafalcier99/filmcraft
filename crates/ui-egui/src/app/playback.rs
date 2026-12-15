@@ -5,6 +5,7 @@ use crate::state;
 #[cfg(test)]
 use filmcraft_engine::Session;
 use filmcraft_project::marked_end;
+use filmcraft_time::FrameRate;
 
 impl FilmcraftApp {
     // ---------------------------------------------------------------- playback
@@ -40,7 +41,7 @@ impl FilmcraftApp {
         if speed > 0.0
             && self.session.prefs.timeline.return_to_beginning
             && !self.session.voiceover.recording()
-            && self.session.playhead() >= dur - self.session.sequence_rate().frame_duration()
+            && self.session.playhead() >= last_frame(self.session.sequence_rate(), dur)
         {
             self.session.set_playhead(Tick::ZERO);
         }
@@ -50,6 +51,10 @@ impl FilmcraftApp {
         }
         self.playback.playing = true;
         self.playback.speed = speed;
+        // A bound from an earlier marked play (In to Out, To Out) never carries into a new play or
+        // a J/L shuttle; those commands set it again after this call.
+        self.playback.stop_at = None;
+        self.playback.rest_at = None;
         self.playback.anchor_tick = self.session.playhead();
         self.playback.anchor_time = -1.0; // set when the preroll ends
         self.playback.smooth_playhead = None;
@@ -374,7 +379,7 @@ impl FilmcraftApp {
                 self.session.set_playhead(lo);
                 self.play(self.playback.speed);
             } else {
-                self.session.set_playhead(hi - rate.frame_duration());
+                self.session.set_playhead(last_frame(rate, hi));
                 self.stop_by_itself(ctx);
             }
         } else if t <= reverse_end && self.playback.speed < 0.0 {
@@ -385,6 +390,56 @@ impl FilmcraftApp {
             self.playback.smooth_playhead = Some((self.smooth_playhead(t, now), now));
         }
         ctx.request_repaint();
+    }
+}
+
+/// Start of the last frame that shows anything before `end`. An audio edge may end between two
+/// frames (Edit Audio Between Frames), so `end - frame_duration` is not always on a frame.
+fn last_frame(rate: FrameRate, end: Tick) -> Tick {
+    rate.tick_of(rate.frame_at(end - Tick(1)).max(0))
+}
+
+#[cfg(test)]
+mod end_restart_tests {
+    use super::*;
+
+    /// Play to the end, then Play again: it starts over from the beginning, also when the music
+    /// runs on past the last frame by part of a frame.
+    #[test]
+    fn play_after_the_end_returns_to_the_start_when_audio_ends_between_frames() {
+        for part in [0, 2, 4] {
+            let mut session = Session::default();
+            session.execute("file.openDemoProject", json!({})).unwrap();
+            session.prefs.timeline.return_to_beginning = true;
+            let rate = session.sequence_rate();
+            let fd = rate.frame_duration();
+            if part > 0 {
+                let seq = session.active_sequence().unwrap();
+                let last = seq.audio_tracks.iter().flat_map(|t| &t.items).max_by_key(|c| c.end()).unwrap();
+                assert_eq!(last.end(), seq.duration(), "the audio clip ends the sequence");
+                let clip = last.id.0;
+                session.execute("timeline.trim", json!({"clip": clip, "edge": "out", "mode": "regular", "delta": fd.0 / part})).unwrap();
+            }
+            let ctx = egui::Context::default();
+            let mut app = FilmcraftApp::new(session, &egui::Context::default());
+            app.audio = None;
+            let dur = app.session.active_sequence().map(|q| q.duration()).unwrap();
+            assert_eq!(rate.snap(dur) == dur, part == 0, "premise: the end is between frames only after the trim");
+            app.session.set_playhead(rate.snap(dur) - rate.tick_of(6));
+            app.play(1.0);
+            app.end_preroll(0.0);
+            app.set_now_for_test(2.0);
+            let mut output = ctx.run_ui(egui::RawInput { time: Some(2.0), ..Default::default() }, |ui| app.advance_playback(ui.ctx()));
+            output.textures_delta.clear();
+            assert!(!app.playback.playing, "playback stops by itself at the end");
+            let parked = app.session.playhead();
+            assert!(parked > Tick::ZERO && parked < dur && dur - parked < fd + fd, "parked at the end: {parked:?} of {dur:?}");
+            assert_eq!(rate.snap(parked), parked, "parked on a frame");
+            app.play(1.0);
+            assert!(app.playback.playing);
+            assert_eq!(app.session.playhead(), Tick::ZERO, "Play after the end starts over (trim 1/{part} frame)");
+            app.stop();
+        }
     }
 }
 

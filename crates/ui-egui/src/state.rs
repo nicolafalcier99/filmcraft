@@ -869,6 +869,10 @@ pub struct GfxEdit {
     /// same clip and layer ids.
     #[serde(skip)]
     pub epoch: Option<u64>,
+    /// Where the undo history stood before the Type tool made this layer: a session that ends with the layer's text
+    /// empty takes the layer (and its new clip) back to there, leaving no step.
+    #[serde(skip)]
+    pub created: Option<filmcraft_engine::UndoMark>,
 }
 
 fn shown() -> bool {

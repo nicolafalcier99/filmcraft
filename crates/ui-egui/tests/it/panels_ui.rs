@@ -99,6 +99,25 @@ fn every_panel_opens_from_the_window_menu() {
     }
 }
 
+/// The header's Volume button shows the Audio Track Mixer, the way Search shows Effects: from Home as well, where
+/// it brings the editor back.
+#[test]
+fn the_header_volume_button_shows_the_audio_track_mixer() {
+    use filmcraft_ui_egui::state::Mode;
+    let mut d = Driver::demo();
+    assert!(!d.has("panel.AudioTrackMixer"), "the Editing workspace starts without the mixer");
+    d.click("header.home");
+    assert_eq!(d.app().ui.mode, Mode::Home);
+    d.click("header.volume");
+    d.frames(3);
+    assert_eq!(d.app().ui.mode, Mode::Edit, "Volume opens the editor");
+    assert!(d.has("panel.tab.AudioTrackMixer"), "the mixer has a tab");
+    assert!(d.has("panel.AudioTrackMixer"), "the mixer is the tab shown");
+    assert_eq!(d.ok("ui.inspect", json!({}))["ui"]["focused"], json!("AudioTrackMixer"));
+    let status = d.app().ui.status.clone();
+    assert!(!status.contains("Audio Track Mixer"), "the click opens the panel instead of pointing to it: {status}");
+}
+
 /// #284 point 3: the panel menu's Maximize Frame keeps the layout (Restore Frame brings it back),
 /// and closing every panel still leaves a dock that Window ▸ can reopen panels into.
 #[test]

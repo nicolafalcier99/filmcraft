@@ -9,7 +9,7 @@
 
 use craft::timeline::{ClipEdit, TrimKind};
 use filmcraft_project::{ClipId, Sequence, TrackId, TrackKind};
-use filmcraft_time::FrameRate;
+use filmcraft_time::{FrameRate, Tick};
 
 use super::preview::carried_move;
 use crate::FilmcraftApp;
@@ -24,23 +24,37 @@ pub(super) fn grid(app: &FilmcraftApp, seq: &Sequence, track: TrackId) -> Option
 
 /// `edit` as it is shown and applied: on frames again where it takes anything but audio clips. An edit that moves what
 /// comes after it on other tracks (a ripple trim, an insert, a track select drag, a cut through all tracks) takes
-/// pictures and captions with it, so it stays on frames too.
+/// pictures and captions with it, so it stays on frames too. An insert lands on a frame, switch on or off: it cuts every
+/// sync-locked track where its first clip lands, and that clip may start between frames.
 pub(super) fn held(app: &FilmcraftApp, edit: &ClipEdit) -> ClipEdit {
     let mut edit = edit.clone();
     let Some(seq) = app.session.active_sequence() else { return edit };
+    let rate = seq.settings.frame_rate;
+    if let ClipEdit::Move { clips, delta, track_delta, copy, insert: true, .. } = &mut edit {
+        // the time the first carried clip lands at goes on a frame, not only the distance: a clip that starts between
+        // frames would otherwise open the gap, and cut the pictures, between them
+        let named: Vec<ClipId> = clips.iter().map(|clip| ClipId(clip.0)).collect();
+        let carried = carried_move(app, seq, &named, *delta, *track_delta, *copy);
+        let first = carried.clips.iter().filter_map(|(clip, _)| seq.find_item(*clip)).map(|(_, item)| item.start).min();
+        if (*delta != Tick::ZERO || *track_delta != 0)
+            && let Some(first) = first
+        {
+            *delta = rate.snap_nearest(first + *delta) - first;
+        }
+        return edit;
+    }
     if !app.ui.extras.audio_between_frames {
         return edit;
     }
-    let rate = seq.settings.frame_rate;
     let audio_only = |clips: &[ClipId]| {
         clips.iter().all(|clip| seq.find_item(*clip).and_then(|(track, _)| seq.track(track)).is_some_and(|track| track.kind == TrackKind::Audio))
     };
     let with_links = |clips: &[ClipId]| filmcraft_engine::commands::with_links(&app.session, clips);
     match &mut edit {
-        ClipEdit::Move { clips, delta, track_delta, copy, insert, .. } => {
+        ClipEdit::Move { clips, delta, track_delta, copy, .. } => {
             let named: Vec<ClipId> = clips.iter().map(|clip| ClipId(clip.0)).collect();
             let carried: Vec<ClipId> = carried_move(app, seq, &named, *delta, *track_delta, *copy).clips.iter().map(|(clip, _)| *clip).collect();
-            let all_tracks = *insert || matches!(app.ui.tool, Tool::TrackSelectForward | Tool::TrackSelectBackward);
+            let all_tracks = matches!(app.ui.tool, Tool::TrackSelectForward | Tool::TrackSelectBackward);
             if all_tracks || !audio_only(&carried) {
                 *delta = rate.snap_nearest(*delta);
             }
@@ -73,7 +87,6 @@ pub(super) fn held(app: &FilmcraftApp, edit: &ClipEdit) -> ClipEdit {
 mod tests {
     use craft::timeline::{ClipEdge, ClipId as FwClip};
     use filmcraft_project::TrackItem;
-    use filmcraft_time::Tick;
 
     use super::*;
 
@@ -149,6 +162,27 @@ mod tests {
             ClipEdit::Move { clips: vec![FwClip(linked.id.0)], delta: fine, track_delta: 0, new_track: false, copy: false, insert: false },
         ] {
             assert!(on_frames(&app, delta_of(&held(&app, &edit))), "{edit:?} is on frames");
+        }
+    }
+
+    #[test]
+    fn an_insert_of_audio_that_starts_between_frames_lands_on_a_frame_switch_on_or_off() {
+        let (mut app, music, _) = demo();
+        let fine = fine(&app);
+        let rate = app.session.active_sequence().unwrap().settings.frame_rate;
+        let (track, _) = app.session.active_sequence().unwrap().find_item(music.id).unwrap();
+        let moves = serde_json::json!([{"clip": music.id.0, "track": track.0, "time": (music.start + fine).0}]);
+        app.session.execute("timeline.move", serde_json::json!({"moves": moves, "insert": false, "linked": false})).unwrap();
+        let start = app.session.active_sequence().unwrap().find_item(music.id).unwrap().1.start;
+        assert!(!on_frames(&app, start), "premise: the music starts between frames");
+        for switch in [true, false] {
+            app.ui.extras.audio_between_frames = switch;
+            for asked in [rate.tick_of(-150), rate.tick_of(80), rate.tick_of(5) + fine] {
+                let edit = ClipEdit::Move { clips: vec![FwClip(music.id.0)], delta: asked, track_delta: 0, new_track: false, copy: false, insert: true };
+                let delta = delta_of(&held(&app, &edit));
+                assert!(on_frames(&app, start + delta), "switch {switch}: an insert by {asked:?} lands at {:?}, between frames", start + delta);
+                assert!(delta - asked <= rate.tick_of(1) && asked - delta <= rate.tick_of(1), "switch {switch}: {delta:?} stays within a frame of {asked:?}");
+            }
         }
     }
 

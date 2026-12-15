@@ -177,16 +177,26 @@ pub(crate) fn canvas_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     if path.closed {
         let outline: Vec<_> = path.flatten(0.5).into_iter().map(point).collect();
         // the feather handle sits half the feather outside the expansion contour and moves at twice the pointer
-        let mut handles = vec![
-            OffsetHandle::new(0, tl!("Feather"), feather, expansion + feather / 2.0, OffsetMark::Circle, OffsetPlace::Top).rate(2.0).min(0.0),
-            OffsetHandle::new(1, tl!("Expansion"), expansion, expansion, OffsetMark::Diamond, OffsetPlace::Bottom),
-        ];
+        // While a drag runs, the handles are bound as it left them: their distances come from the feather and
+        // expansion, which the drag changes, while its proposals keep the press's distances, so live distances would
+        // read as the host changing the value and end the drag after its first step.
+        let mut handles = app.offset_drag.as_ref().filter(|(of, _)| *of == merge).map(|(_, handles)| handles.clone()).unwrap_or_else(|| {
+            vec![
+                OffsetHandle::new(0, tl!("Feather"), feather, expansion + feather / 2.0, OffsetMark::Circle, OffsetPlace::Top).rate(2.0).min(0.0),
+                OffsetHandle::new(1, tl!("Expansion"), expansion, expansion, OffsetMark::Diamond, OffsetPlace::Bottom),
+            ]
+        });
         let output = OffsetHandles::new(tl!("Mask offsets"), &outline, Bind::bound(&mut handles))
             .automation_key("program.mask")
             .object_transform(to_doc)
             .canvas_layer(CanvasLayer::UnderControls)
             .show_at(ui, canvas_rect);
         for event in output.edit.events {
+            match &event {
+                EditEvent::Begin { .. } => app.offset_drag = Some((merge.clone(), handles.clone())),
+                EditEvent::Update { value, .. } => app.offset_drag = Some((merge.clone(), value.clone())),
+                _ => app.offset_drag = None,
+            }
             // Begin carries no value: the gesture starts from the mask's own numbers
             let value = |key: u64, current: f64| event.value().and_then(|handles| handles.iter().find(|h| h.key == key)).map_or(current, |h| h.value);
             let mut params = target.clone();

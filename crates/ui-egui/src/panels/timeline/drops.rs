@@ -79,7 +79,9 @@ fn destination(app: &FilmcraftApp, seq: &Sequence, spot: &Spot, item: ItemId, so
         return Some(Dest::Row { kind: track.kind, index, id: track.id.0 });
     }
     let kind = kind_of(spot.new_track?)?;
-    let has = app.session.project.item(item).is_some_and(|i| if kind == TrackKind::Video { i.has_video() } else { i.has_audio() });
+    // a subclip carries its parent media's streams
+    let (has_video, has_audio) = app.session.project.source_streams(item);
+    let has = if kind == TrackKind::Video { has_video } else { has_audio };
     (has && carries(kind)).then_some(Dest::New(kind))
 }
 
@@ -360,8 +362,11 @@ fn apply_template(app: &mut FilmcraftApp, spot: &Spot, template: &str) {
     }
 }
 
+/// Applies a dropped effect or preset to the clip under the pointer and selects that clip; dropped
+/// on one of the selected clips, it goes to the whole selection, as a double-click on its row does,
+/// and the selection stays. A transition goes on the edge under the pointer.
 fn apply_effect(app: &mut FilmcraftApp, spot: &Spot, effect: &str) {
-    let (clip, transition) = {
+    let (clip, whole, transition) = {
         let Some(seq) = app.session.active_sequence() else { return };
         let Some(l) = landing(seq, spot) else { return };
         let transition = if transition_kind(effect).is_some() {
@@ -370,18 +375,21 @@ fn apply_effect(app: &mut FilmcraftApp, spot: &Spot, effect: &str) {
         } else {
             None
         };
-        (l.clip, transition)
+        let whole = transition.is_none() && app.session.state.selection.contains(&l.clip);
+        (l.clip, whole, transition)
     };
+    let clips: Vec<u64> = if whole { app.session.state.selection.iter().map(|c| c.0).collect() } else { vec![clip.0] };
     let result = if let Some(name) = effect.strip_prefix("preset:") {
-        app.session.execute("presets.apply", json!({"preset": name, "clips": [clip.0]}))
+        app.session.execute("presets.apply", json!({"preset": name, "clips": clips}))
     } else if let Some(name) = effect.strip_prefix(crate::drag::LUMETRI_PRESET_PREFIX) {
-        app.session.execute("lumetri.applyPreset", json!({"name": name, "clips": [clip.0]}))
+        app.session.execute("lumetri.applyPreset", json!({"name": name, "clips": clips}))
     } else if let Some(params) = transition {
         app.session.execute("effects.apply", params)
     } else {
-        app.session.execute("effects.apply", json!({"effect": effect, "clips": [clip.0]}))
+        app.session.execute("effects.apply", json!({"effect": effect, "clips": clips}))
     };
     match result {
+        Ok(_) if whole => {}
         Ok(_) => {
             if let Err(e) = app.session.execute("timeline.select", json!({"clips": [clip.0]})) {
                 fail(app, e);

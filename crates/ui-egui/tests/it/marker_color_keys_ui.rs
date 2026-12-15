@@ -141,3 +141,32 @@ fn a_renamed_label_shows_as_typed_in_a_translated_menu() {
         assert_ne!(item.label, "Music", "{id}");
     }
 }
+
+/// Each chip of the Markers colour filter row is a toggle: `ui.elements` reports whether its colour is shown, off as
+/// well as on, and a click flips that state as it hides the colour's markers.
+#[test]
+fn the_marker_colour_filter_chips_report_whether_their_colour_is_shown() {
+    let mut d = Driver::new();
+    d.exec("markers.clearAll", json!({}));
+    d.exec("markers.add", json!({"frame": 10, "name": "green"}));
+    d.exec("markers.add", json!({"frame": 20, "name": "red", "color": "Rose"}));
+    d.ok("ui.panel.show", json!({"panel": "Markers"}));
+    d.frames(3);
+    let chips = |d: &mut Driver| d.ok("ui.elements", json!({"prefix": "markers.filter."})).as_array().expect("elements").clone();
+    let toggled = |d: &mut Driver, id: &str| chips(d).iter().find(|e| e["id"] == id).unwrap_or_else(|| panic!("{id} is shown"))["toggled"].clone();
+    let shown = chips(&mut d);
+    assert!(!shown.is_empty(), "the filter row has chips");
+    for chip in &shown {
+        assert_eq!(chip["toggled"], json!(true), "every colour is shown at first: {chip}");
+    }
+    let rows = d.ids("markers.row.").len();
+    d.click("markers.filter.Rose");
+    d.frames(2);
+    assert_eq!(d.ids("markers.row.").len(), rows - 1, "the Rose marker is hidden");
+    assert_eq!(toggled(&mut d, "markers.filter.Rose"), json!(false), "the hidden colour's chip reports off");
+    assert_eq!(chips(&mut d).len(), shown.len(), "a hidden colour keeps its chip");
+    d.click("markers.filter.Rose");
+    d.frames(2);
+    assert_eq!(d.ids("markers.row.").len(), rows, "the Rose marker is shown again");
+    assert_eq!(toggled(&mut d, "markers.filter.Rose"), json!(true), "the shown colour's chip reports on");
+}

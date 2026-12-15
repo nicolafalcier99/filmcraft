@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use filmcraft_audio_dsp::channels::{self as chans, Layout, Mixdown};
 use filmcraft_frame::AudioBuffer;
 use filmcraft_project::{AudioChannels, Project, Sequence, Track, TrackId, TrackItem};
-use filmcraft_time::{Tick, TimeRange};
+use filmcraft_time::{TICKS_PER_SECOND, Tick, TimeRange};
 
 use crate::mixer::Override;
 use crate::{SourceProvider, transitions};
@@ -431,14 +431,17 @@ fn raw_channels(item: &TrackItem, src: SourceAudio, x0: i64, len: usize, sr: u32
         // Maintain Audio Pitch: time-stretched (falls back to varispeed for a span too long to read)
         Some(stretched)
     } else {
-        // varispeed: read a longer span and resample linearly
+        // varispeed: read a longer span and resample linearly from the exact source position of a0,
+        // its fraction of a sample included, so a span sounds the same however requests cut it
         let span = ((n as f64) * speed).ceil() as usize + 2;
-        let s0 = if item.reverse { src_start_ticks.to_units_floor(sr as i64) - span as i64 } else { src_start_ticks.to_units_floor(sr as i64) };
-        src(s0, span).map(|raw| {
+        let whole = src_start_ticks.to_units_floor(sr as i64);
+        let frac = (src_start_ticks.0 as i128 * sr as i128).rem_euclid(TICKS_PER_SECOND as i128) as f64 / TICKS_PER_SECOND as f64;
+        let s0 = if item.reverse { whole - span as i64 } else { whole };
+        src(s0, span + 1).map(|raw| {
             let mut b = AudioBuffer::silence(sr, raw.channel_count(), n);
             for (c, ch) in raw.channels.iter().enumerate() {
                 for i in 0..n {
-                    let pos = if item.reverse { span as f64 - 1.0 - i as f64 * speed } else { i as f64 * speed };
+                    let pos = if item.reverse { span as f64 - 1.0 + frac - i as f64 * speed } else { frac + i as f64 * speed };
                     let i0 = pos.floor().max(0.0) as usize;
                     let fr = (pos - i0 as f64) as f32;
                     let a = ch.get(i0).copied().unwrap_or(0.0);
@@ -585,5 +588,23 @@ mod tests {
         let whole = raw_channels(&it, &ramp, 0, 200, 48_000, 2);
         let second = raw_channels(&it, &ramp, 100, 100, 48_000, 2);
         assert!((second[0][0] - whole[0][100]).abs() < 1e-4, "block 2 starts at {}, the whole read has {} there", second[0][0], whole[0][100]);
+    }
+
+    /// A slowed clip reads its source from the exact position of a request's first sample, its
+    /// fraction of a source sample included: a span sounds the same however the requests cut it.
+    #[test]
+    fn a_varispeed_span_is_the_same_however_the_requests_cut_it() {
+        for (speed, reverse) in [(0.37, false), (0.5, false), (0.75, false), (0.37, true), (0.5, true)] {
+            let mut it = item(speed);
+            it.reverse = reverse;
+            let whole = raw_channels(&it, &ramp, 0, 1000, 48_000, 2);
+            for k in [1usize, 63, 64, 101, 333] {
+                let head = raw_channels(&it, &ramp, 0, k, 48_000, 2);
+                let tail = raw_channels(&it, &ramp, k as i64, 1000 - k, 48_000, 2);
+                let cut: Vec<f32> = head[0].iter().chain(&tail[0]).copied().collect();
+                let off = whole[0].iter().zip(&cut).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+                assert!(off < 2e-8, "{speed}× (reversed: {reverse}) cut at {k}: off by {off} (a source sample is 1e-6)");
+            }
+        }
     }
 }

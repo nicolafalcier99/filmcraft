@@ -49,9 +49,42 @@ fn generic_params(effect: &str) -> impl Iterator<Item = &'static filmcraft_proje
 
 /// The editor dialog the host keeps open for a target.
 pub(crate) struct FxEditorDialog {
+    /// A clip target's `index` is kept on the effect by [`follow`].
     target: FxTarget,
+    /// The dialog's id key, fixed when it opens (a clip effect's index can change while it is open).
+    key: String,
+    /// Clip targets: the effect the window edits, found again when effects before it come or go.
+    anchor: Option<Anchor>,
     view: Option<FxView>,
     edits: Vec<FxEdit>,
+}
+
+/// A clip effect told apart from its neighbours without its list position, which changes when
+/// effects are inserted or removed before it (Essential Sound adds its own ahead of the user's): the
+/// effect id, whether Essential Sound manages it, and how many alike come before it.
+struct Anchor {
+    effect: String,
+    essential: bool,
+    nth: usize,
+}
+
+impl Anchor {
+    fn matches(&self, e: &EffectInstance) -> bool {
+        e.effect == self.effect && e.essential == self.essential
+    }
+
+    /// The anchor of effect `index` in `effects`.
+    fn of(effects: &[EffectInstance], index: usize) -> Option<Self> {
+        let e = effects.get(index)?;
+        let probe = Self { effect: e.effect.clone(), essential: e.essential, nth: 0 };
+        let nth = effects.iter().take(index).filter(|o| probe.matches(o)).count();
+        Some(Self { nth, ..probe })
+    }
+
+    /// Where the anchored effect is in `effects` now.
+    fn find(&self, effects: &[EffectInstance]) -> Option<usize> {
+        effects.iter().enumerate().filter(|(_, e)| self.matches(e)).nth(self.nth).map(|(i, _)| i)
+    }
 }
 
 struct FxView {
@@ -83,7 +116,7 @@ impl craft::ui::dialog::StackDialog for FxEditorDialog {
     type Result = ();
 
     fn id(&self) -> craft::ui::dialog::DialogId {
-        craft::ui::dialog::dialog_id(("fxEditor", key(&self.target)))
+        craft::ui::dialog::dialog_id(("fxEditor", &self.key))
     }
 
     fn instance(&self) -> Option<craft::ui::dialog::DialogId> {
@@ -105,7 +138,7 @@ impl craft::ui::dialog::StackDialog for FxEditorDialog {
         let title = format!("{kind} - {name}: {}", view.place);
         let owner = format!("fxEditor.{}", view.inst.effect);
         let shown = Dialog::new(title)
-            .id_salt(key(&self.target))
+            .id_salt(self.key.clone())
             .automation_key(owner)
             .modeless()
             // A tool window beside the edit, as production's floating editor: opening it leaves the focus where it
@@ -594,6 +627,10 @@ pub(crate) fn sync(app: &mut FilmcraftApp, ctx: &egui::Context) {
             let Some(dialog) = host.get_dyn_mut(open.id).and_then(|dialog| dialog.downcast_mut::<FxEditorDialog>()) else {
                 continue;
             };
+            if !follow(app, dialog) {
+                host.close_by_id(open.id);
+                continue;
+            }
             let Some((mut inst, mt, place)) = resolve(app, &dialog.target) else {
                 host.close_by_id(open.id);
                 continue;
@@ -625,6 +662,24 @@ pub(crate) fn sync(app: &mut FilmcraftApp, ctx: &egui::Context) {
             dialog.view = Some(FxView { inst, mt, place, inputs, revision });
         }
     });
+}
+
+/// Keep a clip editor's index on its own effect when effects before it were inserted or removed;
+/// false when that effect is gone. Insert targets are left as they are.
+fn follow(app: &FilmcraftApp, dialog: &mut FxEditorDialog) -> bool {
+    let FxTarget::Clip { clip, index } = &mut dialog.target else {
+        return true;
+    };
+    let Some((_, it)) = app.session.active_sequence().and_then(|seq| seq.find_item(ClipId(*clip))) else {
+        return false;
+    };
+    match dialog.anchor.as_ref().and_then(|anchor| anchor.find(&it.effects)) {
+        Some(at) => {
+            *index = at;
+            true
+        }
+        None => false,
+    }
 }
 
 /// Every frame: take the editors' reported edits.
@@ -783,10 +838,21 @@ fn apply_node(app: &mut FilmcraftApp, target: &FxTarget, pid: &str, event: &craf
     }
 }
 
-/// Open (or raise) the editor for a target.
-pub fn open(_app: &mut FilmcraftApp, ctx: &egui::Context, target: FxTarget) {
+/// Open (or raise) the editor for a target. A clip effect's window is keyed by its [`Anchor`], so
+/// the same effect raises its window after effects before it moved it along.
+pub fn open(app: &mut FilmcraftApp, ctx: &egui::Context, target: FxTarget) {
+    let anchor = match &target {
+        FxTarget::Clip { clip, index } => {
+            app.session.active_sequence().and_then(|seq| seq.find_item(ClipId(*clip))).and_then(|(_, it)| Anchor::of(&it.effects, *index))
+        }
+        FxTarget::Insert { .. } => None,
+    };
+    let key = match (&target, &anchor) {
+        (FxTarget::Clip { clip, .. }, Some(anchor)) => format!("clip-{clip}-{}-{}-{}", anchor.effect, anchor.essential, anchor.nth),
+        _ => key(&target),
+    };
     super::dialogs::host(ctx).with(|host| {
-        host.open(FxEditorDialog { target, view: None, edits: Vec::new() });
+        host.open(FxEditorDialog { target, key, anchor, view: None, edits: Vec::new() });
     });
 }
 

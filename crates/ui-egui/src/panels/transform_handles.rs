@@ -199,8 +199,14 @@ pub(crate) fn canvas_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui, frame: 
 /// lets go of it and a double click inside selects the Motion of the clip under the pointer.
 fn motion_box(app: &mut FilmcraftApp, ui: &mut egui::Ui, room: egui::Rect, sel: Target, def: &'static EffectDef, pl: Placement) {
     let state = pl.state();
-    // no skew or distort gesture: Transform's skew is drawn, not dragged
-    let rules = BoxRules::default().with_scale_origin(ScaleOrigin::Reference).with_aspect_linked(pl.uniform).with_allow(BoxAllow::new(true, false, false));
+    // no skew or distort gesture: Transform's skew is drawn, not dragged. A scale drag stops one
+    // document unit short of the anchor point: the parameters hold no mirror, so a flipped box
+    // would come back unflipped and end the drag.
+    let rules = BoxRules::default()
+        .with_scale_origin(ScaleOrigin::Reference)
+        .with_aspect_linked(pl.uniform)
+        .with_allow(BoxAllow::new(true, false, false))
+        .with_min_side(1.0);
     let label = if def.id == "transform" { tl!("Transform") } else { tl!("Motion") };
     let out = TransformBox::new(label, Bind::given(state), clip_rect(pl.size), 0.0)
         .automation_key("program.transform")

@@ -607,6 +607,35 @@ fn new_bin_then_clear_removes_the_bin() {
     assert_eq!(d.app().session.project.items.len(), items0, "clips already in the project stay");
 }
 
+/// Delete after closing a bin with its triangle never removes a row nobody selected. The selected clip went out of
+/// sight with its bin, the list's keyboard lead fell on the row that took its place (the Sequences bin, with the open
+/// sequence in it) and Delete removed that bin.
+#[test]
+fn delete_after_closing_a_bin_never_removes_an_unselected_row() {
+    let mut d = project_driver();
+    d.exec("project.view.set", json!({"view": "list"}));
+    d.frames(3);
+    let (footage, items) = d.footage();
+    twirl(&mut d, footage);
+    d.frames(3);
+    d.click(&format!("project.item.{}", items[0]));
+    d.frames(2);
+    twirl(&mut d, footage);
+    d.frames(3);
+    let bins = |d: &mut Driver| -> Vec<u64> {
+        d.app().session.project.root.children.iter().filter_map(|e| if let BinEntry::Bin(b) = e { Some(b.id.0) } else { None }).collect()
+    };
+    let (bins_before, items_before) = (bins(&mut d), d.app().session.project.items.keys().copied().collect::<Vec<_>>());
+    let sequence = d.app().session.state.active_sequence;
+    assert!(sequence.is_some(), "the demo has a sequence open");
+    d.key("Delete");
+    d.frames(2);
+    assert_eq!(bins(&mut d), bins_before, "every bin stays");
+    let items_after = d.app().session.project.items.keys().copied().collect::<Vec<_>>();
+    assert!(items_before.iter().all(|i| items_after.contains(i) || i.0 == items[0]), "only the selected clip may go");
+    assert_eq!(d.app().session.state.active_sequence, sequence, "the open sequence stays open");
+}
+
 // ------------------------------------------------------------------------------------ Media Browser
 
 fn media_dir(tag: &str) -> std::path::PathBuf {
@@ -800,7 +829,8 @@ fn media_browser_navigation_import_and_columns() {
     d.ok("ui.click", json!({"x": r[0] + r[2] / 2.0, "y": r[1] + r[3] / 2.0, "command": true}));
     d.frames(2);
     assert_eq!(d.app().session.browser.selection.len(), 2);
-    assert!(d.label("mediaBrowser.count").starts_with("2 of 2"));
+    // the total counts every listed row: the two files and the folder Selects
+    assert!(d.label("mediaBrowser.count").starts_with("2 of 3"));
     d.snapshot("media-browser-list", Some("panel.MediaBrowser"));
     d.click("panel.menu.MediaBrowser");
     d.frames(4);
@@ -833,6 +863,38 @@ fn media_browser_navigation_import_and_columns() {
     d.exec("mediaBrowser.settings", json!({"fileTypes": "image", "view": "list"}));
     d.frames(3);
     assert!(!d.has("mediaBrowser.entry.b-roll.wav") && d.has("mediaBrowser.entry.Selects"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The numbers in the Media Browser status line: `[selected, total]`, or `[total]` with nothing selected.
+fn media_browser_counts(d: &mut Driver) -> Vec<usize> {
+    d.label("mediaBrowser.count").split_whitespace().filter_map(|w| w.parse().ok()).collect()
+}
+
+#[test]
+fn media_browser_count_never_selects_more_than_it_lists() {
+    // a folder that holds only sub-folders
+    let dir = std::env::temp_dir().join(format!("fc-mb-ui-folders-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    for name in ["Shoot-A", "Shoot-B"] {
+        std::fs::create_dir_all(dir.join(name)).unwrap();
+    }
+    let mut d = Driver::with(Session::default());
+    d.ok("ui.panel.show", json!({"panel": "MediaBrowser"}));
+    d.ok("ui.set", json!({"focused": "MediaBrowser"}));
+    d.exec("mediaBrowser.navigate", json!({"path": dir.to_string_lossy()}));
+    d.frames(3);
+    d.wait_for("mediaBrowser.entry.Shoot-A");
+    assert!(d.has("mediaBrowser.entry.Shoot-B"));
+    let listed = media_browser_counts(&mut d);
+    assert_eq!(listed.len(), 1, "nothing selected: one number, {listed:?}");
+    assert!(listed[0] > 0, "the total counts the listed folders: {listed:?}");
+    d.click("mediaBrowser.entry.Shoot-A");
+    d.frames(2);
+    assert_eq!(d.app().session.browser.selection.len(), 1);
+    let counts = media_browser_counts(&mut d);
+    assert_eq!(counts.len(), 2, "selected and total: {counts:?}");
+    assert!(counts[0] <= counts[1], "the selection never outnumbers the listed rows: {counts:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1007,6 +1069,26 @@ fn dragging_a_selection_to_the_timeline_places_every_item() {
     assert_eq!(d.app().session.history.undo.len(), steps + 1, "the drag is one undo step");
     d.exec("edit.undo", json!({}));
     assert_eq!(clips(&mut d), 0);
+}
+
+/// A Project item dropped on the Source monitor opens there, as a double click opens it, and nothing lands on the
+/// Timeline.
+#[test]
+fn dragging_a_project_item_onto_the_source_monitor_opens_it() {
+    let mut d = Driver::demo();
+    let (bin, items) = d.footage();
+    d.ok("ui.menu.invoke", json!({"id": "projectPanel.openBin", "params": {"bin": bin, "how": "inPlace"}}));
+    let before = d.app().session.state.source_item;
+    let item = *items.iter().find(|i| before != Some(ItemId(**i))).expect("a clip that Source does not show");
+    let card = format!("project.item.{item}");
+    d.wait_for(&card);
+    let clips =
+        |d: &mut Driver| d.app().session.active_sequence().map_or(0, |q| q.video_tracks.iter().chain(&q.audio_tracks).map(|t| t.items.len()).sum::<usize>());
+    let placed = clips(&mut d);
+    d.ok("ui.drag", json!({"from": {"id": card}, "to": {"id": "panel.Source", "fx": 0.5, "fy": 0.4}, "steps": 16}));
+    d.frames(4);
+    assert_eq!(d.app().session.state.source_item, Some(ItemId(item)), "the dropped clip shows in Source");
+    assert_eq!(clips(&mut d), placed, "the drop places nothing on the Timeline");
 }
 
 /// Background activation imports into the shown bin, including while the Timeline has audio.

@@ -284,6 +284,21 @@ fn template_export_adds_no_step() {
     }
 }
 
+/// The first caption on a sequence without caption tracks makes its track in the same step; a
+/// caption for a track that does not exist leaves no track behind.
+#[test]
+fn a_caption_with_its_track() {
+    let no_caption_tracks = |s: &mut Session| assert!(s.active_sequence().unwrap().caption_tracks.is_empty(), "the demo has no caption track");
+    one_step("Add Caption", "captions.add", |s| {
+        no_caption_tracks(s);
+        json!({"text": "Hello"})
+    });
+    fails_whole("captions.add", |s| {
+        no_caption_tracks(s);
+        json!({"track": "C9", "text": "Hello"})
+    });
+}
+
 #[test]
 fn a_polygon_with_its_sides() {
     one_step("New Graphic", "graphics.newPolygon", |_| json!({"sides": 5}));

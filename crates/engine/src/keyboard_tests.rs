@@ -111,6 +111,46 @@ fn edit_point_navigation_follows_targets_or_any_track() {
     assert_eq!(s.playhead(), all[1]);
 }
 
+/// Down and Up step past an edit point that stands between two frames (an audio clip trimmed with
+/// Edit Audio Between Frames): the playhead stops on that edge's frame, the next press moves on,
+/// and the presses reach both ends of the sequence.
+#[test]
+fn edit_point_navigation_steps_past_an_edge_between_two_frames() {
+    let mut s = demo();
+    let rate = s.sequence_rate();
+    let fd = rate.frame_duration();
+    let c = s.active_sequence().unwrap().audio_tracks.iter().find(|t| t.items.len() == 1).expect("a track with one clip").items[0].id;
+    s.execute("timeline.trim", json!({"clip": c.0, "edge": "out", "mode": "regular", "delta": (Tick::ZERO - fd * 10 - fd / 2).0})).unwrap();
+    let edge = clip(&s, c.0).end();
+    assert_ne!(rate.snap(edge), edge, "the trim leaves the Out edge between two frames");
+    let all = s.active_sequence().unwrap().edit_points();
+    let (first, last) = (rate.snap(all[0]), rate.snap(*all.last().unwrap()));
+    // Down: every press moves on until the last edit point, stopping on the edge's frame
+    s.set_playhead(Tick::ZERO);
+    let mut stops = vec![s.playhead()];
+    for _ in 0..all.len() {
+        if s.playhead() == last {
+            break;
+        }
+        let at = s.playhead();
+        s.execute("playhead.nextEditAnyTrack", json!({})).unwrap();
+        assert!(s.playhead() > at, "Down moves on from {at:?}");
+        stops.push(s.playhead());
+    }
+    assert_eq!(s.playhead(), last, "Down reaches the last edit point: {stops:?}");
+    assert!(stops.contains(&rate.snap(edge)), "Down stops on the edge's frame: {stops:?}");
+    // Up: every press moves back until the first edit point
+    for _ in 0..all.len() {
+        if s.playhead() == first {
+            break;
+        }
+        let at = s.playhead();
+        s.execute("playhead.prevEditAnyTrack", json!({})).unwrap();
+        assert!(s.playhead() < at, "Up moves back from {at:?}");
+    }
+    assert_eq!(s.playhead(), first, "Up reaches the first edit point");
+}
+
 #[test]
 fn select_clip_at_playhead_next_previous_and_go_to_selected_clip() {
     let mut s = demo();

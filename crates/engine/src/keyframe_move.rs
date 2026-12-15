@@ -51,7 +51,8 @@ pub(crate) fn move_many(s: &mut Session, p: &Value) -> Result<Value> {
     let mut unique = HashSet::new();
     let mut saved = Vec::with_capacity(keys.len());
     let q = s.active_sequence().ok_or(crate::EngineError::NoSequence)?;
-    let frame = q.settings.frame_rate.frame_duration();
+    let rate = q.settings.frame_rate;
+    let frame = rate.frame_duration();
     let (mut low, mut high) = (i64::MIN, i64::MAX);
     for key in &keys {
         if key.param.len() > 256 || !unique.insert(key.clone()) {
@@ -70,12 +71,18 @@ pub(crate) fn move_many(s: &mut Session, p: &Value) -> Result<Value> {
             return Err(bad(COMMAND, "clip has no movable keyframe range"));
         }
         let a = it.moving_source_time_at(it.start);
-        let b = it.moving_source_time_at(it.end() - frame);
-        if key.time < a.min(b) || key.time > a.max(b) {
+        // Destinations stay on the frames inside the clip, also when an edge stands between frames
+        // (audio edited between frames): the first frame at or after the start, the last one before the end.
+        let first = it.moving_source_time_at(rate.tick_of(rate.frame_at(it.start - Tick(1)).saturating_add(1)));
+        let b = it.moving_source_time_at(rate.snap(it.end() - Tick(1)));
+        // The lane shows keys up to the clip end, so any of them may be moved; only destinations
+        // stop at the last frame. A key past it can move in or stay, never further out.
+        let end = it.moving_source_time_at(it.end());
+        if key.time < a.min(end) || key.time > a.max(end) {
             return Err(bad(COMMAND, "keyframe is outside the visible clip range"));
         }
-        let da = (a - key.time).0 as f64 / speed;
-        let db = (b - key.time).0 as f64 / speed;
+        let da = (first.min(b).min(key.time) - key.time).0 as f64 / speed;
+        let db = (first.max(b).max(key.time) - key.time).0 as f64 / speed;
         low = low.max(da.min(db).ceil() as i64);
         high = high.min(da.max(db).floor() as i64);
         saved.push((k.clone(), speed));
@@ -250,6 +257,65 @@ mod tests {
         assert_eq!(s.history.undo.len(), undo + 1);
         s.execute(COMMAND, json!({"keyframes":result["keyframes"],"delta":i64::MAX})).unwrap();
         assert_eq!(s.history.undo.len(), undo + 1, "a boundary no-op creates no edit");
+    }
+
+    #[test]
+    fn a_key_on_the_clip_end_moves_in_but_never_further_out() {
+        let (mut s, keys) = fixture();
+        let clip = ClipId(keys[0]["clip"].as_u64().unwrap());
+        let effect = keys[0]["effect"].as_u64().unwrap() as usize;
+        let frame = s.active_sequence().unwrap().settings.frame_rate.frame_duration();
+        let (end, last) = s
+            .edit_sequence("test end key", |q, _, _| {
+                let it = q.find_item_mut(clip).unwrap().1;
+                let (end, last) = (it.moving_source_time_at(it.end()), it.moving_source_time_at(it.end() - frame));
+                let param = it.effects[effect].params.get_mut("scale").unwrap();
+                let mut k = param.keyframes[0].clone();
+                k.time = end;
+                param.keyframes.push(k);
+                Ok((end, last))
+            })
+            .unwrap();
+        let end_key = json!({"clip":clip.0,"effect":effect,"param":"scale","time":end.0});
+        let out = s.execute(COMMAND, json!({"keyframes":[end_key],"delta":frame.0})).unwrap();
+        assert_eq!(out["delta"], 0, "a key on the clip end never moves further out");
+        let back = -10 * frame.0;
+        let out = s.execute(COMMAND, json!({"keyframes":[end_key, keys[2]],"delta":back})).unwrap();
+        assert_eq!(out["delta"], back);
+        let moved = out["keyframes"][0]["time"].as_i64().unwrap();
+        assert!(moved < end.0 && moved <= last.0, "the end key moved in, onto a visible frame");
+        assert_eq!(out["keyframes"][1]["time"].as_i64().unwrap() - keys[2]["time"].as_i64().unwrap(), moved - end.0);
+    }
+
+    #[test]
+    fn a_key_on_the_last_partial_frame_moves_and_stops_on_frames() {
+        let mut s = Session::default();
+        s.execute("file.openDemoProject", json!({})).unwrap();
+        let q = s.active_sequence().unwrap();
+        let rate = q.settings.frame_rate;
+        let frame = rate.frame_duration();
+        let clip = q.audio_tracks.iter().filter(|t| t.transitions.is_empty()).flat_map(|t| &t.items).find(|it| it.duration > frame * 40).unwrap().id;
+        // The Out stands 0.4 frame past a frame boundary, as audio edited between frames allows.
+        s.execute("timeline.trim", json!({"clip":clip.0,"edge":"out","mode":"regular","delta":-(frame.0 * 3 / 5),"linked":false})).unwrap();
+        let end = s.active_sequence().unwrap().find_item(clip).unwrap().1.end();
+        let last = rate.snap(end - Tick(1));
+        assert!(last < end && last + frame > end, "the clip ends between frames");
+        let key_at = |s: &mut Session, t: Tick| {
+            s.execute("playhead.set", json!({"time":t.0})).unwrap();
+            let added = s.execute("effects.addKeyframe", json!({"clip":clip.0,"effect":"volume","param":"level"})).unwrap();
+            let it = s.active_sequence().unwrap().find_item(clip).unwrap().1;
+            let effect = it.effects.iter().position(|e| e.effect == "volume").unwrap();
+            json!({"clip":clip.0,"effect":effect,"param":"level","time":added["mediaTime"]})
+        };
+        let on_last = key_at(&mut s, last);
+        let out = s.execute(COMMAND, json!({"keyframes":[on_last],"delta":-5 * frame.0})).unwrap();
+        assert_eq!(out["delta"], -5 * frame.0, "a key on the last, partial frame follows a left drag");
+
+        let early = key_at(&mut s, last - frame * 20);
+        let out = s.execute(COMMAND, json!({"keyframes":[early],"delta":frame.0 * 100})).unwrap();
+        let delta = out["delta"].as_i64().unwrap();
+        assert_eq!(delta % frame.0, 0, "a right drag stops on a frame, not between frames");
+        assert_eq!(delta, (frame * 20).0, "it stops on the last frame inside the clip");
     }
 
     #[test]

@@ -396,10 +396,18 @@ impl ClipGesture {
             }
             ClipEdit::Slide { clip, delta } => {
                 let clip = &app_clip(*clip);
-                if let Some((_, it)) = seq.find_item(*clip) {
-                    g.spans.insert(*clip, (it.start + *delta, it.duration, None));
+                // a slide stops where the engine's slide does, as the commit, and shows what it leaves: the clip and
+                // its linked clips moved, the neighbours' edges on their cuts following them
+                let Ok((delta, slid)) = filmcraft_engine::commands::slide_preview(&app.session, *clip, *delta) else { return g };
+                for it in slid.all_tracks().flat_map(|t| &t.items) {
+                    if let Some((_, was)) = seq.find_item(it.id)
+                        && (was.start, was.duration, was.source_in) != (it.start, it.duration, it.source_in)
+                    {
+                        g.spans.insert(it.id, (it.start, it.duration, None));
+                        g.items.insert(it.id, it.clone());
+                    }
                 }
-                g.deltas.push((*clip, *delta));
+                g.deltas.push((*clip, delta));
                 g.follow_edges(seq, Beside::Slides);
             }
             // a slip keeps every clip where it is and shows other media in it: its sound is drawn
@@ -660,6 +668,44 @@ mod tests {
         let (mut app, [_, b, _]) = three_in_a_row();
         let edit = ClipEdit::Slide { clip: fw_clip(b.id), delta: -step };
         assert_transitions_follow(&mut app, edit, "timeline.slide", serde_json::json!({"clip": b.id.0, "delta": -step.0}), Some(b.id), "a slide");
+    }
+
+    /// A slide pulled far past what its neighbours allow is drawn where the release leaves it: the clip stops, the
+    /// neighbours' edges on its cuts follow it and its linked sound goes along.
+    #[test]
+    fn a_slide_past_its_neighbours_is_drawn_where_the_release_leaves_it() {
+        for far in [-1000, 1000] {
+            let (mut app, seq) = demo();
+            let [_, b, _] = seq.video_tracks[0]
+                .items
+                .array_windows()
+                .find(|[a, b, c]| a.end() == b.start && b.end() == c.start && b.link.is_some())
+                .expect("three clips in a row, the middle one linked")
+                .clone();
+            let delta = Tick(far * TICKS_PER_SECOND);
+            let p = update(&app, ClipEdit::Slide { clip: fw_clip(b.id), delta });
+            app.session.execute("timeline.slide", serde_json::json!({"clip": b.id.0, "delta": delta.0})).unwrap();
+            let after = app.session.active_sequence().unwrap().clone();
+            let mut changed = Vec::new();
+            for it in after.all_tracks().flat_map(|t| &t.items) {
+                let was = seq.find_item(it.id).unwrap().1;
+                let shown = p.span(it.id).map(|(start, duration, _)| (start, duration));
+                if (was.start, was.duration) == (it.start, it.duration) {
+                    assert!(shown.is_none_or(|shown| shown == (was.start, was.duration)), "{far} s: {} is drawn where it stays", it.name);
+                } else {
+                    assert_eq!(shown, Some((it.start, it.duration)), "{far} s: {} is drawn where the release leaves it", it.name);
+                    changed.push(it.id);
+                }
+            }
+            let moved = after.find_item(b.id).unwrap().1.start - b.start;
+            assert!(moved != Tick::ZERO && moved.abs() < delta.abs(), "premise, {far} s: the slide stops short of the pointer");
+            assert_eq!(p.delta(b.id), Some(moved), "{far} s: the running delta is the one the release applies");
+            let partners = filmcraft_engine::commands::with_links(&app.session, &[b.id]);
+            assert!(partners.len() > 1, "premise: the clip has linked sound");
+            for c in partners {
+                assert!(changed.contains(&c), "{far} s: the linked clip {c:?} moves with it");
+            }
+        }
     }
 
     #[test]

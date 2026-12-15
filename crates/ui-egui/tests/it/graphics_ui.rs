@@ -129,6 +129,78 @@ fn type_tool_edit_style_and_move() {
     d.shot("shape-layer");
 }
 
+/// A text edit lasts while its graphic plays: once the playhead leaves the clip, before its start or past its end, the
+/// edit ends, the picture has no text box, and typing changes no title that is off screen.
+#[test]
+fn a_text_edit_ends_when_the_playhead_leaves_its_graphic() {
+    let second = 254_016_000_000_i64;
+    for before in [true, false] {
+        let mut d = Driver::demo();
+        d.ok("ui.set", json!({"workspace": "Captions and Graphics"}));
+        d.exec("playhead.set", json!({"seconds": 2}));
+        d.ok("ui.set", json!({"tool": "Type"}));
+        d.frames(3);
+        let pic = d.rect("program.picture");
+        d.ok("ui.click", json!({"x": pic[0] + pic[2] * 0.2, "y": pic[1] + pic[3] * 0.35}));
+        d.ok("ui.type", json!({"text": "Hi"}));
+        d.frames(3);
+        let list = d.exec("graphics.list", json!({}));
+        let clip = list["clip"].as_u64().unwrap();
+        let text = list["layers"][0]["text"].clone();
+        assert!(d.harness.state().ui.gfx_edit.is_some() && d.has("program.textEdit"), "the premise: the title is being edited");
+        let (start, end) = {
+            let (_, it) = d.harness.state().session.active_sequence().unwrap().find_item(filmcraft_project::ClipId(clip)).unwrap();
+            (it.start.0, it.end().0)
+        };
+        let away = if before { start - second } else { end + second };
+        assert!(away >= 0, "the premise: there is a time before the clip");
+        d.exec("playhead.set", json!({"time": away}));
+        d.frames(3);
+        assert!(d.harness.state().ui.gfx_edit.is_none(), "the edit ended off the clip (before its start: {before})");
+        assert!(!d.has("program.textEdit"), "no text box on a picture without the text (before its start: {before})");
+        d.ok("ui.type", json!({"text": "ZZ"}));
+        d.frames(2);
+        let after = d.exec("graphics.list", json!({"clip": clip}));
+        assert_eq!(after["layers"][0]["text"], text, "typing off the clip left the title alone (before its start: {before})");
+    }
+}
+
+/// The clips on the video tracks, and the undo steps.
+fn clips_and_steps(d: &mut Driver) -> (usize, Vec<Value>) {
+    let seq = d.exec("sequence.inspect", json!({}));
+    let clips = seq["video"].as_array().into_iter().flatten().map(|track| track["items"].as_array().map_or(0, Vec::len)).sum();
+    let hist = d.exec("history.list", json!({}));
+    (clips, hist["undo"].as_array().cloned().unwrap_or_default())
+}
+
+#[test]
+fn a_type_tool_click_with_nothing_typed_leaves_no_graphic_behind() {
+    let mut d = Driver::demo();
+    d.ok("ui.set", json!({"workspace": "Captions and Graphics"}));
+    d.exec("playhead.set", json!({"seconds": 2}));
+    d.ok("ui.set", json!({"tool": "Type"}));
+    d.frames(3);
+    let before = clips_and_steps(&mut d);
+    let pic = d.rect("program.picture");
+    let (px, py) = (pic[0] + pic[2] * 0.3, pic[1] + pic[3] * 0.4);
+    d.ok("ui.click", json!({"x": px, "y": py}));
+    assert!(d.app().ui.gfx_edit.is_some(), "the click starts a text edit");
+    d.ok("ui.key", json!({"key": "Escape"}));
+    d.frames(2);
+    assert_eq!(clips_and_steps(&mut d), before, "Escape on an empty text leaves no clip and no step");
+    // a second stray click ended by a third, then a tool change
+    d.ok("ui.click", json!({"x": px, "y": py}));
+    d.frames(2);
+    d.ok("ui.click", json!({"x": px + 80.0, "y": py + 40.0}));
+    d.frames(2);
+    d.ok("ui.set", json!({"tool": "Selection"}));
+    d.frames(2);
+    assert!(d.app().ui.gfx_edit.is_none(), "leaving the Type tool ends the edit");
+    assert_eq!(clips_and_steps(&mut d), before, "stray clicks leave no clip and no step");
+    let hist = d.exec("history.list", json!({}));
+    assert!(hist["redo"].as_array().is_none_or(Vec::is_empty), "nothing to redo: {hist}");
+}
+
 /// The value of `param` on the text layer of graphic clip `clip`, at its first frame.
 fn text_param(d: &mut Driver, clip: u64, param: &str) -> Option<filmcraft_project::ParamValue> {
     let s = &d.harness.state().session;
@@ -149,7 +221,7 @@ fn a_click_on_the_monitor_with_the_vertical_type_tool_creates_vertical_text() {
     let list = d.exec("graphics.list", json!({}));
     let clip = list["clip"].as_u64().unwrap();
     assert_eq!(text_param(&mut d, clip, "vertical").and_then(|v| v.as_bool()), Some(true));
-    assert!(d.harness.state().ui.gfx_edit.is_some(), "the new layer is open for editing");
+    assert!(d.app().ui.gfx_edit.is_some(), "the new layer is open for editing");
 }
 
 /// A drag of a property in the Properties panel is one undo step, so one Cmd+Z restores the
@@ -674,4 +746,42 @@ fn switching_away_from_the_pen_keeps_its_draft_as_a_path() {
     d.frames(2);
     let again = d.exec("graphics.list", json!({}));
     assert_eq!(again["layers"].as_array().map_or(0, Vec::len), before + 1, "the Pen comes back with no draft: {again}");
+}
+
+/// Escape in the Source Text field reverts its typing and gives the keyboard back to the window: the next letter is a
+/// shortcut (C picks the Razor), not typed into the title, and leaves no undo step.
+#[test]
+fn escape_in_the_source_text_gives_the_keyboard_back() {
+    let mut d = Driver::demo();
+    d.ok("ui.set", json!({"workspace": "Captions and Graphics"}));
+    d.exec("playhead.set", json!({"seconds": 2}));
+    d.ok("ui.set", json!({"tool": "Type"}));
+    d.frames(3);
+    let pic = d.rect("program.picture");
+    d.ok("ui.click", json!({"x": pic[0] + pic[2] * 0.2, "y": pic[1] + pic[3] * 0.35}));
+    d.ok("ui.type", json!({"text": "Night Drive"}));
+    d.ok("ui.key", json!({"key": "Escape"}));
+    d.ok("ui.set", json!({"tool": "Selection"}));
+    d.frames(3);
+    let clip = d.exec("graphics.list", json!({}))["clip"].as_u64().expect("the new graphic's clip");
+    let layer_text = |d: &mut Driver| d.exec("graphics.list", json!({"clip": clip}))["layers"][0]["text"].clone();
+    let before = layer_text(&mut d);
+    let undo = |d: &mut Driver| d.exec("history.list", json!({}))["undo"].as_array().map_or(0, Vec::len);
+    let undo_before = undo(&mut d);
+    d.reveal("graphics.sourceText");
+    d.ok("ui.click", json!({"id": "graphics.sourceText"}));
+    d.frames(2);
+    d.ok("ui.type", json!({"text": " src"}));
+    d.frames(2);
+    d.ok("ui.key", json!({"key": "Escape"}));
+    d.frames(3);
+    let focus = d.ok("ui.inspect", json!({}))["keyboardFocus"]["elementIds"].clone();
+    assert!(!focus.as_array().is_some_and(|ids| ids.iter().any(|id| id == "graphics.sourceText")), "Escape gives up the field's keyboard: {focus}");
+    assert_eq!(layer_text(&mut d), before, "Escape reverts the typing");
+    d.ok("ui.type", json!({"text": "c"}));
+    d.ok("ui.key", json!({"key": "C"}));
+    d.frames(3);
+    assert_eq!(layer_text(&mut d), before, "the letter is not typed into the title");
+    assert_eq!(undo(&mut d), undo_before, "no edit is left on the undo list");
+    assert_eq!(d.harness.state().ui.tool, filmcraft_ui_egui::state::Tool::Razor, "C picks the Razor tool");
 }

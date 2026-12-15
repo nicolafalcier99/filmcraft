@@ -196,3 +196,98 @@ fn ripple_delete_shifts_sync_locked_caption_tracks_and_restores_on_undo() {
     assert_eq!(*s.project, *after, "redo restores rippled captions");
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// A picture with its sound at frame 48 (V1, A1) and a 24-frame tone at frame 24 on A2, whose
+/// `edge` Edit Audio Between Frames then moves by half a frame: [picture, sound, tone].
+fn tone_between_frames(s: &mut Session, edge: &str, at: i64) -> [ClipId; 3] {
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    s.execute("file.newSequence", json!({"name": "Between frames", "video": 1, "audio": 2})).unwrap();
+    let rate = s.sequence_rate();
+    let item = s.project.items.values().find(|i| i.has_video() && i.has_audio() && i.as_media().is_some()).map(|i| i.id).unwrap();
+    let r = s.execute("timeline.place", json!({"item": item.0, "track": "V1", "audioTrack": "A1", "frame": 48, "duration": rate.tick_of(48).0})).unwrap();
+    let picture = ClipId(r["clips"][0].as_u64().unwrap());
+    let tone = s.project.items.values().find(|i| !i.has_video() && i.has_audio() && i.as_media().is_some()).map(|i| i.id).unwrap();
+    s.execute("timeline.place", json!({"item": tone.0, "audioTrack": "A2", "frame": at, "duration": rate.tick_of(24).0})).unwrap();
+    let q = s.active_sequence().unwrap();
+    let (sound, tone) = (q.audio_tracks[0].items[0].id, q.audio_tracks[1].items[0].id);
+    let half = Tick(rate.frame_duration().0 / 2);
+    let delta = if edge == "out" { Tick::ZERO - half } else { half };
+    s.execute("timeline.trim", json!({"clip": tone.0, "edge": edge, "mode": "regular", "delta": delta.0, "linked": false})).unwrap();
+    let edge_at = s.active_sequence().unwrap().find_item(tone).map(|(_, i)| if edge == "out" { i.end() } else { i.start }).unwrap();
+    assert_ne!(rate.snap(edge_at), edge_at, "the tone's {edge} edge stands between two frames");
+    [picture, sound, tone]
+}
+
+/// Every picture, video transition and caption still starts on a frame, the picture moved left by
+/// whole frames, no more than `most`, and its sound moved with it.
+fn assert_video_on_frames(s: &Session, picture: ClipId, sound: ClipId, was: Tick, most: Tick) {
+    let rate = s.sequence_rate();
+    let q = s.active_sequence().unwrap();
+    q.check().unwrap();
+    for t in &q.video_tracks {
+        for i in &t.items {
+            assert_eq!(rate.snap(i.start), i.start, "clip {} starts on a frame", i.id.0);
+        }
+        for x in &t.transitions {
+            assert_eq!(rate.snap(x.start), x.start, "transition {} starts on a frame", x.id.0);
+        }
+    }
+    for c in q.caption_tracks.iter().flat_map(|t| &t.captions) {
+        assert_eq!(rate.snap(c.start), c.start, "caption {} starts on a frame", c.id.0);
+    }
+    let moved = was - range(s, picture).0;
+    assert!(moved > Tick::ZERO && moved <= most, "the picture moved left, by {} ticks of at most {}", moved.0, most.0);
+    assert_eq!(rate.snap(moved), moved, "by whole frames");
+    assert_eq!(range(s, sound), range(s, picture), "its sound moved with it");
+}
+
+/// A ripple delete of a sound whose end stands between two frames moved the sync-locked picture by
+/// the sound's length, so the picture (and every later cut, transition and caption) stood between
+/// two frames. It moves by the whole frames of that length; the sound track keeps the rest.
+#[test]
+fn ripple_delete_of_a_between_frames_sound_keeps_video_on_frames() {
+    let mut s = Session::default();
+    let [picture, sound, tone] = tone_between_frames(&mut s, "out", 24);
+    let (was, span) = (range(&s, picture).0, range(&s, tone).1 - range(&s, tone).0);
+    let before = s.project.clone();
+    s.execute("edit.rippleDelete", json!({"clips": [tone.0]})).unwrap();
+    assert!(s.active_sequence().unwrap().find_item(tone).is_none(), "the tone is gone");
+    assert_video_on_frames(&s, picture, sound, was, span);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(*s.project, *before, "one undo step puts it back");
+}
+
+/// Closing a gap that ends between two frames (on a sound's start), by `sequence.closeGap` on the
+/// track, Delete on the selected gap, or Close Gap over the whole sequence: the picture moves by
+/// whole frames. A gap shorter than one frame is refused on the track and changes nothing.
+#[test]
+fn closing_a_between_frames_gap_keeps_video_on_frames() {
+    let closes: [&dyn Fn(&mut Session, Tick); 3] = [
+        &|s: &mut Session, t: Tick| {
+            s.execute("sequence.closeGap", json!({"track": "A2", "time": t.0})).unwrap();
+        },
+        &|s: &mut Session, t: Tick| {
+            s.execute("timeline.selectGap", json!({"track": "A2", "time": t.0})).unwrap();
+            s.execute("edit.rippleDelete", json!({})).unwrap();
+        },
+        &|s: &mut Session, _: Tick| {
+            s.execute("sequence.closeGap", json!({})).unwrap();
+        },
+    ];
+    for close in closes {
+        let mut s = Session::default();
+        let [picture, sound, tone] = tone_between_frames(&mut s, "in", 24);
+        let (was, gap) = (range(&s, picture).0, range(&s, tone).0);
+        close(&mut s, gap / 2);
+        assert_video_on_frames(&s, picture, sound, was, gap);
+        assert!(range(&s, tone).0 > Tick::ZERO, "the sound keeps the part of a frame as a gap");
+    }
+    let mut s = Session::default();
+    let [_, _, tone] = tone_between_frames(&mut s, "in", 0);
+    let gap = range(&s, tone).0;
+    assert!(gap < s.sequence_rate().frame_duration(), "the gap before the tone is shorter than one frame");
+    let before = s.project.clone();
+    let e = s.execute("sequence.closeGap", json!({"track": "A2", "time": (gap / 2).0})).unwrap_err();
+    assert!(e.to_string().contains("one frame"), "{e}");
+    assert_eq!(*s.project, *before, "a refused close changes nothing");
+}

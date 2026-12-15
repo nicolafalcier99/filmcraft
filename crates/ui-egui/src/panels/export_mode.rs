@@ -163,11 +163,14 @@ pub fn apply_preset(app: &mut FilmcraftApp, name: &str) -> bool {
     }
 }
 
-/// Full output path of the current settings.
+/// Full output path of the current settings. A file name that already ends in the format's
+/// extension (in any case) is kept as typed, as Quick Export keeps it, not extended again.
 pub fn output_path(ex: &ExportUi) -> String {
     let name = if ex.file_name.trim().is_empty() { "Export" } else { ex.file_name.trim() };
     let dir = filmcraft_engine::export_tools::expand_home(ex.location.trim());
-    let file = format!("{name}.{}", ex.settings.extension());
+    let ext = ex.settings.extension();
+    let cur = std::path::Path::new(name).extension().and_then(std::ffi::OsStr::to_str).unwrap_or("");
+    let file = if cur.eq_ignore_ascii_case(ext) { name.to_string() } else { format!("{name}.{ext}") };
     if dir.is_empty() { file } else { std::path::Path::new(&dir).join(file).to_string_lossy().to_string() }
 }
 
@@ -351,6 +354,24 @@ mod mkv_ui_tests {
             };
             assert_eq!(ex.settings.effective_multiplexer(), Multiplexer::Mkv, "{format:?}");
             assert!(output_path(&ex).ends_with("Sequence.mkv"), "{format:?}: {}", output_path(&ex));
+        }
+    }
+
+    /// A file name typed with its format's extension, in either case, keeps that one extension;
+    /// a name without it still gets it.
+    #[test]
+    fn a_typed_matching_extension_is_not_doubled() {
+        for format in [Format::Wav, Format::H264, Format::ProRes, Format::PngSequence, Format::Gif] {
+            let settings = ExportSettings { format, ..Default::default() };
+            let ext = settings.extension();
+            for typed in [format!("take.{ext}"), format!("take.{}", ext.to_ascii_uppercase())] {
+                let ex = ExportUi { settings: settings.clone(), file_name: typed.clone(), ..Default::default() };
+                let path = output_path(&ex);
+                assert!(path.ends_with(&typed), "{format:?}: {path}");
+                assert_eq!(path.to_ascii_lowercase().matches(&format!(".{ext}")).count(), 1, "{format:?}: {path}");
+            }
+            let bare = ExportUi { settings, file_name: "take".into(), ..Default::default() };
+            assert!(output_path(&bare).ends_with(&format!("take.{ext}")), "{format:?}: {}", output_path(&bare));
         }
     }
 }

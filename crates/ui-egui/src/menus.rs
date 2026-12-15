@@ -716,6 +716,11 @@ fn route_command(
     {
         return Ok(reply);
     }
+    // Undo and Redo while a Timeline drag holds the button are refused, from any source: the drag is not yet an edit,
+    // so they would change the edits before it, and its release would then commit over them and empty Redo.
+    if matches!(id, "edit.undo" | "edit.redo") && app.tl.preview.is_running() && ctx.input(|i| i.pointer.any_down()) {
+        return Err(tl!("Release the drag first, or press Escape to cancel it.").into());
+    }
     if id == "script.openPanel" {
         let item = params.get("item").and_then(Value::as_u64).ok_or("script.openPanel needs an item")?;
         if app.session.project.item(filmcraft_project::ItemId(item)).and_then(|item| item.as_script()).is_none() {

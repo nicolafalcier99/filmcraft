@@ -178,10 +178,12 @@ pub(crate) fn route(s: &mut Session, id: &str, p: &Value) -> Result<Option<Value
             s.execute("project.setMarks", marks)?;
         }
         "markers.goNext" | "markers.goPrev" => {
+            // compared by frame: a marker between two frames stands on the frame the playhead lands on
+            let f = view.rate.frame_at(cursor);
             let time = if id.ends_with("Next") {
-                view.markers.iter().map(|m| m.start).filter(|t| *t > cursor).min()
+                view.markers.iter().map(|m| m.start).filter(|t| view.rate.frame_at(*t) > f).min()
             } else {
-                view.markers.iter().map(|m| m.start).filter(|t| *t < cursor).max()
+                view.markers.iter().map(|m| m.start).filter(|t| view.rate.frame_at(*t) < f).max()
             };
             if let Some(t) = time {
                 s.execute("source.setPlayhead", json!({"time":t.0}))?;
@@ -230,7 +232,8 @@ pub(crate) fn route(s: &mut Session, id: &str, p: &Value) -> Result<Option<Value
                 if id.ends_with("All") {
                     list.clear();
                 } else {
-                    list.retain(|m| m.start != cursor);
+                    let f = view.rate.frame_at(cursor);
+                    list.retain(|m| view.rate.frame_at(m.start) != f);
                 }
                 Ok(())
             })?;
@@ -353,6 +356,35 @@ mod tests {
         assert_eq!(source_view(&s, ItemId(5)).unwrap().markers[0].custom_color, None);
         s.execute("markers.clearCurrent", json!({"target":"source"})).unwrap();
         assert!(source_view(&s, ItemId(5)).unwrap().markers.is_empty());
+    }
+    /// Source markers between two frames stand on the frame they are drawn on: Go to Next Marker
+    /// passes each one in turn and Clear Selected Marker removes the one on the playhead's frame.
+    #[test]
+    fn source_marker_navigation_and_clear_treat_markers_between_frames_as_on_their_frame() {
+        let mut s = fixture();
+        let rate = source_view(&s, ItemId(5)).unwrap().rate;
+        let half = rate.frame_duration().0 / 2;
+        assert!(half > 0);
+        s.execute("source.setPlayhead", json!({"time":rate.tick_of(48).0})).unwrap();
+        for frame in [49, 50, 51] {
+            s.execute("markers.add", json!({"target":"source","time":rate.tick_of(frame).0 + half})).unwrap();
+        }
+        s.execute("source.setPlayhead", json!({"time":rate.tick_of(48).0})).unwrap();
+        let markers: Vec<Tick> = source_view(&s, ItemId(5)).unwrap().markers.iter().map(|m| m.start).collect();
+        assert_eq!(markers.len(), 3);
+        let mut visited = Vec::new();
+        for _ in 0..markers.len() {
+            s.execute("markers.goNext", json!({"target":"source"})).unwrap();
+            visited.push(s.state.source_playhead);
+        }
+        let frames: Vec<Tick> = markers.iter().map(|m| rate.snap(*m)).collect();
+        assert_eq!(visited, frames, "each Go to Next Marker lands on the following marker's frame");
+        s.execute("markers.goPrev", json!({"target":"source"})).unwrap();
+        assert_eq!(s.state.source_playhead, frames[1]);
+        s.execute("markers.clearCurrent", json!({"target":"source"})).unwrap();
+        let left = source_view(&s, ItemId(5)).unwrap().markers;
+        assert_eq!(left.len() + 1, markers.len(), "Clear Selected Marker removes the marker on the playhead's frame");
+        assert!(left.iter().all(|m| rate.frame_at(m.start) != rate.frame_at(s.state.source_playhead)));
     }
     /// #313: the Source monitor remembers the clips opened in it, most recent first; Close shows
     /// the next most recent one and Close All empties the monitor.

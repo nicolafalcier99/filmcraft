@@ -61,12 +61,14 @@ pub(crate) fn picture(app: &mut FilmcraftApp, ctx: &egui::Context, display_size:
     let scale = buckets.iter().copied().find(|b| *b >= want - 1e-4).unwrap_or(1.0).min(app.ui.program.res.scale());
     let size_key = (scale * 1000.0) as u32;
     let rev = app.item_revision(item);
-    let key = FrameKey { target: Target::Item(item), frame, size: size_key, revision: rev, draft: false };
+    // a multi-camera clip shows its angle's track of the source sequence, not the whole source composited
+    let target = side["angle"].as_u64().and_then(|a| u32::try_from(a).ok()).map_or(Target::Item(item), |a| Target::MulticamAngle(item, a));
+    let key = FrameKey { target, frame, size: size_key, revision: rev, draft: false };
     let project = app.session.project.clone();
     app.frames.request_in_view(key, rate.tick_of(frame), scale, &project, view);
     let tex = if let Some(img) = app.frames.get(&key) {
         Some(app.texture_for(ctx, tex_name, key, &img))
-    } else if let Some(img) = app.frames.nearest(Target::Item(item), frame, size_key, rev, 48) {
+    } else if let Some(img) = app.frames.nearest(target, frame, size_key, rev, 48) {
         Some(app.texture_for(ctx, tex_name, FrameKey { frame: frame - 1, ..key }, &img))
     } else {
         app.texture_existing(tex_name).map(|(id, _)| id)

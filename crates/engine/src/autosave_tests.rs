@@ -553,3 +553,38 @@ fn concurrent_writers_of_one_name_each_keep_their_version() {
     assert!(stray.is_empty(), "no staging files left: {stray:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Auto Save used to overwrite a project still at an older schema with no backup, so the first
+/// File > Save then kept the already upgraded file as the "(schema vN backup)".
+#[test]
+fn auto_save_of_an_old_schema_project_keeps_the_original() {
+    let d = temp_dir("old-schema");
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../format/tests/fixtures/v1-edit.fcproj");
+    let original = std::fs::read(&fixture).unwrap();
+    let path = d.join("old.fcproj");
+    std::fs::copy(&fixture, &path).unwrap();
+    let p = path.to_string_lossy().to_string();
+    let mut s = Session::default();
+    start(&mut s, &d);
+    s.execute("file.open", json!({"path": p})).unwrap();
+    s.execute("prefs.set", json!({"key": "autoSave.saveCurrentProject", "value": true})).unwrap();
+    s.execute("file.newBin", json!({"name": "Selects"})).unwrap();
+    let r = s.execute("file.autoSaveNow", json!({})).unwrap();
+    assert!(r["path"].is_string(), "the timestamped auto-save copy is still written: {r}");
+    s.poll_persistence();
+    assert_eq!(std::fs::read(&path).unwrap(), original, "Auto Save leaves the old-schema file alone");
+    assert!(s.is_dirty(), "the project itself is not saved yet");
+    let r = s.execute("file.save", json!({})).unwrap();
+    let backup = r["backup"].as_str().expect("the first save keeps a backup").to_string();
+    assert_eq!(std::fs::read(&backup).unwrap(), original, "the backup holds the original file");
+    // Saved at the current schema: Auto Save writes the project again.
+    s.execute("file.newBin", json!({"name": "Picks"})).unwrap();
+    s.execute("file.autoSaveNow", json!({})).unwrap();
+    wait_for("project saved", || {
+        s.poll_persistence();
+        !s.is_dirty()
+    });
+    assert_eq!(std::fs::read(&backup).unwrap(), original, "a later auto-save keeps the backup");
+    s.shutdown();
+    let _ = std::fs::remove_dir_all(&d);
+}

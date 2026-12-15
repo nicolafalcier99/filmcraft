@@ -7,16 +7,20 @@
 //! failing that the frame asked for a refresh earlier, so the picture follows a scrub or a value
 //! that is dragged instead of waiting for the mouse to rest.
 
+use craft::behavior::DropOperation;
 use craft::theme::TypeRole;
+use craft::ui::runtime::drag::{DropMark, DropTarget, DropZone, zone_target};
+use craft::ui::runtime::env::Label;
 use craft_ui::contract::{Props as _, Show as _, ShowContainer as _};
 use craft_ui::display::{Shade, Text};
 use craft_ui::layout_components::Stack;
 use egui::{Rect, pos2, vec2};
-use filmcraft_project::ItemKind;
+use filmcraft_project::{ItemId, ItemKind};
 use filmcraft_time::{Tick, TimeDisplay, format_time};
 use serde_json::json;
 
 use crate::FilmcraftApp;
+use crate::drag::DragPayload;
 use crate::frames::{FrameKey, Target};
 use crate::panels::monitor_view;
 use crate::state::DisplayMode;
@@ -597,6 +601,41 @@ pub fn range_draft(app: &FilmcraftApp, which: Which) -> Option<filmcraft_time::T
 pub(crate) fn empty_monitor(ui: &mut egui::Ui, rect: Rect, text: &str) {
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
     super::empty_state(text.to_owned()).show(&mut child);
+}
+
+/// The Source panel's drop target for Project items: the first dragged item, a clip or a sequence, opens there. A
+/// script refuses, as `source.open` does.
+struct ItemDrop<'a>(Rect, &'a filmcraft_project::Project);
+
+impl DropTarget<DragPayload> for ItemDrop<'_> {
+    type Drop = ItemId;
+
+    fn accept(&self, payload: &DragPayload, _at: egui::Pos2, _op: DropOperation) -> Option<ItemId> {
+        let DragPayload::Item(items) = payload else { return None };
+        let first = *items.first()?;
+        self.1.item(first).is_some_and(|item| !matches!(item.kind, ItemKind::Script(_))).then_some(first)
+    }
+
+    fn mark(&self, _drop: &ItemId) -> DropMark {
+        DropMark::Into(self.0)
+    }
+
+    fn mark_node(&self, _drop: &ItemId) -> Option<(std::sync::Arc<str>, Label)> {
+        Some((std::sync::Arc::from("source.dropPreview"), Label::from(tl!("Open in Source Monitor"))))
+    }
+}
+
+/// Registers the Source panel's drop target over `rect`: a Project item dropped there opens in the Source monitor, as
+/// a double click opens it, and a Help example shown there makes way for it.
+pub(crate) fn item_drop(app: &mut FilmcraftApp, ui: &egui::Ui, rect: Rect) {
+    let zone = DropZone::new(ui.layer_id(), rect);
+    let Some(item) = zone_target::<DragPayload, _>(ui, ui.scope_id().with("source-item-drop"), zone, &ItemDrop(rect, &app.session.project)) else {
+        return;
+    };
+    crate::panels::script::close_example(app);
+    if let Err(e) = crate::menus::invoke(app, ui.ctx(), "source.open", json!({"item": item.0})) {
+        app.ui.status = e;
+    }
 }
 
 pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, which: Which) {

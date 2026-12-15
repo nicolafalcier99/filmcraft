@@ -31,9 +31,11 @@ fn command(app: &mut FilmcraftApp, name: &str, params: serde_json::Value) -> boo
 
 fn properties_nav(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &TrackItem, mt: Tick, effect: &str, param: &str) {
     let p = it.effect(effect).and_then(|e| e.param(param));
-    let previous = p.and_then(|p| p.prev_keyframe(mt));
-    let next = p.and_then(|p| p.next_keyframe(mt));
-    let at_key = p.is_some_and(|p| p.keyframes.iter().any(|k| k.time == mt));
+    let nav = p.map(|p| super::key_nav(app, it, p));
+    let previous = nav.as_ref().and_then(|nav| nav.previous);
+    let next = nav.as_ref().and_then(|nav| nav.next);
+    let here = nav.as_ref().and_then(|nav| nav.here);
+    let at_key = here.is_some();
     let label = filmcraft_project::find_effect(effect).and_then(|definition| definition.param(param)).map_or(param, |definition| definition.label);
     let out = KeyframeNavigator::new(crate::i18n::t(label).to_owned(), previous.is_some(), next.is_some(), at_key)
         .automation_key(format!("properties.{effect}.{param}"))
@@ -53,7 +55,11 @@ fn properties_nav(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &
         if it.effect(effect).is_none() && !command(app, "effects.apply", json!({"clips": [clip.0], "effect": effect})) {
             return;
         }
-        command(app, "effects.addKeyframe", json!({"clip": clip.0, "effect": effect, "param": param}));
+        // a key between frames is on the playhead's frame but not at its time: delete it by its own time
+        match here.filter(|&k| k != mt) {
+            Some(k) => command(app, "effects.deleteKeyframe", json!({"clip": clip.0, "effect": effect, "param": param, "mediaTime": k.0})),
+            None => command(app, "effects.addKeyframe", json!({"clip": clip.0, "effect": effect, "param": param})),
+        };
     }
 }
 

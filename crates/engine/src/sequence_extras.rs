@@ -470,8 +470,14 @@ pub(crate) fn sequence_gaps(q: &Sequence, within: Option<TimeRange>) -> Vec<Time
 }
 
 /// Ripple one of [`sequence_gaps`] closed: everything after it, on every track, moves left by its
-/// length (it is empty on all of them, so nothing can collide). Close later gaps first.
+/// length (it is empty on all of them, so nothing can collide). Close later gaps first. A gap
+/// whose end stands between two frames (an audio edge) closes by whole frames when video or
+/// captions follow it, so they stay on frames; one shorter than a frame then stays.
 pub(crate) fn close_sequence_gap(q: &mut Sequence, g: TimeRange, markers: bool) {
+    let g = edit::frame_safe_gap(q, g, |_| true, |_| true);
+    if g.duration <= Tick::ZERO {
+        return;
+    }
     for t in q.video_tracks.iter_mut().chain(q.audio_tracks.iter_mut()) {
         edit::shift_track_from(t, g.end(), Tick::ZERO - g.duration);
     }

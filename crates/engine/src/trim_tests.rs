@@ -441,6 +441,31 @@ fn extend_to_playhead_moves_each_unequal_out_point_to_the_playhead() {
     assert_eq!(q.find_item(b).unwrap().1.end(), ph);
 }
 
+/// E on a linked pair whose sound Out sits between frames puts the picture Out on the playhead
+/// and the sound keeps its offset, whichever partner was selected first.
+#[test]
+fn extend_to_playhead_puts_the_linked_picture_on_the_playhead() {
+    for first in ["audio", "video"] {
+        let (mut s, clips) = linked_cut();
+        let (video, audio) = clips[1];
+        let rate = s.sequence_rate();
+        let offset = Tick(-(rate.tick_of(1).0 / 10));
+        s.execute("timeline.trim", json!({"clip": audio.0, "edge": "out", "mode": "regular", "delta": offset.0, "linked": false})).unwrap();
+        let end = |s: &Session, c: ClipId| s.active_sequence().unwrap().find_item(c).unwrap().1.end();
+        assert_eq!(end(&s, audio) - end(&s, video), offset, "the sound Out sits between frames");
+        let clip = if first == "audio" { audio } else { video };
+        s.execute("trim.selectEditPoint", json!({"clip": clip.0, "edge": "out", "kind": "trim"})).unwrap();
+        assert_eq!(s.state.edit_points.first().map(|e| e.clip), Some(clip), "{first} first");
+        assert_eq!(s.state.edit_points.len(), 2, "linked selection adds the partner");
+        let ph = rate.tick_of(90);
+        assert!(ph < end(&s, audio));
+        s.execute("playhead.set", json!({"time": ph.0})).unwrap();
+        s.execute("trim.extendToPlayhead", json!({})).unwrap();
+        assert_eq!(end(&s, video), ph, "{first} first: the picture lands on the playhead");
+        assert_eq!(end(&s, audio) - end(&s, video), offset, "{first} first: the sound keeps its offset");
+    }
+}
+
 /// #914: Trim by Frames on two selected edit points is one undo (and redo) step.
 #[test]
 fn multipoint_trim_by_frames_is_one_undo_step() {

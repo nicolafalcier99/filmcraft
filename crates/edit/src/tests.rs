@@ -140,6 +140,26 @@ fn insert_ripples_sync_locked_tracks() {
 }
 
 #[test]
+fn insert_of_a_between_frames_audio_clip_moves_video_by_whole_frames() {
+    let mut fx = Fx::new();
+    let (v1, a1, a2) = (fx.v(0), fx.a(0), fx.a(1));
+    let v = fx.put(v1, 150, 20, 0);
+    let a = fx.put(a2, 150, 20, 0);
+    let mut it = fx.item(100, 30, 0);
+    it.duration += Tick(f(1).0 / 3);
+    let len = it.duration;
+    let mut n = fx.next;
+    insert(&mut fx.seq, vec![(a1, it)], &mut Fx::ctx(&mut n)).unwrap();
+    fx.next = n;
+    let clip = fx.seq.find_item(v).unwrap().1;
+    assert_eq!(R.snap(clip.start), clip.start, "video starts on a frame");
+    assert_eq!(R.snap(clip.end()), clip.end(), "video ends on a frame");
+    let shift = clip.start - f(150);
+    assert!(shift >= len && shift - len < f(1), "the gap is the audio rounded up to a frame: {shift:?} for {len:?}");
+    assert_eq!(fx.seq.find_item(a).unwrap().1.start - f(150), shift, "later audio moves with the video");
+}
+
+#[test]
 fn razor_keeps_content_continuous() {
     let mut fx = Fx::new();
     let v1 = fx.v(0);

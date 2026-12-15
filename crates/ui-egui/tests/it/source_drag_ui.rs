@@ -105,6 +105,38 @@ fn unmarked_clip_drags_full_length_without_creating_marks() {
     assert!(m.mark_in.is_none() && m.mark_out.is_none());
 }
 
+/// A subclip dragged from the Source monitor lands as the subclip, as Overwrite places it: its clips keep the trim
+/// limits of a subclip that restricts trims, where the parent media would let a trim run past its end.
+#[test]
+fn subclip_drag_places_the_subclip_and_keeps_its_trim_limits() {
+    use filmcraft_engine::{clip_ops::source_view, project::ItemId};
+    for control in ["source.drag.video", "source.drag.both", "source.picture"] {
+        let mut h = harness(5);
+        let made = h.state_mut().session.execute("clip.makeSubclip", json!({"item":5,"startFrame":20,"endFrame":60,"restrictTrims":true})).unwrap();
+        let sub = ItemId(made["item"].as_u64().unwrap());
+        h.state_mut().session.execute("source.open", json!({"item":sub.0})).unwrap();
+        step(&mut h);
+        let range = source_view(&h.state().session, sub).unwrap().selected_range();
+        drag(&mut h, control, false, false);
+        let q = h.state().session.active_sequence().unwrap();
+        let clips: Vec<_> = q.all_tracks().flat_map(|t| t.items.iter()).collect();
+        assert!(!clips.is_empty(), "{control}: {}", h.state().ui.status);
+        for c in &clips {
+            assert_eq!(c.item, sub, "{control}: the clip refers to the subclip, not its parent");
+            assert_eq!(c.source_in, range.start, "{control}");
+        }
+        let clip = q.video_tracks[0].items[0].clone();
+        let placed_end = clip.source_in + clip.duration;
+        let trimmed = h.state_mut().session.execute("timeline.trim", json!({"clip":clip.id.0,"edge":"out","deltaFrames":30})).is_ok();
+        let q = h.state().session.active_sequence().unwrap();
+        let after = q.video_tracks[0].items.iter().find(|c| c.id == clip.id).unwrap();
+        assert!(
+            after.source_in + after.duration <= range.end().max(placed_end),
+            "{control}: a trim past the subclip's end stays inside it (trim accepted: {trimmed})"
+        );
+    }
+}
+
 #[test]
 fn audio_file_drag_places_only_audio() {
     let mut h = harness(11);

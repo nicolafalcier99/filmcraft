@@ -402,6 +402,27 @@ fn ducking_again_with_nothing_to_duck_under_removes_the_earlier_duck() {
     assert_eq!(r["clips"][0]["replacedKeyframes"], json!(ducked), "{r}");
 }
 
+/// Generating again over music that dialogue covers from end to end ducks from the same base:
+/// every keyframe of the first run is ducked, and the second run must not take one as the base.
+#[test]
+fn ducking_twice_over_full_cover_keeps_the_same_levels() {
+    let (mut s, c) = session_with(&[(speech(10.0, 0.4, |_| true), 0.0), (tone(10.0, 220.0, 0.2), 0.0)]);
+    s.execute("essentialSound.setType", json!({"clips": [c[0].0], "type": "dialogue"})).unwrap();
+    s.execute("essentialSound.setType", json!({"clips": [c[1].0], "type": "music"})).unwrap();
+    s.execute("clipMixer.set", json!({"clip": c[1].0, "effect": "volume", "param": "level", "value": -6.0})).unwrap();
+    let static_level = |s: &Session| item(s, c[1]).effect("volume").and_then(|e| e.param("level")).and_then(|p| p.value.as_f64());
+    let base = static_level(&s).unwrap();
+    let first = s.execute("essentialSound.generateDucking", json!({"clips": [c[1].0]})).unwrap();
+    let ducked = level_keys(&s, c[1]);
+    assert!(!ducked.is_empty(), "{first}");
+    assert!(ducked.iter().all(|k| k["levelDb"].as_f64().is_some_and(|v| v < base)), "the dialogue covers the whole clip: {first}");
+    assert_eq!(static_level(&s), Some(base), "the static level keeps the un-ducked base");
+    let second = s.execute("essentialSound.generateDucking", json!({"clips": [c[1].0]})).unwrap();
+    assert_eq!(level_keys(&s, c[1]), ducked, "the same levels again: {second}");
+    assert_eq!(second["clips"][0]["keyframes"], first["clips"][0]["keyframes"], "{second}");
+    assert_eq!(static_level(&s), Some(base), "the static level keeps the un-ducked base");
+}
+
 /// Ducking several clips in one call lists, for each clip, the keyframes that clip had.
 #[test]
 fn ducking_several_clips_lists_each_clips_own_replaced_keyframes() {

@@ -53,6 +53,7 @@ impl FilmcraftApp {
             volumes_drag: None,
             shown_only: Vec::new(),
             corner_drag: None,
+            offset_drag: None,
             holds: Default::default(),
             pending_relink: None,
             relink_pick: None,

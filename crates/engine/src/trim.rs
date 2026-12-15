@@ -251,10 +251,14 @@ fn trim_all_raw(s: &mut Session, delta_for: &dyn Fn(&Sequence, &EditPoint) -> Op
         if edited.iter().any(|e| same_edge(seq, e, ep)) {
             continue;
         }
-        let Some(delta) = delta_for(seq, ep) else { continue };
         // Each timeline command clamps and edits its linked group together. Do not dispatch it
         // again for the group's other selected edges (which would also ripple later clips twice).
         let group = linked_points(s, *ep);
+        // The group moves by one delta: read it from a picture edge, which stays on frames, so
+        // an audio edge between frames keeps its offset instead of moving the picture off them.
+        let picture = |e: &&EditPoint| seq.find_item(e.clip).is_some_and(|(t, _)| seq.track(t).is_some_and(|tr| tr.kind != TrackKind::Audio));
+        let basis = Some(ep).filter(picture).or_else(|| group.iter().find(picture)).unwrap_or(ep);
+        let Some(delta) = delta_for(seq, basis) else { continue };
         let (id, params) = match ep.kind {
             TrimKind::Roll => {
                 let Some((l, r)) = roll_pair(seq, ep) else { continue };
@@ -320,6 +324,18 @@ pub fn to_playhead(s: &mut Session, p: &Value) -> Result<Value> {
         seq.video_tracks.iter().chain(seq.audio_tracks.iter()).filter(|t| tracks.contains(&t.id)).flat_map(|t| t.items.iter().flat_map(|i| [i.start, i.end()]));
     let edge = if next { edits.filter(|e| *e > ph).min() } else { edits.filter(|e| *e < ph).max() };
     let edge = edge.ok_or_else(|| EngineError::Other("no edit point".into()))?;
+    // Sound may be edited between frames, pictures may not: when the range cuts or moves a picture
+    // (or caption) track, a sound edge between frames goes to the frame on its far side from the
+    // playhead. No picture edit lies between the two, and the range stays non-empty.
+    let rate = seq.settings.frame_rate;
+    let moves_picture = seq.video_tracks.iter().any(|t| !t.locked && (tracks.contains(&t.id) || (ripple && t.sync_lock)))
+        || (ripple && seq.caption_tracks.iter().any(|c| !c.locked && c.sync_lock));
+    let edge = match (moves_picture, next) {
+        (false, _) => edge,
+        (true, false) => rate.snap(edge),
+        (true, true) if rate.snap(edge) == edge => edge,
+        (true, true) => rate.tick_of(rate.frame_at(edge).saturating_add(1)),
+    };
     let range = if next { TimeRange::from_bounds(ph, edge) } else { TimeRange::from_bounds(edge, ph) };
     let label = match (next, ripple) {
         (true, true) => "Ripple Trim Next Edit to Playhead",
@@ -361,11 +377,18 @@ pub(crate) fn side_json(s: &Session, seq: &Sequence, clip: ClipId, outgoing: boo
     let track_name = format!("{}{idx}", if track.kind == TrackKind::Video { "V" } else { "A" });
     // a subclip's frames are those of the media its chain of subclips ends in
     let item_rate = s.project.item_rate(it.item);
-    Some(json!({
+    let mut side = json!({
         "clip": it.id.0, "item": it.item.0, "name": it.name, "track": track_name, "video": track.kind == TrackKind::Video,
         "time": t.0, "mediaTime": media_time.0, "mediaFrame": item_rate.frame_at(media_time),
         "sourceIn": it.source_in.0, "sourceOut": it.source_out().0,
-    }))
+    });
+    // an enabled multi-camera clip shows only its angle's track of the source, as the Program monitor draws it
+    if track.kind == TrackKind::Video
+        && let Some(angle) = s.project.sequence(it.item).and_then(|nested| it.multicam_angle(nested))
+    {
+        side["angle"] = json!(angle);
+    }
+    Some(side)
 }
 
 /// The (outgoing, incoming) clips at an edit point.

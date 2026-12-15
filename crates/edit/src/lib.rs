@@ -26,8 +26,8 @@ pub mod transitions;
 
 use std::collections::{HashMap, HashSet};
 
-use filmcraft_project::{ClipId, ItemId, Sequence, Track, TrackId, TrackItem, Transition, TransitionId};
-use filmcraft_time::{Tick, TimeRange};
+use filmcraft_project::{CaptionTrack, ClipId, ItemId, Sequence, Track, TrackId, TrackItem, Transition, TransitionId};
+use filmcraft_time::{FrameRate, Tick, TimeRange};
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum EditError {
@@ -341,9 +341,14 @@ pub fn insert(seq: &mut Sequence, placements: Vec<(TrackId, TrackItem)>, ctx: &m
             return Err(EditError::Locked);
         }
     }
-    let at = placements.iter().map(|p| p.1.start).min().unwrap_or_default();
-    let dur = placements.iter().map(|p| p.1.end()).max().unwrap_or_default() - at;
+    let start = placements.iter().map(|p| p.1.start).min().unwrap_or_default();
+    let stop = placements.iter().map(|p| p.1.end()).max().unwrap_or_default();
     let targets: Vec<TrackId> = placements.iter().map(|p| p.0).collect();
+    // Audio may start or end between two frames; a gap that opens on a video track covers whole
+    // frames so later video stays on the frame grid (the audio keeps less than a frame of silence).
+    let on_video = seq.video_tracks.iter().any(|t| !t.locked && (targets.contains(&t.id) || t.sync_lock));
+    let (at, stop) = if on_video { whole_frames(seq.settings.frame_rate, start, stop) } else { (start, stop) };
+    let dur = stop - at;
     let mut links = HashMap::new();
     for t in seq.all_tracks_mut() {
         if !t.locked && (targets.contains(&t.id) || t.sync_lock) {
@@ -360,6 +365,13 @@ pub fn insert(seq: &mut Sequence, placements: Vec<(TrackId, TrackItem)>, ctx: &m
         place(t, item);
     }
     Ok(ids)
+}
+
+/// The whole frames that cover `start..stop`: `start` down and `stop` up to a frame boundary.
+fn whole_frames(rate: FrameRate, start: Tick, stop: Tick) -> (Tick, Tick) {
+    let up = rate.snap(stop);
+    let up = if up < stop { rate.tick_of(rate.frame_at(stop).saturating_add(1)) } else { up };
+    (rate.snap(start), up)
 }
 
 /// Add Edit (razor) at `t` on the given tracks (all unlocked tracks when empty). Returns new ids.
@@ -496,8 +508,10 @@ fn merged(mut ranges: Vec<TimeRange>) -> Vec<TimeRange> {
 }
 
 /// Ripple delete track items: remove them and close the resulting gaps. Returns the stretches
-/// that were closed, in time order. Refused when no gap can close (what stays on the items'
-/// tracks covers all of their time): that would be a plain delete.
+/// that were closed, in time order: each ends where its gap ends, and is the gap floored to whole
+/// frames when video or captions move ([`frame_safe_gap`]). Refused when no gap can close (what
+/// stays on the items' tracks covers all of their time, or each gap is shorter than one frame):
+/// that would be a plain delete.
 pub fn ripple_delete_items(seq: &mut Sequence, items: &[ClipId]) -> Result<Vec<TimeRange>> {
     // Collect the tracks that lose an item (each item on the first track that holds it, as
     // `Sequence::find_item` finds it); the gaps close right-to-left.
@@ -519,8 +533,13 @@ pub fn ripple_delete_items(seq: &mut Sequence, items: &[ClipId]) -> Result<Vec<T
     }
     let mut work = seq.clone();
     delete_items(&mut work, items);
+    let mut closed = Vec::with_capacity(spans.len());
     for span in spans.iter().rev() {
         // the gap actually closable: from span.start to the next material on affected tracks
+        let span = frame_safe_gap(&work, *span, |tr| !tr.locked && (affected.contains(&tr.id) || tr.sync_lock), |c| !c.locked && c.sync_lock);
+        if span.duration <= Tick::ZERO {
+            continue;
+        }
         for tr in work.all_tracks_mut() {
             if tr.locked {
                 continue;
@@ -529,17 +548,40 @@ pub fn ripple_delete_items(seq: &mut Sequence, items: &[ClipId]) -> Result<Vec<T
             if !on_affected && !tr.sync_lock {
                 continue;
             }
-            if !on_affected && !track_range_empty(tr, *span) {
+            if !on_affected && !track_range_empty(tr, span) {
                 return Err(EditError::SyncLockConflict(track_label(seq, tr.id)));
             }
             shift_track_from(tr, span.end(), -span.duration);
         }
         for ct in work.caption_tracks.iter_mut().filter(|c| !c.locked && c.sync_lock) {
-            captions::extract_range(ct, *span);
+            captions::extract_range(ct, span);
         }
+        closed.push(span);
     }
+    if closed.is_empty() && !spans.is_empty() {
+        return Err(EditError::Other(SHORTER_THAN_A_FRAME.into()));
+    }
+    closed.reverse();
     *seq = work;
-    Ok(spans)
+    Ok(closed)
+}
+
+const SHORTER_THAN_A_FRAME: &str = "the gap is shorter than one frame: video and captions stay on frames, so nothing can close";
+
+/// The part of `gap` a ripple may close by moving what starts at or after its end left. Edit Audio
+/// Between Frames lets an audio edge, and so a gap, stand between two frames; video, transitions
+/// and captions stay on frames. So when the tracks `tracks` picks hold video that would move, or
+/// the caption tracks `captions` picks hold captions that would, the shift is the gap floored to
+/// whole frames and the audio keeps the rest as a gap. The result ends where `gap` ends; it is
+/// empty when the gap is shorter than one frame.
+pub fn frame_safe_gap(seq: &Sequence, gap: TimeRange, tracks: impl Fn(&Track) -> bool, captions: impl Fn(&CaptionTrack) -> bool) -> TimeRange {
+    let at = gap.end();
+    let video = seq.video_tracks.iter().filter(|&t| tracks(t)).any(|t| t.items.iter().any(|i| i.start >= at) || t.transitions.iter().any(|x| x.end() > at));
+    let caps = seq.caption_tracks.iter().filter(|&c| captions(c)).any(|c| c.captions.iter().any(|x| x.start >= at));
+    if !(video || caps) {
+        return gap;
+    }
+    TimeRange::from_bounds(at - seq.settings.frame_rate.snap(gap.duration), at)
 }
 
 /// Close the gap containing `t` on a track (Ripple Delete on a gap).
@@ -556,8 +598,9 @@ pub fn close_gap(seq: &mut Sequence, track: TrackId, t: Tick) -> Result<()> {
     Ok(())
 }
 
-/// The gap on `track` at `t` that [`close_gap`] would close, or why it can't (a locked track, no
-/// gap there, a sync-locked track with a clip in the way). Changes nothing, so menus can grey out
+/// The gap on `track` at `t` that [`close_gap`] would close (its whole frames when video moves,
+/// see [`frame_safe_gap`]), or why it can't (a locked track, no gap there, a gap shorter than one
+/// frame, a sync-locked track with a clip in the way). Changes nothing, so menus can grey out
 /// Ripple Delete on a gap that won't close (#2960), as Premiere Pro does.
 pub fn closable_gap(seq: &Sequence, track: TrackId, t: Tick) -> Result<TimeRange> {
     let tr = seq.track(track).ok_or(EditError::NoTrack(track))?;
@@ -570,7 +613,11 @@ pub fn closable_gap(seq: &Sequence, track: TrackId, t: Tick) -> Result<TimeRange
     }
     let prev_end = tr.items.iter().filter(|i| i.end() <= t).map(|i| i.end()).max().unwrap_or(Tick::ZERO);
     let next_start = tr.items.iter().filter(|i| i.start > t).map(|i| i.start).min().ok_or(EditError::Nothing)?;
-    let gap = TimeRange::from_bounds(prev_end, next_start);
+    // video on the moving tracks stays on frames: only whole frames of the gap close
+    let gap = frame_safe_gap(seq, TimeRange::from_bounds(prev_end, next_start), |tr| !tr.locked && (tr.id == track || tr.sync_lock), |_| false);
+    if gap.duration <= Tick::ZERO {
+        return Err(EditError::Other(SHORTER_THAN_A_FRAME.into()));
+    }
     if let Some(tr) = seq.all_tracks().find(|tr| tr.id != track && !tr.locked && tr.sync_lock && !track_range_empty(tr, gap)) {
         return Err(EditError::SyncLockConflict(track_label(seq, tr.id)));
     }

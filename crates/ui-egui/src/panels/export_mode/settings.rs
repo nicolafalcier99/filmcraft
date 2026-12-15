@@ -670,10 +670,13 @@ fn video_section(ui: &mut egui::Ui, s: &mut ExportSettings, seq_w: u32, seq_h: u
                 });
                 if s.bitrate_mode != BitrateMode::Cbr {
                     Field::new(tl!("Maximum Bitrate")).show(ui, |ui, _| {
-                        let mbps = s.max_bitrate_kbps.unwrap_or(s.bitrate_kbps * 3 / 2) as f64 / 1000.0;
+                        // the maximum the export uses: one below the target is not taken, so the range starts at it
+                        let target = s.bitrate_kbps.max(100);
+                        let mbps = f64::from(s.peak_kbps(target)) / 1000.0;
+                        let low = (f64::from(target) / 1000.0).min(1000.0);
                         let field = NumberField::new(tl!("Max"), Bind::given(Some(mbps)))
                             .select_on_focus()
-                            .range(0.1..=1000.0)
+                            .range(low..=1000.0)
                             .scrub_step(0.1)
                             .unit("Mbps")
                             .fixed_decimals(1)
