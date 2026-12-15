@@ -37,6 +37,7 @@ mod build_flavor;
 mod control_server;
 #[cfg(target_os = "linux")]
 mod dev_icon;
+mod drag_out;
 mod graphics;
 mod launch_profile;
 mod link_serve;
@@ -634,6 +635,10 @@ fn app_creator(
         }
         session.memory_probe = Some(filmcraft_platform::memory::available_physical_memory);
         let mut app = FilmcraftApp::new(session, &cc.egui_ctx).with_file_panels(panels).with_os_requests(os_requests.intake);
+        // Craft Link: sequences dragged out of the window go as files (macOS)
+        app.hooks.start_file_drag = Some(Box::new(drag_out::start_file_drag));
+        // Craft Link: Edit > Copy as Craft Link puts the link files on the system clipboard
+        app.hooks.put_files_on_clipboard = Some(Box::new(|paths| filmcraft_ui_egui::craft_link_clipboard::system().put_files(paths)));
         // a launch from Finder has no terminal to read it in
         if let Some(e) = open_error {
             app.status(e);

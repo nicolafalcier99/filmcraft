@@ -686,8 +686,17 @@ impl MediaPool {
     /// that opens is never refused for its identity alone where `identify` lets it be unknown.
     pub(crate) fn open_file_recorded(&self, path: &str, services: &dyn Services, identify: Identify) -> Result<(SharedSource, FileRecord), MediaError> {
         let input = Input::open(path, services)?;
+        // A Craft Link file is recorded with the stamp a look takes of it (its project's folded in),
+        // not with its own: the look after an import would else read every new link once more as a
+        // file changed on disk. Taken before the link is opened, so a save of the project during the
+        // open is a change the next look still finds.
+        let looked = crate::media_watch::link_stamp(&input.file);
         let src = self.open_input(path, input.clone())?;
-        Ok((src, input.record(identify)?))
+        let mut record = input.record(identify)?;
+        if looked.is_some() {
+            record.stamp = looked;
+        }
+        Ok((src, record))
     }
 
     /// Open `input`, the file `path` as the host gives it.

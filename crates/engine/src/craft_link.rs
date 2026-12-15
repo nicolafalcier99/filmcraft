@@ -56,6 +56,40 @@ fn is_link_path(path: &str) -> bool {
     ::craft_link::linkfile::is_link_file(Path::new(path))
 }
 
+/// The name a Craft Link item shows in the bin and on its clips: the composition's name, as the
+/// opened link reports it (`shown`, the source's name), not the `.craftlink` file's name, which
+/// stays in the item's details. `None` for every other file, and when the link names nothing.
+pub(crate) fn item_name(path: &str, shown: &str) -> Option<String> {
+    let shown = shown.trim();
+    (is_link_path(path) && !shown.is_empty()).then(|| shown.to_string())
+}
+
+/// A linked item's new name after its link was opened again: the composition's name now, when the
+/// item still shows the name it had from the link before (`old`) or its file's name. A name the
+/// user gave the item is kept.
+pub(crate) fn renamed(item: &str, path: &str, old: &str, now: &str) -> Option<String> {
+    let now = item_name(path, now)?;
+    let file = Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    (now != item && (item == old.trim() || item == file)).then_some(now)
+}
+
+/// The clips of `item` that still show its old name `was` take its new `name`, as a relink renames them: the bin item
+/// and its clips keep showing the composition.
+pub(crate) fn rename_clips(project: &mut filmcraft_project::Project, item: ItemId, was: &str, name: &str) {
+    let named = |clip: &filmcraft_project::TrackItem| clip.item == item && clip.name == was;
+    // only the sequences that show such a clip: taking a sequence to change it copies it for the undo step
+    let shows = |q: &&filmcraft_project::ProjectItem| q.as_sequence().is_some_and(|sequence| sequence.all_tracks().flat_map(|track| &track.items).any(named));
+    let sequences: Vec<ItemId> = project.sequences().filter(shows).map(|q| q.id).collect();
+    for id in sequences {
+        let Some(sequence) = project.sequence_mut(id) else { continue };
+        for clip in sequence.all_tracks_mut().flat_map(|track| &mut track.items) {
+            if named(clip) {
+                clip.name = name.to_string();
+            }
+        }
+    }
+}
+
 /// `project`: the full path of an EffectCraft project file.
 fn project_p(p: &Value, cmd: &str) -> Result<PathBuf> {
     let text = str_p(p, "project").filter(|t| !t.is_empty()).ok_or_else(|| bad(cmd, "need `project`, the path of an EffectCraft project"))?;
@@ -344,17 +378,30 @@ fn refresh(s: &mut Session, _: &Value) -> Result<Value> {
         }
     }
     let mut refreshed: Vec<ItemId> = Vec::new();
+    let mut renames: Vec<(ItemId, String, String)> = Vec::new();
     if !fresh.is_empty() {
         let project = Arc::make_mut(&mut s.project);
         for (id, path, src, record) in fresh {
-            if let Some(m) = project.item_mut(id).and_then(|it| it.as_media_mut()) {
-                m.info = src.info().clone();
-                m.last_read = Some(record);
-                s.media.insert_reopened_file(id, &path, src, None);
-                refreshed.push(id);
+            let Some(it) = project.item_mut(id) else { continue };
+            // the composition renamed in EffectCraft: the item follows, unless the user named it
+            let new_name = it.as_media().and_then(|m| renamed(&it.name, &path, &m.info.name, &src.info().name));
+            let Some(m) = it.as_media_mut() else { continue };
+            m.info = src.info().clone();
+            m.last_read = Some(record);
+            if let Some(name) = new_name {
+                renames.push((id, std::mem::replace(&mut it.name, name.clone()), name));
             }
+            s.media.insert_reopened_file(id, &path, src, None);
+            refreshed.push(id);
+        }
+        for (id, was, name) in &renames {
+            rename_clips(project, *id, was, name);
         }
         s.note_reads(&refreshed);
+    }
+    if !renames.is_empty() {
+        // a name Nick sees and saves: the project changed
+        s.bump();
     }
     s.bump_view();
     if refreshed.is_empty() && !errors.is_empty() {
@@ -555,5 +602,20 @@ mod tests {
         assert_ne!(third, other);
         assert!(link.is_some());
         assert_eq!(std::fs::read(&other).unwrap(), b"something else");
+    }
+
+    /// A linked item shows its composition, and follows it when it is renamed in EffectCraft,
+    /// unless the user named the item: ordinary media keeps its file's name.
+    #[test]
+    fn a_linked_item_is_named_after_its_composition_and_follows_a_rename() {
+        let link = "/cut/Craft Link/intro - Title.craftlink";
+        assert_eq!(item_name(link, "Title").as_deref(), Some("Title"));
+        assert_eq!(item_name(link, "  "), None, "no name from the link: the file's name stays");
+        assert_eq!(item_name("/cut/Title.mov", "Title"), None, "ordinary media is not renamed");
+
+        assert_eq!(renamed("Title", link, "Title", "Main Title").as_deref(), Some("Main Title"), "renamed in EffectCraft");
+        assert_eq!(renamed("intro - Title.craftlink", link, "Title", "Title").as_deref(), Some("Title"), "an item of an older import");
+        assert_eq!(renamed("My Opener", link, "Title", "Main Title"), None, "a name the user gave is kept");
+        assert_eq!(renamed("Title", link, "Title", "Title"), None, "nothing new");
     }
 }

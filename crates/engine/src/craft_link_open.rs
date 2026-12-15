@@ -278,7 +278,8 @@ pub fn start(_launcher: &Launcher, _project: &Path) -> std::result::Result<(), S
 /// to run.
 #[cfg(not(target_arch = "wasm32"))]
 fn wait_for_refusal(mut command: std::process::Command) -> std::result::Result<(), String> {
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
+    use web_time::Instant;
     const WAIT: Duration = Duration::from_secs(2);
     let mut child = command.spawn().map_err(|e| e.to_string())?;
     let started = Instant::now();

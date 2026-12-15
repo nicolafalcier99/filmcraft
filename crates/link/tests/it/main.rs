@@ -235,7 +235,7 @@ fn frames_are_the_composition_s_own_pictures() {
 
         // The item says it has transparency, so its frames are asked for with it: the fake's
         // transparent picture is half see-through everywhere, its opaque one nowhere.
-        assert!(early.chunks_exact(4).all(|pixel| pixel[3] < 255), "the frame is opaque: it was asked for without transparency");
+        assert!(early.as_chunks::<4>().0.iter().all(|pixel| pixel[3] < 255), "the frame is opaque: it was asked for without transparency");
     });
 }
 

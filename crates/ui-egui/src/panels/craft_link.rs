@@ -145,7 +145,7 @@ fn fps_text((num, den): (u64, u64)) -> String {
 fn length_text(frames: i64, (num, den): (u64, u64)) -> String {
     let frames = u64::try_from(frames).unwrap_or_default();
     // the command's answer is JSON: a rate near the largest number must not overflow the rounding
-    let a_second = if den == 0 { 1 } else { (num.saturating_add(den / 2) / den).max(1) };
+    let a_second = num.saturating_add(den / 2).checked_div(den).map_or(1, |rounded| rounded.max(1));
     let seconds = frames / a_second;
     format!("{:02}:{:02}:{:02}:{:02}", seconds / 3600, seconds / 60 % 60, seconds % 60, frames % a_second)
 }
@@ -256,6 +256,9 @@ struct ImportForm {
     bin: Option<u64>,
     /// The document the form opened in: another project opened meanwhile closes it.
     epoch: u64,
+    /// `timeline.place` params (without `items`) when the form was opened by a drop or a Paste on the Timeline: the
+    /// imported compositions are then placed there too.
+    place: Option<Value>,
     listing: Arc<Mutex<Listing>>,
     /// The helper being reached, until its answer is taken.
     reaching: Option<Reached>,
@@ -342,12 +345,35 @@ impl FormOwner for ImportForm {
                     parts.push(tlf!("{n} of {asked} not imported: {why}", n = failed.len(), asked, why = failed.join("; ")));
                 }
                 app.ui.status = parts.join("; ");
+                if let Some(place) = &self.place
+                    && let Err(error) = place_linked(app, &answer, place)
+                {
+                    app.ui.status = error;
+                }
                 Accepted::Close
             }
             // nothing changed: the form stays, with the reason under its rows
             Err(error) => Accepted::Refused(error.to_string()),
         }
     }
+}
+
+/// Places what `link.importComposition` answered (`items` new, then `existing`) back to back with `place`, the
+/// `timeline.place` params without `items`. Nothing to place, or no sequence open: nothing happens.
+fn place_linked(app: &mut FilmcraftApp, answer: &Value, place: &Value) -> Result<(), String> {
+    let ids: Vec<u64> =
+        ["items", "existing"].iter().flat_map(|key| answer.get(*key).and_then(Value::as_array).into_iter().flatten()).filter_map(Value::as_u64).collect();
+    if ids.is_empty() {
+        return Ok(());
+    }
+    if app.session.active_sequence().is_none() {
+        // dropped or pasted on the empty Timeline: a new sequence with the first composition's size and rate, the
+        // compositions in it back to back, as media dropped there makes one
+        return app.session.execute("file.newSequence", json!({"fromItems": ids})).map(|_| ()).map_err(|error| error.to_string());
+    }
+    let mut params = place.clone();
+    params["items"] = json!(ids);
+    app.session.execute("timeline.place", params).map(|_| ()).map_err(|error| error.to_string())
 }
 
 /// The params of `link.importComposition` for the compositions chosen: their ids under `targets`, in the order
@@ -365,6 +391,13 @@ fn import_params(project: &str, chosen: &[Target], bin: Option<u64>) -> Value {
 /// item id) when one is named: the entry point of the menu command once a file is chosen, and of an `.ecproj` dropped
 /// on the bin. Answers `{"dialog": "craftLinkImport"}`.
 pub(crate) fn open_import(app: &mut FilmcraftApp, ctx: &egui::Context, project: &str, bin: Option<u64>) -> Result<Value, String> {
+    open_import_placed(app, ctx, project, bin, None)
+}
+
+/// [`open_import`] that also places the imported compositions on the active sequence with `place`, the params of
+/// `timeline.place` without `items` (`{}`: at the playhead on the targeted tracks): an `.ecproj` dropped or pasted
+/// on the Timeline.
+pub(crate) fn open_import_placed(app: &mut FilmcraftApp, ctx: &egui::Context, project: &str, bin: Option<u64>, place: Option<Value>) -> Result<Value, String> {
     let project = filmcraft_engine::export_tools::expand_home(project.trim());
     let is_project = Path::new(&project).extension().is_some_and(|extension| extension.eq_ignore_ascii_case(PROJECT_EXTENSION));
     if !is_project {
@@ -391,7 +424,7 @@ pub(crate) fn open_import(app: &mut FilmcraftApp, ctx: &egui::Context, project: 
                 .shaped(super::command_forms::width(super::command_forms::MENU_DIALOG))
         }
     });
-    let mut owner = ImportForm { project, bin, epoch: app.session.document_epoch, listing, reaching: None, ctx: ctx.clone() };
+    let mut owner = ImportForm { project, bin, epoch: app.session.document_epoch, place, listing, reaching: None, ctx: ctx.clone() };
     owner.start(app);
     super::command_forms::open(app, ctx, form, Box::new(owner))
 }
@@ -421,7 +454,7 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
     let enabled = filmcraft_engine::find_command(id).map_or(Ok(()), |c| (c.enabled)(&app.session));
     let bin = params.get("bin").and_then(Value::as_u64);
     Some(enabled.and_then(|_| match params.get("project").and_then(Value::as_str) {
-        Some(project) => open_import(app, ctx, project, bin),
+        Some(project) => open_import_placed(app, ctx, project, bin, params.get("place").filter(|place| place.is_object()).cloned()),
         None => choose_project(app, bin),
     }))
 }

@@ -3789,6 +3789,8 @@ dependencies = [
  "filmcraft-time",
  "filmcraft-ui-egui",
  "log",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
  "rfd",
  "serde_json",
@@ -4328,6 +4330,7 @@ dependencies = [
 name = "filmcraft-ui-egui"
 version = "0.21.1"
 dependencies = [
+ "arboard",
  "cpu-time",
  "craft",
  "craft-asr",

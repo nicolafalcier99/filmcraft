@@ -351,7 +351,7 @@ fn media_info(link: &LinkFile, t: &TargetInfo, rate: FrameRate) -> MediaInfo {
         App::Filmcraft => ("FilmCraft sequence", "FilmCraft sequence audio"),
     };
     MediaInfo {
-        name: if link.name.is_empty() { t.name.clone() } else { link.name.clone() },
+        name: if t.name.is_empty() { link.name.clone() } else { t.name.clone() },
         kind: MediaKind::Movie,
         duration: rate.tick_of(t.frames.max(0)),
         video: Some(VideoStreamInfo {
@@ -406,13 +406,11 @@ fn video_frame_of(f: FrameData, pts: Tick) -> Result<Arc<VideoFrame>> {
     }
     let mut px = f.rgba;
     if f.alpha == Alpha::Premultiplied {
-        for p in px.chunks_exact_mut(4) {
-            if let [r, g, b, a] = p {
-                let a = u32::from(*a);
-                if a != 0 && a != 255 {
-                    for c in [r, g, b] {
-                        *c = ((u32::from(*c) * 255 + a / 2) / a).min(255) as u8;
-                    }
+        for [r, g, b, a] in px.as_chunks_mut::<4>().0 {
+            let a = u32::from(*a);
+            if a != 0 && a != 255 {
+                for c in [r, g, b] {
+                    *c = ((u32::from(*c) * 255 + a / 2) / a).min(255) as u8;
                 }
             }
         }

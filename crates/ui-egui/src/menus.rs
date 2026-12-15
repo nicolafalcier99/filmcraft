@@ -527,6 +527,8 @@ pub(crate) fn state_of(app: &FilmcraftApp, id: &str) -> (bool, Option<bool>) {
         // clipboard says nothing about either.
         "edit.copy" if app.ui.focused == PanelKind::Script => app.ui.script.selected_lines.is_some(),
         "edit.copy" if app.ui.focused == PanelKind::EffectControls && shown_effect_is_selected(app) => true,
+        // ⌘C in the Project panel with sequences selected copies them as Craft Link files
+        "edit.copy" if crate::craft_link_copy::bin_copy_applies(app) => true,
         "edit.paste" if app.ui.focused == PanelKind::Script => true,
         // Help's practice has its own history, and its example clip is no project clip.
         "edit.undo" | "edit.redo" if app.ui.focused == PanelKind::Script && crate::panels::script::history_enabled(app, id).is_some() => {
@@ -812,6 +814,11 @@ fn route_command(
             return crate::panels::script::copy_paste_section(app, false);
         }
         return Ok(Value::Null);
+    }
+    // Edit ▸ Copy as Craft Link, and ⌘C in the Project panel with sequences selected: the link files go on the
+    // system clipboard (a focused text field took its Copy above); a refusal shows in the status line
+    if let Some(r) = crate::craft_link_copy::route(app, id, &params) {
+        return r;
     }
     // Select All while a text field holds the keyboard selects the field's text, as its own ⌘A
     // does: the menu's click and an automation client's invoke reach the field, not the panel
@@ -1520,7 +1527,15 @@ fn paste_clipboard_media(
             return None;
         }
         match clipboard.read_files() {
-            Ok(Some(files)) if !files.is_empty() => Media::Files(files.iter().map(|p| p.to_string_lossy().into_owned()).collect()),
+            Ok(Some(files)) if !files.is_empty() => {
+                // Craft Link: FilmCraft's own sequences copied for EffectCraft are no media here; with nothing else
+                // on the clipboard, Paste pastes the copied clips as before
+                let files = crate::craft_link_clipboard::without_own_links(files.iter().map(|p| p.to_string_lossy().into_owned()).collect());
+                if files.is_empty() {
+                    return None;
+                }
+                Media::Files(files)
+            }
             _ => match clipboard.read_image() {
                 Ok(Some(image)) => {
                     let (width, height) = (image.width as usize, image.height as usize);
@@ -1534,7 +1549,11 @@ fn paste_clipboard_media(
         }
     };
     let paths = match media {
-        Media::Files(paths) => paths,
+        Media::Files(paths) => match paste_effectcraft_projects(app, ctx, paths) {
+            Ok(rest) if rest.is_empty() => return Some(Ok(json!({"dialog": "craftLinkImport"}))),
+            Ok(rest) => rest,
+            Err(e) => return Some(Err(e)),
+        },
         Media::Image { width, height, rgba } => match encode_png(width, height, rgba)
             .and_then(|png| filmcraft_engine::paste_media::save_pasted_image(&mut app.session, &png).map_err(|e| e.to_string()))
         {
@@ -1550,6 +1569,20 @@ fn paste_clipboard_media(
         app.status(errors.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("; "));
     }
     Some(result)
+}
+
+/// Craft Link: takes the EffectCraft projects out of pasted `paths` and opens Import EffectCraft Composition for the
+/// first, into the shown bin; with the Timeline focused the chosen compositions are then placed at the playhead on the
+/// targeted tracks. The other paths (`.craftlink` files, media) come back for `edit.pasteMedia`.
+fn paste_effectcraft_projects(app: &mut FilmcraftApp, ctx: &egui::Context, paths: Vec<String>) -> Result<Vec<String>, String> {
+    let (projects, rest) = crate::craft_link_clipboard::split_projects(paths);
+    if let Some(project) = projects.first() {
+        // in the Timeline: placed at the playhead, or a new sequence made from them when none is open
+        let place = (app.ui.focused == PanelKind::Timeline).then(|| json!({}));
+        let bin = app.import_bin().0;
+        crate::panels::craft_link::open_import_placed(app, ctx, project, Some(bin), place)?;
+    }
+    Ok(rest)
 }
 
 /// Whether the command `id` pastes files or an image from the system clipboard in the focused panel, so its key runs

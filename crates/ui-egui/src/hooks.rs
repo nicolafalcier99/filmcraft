@@ -98,6 +98,14 @@ pub struct HostHooks {
     pub clipboard_media: Option<Box<dyn FnMut() -> Option<ClipboardMedia>>>,
     /// Plain text for native menu Paste; web/keyboard hosts can supply Event::Paste directly.
     pub clipboard_text: Option<Box<dyn FnMut() -> Option<String>>>,
+    /// Start a system drag of these files out of the window, from the mouse drag being handled now (Craft Link:
+    /// sequences dragged to EffectCraft or Finder). `Err(craft_link_drag::NOT_IN_DRAG)` asks again next frame.
+    /// Without it a drag out of the window says to use Edit > Copy as Craft Link.
+    pub start_file_drag: Option<Box<dyn FnMut(&[std::path::PathBuf]) -> Result<(), String>>>,
+    /// Put these files on the system clipboard, as the file manager's Copy does (Craft Link: Edit > Copy as Craft
+    /// Link). The desktop app sets it; without it (tests, the web) Copy as Craft Link writes the link files and says
+    /// that they could not go on the clipboard, so a test never reaches the real clipboard.
+    pub put_files_on_clipboard: Option<Box<dyn FnMut(&[std::path::PathBuf]) -> Result<(), String>>>,
 }
 
 /// What [`HostHooks::clipboard_media`] found on the system clipboard.
