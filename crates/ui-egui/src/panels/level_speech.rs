@@ -2,7 +2,11 @@
 //! dry run of the selected clips, lists what each clip would get (or why it is left alone), measures
 //! again when a value changes, and OK runs the command for exactly the clips it opened for.
 //!
-//! Automation ids: `levelSpeech.count`, `levelSpeech.target`, `levelSpeech.strength`,
+//! Above its values the dialog has a presets row: the built-in targets and the presets the user saved, which
+//! `clip.levelSpeech.presets`, `.savePreset` and `.deletePreset` list and store in the preferences. A pick sets the
+//! values (`ui.dialog.set {field: "preset", value: <name>}`).
+//!
+//! Automation ids: `levelSpeech.count`, `levelSpeech.measuredAs`, `levelSpeech.target`, `levelSpeech.strength`,
 //! `levelSpeech.replaceKeyframes`, `levelSpeech.summary`, `levelSpeech.clip.<id>` (a clip to change),
 //! `levelSpeech.skipped.<id>` (a clip left alone), `levelSpeech.ok`, `levelSpeech.cancel`.
 
@@ -10,6 +14,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use craft::ui::contract::Bind;
 use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind, ParamResult};
+use craft::ui::patterns::presets::{NamedPresetEvent, PresetRow};
 use craft::ui::runtime::memory::{Lifetime, SaveKey};
 use serde_json::{Value, json};
 
@@ -17,6 +22,9 @@ use super::command_forms::{self, Accepted, ActionDone, FormOwner};
 use crate::FilmcraftApp;
 
 const CMD: &str = "clip.levelSpeech";
+const PRESETS_CMD: &str = "clip.levelSpeech.presets";
+const SAVE_PRESET_CMD: &str = "clip.levelSpeech.savePreset";
+const DELETE_PRESET_CMD: &str = "clip.levelSpeech.deletePreset";
 /// The most rows one section lists; the rest are counted in one line.
 const MAX_ROWS: usize = 200;
 
@@ -43,6 +51,8 @@ struct Row {
 struct Plan {
     rows: Vec<Row>,
     summary: String,
+    /// How the clips are read, in words: it goes by the Mix of the sequence.
+    reading: String,
     changed: usize,
     /// The fields hold a strength the list is not of yet: it is made once the value rests.
     measuring: bool,
@@ -58,7 +68,7 @@ impl Plan {
         let params = json!({"clips": clips, "target": values.target, "strength": values.strength, "replaceKeyframes": values.replace, "dryRun": true});
         match app.session.execute(CMD, params) {
             Ok(listed) => Self::from_result(app, &listed),
-            Err(error) => Self { rows: Vec::new(), summary: error.to_string(), changed: 0, measuring: false },
+            Err(error) => Self { rows: Vec::new(), summary: error.to_string(), reading: String::new(), changed: 0, measuring: false },
         }
     }
 
@@ -118,8 +128,35 @@ impl Plan {
             .collect();
         let changed = rows.iter().filter(|r| !r.skipped).count();
         let summary = tlf!("{n} to change, {m} left alone", n = changed, m = rows.len() - changed);
-        Self { rows, summary, changed, measuring: false }
+        let reading = match listed["measuredAs"].as_str() {
+            Some("mono") => tl!("Mono sequence: each clip is read as one channel.").to_string(),
+            _ => tl!("Stereo sequence: each clip is read as the stereo mix plays it.").to_string(),
+        };
+        Self { rows, summary, reading, changed, measuring: false }
     }
+}
+
+/// The presets for the dialog's presets row, from `clip.levelSpeech.presets`: the rows, the values each sets (a
+/// built-in preset the target only, one of the user all three) and the names of the built-in ones.
+fn preset_lists(app: &mut FilmcraftApp) -> (Vec<PresetRow<String>>, Vec<(String, DialogFields)>, Vec<String>) {
+    let listed = app.session.execute(PRESETS_CMD, json!({})).unwrap_or_default();
+    let (mut rows, mut values, mut built_in) = (Vec::new(), Vec::new(), Vec::new());
+    for preset in listed["presets"].as_array().into_iter().flatten() {
+        let (Some(name), Some(target)) = (preset["name"].as_str(), preset["target"].as_f64()) else { continue };
+        let mut fields = DialogFields::new();
+        fields.set("target", target);
+        if preset["builtIn"] == true {
+            built_in.push(name.to_owned());
+            // a built-in name is looked up with the English text as the key
+            rows.push(PresetRow::item(name.to_owned(), crate::i18n::I18N.t(crate::i18n::lang(), name), 0));
+        } else {
+            fields.set("strength", preset["strength"].as_f64().unwrap_or_default());
+            fields.set("replaceKeyframes", preset["replaceKeyframes"].as_bool().unwrap_or_default());
+            rows.push(PresetRow::item(name.to_owned(), name, 0));
+        }
+        values.push((name.to_owned(), fields));
+    }
+    (rows, values, built_in)
 }
 
 /// The rows of one section, at most [`MAX_ROWS`], then a line that counts the rest.
@@ -156,12 +193,47 @@ impl LevelSpeechForm {
     }
 }
 
+/// Carries out what the presets row asked for with the engine's preset commands: New… keeps `values` under the name,
+/// Rename… keeps the preset's own values under the new name, Delete removes it.
+fn store_preset(app: &mut FilmcraftApp, event: NamedPresetEvent<String>, values: Values) -> Result<(), String> {
+    let run = |app: &mut FilmcraftApp, command: &str, params: Value| app.session.execute(command, params).map(|_| ()).map_err(|error| error.to_string());
+    match event {
+        NamedPresetEvent::Create { name, .. } => {
+            run(app, SAVE_PRESET_CMD, json!({"name": name, "target": values.target, "strength": values.strength, "replaceKeyframes": values.replace}))
+        }
+        NamedPresetEvent::Rename { key, text, .. } => {
+            let listed = app.session.execute(PRESETS_CMD, json!({})).map_err(|error| error.to_string())?;
+            let old = listed["presets"].as_array().into_iter().flatten().find(|preset| preset["name"] == key.as_str()).cloned();
+            let old = old.ok_or_else(|| tlf!("No preset \"{name}\"", name = key))?;
+            run(
+                app,
+                SAVE_PRESET_CMD,
+                json!({"name": text, "target": old["target"], "strength": old["strength"], "replaceKeyframes": old["replaceKeyframes"]}),
+            )?;
+            // the same name in another spelling was replaced by the save
+            if text.trim().to_lowercase() == key.to_lowercase() { Ok(()) } else { run(app, DELETE_PRESET_CMD, json!({"name": key})) }
+        }
+        NamedPresetEvent::Delete(name) => run(app, DELETE_PRESET_CMD, json!({"name": name})),
+        _ => Ok(()),
+    }
+}
+
 impl FormOwner for LevelSpeechForm {
     fn each_pass(&mut self, app: &mut FilmcraftApp, ctx: &egui::Context, form: &mut HostedParamDialog) -> ActionDone {
         if app.session.document_epoch != self.epoch {
             return ActionDone::Close;
         }
         let values = self.values(form.fields());
+        let events = form.take_preset_events();
+        if !events.is_empty() {
+            for event in events {
+                if let Err(error) = store_preset(app, event, values) {
+                    app.ui.status = error;
+                }
+            }
+            let (rows, presets, built_in) = preset_lists(app);
+            form.set_presets(rows, presets, built_in);
+        }
         if values == self.made_from {
             // back at the values the list is of
             self.waiting = None;
@@ -215,12 +287,13 @@ pub(crate) fn open(app: &mut FilmcraftApp, ctx: &egui::Context) -> Result<Value,
     let made_from = Values { target: first["targetLufs"].as_f64().unwrap_or(-23.0), strength: 0.0, replace: false };
     let plan = Arc::new(Mutex::new(Plan::from_result(app, &first)));
     let count = clips.len();
-    let form = HostedParamDialog::command(ctx, "levelSpeech", DialogFields::new(), {
+    let mut form = HostedParamDialog::command(ctx, "levelSpeech", DialogFields::new(), {
         let plan = plan.clone();
         move |fields| {
             let plan = plan.lock().unwrap_or_else(PoisonError::into_inner);
             let mut rows = vec![
                 Param::content_line("count", tlf!("{n} audio clip(s) selected.", n = count)).full_width(),
+                Param::content_line("measuredAs", plan.reading.clone()).full_width(),
                 Param::number("target", tl!("Target loudness (LUFS)"), made_from.target, 0.1, 1).bounds(Some(-40.0), Some(-5.0)),
                 Param::number("strength", tl!("Even out inside each clip (%)"), 0.0, 1.0, 0).bounds(Some(0.0), Some(100.0)),
                 Param::new("replaceKeyframes", tl!("Replace volume keyframes that are already there"), ParamKind::bool(false)),
@@ -238,6 +311,8 @@ pub(crate) fn open(app: &mut FilmcraftApp, ctx: &egui::Context) -> Result<Value,
                 .shaped(command_forms::width(command_forms::MENU_DIALOG))
         }
     });
+    let (rows, values, built_in) = preset_lists(app);
+    form.set_presets(rows, values, built_in);
     let owner = LevelSpeechForm { clips, epoch: app.session.document_epoch, made_from, waiting: None, plan };
     command_forms::open(app, ctx, form, Box::new(owner))
 }
