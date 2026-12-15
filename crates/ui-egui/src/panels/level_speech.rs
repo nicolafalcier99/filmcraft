@@ -44,7 +44,13 @@ struct Plan {
     rows: Vec<Row>,
     summary: String,
     changed: usize,
+    /// The fields hold a strength the list is not of yet: it is made once the value rests.
+    measuring: bool,
 }
+
+/// How long (seconds) a new strength rests before the list is made for it: the clips are listened to again with their
+/// new curve while the window waits, which is too much for every step of a value being stepped, dragged or typed.
+const STRENGTH_REST_S: f64 = 0.3;
 
 impl Plan {
     /// A dry run of `clip.levelSpeech` for `clips` with `values`.
@@ -52,7 +58,7 @@ impl Plan {
         let params = json!({"clips": clips, "target": values.target, "strength": values.strength, "replaceKeyframes": values.replace, "dryRun": true});
         match app.session.execute(CMD, params) {
             Ok(listed) => Self::from_result(app, &listed),
-            Err(error) => Self { rows: Vec::new(), summary: error.to_string(), changed: 0 },
+            Err(error) => Self { rows: Vec::new(), summary: error.to_string(), changed: 0, measuring: false },
         }
     }
 
@@ -112,7 +118,7 @@ impl Plan {
             .collect();
         let changed = rows.iter().filter(|r| !r.skipped).count();
         let summary = tlf!("{n} to change, {m} left alone", n = changed, m = rows.len() - changed);
-        Self { rows, summary, changed }
+        Self { rows, summary, changed, measuring: false }
     }
 }
 
@@ -135,6 +141,8 @@ struct LevelSpeechForm {
     epoch: u64,
     /// The values the list was made from.
     made_from: Values,
+    /// A strength that waits to be measured, and the time it was first seen.
+    waiting: Option<(f64, f64)>,
     plan: Arc<Mutex<Plan>>,
 }
 
@@ -149,15 +157,36 @@ impl LevelSpeechForm {
 }
 
 impl FormOwner for LevelSpeechForm {
-    fn each_pass(&mut self, app: &mut FilmcraftApp, _: &egui::Context, form: &mut HostedParamDialog) -> ActionDone {
+    fn each_pass(&mut self, app: &mut FilmcraftApp, ctx: &egui::Context, form: &mut HostedParamDialog) -> ActionDone {
         if app.session.document_epoch != self.epoch {
             return ActionDone::Close;
         }
         let values = self.values(form.fields());
-        if values != self.made_from {
-            *self.plan.lock().unwrap_or_else(PoisonError::into_inner) = Plan::make(app, &self.clips, values);
-            self.made_from = values;
+        if values == self.made_from {
+            // back at the values the list is of
+            self.waiting = None;
+            self.plan.lock().unwrap_or_else(PoisonError::into_inner).measuring = false;
+            return ActionDone::Stay;
         }
+        // a new target or check box is answered from what was heard; a new strength is listened to, once it rests
+        if values.strength != self.made_from.strength {
+            let (now, held) = ctx.input(|i| (i.time, i.pointer.any_down()));
+            let rested = match self.waiting {
+                Some((strength, since)) if strength == values.strength => !held && now - since >= STRENGTH_REST_S,
+                _ => {
+                    self.waiting = Some((values.strength, now));
+                    false
+                }
+            };
+            if !rested {
+                self.plan.lock().unwrap_or_else(PoisonError::into_inner).measuring = true;
+                ctx.request_repaint_after(std::time::Duration::from_secs_f64(STRENGTH_REST_S));
+                return ActionDone::Stay;
+            }
+        }
+        *self.plan.lock().unwrap_or_else(PoisonError::into_inner) = Plan::make(app, &self.clips, values);
+        self.made_from = values;
+        self.waiting = None;
         ActionDone::Stay
     }
 
@@ -195,19 +224,20 @@ pub(crate) fn open(app: &mut FilmcraftApp, ctx: &egui::Context) -> Result<Value,
                 Param::number("target", tl!("Target loudness (LUFS)"), made_from.target, 0.1, 1).bounds(Some(-40.0), Some(-5.0)),
                 Param::number("strength", tl!("Even out inside each clip (%)"), 0.0, 1.0, 0).bounds(Some(0.0), Some(100.0)),
                 Param::new("replaceKeyframes", tl!("Replace volume keyframes that are already there"), ParamKind::bool(false)),
-                Param::read_only_text("summary", "", plan.summary.clone()).full_width(),
+                Param::read_only_text("summary", "", if plan.measuring { tl!("Measuring…").to_string() } else { plan.summary.clone() }).full_width(),
             ];
             let (change, alone): (Vec<&Row>, Vec<&Row>) = plan.rows.iter().partition(|r| !r.skipped);
             section(&mut rows, tl!("Change").to_string(), "clip", &change);
             section(&mut rows, tl!("Left Alone").to_string(), "skipped", &alone);
             ParamDialog::command("levelSpeech", tl!("Level Speech"), rows)
                 .values(Bind::bound(fields))
-                .ok_enabled(plan.changed > 0)
+                // not while the list is of another strength than the field holds: OK writes what the list shows
+                .ok_enabled(plan.changed > 0 && !plan.measuring)
                 .remember(SaveKey::new("filmcraft.levelSpeech"))
                 .remember_for(Lifetime::Saved)
                 .shaped(command_forms::width(command_forms::MENU_DIALOG))
         }
     });
-    let owner = LevelSpeechForm { clips, epoch: app.session.document_epoch, made_from, plan };
+    let owner = LevelSpeechForm { clips, epoch: app.session.document_epoch, made_from, waiting: None, plan };
     command_forms::open(app, ctx, form, Box::new(owner))
 }

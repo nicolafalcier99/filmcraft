@@ -80,6 +80,8 @@ Every shape can also have:
 - `label`: a short text drawn in the shape and read by screen readers, up to 40 characters. Leave it out for
   no label. A label is not drawn when its shape is too small to hold it, or when it would cover a label
   drawn before it ("Free area" comes first, then the shapes in file order); screen readers still read it.
+  The label of a `line` stands above the line; near the top of the picture it stands below it, and near a
+  side it moves in, so it stays inside the picture.
 - `fill`: `true` (the default) fills the area, `false` draws only its outline. A line has no `fill`.
 - `source`: where the numbers come from, up to 500 characters. It is for you and other readers of the file;
   it is not drawn. `free` can have a `source` too.

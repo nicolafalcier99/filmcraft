@@ -289,6 +289,21 @@ fn a_shift_drag_moves_the_volume_of_every_selected_clip() {
     assert!(alone[0] < before[0] - 1.0 && alone[1..] == before[1..], "{before:?} to {alone:?}");
 }
 
+/// A clip turned further down than the line shows (by the volume keys, or silence from an imported timeline) is not
+/// pulled up to the line's lowest level by a Shift drag of the others, whichever way they go.
+#[test]
+fn a_shift_drag_leaves_a_level_under_the_lines_range_where_it_is() {
+    let (mut d, clips) = Driver::three_clips();
+    d.exec("effects.setParam", json!({"clip": clips[1], "effect": "volume", "param": "level", "value": -200.0}));
+    let levels = |d: &Driver| clips.map(|c| d.level(c).0);
+    let before = levels(&d);
+    assert_eq!(before[1], -200.0, "premise: the level is under the line's range");
+    d.shift_drag(clips[0], 0.75, -10.0);
+    let after = levels(&d);
+    assert!(after[0] < before[0] - 1.0, "premise: the others went down: {before:?} to {after:?}");
+    assert_eq!(after[1], before[1], "the clip under the range is as quiet as it was: {before:?} to {after:?}");
+}
+
 /// Clips with volume keyframes move at the playhead, wherever the line was grabbed: the keyframe on the playhead, or
 /// the two around it. A clip the playhead is not on moves as a whole.
 #[test]
@@ -348,6 +363,34 @@ fn a_waveform_is_kept_in_the_media_cache() {
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     panic!("no waveform in {}", folder.display());
+}
+
+/// A file recorded again under its name gets its waveform made again once the changed file is read: the Timeline does
+/// not go on showing the shape of the old recording.
+#[test]
+fn a_file_changed_on_disk_gets_its_waveform_made_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("take.wav");
+    let tone = |samples: usize, level: f32| -> Vec<u8> {
+        let sound: Vec<f32> = (0..samples).map(|i| (i as f32 * 0.05).sin() * level).collect();
+        filmcraft_engine::previews::write_wav_f32(&sound, 48_000)
+    };
+    std::fs::write(&path, tone(96_000, 0.1)).unwrap();
+    let mut d = Driver::open(demo_session(), builder().with_size(egui::vec2(1600.0, 1100.0)));
+    let item = d.exec("file.import", json!({"paths": [path]}))["items"][0].as_u64().unwrap();
+    d.exec("timeline.place", json!({"item": item, "track": "A1", "time": 0}));
+    let loudest = |d: &Driver| -> Option<f32> {
+        let peaks = d.harness.state().tl.peaks.get((filmcraft_engine::project::ItemId(item), 0))?;
+        Some(peaks.iter().fold(0f32, |m, (a, b)| m.max(a.abs()).max(b.abs())))
+    };
+    d.wait_until("the waveform of the first recording", |d| loudest(d).is_some());
+    let quiet = loudest(&d).unwrap();
+    assert!(quiet < 0.2, "the premise: the first recording is quiet: {quiet}");
+    // the watcher's first look remembers the file as it is; then it is recorded again, louder and longer
+    d.exec("media.refreshChanged", json!({}));
+    std::fs::write(&path, tone(144_000, 0.8)).unwrap();
+    assert_eq!(d.exec("media.refreshChanged", json!({}))["refreshed"], json!([item]), "the premise: the changed file was read again");
+    d.wait_until("the waveform of the new recording", |d| loudest(d).is_some_and(|now| now > 3.0 * quiet));
 }
 
 /// The clips keep their distance in decibels: they all stop where the loudest reaches the top of the range, and one
@@ -414,6 +457,32 @@ fn the_level_field_is_typed_as_a_plain_number_that_takes_a_sum() {
         assert!((d.level(pair.audio).0 - -4.0).abs() < 1e-6, "{panel}: -6 + 2 is entered as -4, not {}", d.level(pair.audio).0);
         assert!(shown(&mut d).contains("dB"), "{panel}: the unit is back: {}", shown(&mut d));
     }
+}
+
+/// An angle in Effect Controls is typed as a plain number, as the other number fields are: the edit starts without the
+/// degree sign, so a sum typed after the number is worked out (30 and "+2" give 32).
+#[test]
+fn an_angle_in_effect_controls_is_typed_as_a_plain_number_that_takes_a_sum() {
+    const FIELD: &str = "effectControls.motion.rotation";
+    let (mut d, pair) = Driver::demo(&["EffectControls"]);
+    d.exec("timeline.select", json!({"clips": [pair.video]}));
+    d.exec("effects.setParam", json!({"clip": pair.video, "effect": "motion", "param": "rotation", "value": 30.0}));
+    d.frames(3);
+    reveal_in_effect_controls(&mut d, FIELD, Driver::rect);
+    let shown = |d: &mut Driver| d.find_element(FIELD).map(|e| e["value"].to_string()).unwrap_or_else(|| panic!("no element {FIELD}"));
+    let rotation = |d: &Driver| d.item(pair.video).effect("motion").unwrap().param("rotation").unwrap().value.as_f64().unwrap();
+    assert!(shown(&mut d).contains('°'), "at rest the field shows its unit: {}", shown(&mut d));
+    d.ok("ui.click", json!({"id": FIELD}));
+    d.frames(2);
+    assert!(d.harness.ctx.text_edit_focused(), "the click starts an edit");
+    let editing = shown(&mut d);
+    assert!(editing.contains("30") && !editing.contains('°'), "the edit starts from the number, without its unit: {editing}");
+    d.ok("ui.key", json!({"key": "End"}));
+    d.ok("ui.type", json!({"text": "+2"}));
+    d.ok("ui.key", json!({"key": "Enter"}));
+    d.frames(3);
+    assert!((rotation(&d) - 32.0).abs() < 1e-6, "30 + 2 is entered as 32, not {}", rotation(&d));
+    assert!(shown(&mut d).contains('°'), "the unit is back: {}", shown(&mut d));
 }
 
 /// Copy with an effect selected in Effect Controls copies that effect, not the clip: Paste on another clip, or on its

@@ -31,6 +31,18 @@ pub fn gain_at(it: &TrackItem, t: Tick) -> f32 {
     }
 }
 
+/// [`gain_at`] for many times of one clip (the columns of its waveform): the Volume effect is found once, and a level
+/// without keyframes is one gain for the whole clip.
+pub fn waveform_gain(it: &TrackItem) -> impl Fn(Tick) -> f32 + '_ {
+    let volume = it.effect("volume").filter(|e| e.enabled && !e.param("bypass").and_then(|p| p.value.as_bool()).unwrap_or(false));
+    let animated = volume.and_then(|e| e.param("level")).filter(|level| !level.keyframes.is_empty());
+    let steady = match (volume, animated) {
+        (None, _) => 1.0,
+        (Some(e), _) => filmcraft_render::audio::db_to_gain(e.f64_at("level", it.source_time_at(it.start))),
+    };
+    move |t| animated.map_or(steady, |level| filmcraft_render::audio::db_to_gain(level.f64_at(it.source_time_at(t))))
+}
+
 /// Timeline time of media time `m`, the inverse of [`TrackItem::moving_source_time_at`].
 fn timeline_time(it: &TrackItem, m: Tick) -> Tick {
     let rel = if it.reverse { it.source_out().0.saturating_sub(1).saturating_sub(m.0) } else { m.0.saturating_sub(it.source_in.0) };
@@ -85,6 +97,8 @@ pub(crate) struct VolumesDrag {
     pub from: f64,
     /// The levels it moves, as they were then.
     pub levels: Vec<(ClipId, Level)>,
+    /// How far (dB) the levels can go down and up together: to where the first of them reaches an end of the range.
+    limits: (f64, f64),
 }
 
 impl VolumesDrag {
@@ -95,18 +109,27 @@ impl VolumesDrag {
         let seq = session.active_sequence().filter(|_| selection.contains(&clip))?;
         let items = || seq.audio_tracks.iter().filter(|t| !t.locked).flat_map(|t| &t.items).filter(|it| selection.contains(&it.id) && level(it).is_some());
         items().nth(1)?;
-        let levels = items().flat_map(|it| levels_at(it, session.playhead(), seq.settings.frame_rate).into_iter().map(|l| (it.id, l))).collect();
-        Some(VolumesDrag { id, from, levels })
+        let levels: Vec<(ClipId, Level)> =
+            items().flat_map(|it| levels_at(it, session.playhead(), seq.settings.frame_rate).into_iter().map(|l| (it.id, l))).collect();
+        let (floor, top) = (*FADER_RANGE.start(), *FADER_RANGE.end());
+        let each = || levels.iter().map(|(_, (_, level))| *level);
+        let down = each().filter(|l| *l > floor).map(|l| floor - l).fold(floor - top, f64::max);
+        let up = each().filter(|l| *l < top).map(|l| top - l).fold(top - floor, f64::min);
+        Some(VolumesDrag { id, from, levels, limits: (down, up) })
     }
 
     /// What the levels change by (dB) with the pointer at `to` dB: the same for all, so it ends where the first of them
     /// reaches an end of the range. One that is there from the start stays there and does not hold the others.
     pub(crate) fn change(&self, to: f64) -> f64 {
+        (to - self.from).clamp(self.limits.0, self.limits.1)
+    }
+
+    /// Each level with the pointer at `to` dB. A level outside the range from the start (a clip turned further down
+    /// than the line shows) is not pulled into it: it goes no further out, and moves with the others towards it.
+    pub(crate) fn moved(&self, to: f64) -> impl Iterator<Item = (ClipId, Option<Tick>, f64)> + '_ {
         let (floor, top) = (*FADER_RANGE.start(), *FADER_RANGE.end());
-        let levels = || self.levels.iter().map(|(_, (_, level))| *level);
-        let down = levels().filter(|l| *l > floor).map(|l| floor - l).fold(floor - top, f64::max);
-        let up = levels().filter(|l| *l < top).map(|l| top - l).fold(top - floor, f64::min);
-        (to - self.from).clamp(down, up)
+        let by = self.change(to);
+        self.levels.iter().map(move |(clip, (time, level))| (*clip, *time, (level + by).clamp(floor.min(*level), top.max(*level))))
     }
 }
 
@@ -222,5 +245,29 @@ mod tests {
         let e = it.effect_mut("volume").unwrap();
         e.param_mut("bypass").unwrap().value = filmcraft_project::ParamValue::Bool(true);
         assert_eq!(gain_at(&it, Tick(2_000)), 1.0, "bypassed");
+    }
+
+    /// The gain found once for a clip's waveform is the gain at each time: with a steady level, with a level that has
+    /// keyframes, and with Volume bypassed.
+    #[test]
+    fn the_gain_found_once_for_a_waveform_is_the_gain_at_each_time() {
+        let times = [Tick(1_000), Tick(1_400), Tick(2_000), Tick(2_900)];
+        let same = |it: &TrackItem, what: &str| {
+            let gain = waveform_gain(it);
+            for t in times {
+                assert_eq!(gain(t), gain_at(it, t), "{what}, at {t:?}");
+            }
+        };
+        let mut it = clip(1.0, false);
+        same(&it, "as it comes");
+        it.effect_mut("volume").unwrap().param_mut("level").unwrap().value = filmcraft_project::ParamValue::Float(-6.0);
+        same(&it, "a steady level");
+        let level = it.effect_mut("volume").and_then(|e| e.param_mut("level")).unwrap();
+        level.put_keyframe(Tick(500), filmcraft_project::ParamValue::Float(-20.0));
+        level.put_keyframe(Tick(2_500), filmcraft_project::ParamValue::Float(0.0));
+        same(&it, "a level with keyframes");
+        assert_ne!(gain_at(&it, times[0]), gain_at(&it, times[3]), "the premise: the level changes over the clip");
+        it.effect_mut("volume").unwrap().param_mut("bypass").unwrap().value = filmcraft_project::ParamValue::Bool(true);
+        same(&it, "bypassed");
     }
 }

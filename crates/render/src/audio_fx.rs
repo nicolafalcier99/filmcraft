@@ -51,6 +51,10 @@ pub(crate) fn mapping(id: &str) -> Option<Mapping> {
         "ducking" => Mapping {
             dsp: "ducker",
             preroll: |e, _| {
+                // one that listens to no track never moves: there is nothing to settle
+                if filmcraft_project::mixer::ducking_listen(e).is_empty() {
+                    return 0.05;
+                }
                 let [attack, hold, release] = ["attack", "hold", "release"].map(|id| duck_number(e, id, None));
                 filmcraft_audio_dsp::ducking::settle_seconds(attack, hold, release).clamp(0.05, 3.0)
             },

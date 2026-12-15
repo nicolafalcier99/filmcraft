@@ -675,11 +675,12 @@ pub fn export_media(s: &mut Session, p: &Value) -> Result<Value> {
     let (range, warnings) = range_with_warnings(s, &project, seq, p.get("range"), p, cmd)?;
     settings.range = range;
     settings.path = output_path(s, p, seq, &settings, None);
-    let version = version_single(s, p, cmd, &mut settings, true)?;
+    let version = version_single(s, p, cmd, &mut settings)?;
     let wait = bool_p(p, "wait").unwrap_or(false);
     let path = settings.path.clone();
     let files = sequence_files(&project, seq, &settings);
     let (id, sidecar) = spawn_export(s, project, seq, settings, format!("Export {}", file_name(&path)), crate::JobKind::Export, wait)?;
+    keep_version_name(s, &version);
     let mut out = json!({"job": id, "warnings": with_version_warning(warnings, &version)});
     output_json(&mut out, &path, files);
     version_json(&mut out, &version);
@@ -724,6 +725,21 @@ const SEQUENCE_VERSION: &str = "Version Number is for single files. An image seq
 const VERSION_LISTING: usize = 20_000;
 /// The most numbers tried past the highest version for one that is free.
 const VERSION_STEPS: usize = 10_000;
+/// The longest file name (bytes) the disks exports are written to take.
+const MAX_FILE_NAME: usize = 255;
+
+/// Refuses `path` when its file name is too long with the version ending: said before anything starts, instead of an
+/// export that is reported as started and fails when its file is made.
+fn version_fits(cmd: &str, path: &str) -> Result<()> {
+    let bytes = file_name(path).len();
+    if bytes > MAX_FILE_NAME {
+        return Err(bad(
+            cmd,
+            format!("the file name is too long with its version number ({bytes} bytes, a name can have {MAX_FILE_NAME}): use a shorter name"),
+        ));
+    }
+    Ok(())
+}
 
 /// The `versionNumber` parameter: `true` (automatic), `false`, or a whole number from 1 to 9999.
 /// `None` when it is not given.
@@ -758,10 +774,14 @@ fn version_taken(s: &Session, path: &str) -> bool {
 /// at most [`VERSION_LISTING`] of each.
 fn folder_names(s: &Session, path: &str) -> Vec<String> {
     let dir = Path::new(path).parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    let mut names: Vec<String> = std::fs::read_dir(dir)
+    let listed = std::fs::read_dir(dir);
+    // the host is asked where its files are not the disk's (it holds the exports itself) or the disk did not answer:
+    // on a desktop the listing above has every name, and the host's would read the folder again and look at each file
+    let ask_host = listed.is_err() || s.services.export_in_memory();
+    let mut names: Vec<String> = listed
         .map(|entries| entries.flatten().take(VERSION_LISTING).map(|entry| entry.file_name().to_string_lossy().into_owned()).collect())
         .unwrap_or_default();
-    if let Some(Ok(entries)) = s.services.list_entries(&dir.to_string_lossy()) {
+    if ask_host && let Some(Ok(entries)) = s.services.list_entries(&dir.to_string_lossy()) {
         names.extend(entries.into_iter().filter(|entry| !entry.is_dir).take(VERSION_LISTING).map(|entry| file_name(&entry.name)));
     }
     names
@@ -806,10 +826,13 @@ fn versioned_path(s: &Session, p: &Value, cmd: &str, settings: &ExportSettings, 
             let Some(number) = (first..=u32::MAX).take(VERSION_STEPS).find(free) else {
                 return Err(bad(cmd, format!("no free version number for {name} in its folder")));
             };
-            return Ok(Some(Versioned { path: export_version::with_number(path, number), number, automatic: true, warning: None }));
+            let candidate = export_version::with_number(path, number);
+            version_fits(cmd, &candidate)?;
+            return Ok(Some(Versioned { path: candidate, number, automatic: true, warning: None }));
         }
     };
     let candidate = export_version::with_number(path, number);
+    version_fits(cmd, &candidate)?;
     let written = file_name(&candidate);
     if queueing && claims.paths.contains(&queue_path_key(&candidate)) {
         return Err(bad(cmd, format!("another queued export writes {written}; choose another number")));
@@ -819,16 +842,28 @@ fn versioned_path(s: &Session, p: &Value, cmd: &str, settings: &ExportSettings, 
 }
 
 /// [`versioned_path`] for a command that writes one file: `settings.path` becomes the versioned
-/// path. `starts`: the command starts the export, so an automatic name is kept for the session.
-fn version_single(s: &mut Session, p: &Value, cmd: &str, settings: &mut ExportSettings, starts: bool) -> Result<Option<Versioned>> {
+/// path.
+fn version_single(s: &mut Session, p: &Value, cmd: &str, settings: &mut ExportSettings) -> Result<Option<Versioned>> {
     let version = versioned_path(s, p, cmd, settings, &QueueClaims::of(s, None), false)?;
     if let Some(version) = &version {
         settings.path.clone_from(&version.path);
-        if starts && version.automatic {
-            s.export_queue.given.push(queue_path_key(&version.path));
-        }
     }
     Ok(version)
+}
+
+/// The export of `version` has started: an automatic name is kept for the session, as its file may not be written
+/// yet. An export that was refused as it started keeps nothing, so its number goes to the next one.
+fn keep_version_name(s: &mut Session, version: &Option<Versioned>) {
+    if let Some(version) = version.as_ref().filter(|version| version.automatic) {
+        s.export_queue.given.push(queue_path_key(&version.path));
+    }
+}
+
+/// Queued exports were taken off the queue: nothing will write their names, so the automatic numbers they held are
+/// free again.
+fn release_version_names(s: &mut Session, removed: &[QueueItem]) {
+    let keys: Vec<String> = removed.iter().map(|item| queue_path_key(&item.settings.path)).collect();
+    s.export_queue.given.retain(|key| !keys.contains(key));
 }
 
 /// A command's `warnings` with the one of its version number.
@@ -1341,7 +1376,8 @@ fn queue_remove(s: &mut Session, p: &Value) -> Result<Value> {
     if s.export_queue.items[i].status == QueueStatus::Encoding {
         return Err(bad(cmd, "cancel the export before removing it"));
     }
-    s.export_queue.items.remove(i);
+    let removed = s.export_queue.items.remove(i);
+    release_version_names(s, &[removed]);
     Ok(json!({"items": queue_list_json(s)}))
 }
 
@@ -1365,7 +1401,10 @@ fn queue_clear(s: &mut Session, p: &Value) -> Result<Value> {
     if all && s.export_queue.items.iter().any(|i| i.status == QueueStatus::Encoding) {
         return Err(bad("export.queue.clear", "an export is encoding; cancel it first"));
     }
-    s.export_queue.items.retain(|i| !all && matches!(i.status, QueueStatus::Ready | QueueStatus::Encoding));
+    let (kept, removed): (Vec<QueueItem>, Vec<QueueItem>) =
+        std::mem::take(&mut s.export_queue.items).into_iter().partition(|i| !all && matches!(i.status, QueueStatus::Ready | QueueStatus::Encoding));
+    s.export_queue.items = kept;
+    release_version_names(s, &removed);
     Ok(json!({"items": queue_list_json(s)}))
 }
 
@@ -1387,11 +1426,12 @@ fn quick(s: &mut Session, p: &Value) -> Result<Value> {
     let (range, warnings) = range_with_warnings(s, &project, seq, q.get("range"), &q, cmd)?;
     settings.range = range;
     settings.path = output_path(s, &q, seq, &settings, None);
-    let version = version_single(s, &q, cmd, &mut settings, true)?;
+    let version = version_single(s, &q, cmd, &mut settings)?;
     let wait = bool_p(p, "wait").unwrap_or(false);
     let path = settings.path.clone();
     let files = sequence_files(&project, seq, &settings);
     let (id, _) = spawn_export(s, project, seq, settings, format!("Quick Export {}", file_name(&path)), crate::JobKind::QuickExport, wait)?;
+    keep_version_name(s, &version);
     let used = preset.map(|x| x.name).unwrap_or(name);
     s.export_queue.quick_preset = Some(used.clone());
     let mut out = json!({"job": id, "preset": used, "warnings": with_version_warning(warnings, &version)});
@@ -1409,7 +1449,7 @@ fn resolve(s: &mut Session, p: &Value) -> Result<Value> {
     settings.range = range;
     settings.path = output_path(s, p, seq, &settings, None);
     // the name an export with these parameters would write now; asking does not take the number
-    let version = version_single(s, p, cmd, &mut settings, false)?;
+    let version = version_single(s, p, cmd, &mut settings)?;
     let q = project.sequence(seq).ok_or(EngineError::NoSequence)?;
     let range = filmcraft_export::export_range(&project, seq, &settings).map_err(|e| EngineError::Other(e.to_string()))?;
     let (w, h, rate, sr) = (q.settings.width, q.settings.height, q.settings.frame_rate, q.settings.sample_rate);

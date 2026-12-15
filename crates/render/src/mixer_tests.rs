@@ -1233,6 +1233,31 @@ fn ducking_ignores_a_muted_track_a_missing_track_and_itself() {
     assert_eq!(left(&r, 3.0)[at(2.5)], low, "solo on the music keeps the dips");
 }
 
+/// A Ducking goes on hearing its tracks while its own strip is muted: unmuted after the voice has ended the music is
+/// at full level, and unmuted in the middle of a phrase it is down at once. Both as a mix that was never muted.
+#[test]
+fn a_ducker_keeps_listening_while_its_strip_is_muted() {
+    let full = full_level();
+    let never_muted = left(&duck_rig(1_650_000), 7.0);
+    // muted while the voice speaks (2 s to 3 s), back on long after it
+    let mut r = duck_rig(1_660_000);
+    assert!(r.mix(0, at(2.5))[0][at(2.4)] < 0.6 * full, "the premise: ducked under the voice");
+    r.track(1).muted = true;
+    assert!(r.mix(at(2.5) as i64, at(3.5))[0].iter().all(|&s| s == 0.0), "the premise: the muted music is not heard");
+    r.track(1).muted = false;
+    let back = r.mix(at(6.0) as i64, at(1.0));
+    assert_eq!(back[0][0], full, "full level right when it is back on");
+    assert_eq!(back[0][..], never_muted[at(6.0)..], "and from there on as if it was never muted");
+    // muted before the voice, back on in the middle of it
+    let mut r = duck_rig(1_670_000);
+    r.track(1).muted = true;
+    r.mix(0, at(2.5));
+    r.track(1).muted = false;
+    let back = r.mix(at(2.5) as i64, at(1.0));
+    assert!(back[0][0] < 0.6 * full, "down right when it is back on, in the middle of the phrase");
+    assert_eq!(back[0][..], never_muted[at(2.5)..at(3.5)], "and from there on as if it was never muted");
+}
+
 #[test]
 fn two_voice_tracks_both_duck() {
     let full = full_level();

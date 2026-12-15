@@ -13,6 +13,7 @@ mod store;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
 
 use filmcraft_project::{ClipId, Sequence, TrackKind};
 use serde_json::{Map, Value, json};
@@ -40,7 +41,14 @@ pub struct Plugins {
     dir: Option<PathBuf>,
     entries: Vec<Entry>,
     truncated: bool,
+    /// Why the `Plug-ins` folder itself was not read.
+    folder_error: Option<String>,
     saved: BTreeMap<String, store::Saved>,
+    /// The last write of `saved` failed: the file is behind what is held here, and the next try writes also when it
+    /// changes nothing.
+    unsaved: bool,
+    /// What [`Plugins::list`] last built; emptied by everything that changes the list.
+    listed: OnceLock<Arc<Value>>,
 }
 
 impl Plugins {
@@ -48,6 +56,8 @@ impl Plugins {
     pub fn set_dir(&mut self, data_dir: &Path) {
         self.dir = Some(data_dir.to_path_buf());
         self.saved = store::load_state(data_dir);
+        self.unsaved = false;
+        self.listed = OnceLock::new();
         self.reload();
     }
 
@@ -67,7 +77,7 @@ impl Plugins {
         let Some(root) = self.folder() else {
             return;
         };
-        let (found, truncated) = store::scan(&root);
+        let store::Scan { found, truncated, error } = store::scan(&root);
         let mut entries: Vec<Entry> = Vec::with_capacity(found.len());
         for f in found {
             let manifest = f.manifest.and_then(|m| match entries.iter().find(|e| e.manifest.as_ref().is_ok_and(|other| other.id == m.id)) {
@@ -78,6 +88,8 @@ impl Plugins {
         }
         self.entries = entries;
         self.truncated = truncated;
+        self.folder_error = error;
+        self.listed = OnceLock::new();
     }
 
     fn find(&self, id: &str) -> std::result::Result<&Manifest, String> {
@@ -106,16 +118,33 @@ impl Plugins {
     }
 
     fn remember(&mut self, id: &str, change: impl FnOnce(&mut store::Saved)) -> Result<()> {
-        change(self.saved.entry(id.to_string()).or_default());
+        let saved = self.saved.entry(id.to_string()).or_default();
+        let before = saved.clone();
+        change(saved);
+        // nothing new to show or to write: a field that sends the value it already holds costs no file write
+        let changed = *saved != before;
+        if !changed && !self.unsaved {
+            return Ok(());
+        }
+        if changed {
+            self.listed = OnceLock::new();
+        }
         let Some(dir) = &self.dir else {
             return Ok(());
         };
         let loaded: Vec<&str> = self.entries.iter().filter_map(|e| e.manifest.as_ref().ok()).map(|m| m.id.as_str()).collect();
-        store::save_state(dir, &self.saved, &loaded).map_err(|e| EngineError::Other(format!("The plug-in settings could not be saved: {e}")))
+        let written = store::save_state(dir, &self.saved, &loaded);
+        self.unsaved = written.is_err();
+        written.map_err(|e| EngineError::Other(format!("The plug-in settings could not be saved: {e}")))
     }
 
-    /// What the panel shows: every folder, loaded or with its reason.
-    pub fn list(&self) -> Value {
+    /// What the panel shows: every folder, loaded or with its reason. Built once and kept until a plug-in is
+    /// read again, switched, or given a value: the panel asks for it on every frame.
+    pub fn list(&self) -> Arc<Value> {
+        Arc::clone(self.listed.get_or_init(|| Arc::new(self.build_list())))
+    }
+
+    fn build_list(&self) -> Value {
         let plugins: Vec<Value> = self
             .entries
             .iter()
@@ -132,7 +161,10 @@ impl Plugins {
                 Err(why) => json!({"folder": e.folder, "id": null, "name": e.folder, "enabled": false, "error": why, "controls": [], "actions": []}),
             })
             .collect();
-        json!({"folder": self.folder().map(|f| f.to_string_lossy().into_owned()), "plugins": plugins, "truncated": self.truncated, "limit": MAX_PLUGINS})
+        json!({
+            "folder": self.folder().map(|f| f.to_string_lossy().into_owned()), "folderError": self.folder_error,
+            "plugins": plugins, "truncated": self.truncated, "limit": MAX_PLUGINS,
+        })
     }
 }
 
@@ -171,12 +203,12 @@ fn plugin_p(s: &Session, p: &Value, cmd: &str) -> Result<Manifest> {
 }
 
 fn list(s: &mut Session, _: &Value) -> Result<Value> {
-    Ok(s.plugins.list())
+    Ok((*s.plugins.list()).clone())
 }
 
 fn reload(s: &mut Session, _: &Value) -> Result<Value> {
     s.plugins.reload();
-    Ok(s.plugins.list())
+    Ok((*s.plugins.list()).clone())
 }
 
 fn set_enabled(s: &mut Session, p: &Value) -> Result<Value> {
@@ -220,9 +252,18 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
     let label = if action.label.is_empty() { m.name.as_str() } else { action.label.as_str() };
     let selection = s.state.selection.clone();
     let journal = s.journal.len();
-    let done = s.edit_group(label, |s| run_steps(s, &m, action, &values, &selection));
+    // a step may ask to join the undo step before it (`merge`): the press never joins the user's last edit
+    s.history.merge_key = None;
+    // one copy of the project for the whole press, however many commands it runs; a press that fails is taken
+    // back whole, and one that changed nothing leaves the project as it was (not even marked as changed)
+    let done = s.one_undo_step_or_none(label, |s| run_steps(s, &m, action, &values, &selection));
+    // nor does the user's next edit join the press
+    s.history.merge_key = None;
     // the press is one entry of the command journal, not its steps
     s.journal.truncate(journal);
+    if done.is_err() {
+        s.state.selection = selection;
+    }
     let done = done?;
     Ok(json!({"plugin": m.id, "action": action.id, "commands": done.commands, "clips": done.clips.len()}))
 }
@@ -239,7 +280,7 @@ fn run_steps(s: &mut Session, m: &Manifest, action: &Action, values: &Map<String
     for (n, step) in action.steps.iter().enumerate().filter(|(_, step)| step.wanted(values)) {
         wanted += 1;
         let label = commands::find(step.command).map_or(step.command, |c| c.label);
-        let failed = |why: String| EngineError::Other(format!("{name}: step {} ({label}) failed: {why}. Nothing was changed.", n + 1));
+        let failed = |why: String| EngineError::Other(format!("{name}: step {} ({label}) failed: {}. Nothing was changed.", n + 1, manifest::shown(&why, 300)));
         let params = step.fill(values).map_err(&failed)?;
         for call in calls(s, step, params, selection, &mut needed_clips, &mut done.clips) {
             s.execute(step.command, call).map_err(|e| failed(e.to_string().trim_end_matches('.').to_string()))?;

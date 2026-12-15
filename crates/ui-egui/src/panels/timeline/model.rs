@@ -241,10 +241,14 @@ impl<'a> SequenceModel<'a> {
         let end_of = |id: Option<ClipId>| id.and_then(|c| tr.item(c));
         let cut = end_of(trn.from).map(|c| c.end()).or_else(|| end_of(trn.to).map(|c| c.start)).unwrap_or(span.start);
         let frame = self.seq.settings.frame_rate.frame_duration();
-        let drag = |edge| filmcraft_edit::transitions::drag_span(tr, trn, Some(edge), if matches!(edge, filmcraft_edit::Edge::In) { -FAR } else { FAR }, frame);
-        let reach = match (drag(filmcraft_edit::Edge::In), drag(filmcraft_edit::Edge::Out)) {
-            (Some((lo, _)), Some((hi, d))) => TimeRange::from_bounds(lo, hi + d),
-            _ => span,
+        // both ends dragged as far as they go, from one look at where the transition may be
+        let reach = match filmcraft_edit::transitions::bounds(tr, trn) {
+            Some(within) => {
+                let drag = |edge, far| filmcraft_edit::transitions::drag_span_within(trn, within, Some(edge), far, frame);
+                let ((lo, _), (hi, d)) = (drag(filmcraft_edit::Edge::In, -FAR), drag(filmcraft_edit::Edge::Out, FAR));
+                TimeRange::from_bounds(lo, hi + d)
+            }
+            None => span,
         };
         let roll = match (trn.from, trn.to) {
             (Some(a), Some(b)) => {

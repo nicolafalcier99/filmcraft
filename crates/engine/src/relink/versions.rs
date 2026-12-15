@@ -13,6 +13,8 @@
 //!   another shot, and is not offered.
 //! - **Listed pairs.** `dryRun` lists the pairs and changes nothing; `pairs` replaces exactly the
 //!   listed ones, under the same checks.
+//! - **Large folders.** At most [`MAX_FILES`] files of the folder are read. `truncated` says that
+//!   it holds more: a newer version may be among the files that were not read.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -22,13 +24,14 @@ use filmcraft_project::{ItemId, ItemKind, MediaRef, Project};
 use filmcraft_time::Tick;
 use serde_json::{Value, json};
 
-use super::{
-    Candidate, MatchOptions, Plan, SCRIPT_MARKS_RELINK_REVIEW, apply, check_candidate, file_name, index_folder, needs_script_review, refresh, split_ext,
-};
+use super::{Candidate, MatchOptions, Plan, SCRIPT_MARKS_RELINK_REVIEW, apply, check_candidate, file_name, index_folder, needs_script_review, split_ext};
 use crate::commands::{bad, bool_p, str_p};
 use crate::{Result, Session};
 
 const ID: &str = "media.replaceFromFolder";
+
+/// The most files of the folder that are read.
+pub(crate) const MAX_FILES: usize = 20_000;
 
 /// A file stem as its name and its version ending, when it has one: a separator (`_`, `-`, `.` or
 /// a space), `r` or `v`, and a number. The rule is the one an export with Version Number writes
@@ -41,15 +44,17 @@ fn version_of(stem: &str) -> (&str, Option<(char, u32)>) {
 /// The files of `index` (lower-case file name → paths) that are the newest re-render of the file
 /// at `current`: none when the folder has nothing newer, several when it cannot tell which.
 ///
-/// `in_use` holds the files the project's clips read. One of them under the same name is another
-/// shot (camera cards reuse names), not a re-render: only a version ending tells that.
-fn newest(current: &str, index: &BTreeMap<String, Vec<PathBuf>>, in_use: &BTreeSet<PathBuf>) -> Vec<PathBuf> {
+/// `in_use` holds the files the project's clips read, originals and attached proxies. One of them
+/// under the same name is another shot (camera cards reuse names) or the clip's own proxy, not a
+/// re-render: only a version ending tells that. `own` is the real path of `current`, when it has one.
+fn newest(current: &str, own: Option<&PathBuf>, index: &BTreeMap<String, Vec<PathBuf>>, in_use: &BTreeSet<PathBuf>) -> Vec<PathBuf> {
     let name = file_name(current).to_ascii_lowercase();
     let (stem, extension) = split_ext(&name);
     let (base, version) = version_of(stem);
-    let own = std::fs::canonicalize(current).ok();
     let mut best: Option<(u64, Vec<PathBuf>)> = None;
-    for (candidate, paths) in index {
+    // every version of the name starts with its base: those names lie together in the index
+    let from_base = (std::ops::Bound::Included(base), std::ops::Bound::Unbounded);
+    for (candidate, paths) in index.range::<str, _>(from_base).take_while(|(candidate, _)| candidate.starts_with(base)) {
         let (candidate_stem, candidate_extension) = split_ext(candidate);
         let (candidate_base, candidate_version) = version_of(candidate_stem);
         if candidate_extension != extension || candidate_base != base {
@@ -66,7 +71,7 @@ fn newest(current: &str, index: &BTreeMap<String, Vec<PathBuf>>, in_use: &BTreeS
             .iter()
             .filter(|path| {
                 let real = std::fs::canonicalize(path).ok();
-                let is_own = own.as_ref().map_or(path.as_path() == Path::new(current), |own| real.as_ref() == Some(own));
+                let is_own = own.map_or(path.as_path() == Path::new(current), |own| real.as_ref() == Some(own));
                 !is_own && !(rank == 0 && real.as_ref().is_some_and(|real| in_use.contains(real)))
             })
             .cloned()
@@ -144,11 +149,21 @@ fn file_path(s: &Session, item: ItemId) -> Option<String> {
     }
 }
 
+/// The file of the proxy attached to media `item`.
+fn proxy_path(s: &Session, item: ItemId) -> Option<String> {
+    match s.project.item(item).and_then(|i| i.as_media()).and_then(|m| m.proxy.as_ref()) {
+        Some(MediaRef::File { path }) => Some(path.clone()),
+        _ => None,
+    }
+}
+
 /// `media.replaceFromFolder {items?, folder, dryRun?}` or `{pairs: [{item, path}]}`. Without `items`: the
 /// selected clips, or every clip of the project when none is selected.
 pub fn replace_from_folder(s: &mut Session, p: &Value) -> Result<Value> {
     let dry = bool_p(p, "dryRun").unwrap_or(false);
     let mut unmatched = Vec::new();
+    // the folder holds more files than were read
+    let mut truncated = false;
     // each item with its current file and the files found for it
     let mut wanted: Vec<(ItemId, String, Vec<PathBuf>)> = Vec::new();
     if let Some(pairs) = p.get("pairs").and_then(Value::as_array) {
@@ -183,11 +198,16 @@ pub fn replace_from_folder(s: &mut Session, p: &Value) -> Result<Value> {
         if files.is_empty() {
             return Err(bad(ID, "no file-based media items to replace"));
         }
-        let index = index_folder(Path::new(folder), 20_000);
-        let in_use: BTreeSet<PathBuf> =
-            s.project.items.keys().filter_map(|item| file_path(s, *item)).filter_map(|path| std::fs::canonicalize(path).ok()).collect();
+        // one file more than is used, to know that there are more
+        let index = index_folder(Path::new(folder), MAX_FILES + 1);
+        truncated = index.values().map(Vec::len).sum::<usize>() > MAX_FILES;
+        // the real path of each item's file, and with the proxies every file the project reads
+        let real: BTreeMap<ItemId, PathBuf> =
+            s.project.items.keys().filter_map(|item| Some((*item, std::fs::canonicalize(file_path(s, *item)?).ok()?))).collect();
+        let proxies = s.project.items.keys().filter_map(|item| proxy_path(s, *item)).filter_map(|path| std::fs::canonicalize(path).ok());
+        let in_use: BTreeSet<PathBuf> = real.values().cloned().chain(proxies).collect();
         for (item, from) in files {
-            let found = newest(&from, &index, &in_use);
+            let found = newest(&from, real.get(&item), &index, &in_use);
             if found.is_empty() {
                 unmatched.push(item.0);
             } else {
@@ -223,12 +243,7 @@ pub fn replace_from_folder(s: &mut Session, p: &Value) -> Result<Value> {
             "problems": problems,
         }));
     }
-    let replaced = if plans.is_empty() {
-        Vec::new()
-    } else {
-        let replaced = apply(s, plans, false, None, "Replace From Folder", true)?;
-        refresh(s);
-        replaced
-    };
-    Ok(json!({"pairs": rows, "unmatched": unmatched, "replaced": replaced}))
+    // `apply` takes the replaced items off the list of missing media itself
+    let replaced = if plans.is_empty() { Vec::new() } else { apply(s, plans, false, None, "Replace From Folder", true)? };
+    Ok(json!({"pairs": rows, "unmatched": unmatched, "replaced": replaced, "truncated": truncated}))
 }

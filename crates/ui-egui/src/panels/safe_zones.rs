@@ -18,6 +18,7 @@ use craft::theme::TypeRole;
 use craft::ui::contract::{Politeness, announce};
 use craft::ui::primitives::{ContentPainterCx, PaintShape, StrokeWidth, TextRun, Wrap};
 use egui::{CornerRadius, Pos2, Rect, Stroke, StrokeKind, pos2, vec2};
+use filmcraft_engine::plugins::manifest::short;
 use filmcraft_engine::safe_zones::{Layout, STRENGTH, ShapeKind};
 use serde_json::{Value, json};
 
@@ -32,6 +33,8 @@ const SHAPE_TOLERANCE: f64 = 0.01;
 const BUILT_IN_PREFIX: &str = "filmcraft.";
 /// The room a label is laid out in before it is measured against its shape.
 const LABEL_ROOM: f32 = 4096.0;
+/// The largest corner (points) a plain rectangle is drawn with.
+const PLAIN_CORNER: f32 = 255.0;
 
 /// Whether a layout made for the picture shape `aspect` (width, height) fits a frame of `frame`
 /// pixels whose pixels are `par` wide.
@@ -64,12 +67,6 @@ pub(crate) fn place(pic: Rect, area: [f64; 4]) -> Option<Rect> {
     let r = Rect::from_min_size(pos2(pic.min.x + x * pic.width(), pic.min.y + y * pic.height()), vec2(w * pic.width(), h * pic.height()));
     let r = r.intersect(pic);
     (r.is_finite() && r.width() >= 0.0 && r.height() >= 0.0).then_some(r)
-}
-
-/// A piece of text from a file, short enough to show in a message.
-fn short(text: &str) -> String {
-    let clean: String = text.chars().filter(|c| !c.is_control()).take(60).collect();
-    if clean.chars().count() < text.chars().count() { format!("{clean}…") } else { clean }
 }
 
 /// A built-in layout's English text in the interface language; a file's text as written (never
@@ -246,7 +243,13 @@ pub(crate) fn route(app: &mut FilmcraftApp, ctx: &egui::Context, rest: &str, par
             }
             say(app, ctx, text);
         }),
-        "safeZone.strength" => match params.get("percent").and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok()).filter(|n| STRENGTH.contains(n)) {
+        // a whole number sent as a float (50.0) is one, as the preference itself takes it
+        "safeZone.strength" => match params
+            .get("percent")
+            .and_then(Value::as_f64)
+            .filter(|n| n.fract() == 0.0 && (f64::from(*STRENGTH.start())..=f64::from(*STRENGTH.end())).contains(n))
+            .map(|n| n as u32)
+        {
             None => Err(format!("`percent` must be a whole number from {} to {}", STRENGTH.start(), STRENGTH.end())),
             Some(percent) => save(app, |p| p.strength = percent).map(|()| {
                 say(app, ctx, tlf!("Safe zone strength: {percent} %", percent));
@@ -331,12 +334,25 @@ impl Plan {
                         ShapeKind::RoundRect { radius, .. } => (radius as f32 * pic.width()).min(r.width().min(r.height()) / 2.0).max(0.0),
                         _ => 0.0,
                     };
-                    let corner = CornerRadius::from(corner);
-                    if shape.fill {
-                        cx.painter.rect_filled(r, corner, fill);
+                    if corner > PLAIN_CORNER {
+                        // a plain rectangle's corner ends at 255 points: on a large or zoomed picture the shape is
+                        // drawn as its own outline, so it stays the shape its file gives
+                        if shape.fill {
+                            cx.painter.add(egui::epaint::PathShape::convex_polygon(round_outline(r, corner), fill, Stroke::NONE));
+                        }
+                        for stroke in [under, over] {
+                            // inside the shape, as the plain rectangle's strokes are
+                            let inset = stroke.width / 2.0;
+                            cx.painter.add(egui::epaint::PathShape::closed_line(round_outline(r.shrink(inset), corner - inset), stroke));
+                        }
+                    } else {
+                        let corner = CornerRadius::from(corner);
+                        if shape.fill {
+                            cx.painter.rect_filled(r, corner, fill);
+                        }
+                        cx.painter.rect_stroke(r, corner, under, StrokeKind::Inside);
+                        cx.painter.rect_stroke(r, corner, over, StrokeKind::Inside);
                     }
-                    cx.painter.rect_stroke(r, corner, under, StrokeKind::Inside);
-                    cx.painter.rect_stroke(r, corner, over, StrokeKind::Inside);
                     r
                 }
                 ShapeKind::Circle { cx: x, cy: y, r } => {
@@ -379,7 +395,7 @@ impl Plan {
         }
         let mut taken = Vec::new();
         for (rect, label, line) in to_label {
-            label_plate(cx, rect, label, line, &mut taken);
+            label_plate(cx, pic, rect, label, line, &mut taken);
         }
         regions
     }
@@ -403,10 +419,34 @@ impl Plan {
     }
 }
 
-/// A label on a small halo plate in the top start corner of `rect` (above a line), at full token
-/// strength so it reads the same at any strength; left out when the shape cannot hold it or when it
-/// would cover a plate in `taken` (the plates drawn so far). Its access node keeps it either way.
-fn label_plate(cx: &ContentPainterCx<'_>, rect: Rect, label: &str, line: bool, taken: &mut Vec<Rect>) {
+/// The outline of `rect` with corners of `radius` points, as points in drawing order. For corners larger than
+/// [`PLAIN_CORNER`], which a plain rectangle cannot have.
+fn round_outline(rect: Rect, radius: f32) -> Vec<Pos2> {
+    let radius = radius.min(rect.width().min(rect.height()) / 2.0).max(0.0);
+    // a point about every four points of arc: smooth at any size, and never many
+    let steps = ((radius * std::f32::consts::FRAC_PI_2 / 4.0).ceil() as usize).clamp(8, 96);
+    // each corner's centre and the angle its arc starts at, going round from the top start corner
+    let corners = [
+        (pos2(rect.min.x + radius, rect.min.y + radius), std::f32::consts::PI),
+        (pos2(rect.max.x - radius, rect.min.y + radius), 1.5 * std::f32::consts::PI),
+        (pos2(rect.max.x - radius, rect.max.y - radius), 0.0),
+        (pos2(rect.min.x + radius, rect.max.y - radius), std::f32::consts::FRAC_PI_2),
+    ];
+    let mut points = Vec::with_capacity(4 * (steps + 1));
+    for (centre, from) in corners {
+        for step in 0..=steps {
+            let angle = from + std::f32::consts::FRAC_PI_2 * step as f32 / steps as f32;
+            points.push(pos2(centre.x + radius * angle.cos(), centre.y + radius * angle.sin()));
+        }
+    }
+    points
+}
+
+/// A label on a small halo plate in the top start corner of `rect` (beside a line: above it at its start, or below it
+/// and moved in where that would be outside the picture `pic`), at full token strength so it reads the same at any
+/// strength; left out when the shape or the picture cannot hold it or when it would cover a plate in `taken` (the
+/// plates drawn so far). Its access node keeps it either way.
+fn label_plate(cx: &ContentPainterCx<'_>, pic: Rect, rect: Rect, label: &str, line: bool, taken: &mut Vec<Rect>) {
     let style = cx.style_cx();
     let overlay = &style.tokens.color.overlay;
     let pad = style.tokens.space.pad.control / 2.0;
@@ -415,8 +455,16 @@ fn label_plate(cx: &ContentPainterCx<'_>, rect: Rect, label: &str, line: bool, t
         let layout = draw.layout(&run, LABEL_ROOM);
         let size = layout.size() + vec2(2.0 * pad, pad);
         let plate = if line {
-            // above the line, at its start
-            Rect::from_min_size(Pos2::new(rect.min.x + pad, rect.min.y - size.y - pad), size)
+            // above the line, at its start; nothing is drawn outside the picture, so a line at the top edge has its
+            // label below it, and a label that would pass the end edge is moved in
+            let above = rect.min.y - size.y - pad;
+            let y = if above < pic.min.y { rect.max.y + pad } else { above };
+            let x = (rect.min.x + pad).min(pic.max.x - size.x - pad).max(pic.min.x);
+            let plate = Rect::from_min_size(Pos2::new(x, y), size);
+            if !pic.contains_rect(plate) {
+                return;
+            }
+            plate
         } else {
             if size.x + 2.0 * pad > rect.width() || size.y + 2.0 * pad > rect.height() {
                 return;

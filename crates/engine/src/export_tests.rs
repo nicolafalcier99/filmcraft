@@ -1577,6 +1577,58 @@ fn bad_version_numbers_and_image_sequences_are_refused() {
     assert_eq!(queue(&mut s), Vec::<Value>::new());
 }
 
+/// An export that is refused as it starts keeps no version number: the next export of the name takes the number the
+/// refused one would have had, so no number is left out.
+#[test]
+fn an_export_that_does_not_start_keeps_no_version_number() {
+    let mut s = demo();
+    let dir = Scratch::new("version-failed-start");
+    // H.265 has no encoder in the tests: the export is refused as it starts
+    let p = json!({"format": "hevc", "path": dir.path("clip.mp4"), "range": "custom", "startSeconds": 0, "endSeconds": 0.25, "versionNumber": true});
+    let asked = s.execute("export.resolve", p.clone()).unwrap();
+    assert!(asked["versionNumber"].is_u64(), "premise: the name gets a number: {asked}");
+    for command in ["file.exportMedia", "export.quick"] {
+        let e = s.execute(command, p.clone()).unwrap_err().to_string();
+        assert!(e.contains("not available"), "premise: {command} did not start: {e}");
+        assert_eq!(s.execute("export.resolve", p.clone()).unwrap()["path"], asked["path"], "after {command}: the number is still free");
+    }
+}
+
+/// A queued export that is taken off the queue gives its automatic version number back: nothing will write that name.
+#[test]
+fn a_queued_export_taken_off_the_queue_gives_its_version_number_back() {
+    let mut s = demo();
+    let dir = Scratch::new("version-queue-remove");
+    let add = |s: &mut Session| {
+        s.execute("export.queue.add", wav(dir.path("clip.wav"), json!({"versionNumber": true}))).unwrap();
+        let item = queue(s).pop().unwrap();
+        (item["id"].as_u64().unwrap(), item["path"].as_str().unwrap().to_string())
+    };
+    let (id, first) = add(&mut s);
+    s.execute("export.queue.remove", json!({"id": id})).unwrap();
+    let (_, again) = add(&mut s);
+    assert_eq!(again, first, "the removed item's name is free again");
+    s.execute("export.queue.clear", json!({"all": true})).unwrap();
+    assert_eq!(queue(&mut s).len(), 0, "premise: the queue is empty");
+    let (_, third) = add(&mut s);
+    assert_eq!(third, first, "and so is the name of an item cleared off the queue");
+}
+
+/// A name that fits without the version ending and not with it is refused before anything starts, with the reason;
+/// it is not reported as started and then failed when the file is made.
+#[test]
+fn a_name_too_long_with_its_version_ending_is_refused() {
+    let mut s = demo();
+    let dir = Scratch::new("version-long-name");
+    // 254 bytes with its extension: a file name may have 255, and the shortest version ending adds three
+    let name = format!("{}.wav", "n".repeat(250));
+    let e = s.execute("file.exportMedia", wav(dir.path(&name), json!({"versionNumber": true, "wait": true})));
+    assert!(e.as_ref().is_err_and(|e| e.to_string().contains("too long")), "{e:?}");
+    assert_eq!(files_in(&dir.0), Vec::<String>::new(), "nothing is written");
+    let plain = s.execute("file.exportMedia", wav(dir.path(&name), json!({"versionNumber": false, "wait": true}))).unwrap();
+    assert!(Path::new(plain["path"].as_str().unwrap()).exists(), "premise: the name fits without the ending: {plain}");
+}
+
 /// Two queued exports of one name take two versions instead of today's `_2`, and both are written.
 /// A typed number that a queued export holds is refused. Several ranges in one add keep the
 /// queue's own number in front of the version ending.

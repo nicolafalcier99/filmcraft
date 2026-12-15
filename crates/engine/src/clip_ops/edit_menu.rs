@@ -373,34 +373,32 @@ pub(super) fn copy_effect(s: &mut Session, p: &Value) -> Result<Value> {
     st.caption_clipboard.clear();
     st.attribute_choice = None;
     st.clipboard_copies += 1;
-    st.effect_clipboard = Some(Box::new(copy));
+    st.effect_clipboard = Some(std::sync::Arc::new(copy));
     Ok(json!({"effect": id}))
 }
 
 /// Paste with a copied effect: it goes over the same effect of every selected clip of its kind (the effect selected in
 /// Effect Controls where it is that one, else the clip's first of that kind), its keyframes at the same distance from
-/// the clip's start. A clip without it gets it added, when it is an effect that can be added.
+/// the clip's start. A clip without it gets it added, when it is an effect that can be added. Only the selected clips
+/// (and their linked ones) are pasted on: an effect selected on some other clip does not make that clip a target.
+/// When none of them can take the effect the paste is refused, so no undo step is left that undoes nothing.
 pub(crate) fn paste_effect(s: &mut Session) -> Result<Value> {
     const CMD: &str = "edit.paste";
     let Some(copy) = s.state.effect_clipboard.clone() else { return Err(bad(CMD, "no effect was copied")) };
     let chosen = s.state.selected_effect.clone();
-    let mut targets = with_links(s, &s.state.selection);
-    if let Some(sel) = &chosen
-        && !targets.contains(&sel.clip)
-    {
-        targets.push(sel.clip);
-    }
+    let targets = with_links(s, &s.state.selection);
     if targets.is_empty() {
-        return Err(bad(CMD, "select the clip, or its effect in Effect Controls, to paste the copied effect on"));
+        return Err(bad(CMD, "select the clip to paste the copied effect on"));
     }
     let id = copy.effect.effect.clone();
     let n = s.edit_sequence("Paste Effect", |q, _, _| {
-        let mut n = 0;
+        let (mut n, mut of_kind, mut took) = (0, false, false);
         for c in &targets {
             let Some((tid, _)) = q.find_item(*c) else { continue };
             if q.track(tid).map(|t| t.kind).unwrap_or_default() != copy.kind {
                 continue;
             }
+            of_kind = true;
             let Some((_, dst)) = q.find_item_mut(*c) else { continue };
             let before = dst.clone();
             let mut e = copy.effect.clone();
@@ -409,11 +407,23 @@ pub(crate) fn paste_effect(s: &mut Session) -> Result<Value> {
             match over.or_else(|| before.effects.iter().position(|x| x.effect == id)) {
                 Some(index) => dst.effects[index] = e,
                 None if is_attribute_effect(&e) => dst.effects.push(e),
-                None => {}
+                None => continue,
             }
+            took = true;
             if *dst != before {
                 n += 1;
             }
+        }
+        if !took {
+            let kind = if copy.kind == TrackKind::Audio { "audio" } else { "video" };
+            return Err(bad(
+                CMD,
+                if of_kind {
+                    "the selected clips do not have the copied effect, and it cannot be added to a clip".to_string()
+                } else {
+                    format!("the copied effect is for {kind} clips: select one")
+                },
+            ));
         }
         Ok(n)
     })?;

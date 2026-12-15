@@ -295,3 +295,85 @@ fn a_new_version_without_the_sound_the_old_file_has_is_refused() {
     assert_eq!(path_of(&s, items[0]), before);
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// A dry run lists and changes nothing, so it is no edit: it is not written to the command journal, and with that it
+/// does not end a running trim or a held switching pass as an edit does.
+#[test]
+fn a_dry_run_is_no_edit() {
+    let root = tmp_dir("versions-dry");
+    let old = movie(&root.join("Media/G08_r2.mov"), DemoScene::Aurora, FRAMES);
+    let new = root.join("New");
+    movie(&new.join("G08_r3.mov"), DemoScene::Dunes, FRAMES);
+    let (mut s, items, _) = session_with(&[&old]);
+    let folder = new.to_string_lossy().into_owned();
+    let journal = s.journal.len();
+    let listed = s.execute("media.replaceFromFolder", json!({"items": ids(&items), "folder": folder, "dryRun": true})).unwrap();
+    assert!(pair(&listed, items[0]).is_some(), "premise: the dry run found the pair: {listed}");
+    assert_eq!(s.journal.len(), journal, "the dry run is not journaled");
+    s.execute("media.replaceFromFolder", json!({"items": ids(&items), "folder": folder})).unwrap();
+    assert_eq!(s.journal.len(), journal + 1, "the run that replaces is");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A proxy attached to a clip may carry the name of the clip's file: it is the clip's own proxy, not a re-render.
+#[test]
+fn a_clips_own_proxy_under_its_name_is_no_re_render() {
+    let root = tmp_dir("versions-proxy");
+    let original = movie(&root.join("Media/clip.mov"), DemoScene::Aurora, FRAMES);
+    let proxy = movie(&root.join("Media/Proxies/clip.mov"), DemoScene::Aurora, FRAMES);
+    let (mut s, items, _) = session_with(&[&original]);
+    s.execute("media.attachProxies", json!({"item": items[0].0, "path": proxy.to_string_lossy()})).unwrap();
+    let folder = root.join("Media").to_string_lossy().into_owned();
+    let listed = s.execute("media.replaceFromFolder", json!({"items": ids(&items), "folder": folder, "dryRun": true})).unwrap();
+    assert_eq!(listed["pairs"], json!([]), "the proxy is not offered: {listed}");
+    assert_eq!(listed["unmatched"], json!([items[0].0]), "{listed}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Only so many files of a folder are read. A folder with more says so: what was not read may hold the newest
+/// version, and the list is then not the whole truth.
+#[test]
+fn a_folder_with_more_files_than_are_read_says_so() {
+    let root = tmp_dir("versions-many");
+    let old = movie(&root.join("Media/G08_r2.mov"), DemoScene::Aurora, FRAMES);
+    let new = root.join("New");
+    // an image sequence, first in the walk, uses up the files that are read
+    let frames = new.join("A_frames");
+    std::fs::create_dir_all(&frames).unwrap();
+    for k in 0..=crate::relink::MAX_VERSION_FILES {
+        std::fs::File::create(frames.join(format!("frame{k:06}.dpx"))).unwrap();
+    }
+    let movies = new.join("Movies");
+    movie(&movies.join("G08_r3.mov"), DemoScene::Dunes, FRAMES);
+    let (mut s, items, _) = session_with(&[&old]);
+    let listed = s.execute("media.replaceFromFolder", json!({"items": ids(&items), "folder": new.to_string_lossy(), "dryRun": true})).unwrap();
+    assert_eq!(listed["truncated"], true, "the cut is said: {listed}");
+    // a folder that is read whole
+    let listed = s.execute("media.replaceFromFolder", json!({"items": ids(&items), "folder": movies.to_string_lossy(), "dryRun": true})).unwrap();
+    assert_eq!(listed["truncated"], false, "{listed}");
+    assert!(pair(&listed, items[0]).is_some(), "{listed}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Replacing a file changes the sequences that show it and no other: a sequence without the clip is not copied for
+/// the undo step.
+#[test]
+fn a_sequence_without_the_replaced_clip_is_left_as_it_is() {
+    let root = tmp_dir("versions-untouched");
+    let old = movie(&root.join("Media/G08_r2.mov"), DemoScene::Aurora, FRAMES);
+    let new = root.join("New");
+    movie(&new.join("G08_r3.mov"), DemoScene::Dunes, FRAMES);
+    let (mut s, items, shows) = session_with(&[&old]);
+    s.execute("file.newSequence", json!({"name": "other", "audio": 1, "video": 1})).unwrap();
+    let other = s.project.sequences().map(|q| q.id).find(|id| *id != shows).expect("the second sequence");
+    let shared = |s: &Session, id: ItemId| match &s.project.item(id).unwrap().kind {
+        filmcraft_project::ItemKind::Sequence(q) => Arc::clone(q),
+        _ => panic!("item {} is not a sequence", id.0),
+    };
+    let (shows_before, other_before) = (shared(&s, shows), shared(&s, other));
+    let done = s.execute("media.replaceFromFolder", json!({"items": ids(&items), "folder": new.to_string_lossy()})).unwrap();
+    assert_eq!(done["replaced"].as_array().unwrap().len(), 1, "{done}");
+    assert!(!Arc::ptr_eq(&shared(&s, shows), &shows_before), "premise: the sequence with the clip changed (its clips are renamed)");
+    assert!(Arc::ptr_eq(&shared(&s, other), &other_before), "the sequence without the clip is the one it was");
+    let _ = std::fs::remove_dir_all(&root);
+}

@@ -330,15 +330,8 @@ pub(crate) fn transform_samples(im: &Image, e: &EffectInstance, cx: &FxCtx) -> u
 pub fn transform_fx(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     let n = transform_samples(img, e, cx);
     motion_blurred(img, n, |im, k| {
-        let Placed { m, opacity: op, .. } = transform_at(im, e, cx, k);
-        affine_warp(im, &m);
-        if op < 1.0 - 1e-5 {
-            im.px.par_chunks_mut(4).for_each(|p| {
-                for v in p.iter_mut() {
-                    *v *= op;
-                }
-            });
-        }
+        let Placed { m, opacity, .. } = transform_at(im, e, cx, k);
+        (m, opacity)
     });
 }
 
@@ -353,26 +346,40 @@ pub fn grow(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
 
 /// Accumulate `n` renders of `f(img, k)` for k in −0.5..0.5 (motion blur). The renders are made
 /// a few at a time and summed in order, so many samples do not hold many pictures.
-fn motion_blurred(img: &mut Image, n: usize, f: impl Fn(&mut Image, f64) + Sync) {
+///
+/// `placed` gives where the picture is at a time and how opaque. Each sample is warped straight from the one source
+/// picture: nothing is copied only to be replaced, and a sample that stays in place is the source itself.
+fn motion_blurred(img: &mut Image, n: usize, placed: impl Fn(&Image, f64) -> (Affine, f32) + Sync) {
     /// Pictures alive at once.
     const BATCH: usize = 8;
+    let dimmed = |opacity: f32| opacity < 1.0 - 1e-5;
     if n <= 1 {
-        f(img, 0.0);
+        let (m, opacity) = placed(img, 0.0);
+        affine_warp(img, &m);
+        if dimmed(opacity) {
+            img.px.par_iter_mut().for_each(|v| *v *= opacity);
+        }
         return;
     }
-    let src = img.clone();
     let mut sum = vec![0.0f32; img.px.len()];
-    for first in (0..n).step_by(BATCH) {
-        let parts: Vec<Image> = (first..(first + BATCH).min(n))
-            .into_par_iter()
-            .map(|i| {
-                let mut c = src.clone();
-                f(&mut c, i as f64 / (n - 1) as f64 - 0.5);
-                c
-            })
-            .collect();
-        for part in &parts {
-            sum.par_iter_mut().zip(part.px.par_iter()).for_each(|(s, v)| *s += *v);
+    {
+        let src = &*img;
+        for first in (0..n).step_by(BATCH) {
+            let parts: Vec<(Option<Image>, f32)> = (first..(first + BATCH).min(n))
+                .into_par_iter()
+                .map(|i| {
+                    let (m, opacity) = placed(src, i as f64 / (n - 1) as f64 - 0.5);
+                    ((!m.is_identity()).then(|| src.transformed(src.w, src.h, &m)), opacity)
+                })
+                .collect();
+            for (part, opacity) in &parts {
+                let px = &part.as_ref().unwrap_or(src).px;
+                if dimmed(*opacity) {
+                    sum.par_iter_mut().zip(px.par_iter()).for_each(|(s, v)| *s += *v * *opacity);
+                } else {
+                    sum.par_iter_mut().zip(px.par_iter()).for_each(|(s, v)| *s += *v);
+                }
+            }
         }
     }
     let inv = 1.0 / n as f32;
@@ -421,10 +428,7 @@ pub(crate) fn move_samples(im: &Image, e: &EffectInstance, cx: &FxCtx, clip: (f6
 pub fn move_fx(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     let clip = (clip_progress(cx), cx.env.map_or(0.0, |env| env.frame_rate() * env.clip_seconds()));
     let n = move_samples(img, e, cx, clip);
-    motion_blurred(img, n, |im, k| {
-        let m = move_at(im.w, im.h, e, cx, clip, k);
-        affine_warp(im, &m);
-    });
+    motion_blurred(img, n, |im, k| (move_at(im.w, im.h, e, cx, clip, k), 1.0));
 }
 
 /// Spin: rotates by Rotation Amount across the clip.
@@ -490,10 +494,7 @@ pub(crate) fn camera_shake_samples(im: &Image, e: &EffectInstance, cx: &FxCtx, f
 pub fn camera_shake(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     let fps = cx.env.map_or(30.0, |env| env.frame_rate());
     let n = camera_shake_samples(img, e, cx, fps);
-    motion_blurred(img, n, |im, k| {
-        let m = camera_shake_at(im.w, im.h, e, cx, fps, k);
-        affine_warp(im, &m);
-    });
+    motion_blurred(img, n, |im, k| (camera_shake_at(im.w, im.h, e, cx, fps, k), 1.0));
 }
 
 /// Spacer: insets the layer inside margins (scaled to fit), with rounded corners and an optional

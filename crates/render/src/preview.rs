@@ -138,6 +138,7 @@ fn layers_at<'a>(seq: &'a Sequence, t: Tick) -> Vec<Layer<'a>> {
 /// Compute the render-bar segments of sequence `seq_id`.
 pub fn video_segments(project: &Project, seq_id: ItemId) -> Vec<Segment> {
     let Some(seq) = project.sequence(seq_id) else { return Vec::new() };
+    let loads = ShutterLoads::default();
     let rate = seq.settings.frame_rate;
     let mut cuts: Vec<i64> = Vec::new();
     for tr in seq.video_tracks.iter().filter(|t| t.enabled) {
@@ -201,7 +202,7 @@ pub fn video_segments(project: &Project, seq_id: ItemId) -> Vec<Segment> {
         if absolute {
             h.json(&("absolute", fa));
         }
-        let cost_ms = estimate_cost(project, seq, &layers, fa..fb);
+        let cost_ms = estimate_cost(project, seq, &layers, fa..fb, &loads);
         let budget = rate.frame_duration().seconds() * 1000.0 * REALTIME_BUDGET;
         let need = if cost_ms > budget {
             Need::Render
@@ -484,7 +485,7 @@ pub fn effect_cost_ms(id: &str) -> f64 {
 /// Source references [`decode_cost_ms`] follows before giving up (nested sequences stop at 8).
 const MAX_COST_DEPTH: u32 = 64;
 
-fn decode_cost_ms(project: &Project, id: ItemId, depth: u32) -> f64 {
+fn decode_cost_ms(project: &Project, id: ItemId, depth: u32, loads: &ShutterLoads) -> f64 {
     // every source kind, not only sequences: subclip parents can form a cycle in a damaged project
     if depth > MAX_COST_DEPTH {
         return 0.0;
@@ -511,7 +512,7 @@ fn decode_cost_ms(project: &Project, id: ItemId, depth: u32) -> f64 {
             };
             base * px
         }
-        ItemKind::Subclip { parent, .. } => decode_cost_ms(project, *parent, depth + 1),
+        ItemKind::Subclip { parent, .. } => decode_cost_ms(project, *parent, depth + 1, loads),
         ItemKind::AdjustmentLayer { .. } => 0.0,
         ItemKind::Script(_) => 0.0,
         // vector layers are drawn on the CPU (cached while static)
@@ -522,7 +523,7 @@ fn decode_cost_ms(project: &Project, id: ItemId, depth: u32) -> f64 {
             }
             // a nested sequence renders its worst segment on the CPU
             let tracks = || s.video_tracks.iter().filter(|t| t.enabled);
-            let items = tracks().flat_map(|t| &t.items).map(|it| decode_cost_ms(project, it.item, depth + 1) + item_fx_cost(project, it, 1.0, s));
+            let items = tracks().flat_map(|t| &t.items).map(|it| decode_cost_ms(project, it.item, depth + 1, loads) + item_fx_cost(project, it, 1.0, s, loads));
             let blurs = tracks().flat_map(|t| &t.transitions).map(|x| blur_load(x, s, true)).filter(|load| *load > 1.0).map(|load| 12.0 * load);
             let id_cost = items.chain(blurs).fold(0.0, f64::max);
             10.0 + id_cost
@@ -530,12 +531,31 @@ fn decode_cost_ms(project: &Project, id: ItemId, depth: u32) -> f64 {
     }
 }
 
-fn item_fx_cost(project: &Project, it: &TrackItem, px: f64, seq: &Sequence) -> f64 {
+fn item_fx_cost(project: &Project, it: &TrackItem, px: f64, seq: &Sequence, loads: &ShutterLoads) -> f64 {
     it.effects
         .iter()
         .filter(|e| e.enabled && e.def().is_some_and(|d| !d.intrinsic))
-        .map(|e| effect_cost_ms(&e.effect) * px * shutter_load(project, it, e, seq))
+        .map(|e| effect_cost_ms(&e.effect) * px * loads.of(e, || shutter_load(project, it, e, seq)))
         .sum()
+}
+
+/// The [`shutter_load`] of each effect met while one sequence's segments are cut. A load is the same for every segment
+/// its clip crosses (it looks at the whole clip), and finding it reads the clip's placement at many times, so it is
+/// found once. An effect is told by where it lies in the project, which stays put while the project is borrowed.
+#[derive(Default)]
+struct ShutterLoads(std::cell::RefCell<std::collections::HashMap<usize, f64>>);
+
+impl ShutterLoads {
+    fn of(&self, e: &filmcraft_project::EffectInstance, find: impl FnOnce() -> f64) -> f64 {
+        let key = std::ptr::from_ref(e) as usize;
+        if let Some(load) = self.0.borrow().get(&key) {
+            return *load;
+        }
+        // found with the map free: the search reads nested sequences through this same table
+        let load = find();
+        self.0.borrow_mut().insert(key, load);
+        load
+    }
 }
 
 /// How many times the blur samples its estimate covers an effect with a shutter of its own takes, at the fastest of
@@ -621,13 +641,13 @@ fn cpu_layer(project: &Project, it: &TrackItem) -> bool {
     fx || blend || nested
 }
 
-fn layer_cost(project: &Project, seq: &Sequence, it: &TrackItem, px: f64, force_cpu: bool) -> f64 {
+fn layer_cost(project: &Project, seq: &Sequence, it: &TrackItem, px: f64, force_cpu: bool, loads: &ShutterLoads) -> f64 {
     if project.item(it.item).is_some_and(|p| matches!(p.kind, ItemKind::AdjustmentLayer { .. })) {
-        return 10.0 * px + item_fx_cost(project, it, px, seq);
+        return 10.0 * px + item_fx_cost(project, it, px, seq, loads);
     }
-    let decode = decode_cost_ms(project, it.item, 0);
+    let decode = decode_cost_ms(project, it.item, 0, loads);
     let path = if force_cpu || cpu_layer(project, it) { 10.0 * px } else { 0.5 };
-    decode + path + item_fx_cost(project, it, px, seq)
+    decode + path + item_fx_cost(project, it, px, seq, loads)
 }
 
 /// How many times the six blur samples behind the base estimate a transition's shutter takes.
@@ -641,7 +661,7 @@ fn blur_load(x: &Transition, seq: &Sequence, on_cpu: bool) -> f64 {
 }
 
 /// The cost of a frame of the segment that covers the sequence's `frames`.
-fn estimate_cost(project: &Project, seq: &Sequence, layers: &[Layer], frames: std::ops::Range<i64>) -> f64 {
+fn estimate_cost(project: &Project, seq: &Sequence, layers: &[Layer], frames: std::ops::Range<i64>, loads: &ShutterLoads) -> f64 {
     let px = (seq.settings.width as f64 * seq.settings.height as f64) / HD_PIXELS;
     // an HDR or wide-gamut sequence is composited on the CPU, and so is a frame with one layer the GPU cannot draw
     // (`plan::plan_frame`). A segment has the same layers from end to end, so one frame tells that. Only an animated
@@ -657,10 +677,10 @@ fn estimate_cost(project: &Project, seq: &Sequence, layers: &[Layer], frames: st
     let mut total = 0.0;
     for l in layers {
         total += match l {
-            Layer::Item(_, it) => layer_cost(project, seq, it, px, false),
+            Layer::Item(_, it) => layer_cost(project, seq, it, px, false, loads),
             Layer::Transition(_, x, a, b) => {
                 let simple = matches!(x.effect.effect.as_str(), "cross_dissolve" | "dip_to_black" | "dip_to_white" | "non_additive_dissolve");
-                let sides: f64 = [a, b].iter().filter_map(|s| s.map(|it| layer_cost(project, seq, it, px, !simple))).sum();
+                let sides: f64 = [a, b].iter().filter_map(|s| s.map(|it| layer_cost(project, seq, it, px, !simple, loads))).sum();
                 sides + if simple { 1.0 } else { 12.0 * px * blur_load(x, seq, on_cpu) }
             }
         };

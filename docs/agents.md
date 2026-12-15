@@ -257,7 +257,9 @@ progress and stop it:
   the number. An image sequence with `versionNumber` is refused. Settings ▸ Media ▸ "Add version
   number to export file names" (`media.exportVersionNumber`) switches the automatic number on
   where the app names the file itself (no `path`, or a `path` that is only a folder);
-  `versionNumber: false` always wins.
+  `versionNumber: false` always wins. The setting is the open app's: a headless `filmcraft-cli` reads no
+  Settings, so there the parameter asks for a version, or `filmcraft-cli export --version-number` (the next
+  free one) and `--version-number=N`.
 - `file.exportMedia`, `export.quick`, `export.resolve` and `export.queue.add` also return `warnings` (an array of
   strings, empty when none). If the default or explicitly selected In/Out range covers one
   sequence frame and at least one mark is set, the warning suggests `range: "entire"` (#3364).

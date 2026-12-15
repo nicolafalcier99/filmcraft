@@ -2,9 +2,11 @@
 //! its button. The controls are drawn from the plug-in's manifest; every change and every press
 //! is a `plugins.*` command, so the panel, the CLI and the control channel share one path.
 //!
-//! A value being changed (a slider under the pointer) is a draft of the panel until the pointer
-//! is up; then `plugins.setValues` stores it. A press runs `plugins.run`: one undo step, and what
-//! it said stays under the button until the next press.
+//! A value is stored with `plugins.setValues` when its edit ends (a slider let go, a text or
+//! number field left or confirmed with Enter), not at every step of it: storing writes the file
+//! of remembered values. Until then the control shows the value being edited itself. A press
+//! runs `plugins.run`: one undo step, and what it said stays under the button until the next
+//! press, a Reset or a Reload.
 //!
 //! Automation ids: `plugins.search`, `plugins.reload`, `plugins.openFolder`, and per plug-in
 //! `plugins.<id>` (its section), `plugins.<id>.enabled`, `plugins.<id>.reset` and
@@ -12,7 +14,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use craft::behavior::EditEvent;
+use craft::behavior::EditPolicy;
 use craft::color_ui::ui::{ColorPopover, PickedColor};
 use craft::theme::variant::Tone;
 use craft::theme::{ControlSize, Variant};
@@ -29,7 +31,7 @@ use craft::ui::sections::{Panel, Section};
 use craft::ui::style::TypeRole;
 use craft::ui::text::{NumberField, TextField};
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
 use crate::FilmcraftApp;
 
@@ -40,9 +42,6 @@ pub struct PluginsUi {
     pub search: String,
     /// The plug-ins whose section is closed (by id; one that cannot load by its folder).
     pub closed: BTreeSet<String>,
-    /// Control values shown but not stored yet, by plug-in id.
-    #[serde(skip)]
-    pub drafts: BTreeMap<String, Map<String, Value>>,
     /// What the last press of each plug-in's button said, by plug-in id.
     #[serde(skip_deserializing)]
     pub results: BTreeMap<String, RunResult>,
@@ -65,9 +64,10 @@ enum Act {
 
 /// Show the plug-ins in the panel's available room.
 pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
+    // the engine's list as it keeps it: built once, until something in it changes
     let list = app.session.plugins.list();
-    let folder = list["folder"].as_str().map(str::to_string);
-    let plugins = list["plugins"].as_array().cloned().unwrap_or_default();
+    let folder = list["folder"].as_str();
+    let plugins: &[Value] = list["plugins"].as_array().map_or(&[], Vec::as_slice);
     let needle = app.ui.plugins.search.trim().to_lowercase();
     let shown: Vec<&Value> = plugins
         .iter()
@@ -96,9 +96,18 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                     .layout(NoticeLayout::Inline)
                     .show(ui);
             }
-            match &folder {
+            match folder {
                 None => {
                     Notice::new(Tone::Neutral, tl!("Plug-ins need FilmCraft's data folder, and this session has none.")).layout(NoticeLayout::Inline).show(ui);
+                }
+                // the folder is there and was not read (it is a link, or cannot be opened): putting a plug-in into it
+                // would change nothing, so the reason stands in place of that advice
+                Some(path) if list["folderError"].is_string() => {
+                    Notice::new(Tone::Bad, tl!("The Plug-ins folder cannot be used"))
+                        .layout(NoticeLayout::Inline)
+                        .lines([list["folderError"].as_str().unwrap_or_default().to_string()])
+                        .show(ui);
+                    Text::new(path.to_string()).shade(Shade::Muted).elide(Elide::Path).sizing(Sizing::FillWidth).show(ui);
                 }
                 Some(path) if plugins.is_empty() => {
                     Notice::new(Tone::Neutral, tl!("No plug-ins yet")).layout(NoticeLayout::Inline).show(ui);
@@ -109,7 +118,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                     .sizing(Sizing::FillWidth)
                     .show(ui);
                     // one line that drops leading folders when the panel is narrow; the whole path is its tooltip and name
-                    Text::new(path.clone()).shade(Shade::Muted).elide(Elide::Path).sizing(Sizing::FillWidth).show(ui);
+                    Text::new(path.to_string()).shade(Shade::Muted).elide(Elide::Path).sizing(Sizing::FillWidth).show(ui);
                 }
                 Some(_) if shown.is_empty() => {
                     Notice::new(Tone::Neutral, tlf!("No plug-in matches “{text}”.", text = state.search.trim())).layout(NoticeLayout::Inline).show(ui);
@@ -121,7 +130,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
             }
         });
     });
-    apply(app, ui.ctx(), folder.as_deref(), acts);
+    apply(app, ui.ctx(), folder, acts);
 }
 
 /// One plug-in: its name over a switch, then its description, controls and what the last press said.
@@ -169,11 +178,8 @@ fn section(ui: &mut egui::Ui, state: &mut PluginsUi, plugin: &Value, acts: &mut 
                 if !enabled {
                     Text::new(tl!("Turned off")).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
                 }
-                let drafts = state.drafts.get(id);
                 for c in plugin["controls"].as_array().into_iter().flatten() {
-                    let control = c["id"].as_str().unwrap_or_default();
-                    let value = drafts.and_then(|d| d.get(control)).unwrap_or(&c["value"]);
-                    if let Some(act) = control_ui(ui, id, c, value, enabled) {
+                    if let Some(act) = control_ui(ui, id, c, &c["value"], enabled) {
                         acts.borrow_mut().push(act);
                     }
                 }
@@ -209,7 +215,9 @@ fn remember_open(state: &mut PluginsUi, key: &str, open: bool) {
     }
 }
 
-/// One control of a manifest, drawn with the shared widget of its type; the change it made, if any.
+/// One control of a manifest, drawn with the shared widget of its type; the change it made, if any. A slider, a
+/// number and a text are given their stored value and report the value an edit ended on: while it is edited the
+/// widget shows the value itself.
 fn control_ui(ui: &mut egui::Ui, plugin: &str, c: &Value, value: &Value, enabled: bool) -> Option<Act> {
     let id = c["id"].as_str()?;
     let label = c["label"].as_str().unwrap_or_default().to_string();
@@ -239,25 +247,25 @@ fn control_ui(ui: &mut egui::Ui, plugin: &str, c: &Value, value: &Value, enabled
             (on != was).then(|| set(json!(on))).flatten()
         }
         "slider" => {
-            let mut v = value.as_f64().unwrap_or(*range.start());
-            let was = v;
+            let was = value.as_f64().unwrap_or(*range.start());
+            let mut ended = None;
             above(ui, &mut |ui| {
-                let mut field = SliderField::new(label.clone(), Bind::bound(&mut v), range.clone())
+                let mut field = SliderField::new(label.clone(), Bind::given(was), range.clone())
                     .layout(SliderFieldLayout::Inline)
                     .enabled(enabled)
                     .automation_key(key.clone());
                 if let Some(step) = step {
                     field = field.step(step);
                 }
-                field.show(ui);
+                ended = field.show(ui).edit.events.committed().copied();
             });
-            (v != was).then(|| set(json!(v))).flatten()
+            ended.filter(|v| *v != was).and_then(|v| set(json!(v)))
         }
         "number" => {
-            let mut v = value.as_f64();
-            let was = v;
+            let was = value.as_f64();
+            let mut ended = None;
             above(ui, &mut |ui| {
-                let mut field = NumberField::new(label.clone(), Bind::bound(&mut v))
+                let mut field = NumberField::new(label.clone(), Bind::given(was))
                     .range(range.clone())
                     .enabled(enabled)
                     .sizing(Sizing::FillWidth)
@@ -265,10 +273,10 @@ fn control_ui(ui: &mut egui::Ui, plugin: &str, c: &Value, value: &Value, enabled
                 if let Some(step) = step {
                     field = field.step(step).whole_only(step.fract() == 0.0 && range.start().fract() == 0.0);
                 }
-                field.show(ui);
+                ended = field.show(ui).edit.events.committed().copied();
             });
             // an emptied field keeps the stored number
-            v.filter(|v| Some(*v) != was).and_then(|v| set(json!(v)))
+            ended.flatten().filter(|v| Some(*v) != was).and_then(|v| set(json!(v)))
         }
         "dropdown" => {
             let entries: Vec<Entry<String>> =
@@ -281,17 +289,20 @@ fn control_ui(ui: &mut egui::Ui, plugin: &str, c: &Value, value: &Value, enabled
             (picked != was).then(|| set(json!(picked))).flatten()
         }
         "text" => {
-            let mut text = value.as_str().unwrap_or_default().to_string();
-            let was = text.clone();
+            let was = value.as_str().unwrap_or_default();
+            let mut ended = None;
             above(ui, &mut |ui| {
-                TextField::new(label.clone(), Bind::bound(&mut text))
+                // Enter stores the text, as leaving the field does
+                let out = TextField::new(label.clone(), Bind::given(was.to_string()).policy(EditPolicy::OnCommit))
+                    .submits()
                     .limit(filmcraft_engine::plugins::manifest::MAX_TEXT)
                     .enabled(enabled)
                     .sizing(Sizing::FillWidth)
                     .automation_key(key.clone())
                     .show(ui);
+                ended = out.events.committed().cloned();
             });
-            (text != was).then(|| set(json!(text))).flatten()
+            ended.filter(|text| text != was).and_then(|text| set(json!(text)))
         }
         "color" => {
             let [r, g, b] = hex(value.as_str().unwrap_or_default());
@@ -304,11 +315,9 @@ fn control_ui(ui: &mut egui::Ui, plugin: &str, c: &Value, value: &Value, enabled
                         .automation_key(key.clone())
                         .picker(move |p| p.automation_key(picker_key.clone()))
                         .show(ui);
-                    for event in &out.events {
-                        if let EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } = event {
-                            let [r, g, b, _] = after.color.to_rgba().0;
-                            picked = Some(format!("#{r:02x}{g:02x}{b:02x}"));
-                        }
+                    if let Some(after) = out.events.committed() {
+                        let [r, g, b, _] = after.color.to_rgba().0;
+                        picked = Some(format!("#{r:02x}{g:02x}{b:02x}"));
                     }
                 });
             });
@@ -330,11 +339,17 @@ fn apply(app: &mut FilmcraftApp, ctx: &egui::Context, folder: Option<&str>, acts
     for act in acts {
         match act {
             Act::Set(plugin, control, value) => {
-                app.ui.plugins.drafts.entry(plugin).or_default().insert(control, value);
+                if let Err(e) = app.session.execute("plugins.setValues", json!({"plugin": plugin, "values": {control: value}})) {
+                    said(app, &plugin, false, e.to_string());
+                }
             }
             Act::Run(plugin, action) => presses.push((plugin, action)),
             Act::Reload => match app.session.execute("plugins.reload", json!({})) {
-                Ok(_) => app.ui.status = tl!("Plug-ins reloaded").to_string(),
+                Ok(_) => {
+                    // what a press of the plug-ins as they were said is not about the ones just read
+                    app.ui.plugins.results.clear();
+                    app.ui.status = tl!("Plug-ins reloaded").to_string();
+                }
                 Err(e) => app.ui.status = e.to_string(),
             },
             Act::OpenFolder => {
@@ -350,19 +365,10 @@ fn apply(app: &mut FilmcraftApp, ctx: &egui::Context, folder: Option<&str>, acts
                 }
             }
             Act::Reset(plugin) => {
-                app.ui.plugins.drafts.remove(&plugin);
                 app.ui.plugins.results.remove(&plugin);
                 if let Err(e) = app.session.execute("plugins.reset", json!({"plugin": plugin})) {
                     app.ui.status = e.to_string();
                 }
-            }
-        }
-    }
-    // a value is stored once the pointer is up: a slider drag is one write, not one per frame
-    if !app.ui.plugins.drafts.is_empty() && !ctx.input(|i| i.pointer.any_down()) {
-        for (plugin, values) in std::mem::take(&mut app.ui.plugins.drafts) {
-            if let Err(e) = app.session.execute("plugins.setValues", json!({"plugin": plugin, "values": values})) {
-                said(app, &plugin, false, e.to_string());
             }
         }
     }

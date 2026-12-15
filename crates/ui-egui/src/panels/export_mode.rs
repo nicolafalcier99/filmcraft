@@ -214,16 +214,32 @@ pub(super) struct VersionPreview {
     pub replaces: Option<String>,
 }
 
+/// Whether the page's range is one the engine exports: a custom range ends after it starts, and Work Area has a work
+/// area. The same tests as the engine's, which answers the others with an error.
+fn range_can_be_exported(app: &FilmcraftApp) -> bool {
+    let ex = &app.ui.export;
+    match ex.range.as_str() {
+        "custom" => ex.custom_end > ex.custom_start,
+        "workArea" => app.session.active_sequence().is_some_and(|sequence| sequence.work_area.is_some()),
+        _ => true,
+    }
+}
+
 /// What Version Number makes of the page's file name, or `None` with it off. The engine is asked
 /// (`export.resolve` with the parameters an export sends), for one name at most about once a
-/// second, so the output folder is not listed on every frame.
+/// second, so the output folder is not listed on every frame; the parameters are built only for
+/// that ask. While the page's range cannot be exported the engine is not asked: its answer would
+/// be an error, written to the session's log each time.
 pub(super) fn version_preview(app: &mut FilmcraftApp) -> Option<VersionPreview> {
-    if !has_version_number(app) {
+    if !has_version_number(app) || !range_can_be_exported(app) {
         return None;
     }
-    let params = export_params(app);
     let key = format!("export.version|{}|{:?}", output_path(&app.ui.export), app.ui.export.version_typed);
     let now = app.now();
+    if let Some(shown) = app.steady_texts.fresh::<Option<VersionPreview>>(&key, now) {
+        return shown;
+    }
+    let params = export_params(app);
     let session = &mut app.session;
     app.steady_texts.sample::<Option<VersionPreview>>(&key, now, || {
         let resolved = session.execute("export.resolve", params).ok()?;

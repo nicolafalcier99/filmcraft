@@ -790,6 +790,42 @@ fn replace_from_folder_looks_a_typed_folder_up_when_the_text_rests() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// Only so many files of a folder are read. With more in it, a newer version may be among the files that were not
+/// read: the dialog says so, and the pairs it found are not ticked for the user.
+#[test]
+fn replace_from_folder_says_when_a_folder_was_not_read_whole() {
+    let root = tmp_dir("replace-from-folder-cut");
+    let old = root.join("Shot_r1.mov");
+    for file in [&old, &root.join("Shot_r2.mov")] {
+        make_movie(file, DemoScene::OceanSunset, 64, 36, 2);
+    }
+    // more files than are read (20,000), in a folder that is walked after the two movies
+    let frames = root.join("Frames");
+    std::fs::create_dir_all(&frames).unwrap();
+    for k in 0..20_000 {
+        std::fs::File::create(frames.join(format!("frame{k:06}.dpx"))).unwrap();
+    }
+    let mut s = Session::default();
+    let r = s.execute("file.import", json!({"paths": [old.to_string_lossy()]})).unwrap();
+    let item = r["items"][0].as_u64().unwrap();
+    let mut d = Driver::new(s);
+    d.exec("project.select", json!({"items": [item]}));
+    d.ok("ui.menu.invoke", json!({"id": "media.replaceFromFolder"}));
+    d.frames(3);
+    assert_eq!(
+        d.harness.query_all_by_role_and_label(egui::accesskit::Role::CheckBox, "Shot_r1.mov → Shot_r2.mov").count(),
+        1,
+        "the pair that was found is listed"
+    );
+    assert!(d.harness.query_all_by_label_contains("were read").count() > 0, "the dialog says that the folder was not read whole");
+    assert_eq!(d.find_element("replaceFromFolder.ok").map(|e| e["enabled"].clone()), Some(json!(false)), "no pair is ticked for the user");
+    // the user ticks the pair: it is theirs to replace
+    d.click(&format!("replaceFromFolder.pair.{item}"));
+    assert_eq!(d.find_element("replaceFromFolder.ok").map(|e| e["enabled"].clone()), Some(json!(true)));
+    d.click("replaceFromFolder.cancel");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// Replace From Folder lists each clip's newer file as it opens, and replaces the pairs left ticked.
 #[test]
 fn replace_from_folder_lists_newer_files_and_replaces_the_ticked_pairs() {
