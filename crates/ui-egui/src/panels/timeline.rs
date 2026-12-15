@@ -29,6 +29,7 @@ mod menus;
 pub(super) mod model;
 mod preview;
 mod probe;
+mod switch_glyphs;
 mod toolbar;
 mod waveform_samples;
 mod waveforms;
