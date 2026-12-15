@@ -251,6 +251,7 @@ fn control_ui(ui: &mut egui::Ui, plugin: &str, c: &Value, value: &Value, enabled
             let mut ended = None;
             above(ui, &mut |ui| {
                 let mut field = SliderField::new(label.clone(), Bind::given(was), range.clone())
+                    .select_on_focus()
                     .layout(SliderFieldLayout::Inline)
                     .enabled(enabled)
                     .automation_key(key.clone());
@@ -266,6 +267,7 @@ fn control_ui(ui: &mut egui::Ui, plugin: &str, c: &Value, value: &Value, enabled
             let mut ended = None;
             above(ui, &mut |ui| {
                 let mut field = NumberField::new(label.clone(), Bind::given(was))
+                    .select_on_focus()
                     .range(range.clone())
                     .enabled(enabled)
                     .sizing(Sizing::FillWidth)
