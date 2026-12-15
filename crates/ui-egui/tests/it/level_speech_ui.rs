@@ -200,6 +200,32 @@ fn level_speech_cancel_changes_nothing() {
     assert!(ids.iter().all(|c| d.gain(*c) == 0.0));
 }
 
+/// The dialog offers presets above its values: a built-in one sets the target and the list follows it. The dialog
+/// also says how the clips are read, which goes by the sequence.
+#[test]
+fn level_speech_presets_set_the_target() {
+    let (s, _) = session(&[("quiet", 0.1), ("loud", 0.8)]);
+    let mut d = Driver::on(s);
+    d.menu("clip.levelSpeech");
+    assert!(d.dialog_open());
+    let to = |d: &Driver, lufs: f64| d.harness.query_all_by_label_contains(&format!("→ {lufs:.1} LUFS")).count();
+    let presets = d.exec("clip.levelSpeech.presets", json!({}))["presets"].as_array().cloned().unwrap_or_default();
+    let (name, target) = presets
+        .iter()
+        .map(|x| (x["name"].as_str().unwrap().to_string(), x["target"].as_f64().unwrap()))
+        .find(|(_, target)| to(&d, *target) == 0)
+        .expect("a built-in preset with another target than the dialog opens with");
+    let named: Vec<String> = d.harness.query_all_by_label_contains("Preset").filter_map(|n| n.accesskit_node().label().map(|l| l.to_string())).collect();
+    assert!(named.iter().any(|l| l.starts_with("Preset")), "a control named Preset: {named:?}");
+    d.ok("ui.dialog.set", json!({"dialog": "top", "field": "preset", "value": name}));
+    d.frames(3);
+    assert!(to(&d, target) > 0, "the list follows the target of `{name}`");
+    assert!(d.has("levelSpeech.measuredAs"), "the dialog says how the clips are read: {:?}", d.ids("levelSpeech"));
+    assert!(d.harness.query_all_by_label_contains("stereo").count() > 0, "a stereo sequence reads its clips as the stereo mix plays them");
+    save_snapshot(&mut d, 3, "level-speech-presets.png");
+    d.click("levelSpeech.cancel");
+}
+
 #[test]
 fn level_speech_ok_is_off_when_nothing_changes() {
     let (s, ids) = session(&[("silent", 0.0)]);
@@ -257,4 +283,56 @@ fn level_speech_with_many_clips_keeps_its_controls_in_the_window() {
         let [x, y, w, h] = d.expect_rect(id);
         assert!(x >= 0.0 && y >= 0.0 && x + w <= 1400.0 && y + h <= 1000.0, "{id} is inside the 1400 x 1000 window: {:?}", [x, y, w, h]);
     }
+}
+
+/// His own values are kept under a name from the dialog's presets row and deleted from it again. A saved preset is a
+/// setting of the app: the project is not touched, and the preset is there the next time the dialog opens.
+#[test]
+fn level_speech_keeps_and_deletes_own_presets() {
+    let (s, _) = session(&[("quiet", 0.1), ("loud", 0.8)]);
+    let mut d = Driver::on(s);
+    let before = d.app().session.project.clone();
+    d.menu("clip.levelSpeech");
+    assert!(d.dialog_open());
+    let to = |d: &Driver, lufs: f64| d.harness.query_all_by_label_contains(&format!("→ {lufs:.1} LUFS")).count();
+    let pick = |d: &mut Driver, name: &str| {
+        let reply = d.call("ui.dialog.set", json!({"dialog": "top", "field": "preset", "value": name}));
+        d.frames(3);
+        reply["ok"] == true
+    };
+    d.ok("ui.dialog.set", json!({"dialog": "top", "field": "target", "value": -18.0}));
+    d.frames(3);
+    assert!(to(&d, -18.0) > 0, "premise: the list is of his target");
+
+    // New… asks for a name and keeps the values under it
+    d.harness.get_by_label("New…").click();
+    d.frames(3);
+    d.ok("ui.type", json!({"text": "My voice"}));
+    d.ok("ui.key", json!({"key": "Enter"}));
+    d.frames(3);
+    let saved = d.app().session.prefs.level_speech.user_presets.clone();
+    assert_eq!(saved.iter().map(|x| (x.name.as_str(), x.target)).collect::<Vec<_>>(), [("My voice", -18.0)], "the preset is in the preferences");
+    assert!(*d.app().session.project == *before, "the project is not touched");
+
+    // another preset, then his own again: the values are his
+    let built_in = d.exec("clip.levelSpeech.presets", json!({}))["presets"][0]["name"].as_str().unwrap().to_string();
+    assert!(pick(&mut d, &built_in) && to(&d, -18.0) == 0, "premise: a built-in preset has another target");
+    assert!(pick(&mut d, "My voice"), "his preset is listed in the open dialog");
+    assert!(to(&d, -18.0) > 0, "and sets his target");
+
+    // it is there the next time the dialog opens
+    d.click("levelSpeech.cancel");
+    d.menu("clip.levelSpeech");
+    assert!(pick(&mut d, "My voice"), "his preset is listed when the dialog opens again");
+
+    // Delete, from the menu of the presets row, removes it
+    let picker = d.harness.query_all_by_label("Preset").find(|n| n.accesskit_node().role() == Role::ComboBox).expect("the presets picker");
+    picker.click_secondary();
+    d.frames(3);
+    let delete = d.harness.query_all_by_label("Delete").find(|n| n.accesskit_node().role() == Role::MenuItem).expect("Delete in the menu of the presets row");
+    delete.click();
+    d.frames(3);
+    assert!(d.app().session.prefs.level_speech.user_presets.is_empty(), "the preset is gone from the preferences");
+    assert!(!pick(&mut d, "My voice"), "and from the dialog");
+    d.click("levelSpeech.cancel");
 }

@@ -52,6 +52,13 @@ fn stereo_wav(sig: &[f32]) -> Arc<[u8]> {
     crate::previews::write_wav_f32(&inter, SR).into()
 }
 
+/// [`session`] with the sequence's Mix named too (`mix` as `file.newSequence` takes it: "Stereo", "Mono").
+fn session_mix(audio: usize, track_type: &str, mix: &str) -> Session {
+    let mut s = Session::default();
+    s.execute("file.newSequence", json!({"name": "level", "audio": audio, "video": 1, "trackType": track_type, "mix": mix})).unwrap();
+    s
+}
+
 /// A one-channel file.
 fn mono_wav(sig: &[f32]) -> Arc<[u8]> {
     filmcraft_media::wav::write_wav16(sig, 1, SR).into()
@@ -203,10 +210,31 @@ fn the_mix_plays_what_the_row_says_on_mono_and_standard_tracks() {
     println!("standard track: gain {gain:.2} dB, each side {left_after:.2} dB from the file, mix {:.2} LUFS", lufs(&m));
     assert!((left_after - gain).abs() <= 0.2, "each side plays {left_after} dB from the file, clip gain is {gain}");
     let over = lufs(&m) - num(x, "resultLufs");
-    assert!(
-        (over - 3.01).abs() <= 0.3,
-        "a one-channel clip on a Standard track plays on both sides, so the Mix meter reads 3.01 LU above the row; it reads {over}"
-    );
+    assert!(over.abs() <= 0.3, "in a stereo sequence the row reads what the Mix meter reads, on a Standard track too; the meter reads {over} LU above it");
+    assert!((lufs(&m) - target).abs() <= 0.5, "the mix reads {} LUFS, target {target}", lufs(&m));
+    assert_eq!(r["measuredAs"], "stereo", "{r}");
+}
+
+/// The reading goes by the sequence. In a stereo sequence a row reads what the Mix meter reads: a one-channel clip
+/// that plays on both sides of a Standard track reads about 3 LU above its file. In a mono sequence a clip counts as
+/// one channel: the same clip reads what its file reads.
+#[test]
+fn the_reading_goes_by_the_mix_of_the_sequence() {
+    let sig = speech(6.0, 0.3, |_| true);
+    let file = lufs_one(&sig);
+    let read = |master: &str| {
+        let mut s = session_mix(2, "Standard", master);
+        let c = place(&mut s, "voice", mono_wav(&sig), "A1", 0.0);
+        let dry = s.execute(CMD, json!({"clips": [c.0], "target": -20.0, "dryRun": true})).unwrap();
+        (num(row(&dry, c), "measuredLufs"), dry["measuredAs"].as_str().unwrap_or_default().to_string(), lufs(&mix(&s, 0.0, 6.0)))
+    };
+    let (stereo, said, meter) = read("Stereo");
+    assert_eq!(said, "stereo");
+    assert!((stereo - meter).abs() <= 0.3, "stereo sequence: the row reads {stereo} LUFS, the Mix meter {meter}");
+    assert!(stereo > file + 2.0, "stereo sequence: both sides count, {stereo} LUFS against the file's {file}");
+    let (mono, said, _) = read("Mono");
+    assert_eq!(said, "mono");
+    assert!((mono - file).abs() <= 0.3, "mono sequence: the clip counts as one channel, {mono} LUFS against the file's {file}");
 }
 
 #[test]
@@ -430,13 +458,29 @@ fn a_boost_stops_under_the_peak_ceiling() {
 }
 
 /// A one-channel clip panned to one side plays at full level there: it is measured on that side,
-/// so the boost stops under the peak ceiling of the side it plays on.
+/// so the boost stops under the peak ceiling of the side it plays on. A mono sequence counts one channel, so the
+/// panned clip reads as the centred one does; in a stereo sequence it reads lower, as the Mix meter does with one
+/// side silent, but by that one side and not by the 6 dB of a clip folded to the middle.
 #[test]
 fn a_panned_one_channel_clip_is_measured_on_the_side_it_plays_on() {
     let sig = speech(4.0, 0.25, |_| true);
     let target = -12.0;
+    let run_in = |master: &str, balance: Option<f64>| {
+        let mut s = session_mix(2, "Standard", master);
+        let c = place(&mut s, "voice", mono_wav(&sig), "A1", 0.0);
+        if let Some(balance) = balance {
+            s.execute("effects.setParam", json!({"clip": c.0, "effect": "panner", "param": "balance", "value": balance})).unwrap();
+        }
+        let r = s.execute(CMD, json!({"clips": [c.0], "target": target})).unwrap();
+        (num(row(&r, c), "measuredLufs"), mix(&s, 0.0, 4.0))
+    };
+    let (centred, _) = run_in("Stereo", None);
+    let (left, m) = run_in("Stereo", Some(-100.0));
+    assert!(rms(&m[1]) < 1e-4 && rms(&m[0]) > 0.01, "fixture: the clip plays on the left side only");
+    assert!(left < centred - 1.0 && left > centred - 4.5, "stereo sequence: panned hard left the clip reads {left} LUFS, centred {centred}");
+    assert!(peak_db(&m) <= PEAK_CEILING_DB + 0.1, "the left side peaks at {} dBFS, the ceiling is {PEAK_CEILING_DB}", peak_db(&m));
     let run = |balance: Option<f64>| {
-        let mut s = session(2, "Standard");
+        let mut s = session_mix(2, "Standard", "Mono");
         let c = place(&mut s, "voice", mono_wav(&sig), "A1", 0.0);
         if let Some(balance) = balance {
             s.execute("effects.setParam", json!({"clip": c.0, "effect": "panner", "param": "balance", "value": balance})).unwrap();
@@ -897,4 +941,100 @@ fn a_nested_sequence_is_left_alone() {
     let all = rows(&r);
     assert!(!all.is_empty(), "fixture: the nest sits on A1: {r}");
     assert!(all.iter().all(|x| x["skipped"] == "nested sequence"), "a nest is not measured today: {r}");
+}
+
+/// The presets `clip.levelSpeech.presets` lists.
+fn presets(s: &mut Session) -> Vec<Value> {
+    s.execute("clip.levelSpeech.presets", json!({})).unwrap()["presets"].as_array().cloned().unwrap_or_default()
+}
+
+/// Level Speech has several built-in targets, and the user's own presets beside them: saved with a name, used by
+/// name, replaced by a save under the same name and deleted. They live in the preferences, never in the project.
+#[test]
+fn presets_are_listed_saved_used_and_deleted() {
+    let (mut s, c) = three_sentences();
+    let built_in = presets(&mut s);
+    assert!(built_in.len() >= 2, "several built-in presets: {built_in:?}");
+    let targets: Vec<f64> = built_in.iter().map(|x| num(x, "target")).collect();
+    assert!(built_in.iter().all(|x| x["builtIn"] == true), "{built_in:?}");
+    assert!(targets.iter().all(|t| (-40.0..=-5.0).contains(t)), "{targets:?}");
+    assert!(targets.windows(2).all(|w| w[0] != w[1]), "each built-in preset has a target of its own: {targets:?}");
+
+    // a built-in preset by name sets the target
+    let name = built_in[0]["name"].as_str().unwrap().to_string();
+    let dry = s.execute(CMD, json!({"clips": [c[0].0], "preset": name, "dryRun": true})).unwrap();
+    assert_eq!(num(&dry, "targetLufs"), targets[0], "{dry}");
+
+    // his own preset holds the three values of the dialog
+    let project = s.project.clone();
+    s.execute("clip.levelSpeech.savePreset", json!({"name": "My voice", "target": -18.0, "strength": 40.0, "replaceKeyframes": true})).unwrap();
+    assert!(Arc::ptr_eq(&project, &s.project), "saving a preset leaves the project alone");
+    assert_eq!(s.prefs.level_speech.user_presets.len(), 1, "it lives in the preferences");
+    let listed = presets(&mut s);
+    let mine = listed.iter().find(|x| x["name"] == "My voice").expect("the saved preset is listed");
+    assert_eq!(mine["builtIn"], false);
+    let dry = s.execute(CMD, json!({"clips": [c[0].0], "preset": "My voice", "dryRun": true})).unwrap();
+    assert_eq!((num(&dry, "targetLufs"), num(&dry, "strength")), (-18.0, 40.0), "{dry}");
+    // a value named in the call wins over the preset's
+    let dry = s.execute(CMD, json!({"clips": [c[0].0], "preset": "My voice", "target": -30.0, "dryRun": true})).unwrap();
+    assert_eq!((num(&dry, "targetLufs"), num(&dry, "strength")), (-30.0, 40.0), "{dry}");
+
+    // a save under the same name replaces it
+    s.execute("clip.levelSpeech.savePreset", json!({"name": "my VOICE", "target": -19.0})).unwrap();
+    assert_eq!(presets(&mut s).len(), listed.len(), "one preset per name");
+    let dry = s.execute(CMD, json!({"clips": [c[0].0], "preset": "My voice", "dryRun": true})).unwrap();
+    assert_eq!(num(&dry, "targetLufs"), -19.0, "{dry}");
+
+    s.execute("clip.levelSpeech.deletePreset", json!({"name": "My voice"})).unwrap();
+    assert_eq!(presets(&mut s).len(), built_in.len());
+    assert!(s.prefs.level_speech.user_presets.is_empty());
+}
+
+/// What the preset commands refuse: a name that is empty, too long or a built-in one, values out of range, a
+/// preset that is not there, and deleting a built-in preset.
+#[test]
+fn preset_commands_refuse_what_they_cannot_do() {
+    let (mut s, c) = three_sentences();
+    let built_in = presets(&mut s)[0]["name"].as_str().unwrap().to_string();
+    let save = "clip.levelSpeech.savePreset";
+    for bad in [
+        json!({"target": -18.0}),
+        json!({"name": "   ", "target": -18.0}),
+        json!({"name": "x".repeat(500), "target": -18.0}),
+        json!({"name": built_in.to_uppercase(), "target": -18.0}),
+        json!({"name": "Mine"}),
+        json!({"name": "Mine", "target": 3.0}),
+        json!({"name": "Mine", "target": -18.0, "strength": 400.0}),
+        json!({"name": "Mine", "target": "/etc/passwd"}),
+    ] {
+        assert!(s.execute(save, bad.clone()).is_err(), "{bad} is refused");
+    }
+    assert!(s.prefs.level_speech.user_presets.is_empty(), "a refused save stores nothing");
+    assert!(s.execute("clip.levelSpeech.deletePreset", json!({"name": built_in})).is_err(), "a built-in preset cannot be deleted");
+    assert!(s.execute("clip.levelSpeech.deletePreset", json!({"name": "nope"})).is_err());
+    assert!(s.execute(CMD, json!({"clips": [c[0].0], "preset": "nope", "dryRun": true})).is_err(), "an unknown preset is refused, not ignored");
+}
+
+/// A preferences file is not trusted: of a list that is too long, with names that are too long or doubled and
+/// values that are no levels, only a bounded number of sound presets is listed, and no more can be saved past it.
+#[test]
+fn presets_of_a_hand_edited_preferences_file_are_bounded() {
+    use crate::autosave::LevelSpeechPreset;
+    let (mut s, _) = three_sentences();
+    let built_in = presets(&mut s).len();
+    let preset = |name: String, target: f64, strength: f64| LevelSpeechPreset { name, target, strength, replace_keyframes: false };
+    let mut prefs = s.prefs.clone();
+    prefs.level_speech.user_presets = (0..500).map(|n| preset(format!("p{n}"), -18.0, 10.0)).collect();
+    prefs.level_speech.user_presets.insert(0, preset("y".repeat(10_000), -18.0, 0.0));
+    prefs.level_speech.user_presets.insert(0, preset("loud".into(), 999.0, 1e9));
+    prefs.level_speech.user_presets.insert(0, preset("nan".into(), f64::NAN, f64::NAN));
+    prefs.level_speech.user_presets.insert(0, preset("P7".into(), -18.0, 0.0));
+    s.set_prefs(prefs).unwrap();
+    let listed = presets(&mut s);
+    assert!(listed.len() < built_in + 200, "a bounded list: {} presets", listed.len());
+    assert!(listed.iter().all(|x| x["name"].as_str().is_some_and(|n| n.chars().count() < 200)), "no name of 10 000 letters");
+    assert!(listed.iter().all(|x| (-40.0..=-5.0).contains(&num(x, "target"))), "every target is a level the command takes");
+    assert!(listed.iter().filter(|x| x["builtIn"] == false).all(|x| (0.0..=100.0).contains(&num(x, "strength"))));
+    assert_eq!(listed.iter().filter(|x| x["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case("p7"))).count(), 1, "one preset per name");
+    assert!(s.execute("clip.levelSpeech.savePreset", json!({"name": "one more", "target": -18.0})).is_err(), "a full list takes no more");
 }

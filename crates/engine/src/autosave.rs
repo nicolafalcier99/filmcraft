@@ -188,6 +188,7 @@ pub struct Preferences {
     pub timeline: settings::TimelinePrefs,
     pub trim: TrimPrefs,
     pub essential_sound: EssentialSoundPrefs,
+    pub level_speech: LevelSpeechPrefs,
     pub guides: GuidePrefs,
     /// Voice-Over Record Settings (timeline track header ▸ right-click the microphone).
     pub voice_over: crate::voiceover::VoiceOverPrefs,
@@ -225,6 +226,7 @@ impl Default for Preferences {
             timeline: Default::default(),
             trim: Default::default(),
             essential_sound: Default::default(),
+            level_speech: Default::default(),
             guides: Default::default(),
             voice_over: Default::default(),
             project_panel: Default::default(),
@@ -406,6 +408,32 @@ pub struct EssentialSoundPrefs {
 pub struct UserSoundPreset {
     pub name: String,
     pub settings: filmcraft_project::EssentialSound,
+}
+
+/// Level Speech: the presets the user saved in its dialog (the built-in ones live in
+/// `crate::level_speech`). They are settings of the app: a project never holds them.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct LevelSpeechPrefs {
+    pub user_presets: Vec<LevelSpeechPreset>,
+}
+
+/// One saved Level Speech preset: the three values of its dialog under a name.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct LevelSpeechPreset {
+    pub name: String,
+    /// Target loudness, LUFS.
+    pub target: f64,
+    /// Even out inside each clip, 0 to 100.
+    pub strength: f64,
+    pub replace_keyframes: bool,
+}
+
+impl Default for LevelSpeechPreset {
+    fn default() -> Self {
+        Self { name: String::new(), target: -23.0, strength: 0.0, replace_keyframes: false }
+    }
 }
 
 /// Preferences ▸ Audio (the mixer-automation part) and the Track Mixer panel-menu toggle.
