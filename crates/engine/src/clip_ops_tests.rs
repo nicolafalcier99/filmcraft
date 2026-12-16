@@ -2107,3 +2107,28 @@ fn paste_keeps_video_on_frames_when_the_earliest_copied_clip_is_between_frames_a
         assert_eq!(pv.start - pa.start, v.start - a.start, "{cmd}: the audio keeps its offset from the video");
     }
 }
+
+/// `sequence.setTransition` reports the span the transition is left with: when the edit pulls apart fades that a loaded
+/// project had crossing, the answer gives the shortened span, as the sequence stores it.
+#[test]
+fn set_transition_reports_the_span_left_after_crossing_fades_are_pulled_apart() {
+    let mut s = Session::default();
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    let seq = s.state.active_sequence.unwrap();
+    let rate = s.active_sequence().unwrap().settings.frame_rate;
+    let clip = s.active_sequence().unwrap().audio_tracks[0].items[0].clone();
+    let frames = rate.frame_at(clip.duration);
+    for edge in ["in", "out"] {
+        s.execute("sequence.applyAudioTransition", json!({"clip": clip.id.0, "edge": edge, "frames": 5})).unwrap();
+    }
+    let id = s.active_sequence().unwrap().audio_tracks[0].transitions.iter().find(|x| x.to == Some(clip.id)).unwrap().id.0;
+    for merge in [false, true] {
+        // an older project can have them crossing
+        let track = &mut std::sync::Arc::make_mut(&mut s.project).sequence_mut(seq).unwrap().audio_tracks[0];
+        track.transitions.iter_mut().find(|x| x.id.0 == id).unwrap().duration = rate.tick_of(frames - 2);
+        let answer = s.execute("sequence.setTransition", json!({"transition": id, "reverse": !merge, "merge": merge})).unwrap();
+        let stored = s.active_sequence().unwrap().audio_tracks[0].transitions.iter().find(|x| x.id.0 == id).unwrap().clone();
+        assert!(stored.duration < rate.tick_of(frames - 2), "the crossing fades are pulled apart");
+        assert_eq!((answer["start"].as_i64(), answer["duration"].as_i64()), (Some(stored.start.0), Some(stored.duration.0)), "merged: {merge}");
+    }
+}

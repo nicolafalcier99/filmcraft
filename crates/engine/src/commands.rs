@@ -5835,13 +5835,10 @@ fn set_transition(s: &mut Session, p: &Value) -> Result<Value> {
         }
         Ok(after)
     })?;
-    let (st, d) = after.unwrap_or((cur.start, cur.duration));
-    let al = s
-        .active_sequence()
-        .and_then(|q| {
-            q.all_tracks().find_map(|tr| tr.transitions.iter().find(|x| x.id == tid).and_then(|x| edit::transitions::cut(tr, x).map(|cut| (x.clone(), cut))))
-        })
-        .map(|(x, cut)| edit::transitions::alignment(&x, cut, frame).id());
+    // The span and alignment as the sequence stores them: the edit's tidy can change the span after the closure ran.
+    let stored = s.active_sequence().and_then(|q| q.all_tracks().find_map(|tr| tr.transitions.iter().find(|x| x.id == tid).map(|x| (tr, x.clone()))));
+    let (st, d) = stored.as_ref().map(|(_, x)| (x.start, x.duration)).or(after).unwrap_or((cur.start, cur.duration));
+    let al = stored.and_then(|(tr, x)| edit::transitions::cut(tr, &x).map(|cut| edit::transitions::alignment(&x, cut, frame).id()));
     Ok(json!({"transition": id, "effect": cur.effect.effect, "reverse": cur.reverse, "start": st.0, "duration": d.0, "align": al}))
 }
 
