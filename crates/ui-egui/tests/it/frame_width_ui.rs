@@ -98,6 +98,40 @@ fn the_width_command_has_a_menu_row_and_a_key() {
     assert_eq!(d.timeline(), before, "{key} again restores it");
 }
 
+/// Shift+` pressed three times with the pointer in the Timeline: widen, restore, widen the Timeline again. The third
+/// press used to widen the panel on the Timeline's left: restoring moved the focus there. The keys go in as a keyboard
+/// sends them (Backtick with Shift, typing "~").
+#[test]
+fn shift_backtick_three_times_widens_the_timeline_again() {
+    let mut d = Driver::demo();
+    let first = d.app().session.active_sequence().expect("sequence").video_tracks[0].items[0].id.0;
+    d.ok("ui.click", json!({"id": format!("timeline.clip.{first}")}));
+    d.frames(3);
+    let before = d.timeline();
+    let press = |d: &mut Driver| {
+        let shift = egui::Modifiers::SHIFT;
+        let events = &mut d.harness.input_mut().events;
+        events.push(egui::Event::ModifiersChanged(shift));
+        events.push(egui::Event::Key { key: egui::Key::Backtick, physical_key: Some(egui::Key::Backtick), pressed: true, repeat: false, modifiers: shift });
+        events.push(egui::Event::Text("~".into()));
+        events.push(egui::Event::Key { key: egui::Key::Backtick, physical_key: Some(egui::Key::Backtick), pressed: false, repeat: false, modifiers: shift });
+        events.push(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+        d.frames(3);
+    };
+    let state = |d: &mut Driver| {
+        let s = d.ok("ui.docking", json!({}));
+        (s["focused"].clone(), s["maximized"].clone(), s["maximizedWidth"].clone())
+    };
+    press(&mut d);
+    assert!(d.timeline()[0] < 40.0, "the first press widens the Timeline: {:?}", state(&mut d));
+    press(&mut d);
+    assert_eq!(d.timeline(), before, "the second press restores it");
+    press(&mut d);
+    let now = state(&mut d);
+    assert!(d.timeline()[0] < 40.0, "the third press widens the Timeline again: {now:?}");
+    assert!(d.tab("Project").is_none(), "and not the panel beside it: {now:?}");
+}
+
 /// The key is the user's to change: Edit ▸ Keyboard Shortcuts finds the command by its name, records a new key on
 /// it, and from then on the new key widens the frame and the old one does not.
 #[test]

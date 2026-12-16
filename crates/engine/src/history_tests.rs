@@ -182,3 +182,151 @@ fn history_commands_ignore_unexpected_parameters() {
         assert_eq!(s.execute("history.list", json!({})).unwrap(), json!({"undo": [], "redo": []}), "{p}");
     }
 }
+
+/// The labels of the undo steps, oldest first.
+fn undo_labels(s: &Session) -> Vec<String> {
+    s.history.undo.iter().map(|h| h.0.clone()).collect()
+}
+
+/// The first clip of V1 in the demo project and the index of its Motion effect.
+fn first_clip_motion(s: &Session) -> (u64, usize) {
+    let it = &s.active_sequence().unwrap().video_tracks[0].items[0];
+    (it.id.0, it.effects.iter().position(|e| e.effect == "motion").unwrap())
+}
+
+/// Commands run where they have nothing to do: no Out or In to clear, no marker, a lane with no
+/// keyframes, a label the clip already has, an effect already at its defaults, a clip that
+/// already fits the frame. Returns how many clips the label command says it labelled.
+fn run_commands_that_change_nothing(s: &mut Session, clip: u64, motion: usize) -> serde_json::Value {
+    s.execute("markers.clearOut", json!({"target": "program"})).unwrap();
+    s.execute("markers.clearInOut", json!({"target": "program"})).unwrap();
+    s.execute("markers.clearAll", json!({"target": "program"})).unwrap();
+    s.execute("markers.clearCurrent", json!({"target": "program"})).unwrap();
+    s.execute("mixer.clearLane", json!({"strip": "A1"})).unwrap();
+    let r = s.execute("edit.label.rose", json!({"clips": [clip]})).unwrap();
+    s.execute("effects.reset", json!({"clip": clip, "index": motion})).unwrap();
+    // another clip: Reset Effect above puts back the Motion that Fit to Frame sets
+    let other = s.active_sequence().unwrap().video_tracks[0].items[1].id.0;
+    s.execute("clip.fitToFrame", json!({"clips": [other]})).unwrap();
+    r["labelled"].clone()
+}
+
+/// A command that leaves the project as it was is no undo step: the next Undo takes back the
+/// last edit that changed something, and what Redo would bring back stays.
+#[test]
+fn a_command_that_changes_nothing_adds_no_undo_step() {
+    let mut s = Session::default();
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    let (clip, motion) = first_clip_motion(&s);
+    // the first run does whatever there is to do; the second has nothing left
+    run_commands_that_change_nothing(&mut s, clip, motion);
+    s.execute("file.newBin", json!({"name": "A"})).unwrap();
+    let labels = undo_labels(&s);
+    let last = labels.last().cloned().unwrap();
+    let project = s.project.clone();
+    // as if just saved
+    s.saved_revision = s.revision;
+
+    let labelled = run_commands_that_change_nothing(&mut s, clip, motion);
+    assert_eq!(labelled, json!(0), "the clip already has the label");
+    assert_eq!(undo_labels(&s), labels, "no step for commands that changed nothing");
+    assert_eq!(*s.project, *project, "the project is as it was");
+    assert!(!s.is_dirty(), "a saved project that nothing changed has nothing to save");
+    let r = s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(r["undone"], json!(last), "Undo takes back the last real edit");
+
+    // with that edit undone, the commands leave Redo as it is
+    let redo = s.history.redo.len();
+    assert!(redo > 0);
+    run_commands_that_change_nothing(&mut s, clip, motion);
+    assert_eq!(s.history.redo.len(), redo, "Redo keeps its steps");
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(*s.project, *project, "Redo brings the edit back");
+}
+
+/// Reset Effect and Toggle Effect with an index past the clip's effects are refused with an error
+/// that names the index, and leave the project and its history as they were.
+#[test]
+fn an_effect_index_past_the_end_is_an_error_and_adds_no_step() {
+    let mut s = Session::default();
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    s.execute("file.newBin", json!({"name": "A"})).unwrap();
+    let (clip, _) = first_clip_motion(&s);
+    let n = s.active_sequence().unwrap().video_tracks[0].items[0].effects.len();
+    let labels = undo_labels(&s);
+    let project = s.project.clone();
+    for cmd in ["effects.reset", "effects.toggleEnabled"] {
+        for index in [n, n + 90] {
+            let e = s.execute(cmd, json!({"clip": clip, "index": index})).unwrap_err().to_string();
+            assert!(e.contains(&index.to_string()), "{cmd} {index}: {e}");
+            assert_eq!(undo_labels(&s), labels, "{cmd} {index}");
+            assert_eq!(*s.project, *project, "{cmd} {index}");
+        }
+    }
+}
+
+/// One update of a dragged control, renaming the root bin, merged by key.
+fn drag(s: &mut Session, name: &str) {
+    s.edit_merged("Rename", "rename-drag", |p, _| {
+        p.root.name = name.to_string();
+        Ok(())
+    })
+    .unwrap();
+}
+
+/// A gesture whose first update changes nothing still becomes a step of its own when a later
+/// update changes something: it does not fold into the step of an earlier gesture.
+#[test]
+fn a_gesture_whose_first_update_changes_nothing_is_still_its_own_step() {
+    let mut s = Session::default();
+    drag(&mut s, "First");
+    let steps = s.history.undo.len();
+    // the next gesture begins, as a command's `begin` does
+    s.history.merge_key = None;
+    drag(&mut s, "First");
+    assert_eq!(s.history.undo.len(), steps, "no change, no step");
+    drag(&mut s, "Second");
+    assert_eq!(s.history.undo.len(), steps + 1, "the second gesture is a step of its own");
+    s.undo();
+    assert_eq!(s.project.root.name, "First", "Undo takes back the second gesture only");
+}
+
+/// A group is compared as a whole: one whose edits end where they began is no step and leaves
+/// Redo as it was. In one that changes something, a gesture whose first update changed nothing
+/// still carries on into the group's step (Effect Controls apply an effect and set its first
+/// value as one group, and the scrub's next values fold into it).
+#[test]
+fn a_group_is_a_step_only_when_it_changes_something() {
+    let mut s = Session::default();
+    rename(&mut s, "Start").unwrap();
+    rename(&mut s, "Undone").unwrap();
+    s.undo();
+    let (steps, redo) = (s.history.undo.len(), s.history.redo.len());
+    assert!(redo > 0);
+    s.saved_revision = s.revision;
+    s.edit_group("Rename", |s| {
+        rename(s, "Changed")?;
+        rename(s, "Start")
+    })
+    .unwrap();
+    assert_eq!(s.history.undo.len(), steps, "a group that changed nothing in the end is no step");
+    assert_eq!(s.history.redo.len(), redo, "and Redo keeps its steps");
+    assert!(!s.is_dirty(), "nor does it leave anything to save");
+
+    let key = s
+        .edit_group("Rename", |s| {
+            rename(s, "Grouped")?;
+            // the gesture begins: its first update changes nothing
+            s.history.merge_key = None;
+            drag(s, "Grouped");
+            Ok(s.history.merge_key.clone())
+        })
+        .unwrap();
+    assert_eq!(s.history.undo.len(), steps + 1, "a group that changed something is one step");
+    // the gesture carries on, as the Effect Controls do after the group
+    s.history.merge_key = key;
+    drag(&mut s, "Dragged");
+    assert_eq!(s.history.undo.len(), steps + 1, "the gesture's next update folds into the group's step");
+    s.undo();
+    assert_eq!(s.project.root.name, "Start", "one Undo takes back the group and the gesture");
+}

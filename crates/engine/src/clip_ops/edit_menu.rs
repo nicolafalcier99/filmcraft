@@ -27,7 +27,8 @@ pub(super) fn apply_label(s: &mut Session, p: &Value, l: Label) -> Result<Value>
     let n = s.edit(&format!("Label {}", l.name()), |pr, _| {
         let mut n = 0;
         for i in &items {
-            if let Some(it) = pr.item_mut(*i) {
+            // one that already shows the label is not counted (and so the edit makes no step)
+            if let Some(it) = pr.item_mut(*i).filter(|it| it.label != l || it.custom_label_color.is_some()) {
                 it.label = l;
                 it.custom_label_color = None;
                 n += 1;
@@ -35,7 +36,7 @@ pub(super) fn apply_label(s: &mut Session, p: &Value, l: Label) -> Result<Value>
         }
         if let Some(q) = seq.and_then(|q| pr.sequence_mut(q)) {
             for c in &clips {
-                if let Some((_, it)) = q.find_item_mut(*c) {
+                if let Some((_, it)) = q.find_item_mut(*c).filter(|(_, it)| it.label != l || it.custom_label_color.is_some()) {
                     it.label = l;
                     it.custom_label_color = None;
                     n += 1;

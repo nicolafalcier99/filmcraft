@@ -8,7 +8,7 @@ use craft::ui::contract::{Props as _, Show as _, ShowContainer as _};
 use craft::ui::display::Divider;
 use craft::ui::menu::{Menu, MenuItem};
 use filmcraft_project::{ClipId, EffectInstance, Interpolation, Param, TrackItem};
-use filmcraft_time::Tick;
+use filmcraft_time::{FrameRate, Tick};
 use serde_json::json;
 
 use crate::{FilmcraftApp, state::KeyframeRef};
@@ -88,13 +88,14 @@ fn keyframe_exists(it: &TrackItem, k: &KeyframeRef) -> bool {
     param.is_some_and(|p| p.keyframes.iter().any(|kf| kf.time == k.time))
 }
 
-fn keyframe_disabled(it: &TrackItem, k: &KeyframeRef, ph: Tick) -> bool {
-    k.mask.is_none() && it.effects.get(k.effect).is_some_and(|e| uniform_scale_ignores(it, e, &k.param, super::effect_time_now(it, ph)))
+fn keyframe_disabled(it: &TrackItem, k: &KeyframeRef, ph: Tick, rate: FrameRate) -> bool {
+    k.mask.is_none() && it.effects.get(k.effect).is_some_and(|e| uniform_scale_ignores(it, e, &k.param, super::effect_time_now(it, ph, rate)))
 }
 
 /// Removes keys that no longer exist or cannot be selected on the displayed clips.
 pub(crate) fn prune(app: &mut FilmcraftApp, clips: &[ClipId]) {
     let ph = app.session.playhead();
+    let rate = app.session.sequence_rate();
     let Some(seq) = app.session.active_sequence() else {
         app.ui.keyframe_selection.clear();
         return;
@@ -104,7 +105,8 @@ pub(crate) fn prune(app: &mut FilmcraftApp, clips: &[ClipId]) {
         .keyframe_selection
         .iter()
         .filter(|k| {
-            clips.contains(&ClipId(k.clip)) && seq.find_item(ClipId(k.clip)).is_some_and(|(_, it)| keyframe_exists(it, k) && !keyframe_disabled(it, k, ph))
+            clips.contains(&ClipId(k.clip))
+                && seq.find_item(ClipId(k.clip)).is_some_and(|(_, it)| keyframe_exists(it, k) && !keyframe_disabled(it, k, ph, rate))
         })
         .cloned()
         .collect();

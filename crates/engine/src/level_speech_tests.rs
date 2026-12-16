@@ -824,10 +824,12 @@ fn existing_keyframes_are_kept_unless_replace_is_asked() {
 
     // a run with the same values and the tick box on writes the same curve again: the sound stays
     let level_before = span_db(&s, 0.4, 2.0);
-    let steps = s.history.undo.len();
+    let (steps, was) = (s.history.undo.len(), s.project.clone());
     let again = s.execute(CMD, json!({"clips": [c.0], "target": target, "strength": 50.0, "replaceKeyframes": true})).unwrap();
     assert_eq!(row(&again, c)["curve"], "written", "the tick box asks for the curve again: {}", row(&again, c));
-    assert_eq!(s.history.undo.len(), steps + 1, "a second run with the tick box writes again, as one more undo step");
+    // a curve written again exactly as it was changes nothing, and so is no undo step
+    let step = usize::from(*s.project != *was);
+    assert_eq!(s.history.undo.len(), steps + step, "a second run with the tick box is one more undo step only if it changed the clip");
     assert!((span_db(&s, 0.4, 2.0) - level_before).abs() <= 0.1, "a second run with the tick box leaves the sound as it is");
     // without the tick box the curve it wrote is kept like any other
     let dry = s.execute(CMD, json!({"clips": [c.0], "target": target, "strength": 50.0, "dryRun": true})).unwrap();

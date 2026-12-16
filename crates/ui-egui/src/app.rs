@@ -77,6 +77,7 @@ impl FilmcraftApp {
             hosted_color_panel: Default::default(),
             save_prompt: None,
             history_prompt: None,
+            preset_delete_prompt: None,
             forms: Default::default(),
             mask_pen: None,
             eyedropper: Default::default(),
@@ -117,6 +118,8 @@ impl FilmcraftApp {
             dock_id: None,
             dock_float_space: None,
             dock_focus: None,
+            dock_layout_moved_until: 0,
+            os_pointer: crate::os_file_hover::no_pointer,
             dock_focus_pass: None,
             dock_raise: None,
             dock_raise_pass: None,
@@ -549,6 +552,8 @@ impl eframe::App for FilmcraftApp {
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
         // Craft Link: the release a system drag out of the window took from it
         crate::craft_link_drag::release_after_drag(ctx, raw_input);
+        // files dragged in from another app: where the pointer is, which macOS does not send while they are held
+        crate::os_file_hover::follow(ctx, raw_input, self.os_pointer);
         crate::framework::before_input(ctx, self);
         self.native_window_focused = Some(raw_input.focused);
         crate::framework::restore_dropped_paste_press(ctx, raw_input);

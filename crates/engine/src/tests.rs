@@ -536,10 +536,11 @@ fn add_keyframe_at_the_out_point_stays_there_and_the_replies_say_what_happened()
     let past_media = media_at(&s, past);
     delete(&mut s, past_media);
 
-    // only the playhead fallback is pinned to the clip: a playhead past the end lands on its last tick
+    // only the playhead fallback is pinned to the clip: a playhead past the end lands on its last frame
     s.execute("playhead.set", json!({"seconds": past.seconds()})).unwrap();
     let r = s.execute("effects.addKeyframe", json!({"clip": c, "effect": "motion", "param": "scale"})).unwrap();
-    assert_eq!(reply(&r), (json!(true), json!(media_at(&s, end - Tick(1)).0)), "{r}");
+    let last = s.sequence_rate().snap(end - Tick(1));
+    assert_eq!(reply(&r), (json!(true), json!(media_at(&s, last).0)), "{r}");
 
     // hostile times neither panic nor leave a half-made keyframe; a delete that names no time is an error
     for t in [i64::MIN, i64::MAX] {
@@ -814,7 +815,8 @@ fn set_param_keeps_a_keyframe_outside_the_clip_at_its_time() {
     s.execute("playhead.set", json!({"time": (end + len).0})).unwrap();
     s.execute("effects.setParam", json!({"clip": c, "effect": "opacity", "param": "opacity", "value": 40.0})).unwrap();
     let (keys, it) = opacity(&s);
-    assert!(keys.contains(&(it.source_time_at(end - Tick(1)), 40.0)), "{keys:?}");
+    let last = s.sequence_rate().snap(end - Tick(1));
+    assert!(keys.contains(&(it.source_time_at(last), 40.0)), "{keys:?}");
 }
 
 /// A choice parameter takes its option name as well as its index, as transition parameters do
@@ -905,6 +907,31 @@ fn transitions_and_markers() {
     let n = q.markers.len();
     s.execute("markers.add", json!({"name": "Test"})).unwrap();
     assert_eq!(s.active_sequence().unwrap().markers.len(), n + 1);
+}
+
+/// A transition dropped on a cut that already has one replaced it at the default duration, so a
+/// length the user had set was lost. The new one keeps the length of the one it replaces; a
+/// length asked for still wins.
+#[test]
+fn a_transition_dropped_over_another_keeps_its_length() {
+    let mut s = demo();
+    let rate = s.sequence_rate();
+    let clip = s.active_sequence().unwrap().video_tracks[0].items[2].id;
+    let at_cut = |s: &Session| -> Vec<(String, Tick)> {
+        let q = s.active_sequence().unwrap();
+        q.video_tracks[0].transitions.iter().filter(|t| t.to == Some(clip)).map(|t| (t.effect.effect.clone(), t.duration)).collect()
+    };
+    s.execute("sequence.applyVideoTransition", json!({"effect": "wipe", "clip": clip.0, "edge": "in", "frames": 10})).unwrap();
+    assert_eq!(at_cut(&s), vec![("wipe".to_string(), rate.tick_of(10))], "fixture: a 10-frame wipe");
+    // dropped over it, with no length asked for: the 10 frames stay
+    s.execute("sequence.applyVideoTransition", json!({"effect": "Mosaic", "clip": clip.0, "edge": "in"})).unwrap();
+    let now = at_cut(&s);
+    assert_eq!(now.len(), 1, "one transition at the cut: {now:?}");
+    assert_ne!(now[0].0, "wipe", "the new transition replaced the old one");
+    assert_eq!(now[0].1, rate.tick_of(10), "it keeps the length of the one it replaced");
+    // a length asked for wins
+    s.execute("sequence.applyVideoTransition", json!({"effect": "wipe", "clip": clip.0, "edge": "in", "frames": 6})).unwrap();
+    assert_eq!(at_cut(&s).first().map(|t| t.1), Some(rate.tick_of(6)));
 }
 
 #[test]
@@ -1586,7 +1613,9 @@ fn applying_a_transition_respects_the_alignment() {
     let rate = s.sequence_rate();
     let q = s.active_sequence().unwrap();
     let (clip, cut) = (q.video_tracks[0].items[1].id, q.video_tracks[0].items[1].start);
-    let dur = s.prefs.timeline.video_transition_duration(rate);
+    // a transition already on the cut keeps its length when another is applied over it
+    let on_cut = q.video_tracks[0].transitions.iter().find(|t| t.to == Some(clip)).map(|t| t.duration);
+    let dur = on_cut.unwrap_or_else(|| s.prefs.timeline.video_transition_duration(rate));
     let apply = |s: &mut Session, align: &str| {
         let r = s.execute("sequence.applyVideoTransition", json!({"clip": clip.0, "edge": "in", "align": align})).unwrap();
         let id = r["transition"].as_u64().unwrap();
@@ -1637,6 +1666,50 @@ fn a_transition_keeps_to_a_cut_that_stands_between_two_frames() {
         for align in ["start", "end", "center"] {
             assert_eq!(placed(between, frames, align), placed(on_a_frame, frames, align), "{frames} frames, {align} at the cut");
         }
+    }
+}
+
+/// A razor asked for a time between two frames cuts a picture on the nearest frame, the linked sound of a clip it cuts
+/// on that frame too; sound alone is cut where it was asked to (Edit Audio Between Frames).
+#[test]
+fn a_razor_between_two_frames_cuts_a_picture_on_the_nearest_frame() {
+    let mut s = demo();
+    let rate = s.sequence_rate();
+    let third = Tick(rate.frame_duration().0 / 3);
+    let q = s.active_sequence().unwrap();
+    let picture = q.video_tracks[0].items[0].clone();
+    let (v1, a1) = (q.video_tracks[0].id, q.audio_tracks[0].id);
+    assert!(picture.link.is_some() && q.audio_tracks[0].items.iter().any(|i| i.link == picture.link), "premise: V1's first clip has its sound on A1");
+    assert!(rate.snap_nearest(picture.start) == picture.start && picture.duration > rate.tick_of(61), "premise: a clip on frames, longer than 61 frames");
+    let starts = |s: &Session, track: filmcraft_project::TrackId| -> Vec<Tick> {
+        s.active_sequence().unwrap().track(track).unwrap().items.iter().map(|i| i.start).collect()
+    };
+    let on_frames = |s: &Session, track: filmcraft_project::TrackId| {
+        s.active_sequence().unwrap().track(track).unwrap().items.iter().all(|i| rate.snap_nearest(i.start) == i.start && rate.snap_nearest(i.end()) == i.end())
+    };
+    // a track: 60 frames and a tick into the clip
+    let asked = picture.start + rate.tick_of(60) + Tick(1);
+    let r = s.execute("timeline.razor", json!({"time": asked.0, "track": "V1"})).unwrap();
+    assert_eq!(r["cuts"], json!(1), "V1 alone is cut");
+    assert!(starts(&s, v1).contains(&(picture.start + rate.tick_of(60))), "V1 is cut on frame 60 of the clip: {:?}", starts(&s, v1));
+    assert!(on_frames(&s, v1), "every V1 edge is on a frame: {:?}", starts(&s, v1));
+    s.execute("edit.undo", json!({})).unwrap();
+    // a clip and its linked sound: 30 frames and a third into the clip
+    let asked = picture.start + rate.tick_of(30) + third;
+    let cut = picture.start + rate.tick_of(30);
+    s.execute("timeline.razor", json!({"time": asked.0, "clip": picture.id.0})).unwrap();
+    assert!(starts(&s, v1).contains(&cut), "the picture is cut on the nearest frame: {:?}", starts(&s, v1));
+    assert!(starts(&s, a1).contains(&cut), "its sound is cut with it: {:?}", starts(&s, a1));
+    assert!(on_frames(&s, v1), "every V1 edge is on a frame");
+    s.execute("edit.undo", json!({})).unwrap();
+    // sound alone, a clip or a track, is cut between frames
+    let (music_track, music) = lone_audio_clip(&s);
+    let music_start = s.active_sequence().unwrap().find_item(music).unwrap().1.start;
+    let asked = rate.snap_nearest(music_start) + rate.tick_of(30) + third;
+    for p in [json!({"time": asked.0, "clip": music.0}), json!({"time": asked.0, "track": music_track.0})] {
+        s.execute("timeline.razor", p.clone()).unwrap();
+        assert!(starts(&s, music_track).contains(&asked), "{p}: sound alone is cut where it was asked to: {:?}", starts(&s, music_track));
+        s.execute("edit.undo", json!({})).unwrap();
     }
 }
 

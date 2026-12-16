@@ -59,6 +59,7 @@ pub mod prfpset;
 mod project_import;
 pub mod project_manager;
 pub mod project_panel;
+mod project_same;
 pub mod project_tools;
 pub mod proxies;
 pub mod raw_settings;
@@ -385,6 +386,10 @@ pub struct History {
     /// Set while [`Session::one_undo_step`] runs: how many undo steps there were before it. The
     /// first edit after them adds a step, and every later one folds into it.
     one_step_from: Option<usize>,
+    /// Set while [`Session::edit_group`] runs: each edit is a step then, also one that changes
+    /// nothing (so a gesture begun in the group carries on with its merge key), and the group is
+    /// compared with the project before it once, at its end.
+    in_group: bool,
 }
 
 impl History {
@@ -1308,15 +1313,25 @@ impl Session {
     }
 
     /// Apply an undoable project edit. The closure gets a mutable copy; on error nothing changes.
+    /// An edit that leaves the project as it was (Clear Out with no Out set) is no undo step:
+    /// Undo then takes back the last edit that changed something, and Redo keeps its steps.
     pub fn edit<R>(&mut self, label: &str, f: impl FnOnce(&mut Project, &mut EditorState) -> Result<R>) -> Result<R> {
         let mut p = (*self.project).clone();
         let mut st = self.state.clone();
         let r = f(&mut p, &mut st)?;
         self.refuse_self_nesting(&p)?;
         self.tidy_transitions(&mut p);
-        let old = std::mem::replace(&mut self.project, Arc::new(p));
         // in `one_undo_step`, only the project from before its first edit is kept
-        if self.history.one_step_from.is_none_or(|n| self.history.undo.len() <= n) {
+        let records = self.history.one_step_from.is_none_or(|n| self.history.undo.len() <= n);
+        if records && !self.history.in_group && project_same::unchanged(&self.project, &p) {
+            self.history.merge_key = None;
+            self.state = st;
+            self.drop_stale_gap();
+            self.bump_view();
+            return Ok(r);
+        }
+        let old = std::mem::replace(&mut self.project, Arc::new(p));
+        if records {
             self.history.undo.push((label.to_string(), old, self.command_origin.clone()));
             if self.history.undo.len() > self.history.limit {
                 self.history.undo.remove(0);
@@ -1335,8 +1350,13 @@ impl Session {
     pub fn edit_merged<R>(&mut self, label: &str, key: &str, f: impl FnOnce(&mut Project, &mut EditorState) -> Result<R>) -> Result<R> {
         let merge = self.history.merge_key.as_deref() == Some(key) && self.history.undo.last().is_some_and(|u| u.0 == label);
         if !merge {
+            let before = Arc::clone(&self.project);
             let r = self.edit(label, f)?;
-            self.history.merge_key = Some(key.to_string());
+            // a first call that changed nothing made no step for the next calls to join: they
+            // must not fold into an older step that has the same label
+            if !Arc::ptr_eq(&before, &self.project) {
+                self.history.merge_key = Some(key.to_string());
+            }
             return Ok(r);
         }
         let mut p = (*self.project).clone();
@@ -1352,17 +1372,31 @@ impl Session {
     }
 
     /// Run several undoable edits as one undo step labelled `label`. If `f` fails, every edit it made
-    /// is rolled back and the history is as before.
+    /// is rolled back and the history is as before. A group that leaves the project as it was is no
+    /// step, as an edit that changes nothing is none.
     pub fn edit_group<R>(&mut self, label: &str, f: impl FnOnce(&mut Session) -> Result<R>) -> Result<R> {
-        let (before, limit) = (self.checkpoint(), self.history.limit);
-        let undo = before.undo;
+        let (before, limit, outer) = (self.checkpoint(), self.history.limit, self.history.in_group);
+        let (undo, clean) = (before.undo, !self.is_dirty());
         // keep every step the group makes, however many, so the first one can be found afterwards
         self.history.limit = usize::MAX;
+        self.history.in_group = true;
         // a panic inside the group must not leave the history unlimited: restore, then let it go on
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(self)));
         self.history.limit = limit;
+        self.history.in_group = outer;
         let first = self.history.undo.get(undo).map(|e| (e.1.clone(), e.2.clone()));
         match (r, first) {
+            (Ok(Ok(v)), Some((first, _))) if project_same::unchanged(&first, &self.project) => {
+                // its edits changed nothing in the end: no step, and Redo keeps its steps
+                self.history.undo.truncate(undo);
+                self.history.redo = before.redo;
+                self.history.merge_key = None;
+                self.project = first;
+                if clean {
+                    self.saved_revision = self.revision;
+                }
+                Ok(v)
+            }
             (Ok(Ok(v)), Some((first, origin))) => {
                 self.history.undo.truncate(undo);
                 self.history.undo.push((label.to_string(), first, origin));

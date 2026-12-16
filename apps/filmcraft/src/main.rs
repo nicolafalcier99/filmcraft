@@ -637,6 +637,8 @@ fn app_creator(
         let mut app = FilmcraftApp::new(session, &cc.egui_ctx).with_file_panels(panels).with_os_requests(os_requests.intake);
         // Craft Link: sequences dragged out of the window go as files (macOS)
         app.hooks.start_file_drag = Some(Box::new(drag_out::start_file_drag));
+        // files dragged in from another app land in the folder they are held over: macOS sends no pointer motion then
+        app.os_pointer = || filmcraft_platform::pointer::screen_location().map(|(x, y)| egui::pos2(x as f32, y as f32));
         // Craft Link: Edit > Copy as Craft Link puts the link files on the system clipboard
         app.hooks.put_files_on_clipboard = Some(Box::new(|paths| filmcraft_ui_egui::craft_link_clipboard::system().put_files(paths)));
         // a launch from Finder has no terminal to read it in

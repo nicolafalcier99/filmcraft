@@ -1,5 +1,6 @@
 //! The Audio Meters panel and audio scrubbing, driven headless through the control channel.
 
+use std::ops::RangeInclusive;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex};
@@ -57,12 +58,22 @@ impl Driver {
         let v = self.ok("ui.elements", json!({"prefix": id}));
         v.as_array().unwrap().iter().find(|e| e["id"] == id).cloned()
     }
-    /// The level the left bar shows, in dB.
-    fn left_db(&mut self) -> f32 {
+    /// What a channel's bar reports to assistive tools: its level and the range it reads in, in dB.
+    fn reading(&mut self, channel: &str) -> (Option<f64>, RangeInclusive<f64>) {
+        let key = format!("audioMeters.channel.{channel}");
         let host = craft::ui::runtime::windows::WindowHost::of(&self.harness.ctx);
         let tree = host.access_tree_view(egui::ViewportId::ROOT).expect("access tree");
-        let node = tree.keys().into_iter().find(|&node| tree.key_of(node) == Some("audioMeters.channel.L")).expect("left channel");
-        tree.numeric_of(node).and_then(|numeric| numeric.value).expect("left channel level") as f32
+        let node = tree.keys().into_iter().find(|&node| tree.key_of(node) == Some(key.as_str())).unwrap_or_else(|| panic!("{key}"));
+        let numeric = tree.numeric_of(node).unwrap_or_else(|| panic!("{key} reports a level"));
+        (numeric.value, numeric.range)
+    }
+    /// The level the left bar shows, in dB.
+    fn left_db(&mut self) -> f32 {
+        self.reading("L").0.expect("left channel level") as f32
+    }
+    /// The floor of the range the left bar reads in, in dB: what it reports for silence.
+    fn left_floor(&mut self) -> f32 {
+        *self.reading("L").1.start() as f32
     }
 }
 
@@ -71,7 +82,7 @@ impl Driver {
 #[test]
 fn the_meters_move_while_scrubbing() {
     let mut d = Driver::demo();
-    assert_eq!(d.left_db(), -90.0, "silent before");
+    assert_eq!(d.left_db(), d.left_floor(), "silent before");
     let ruler = d.element("timeline.ruler").expect("the Timeline ruler");
     let r = &ruler["rect"];
     let (x, y, w) = (r[0].as_f64().unwrap() as f32, r[1].as_f64().unwrap() as f32 + r[3].as_f64().unwrap() as f32 / 2.0, r[2].as_f64().unwrap() as f32);
@@ -196,7 +207,20 @@ fn a_released_meter_hold_leaves_no_level_behind() {
     assert!(d.left_db() > -1.0, "the hold shows: {} dB", d.left_db());
     d.ok("ui.set", json!({"meters": null}));
     d.frames(1);
-    assert_eq!(d.left_db(), -90.0, "silent again once released");
+    assert_eq!(d.left_db(), d.left_floor(), "silent again once released");
+}
+
+/// While nothing plays, each bar reports a level inside the range it declares, its floor, and not the -90 dB the meters
+/// hold for silence, which lies below that range.
+#[test]
+fn an_idle_meter_reports_a_level_inside_its_range() {
+    let mut d = Driver::demo();
+    for channel in ["L", "R"] {
+        let (level, range) = d.reading(channel);
+        let level = level.unwrap_or_else(|| panic!("{channel}: a level"));
+        assert!(range.contains(&level), "{channel}: {level} dB lies inside {range:?}");
+        assert_eq!(level, *range.start(), "{channel}: silence reads as the floor");
+    }
 }
 
 /// The meters show one bar per channel of the current Mix, even when the levels at hand are of

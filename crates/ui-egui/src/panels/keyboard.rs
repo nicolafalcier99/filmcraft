@@ -159,15 +159,20 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
         return None;
     }
     let r = match id {
-        "window.maximizeFrame" => Ok(toggle_maximize(app, app.ui.focused)),
+        "window.maximizeFrame" => {
+            let reply = toggle_maximize(app, app.ui.focused);
+            Ok(layout_moved(app, ctx, reply))
+        }
         "window.maximizeFrameWidth" => {
             let p = params.get("panel").and_then(Value::as_str).and_then(PanelKind::from_name).unwrap_or(app.ui.focused);
-            Ok(set_maximized(app, p, true))
+            let reply = set_maximized(app, p, true);
+            Ok(layout_moved(app, ctx, reply))
         }
         "window.maximizeFrameUnderCursor" => {
             let p =
                 params.get("panel").and_then(Value::as_str).and_then(PanelKind::from_name).or_else(|| panel_under_pointer(app, ctx)).unwrap_or(app.ui.focused);
-            Ok(toggle_maximize(app, p))
+            let reply = toggle_maximize(app, p);
+            Ok(layout_moved(app, ctx, reply))
         }
         "window.toggleFullScreen" => {
             let fs = !ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
@@ -694,6 +699,15 @@ fn apply_pending_monitor_fullscreen_for(app: &FilmcraftApp, ctx: &egui::Context,
     }
     ctx.data_mut(|d| d.insert_temp(key, pending));
     ctx.request_repaint();
+}
+
+/// A maximize or restore just moved the panels: for this frame and the next, key focus the dock area reports in another
+/// group is not a move of the user's. The focused control's group is still the one it was drawn in before the change
+/// (a widened Timeline is drawn in the slot of the group beside it), so a restore read as a move to that group and the
+/// next Shift+` widened it instead of the Timeline.
+fn layout_moved(app: &mut FilmcraftApp, ctx: &egui::Context, reply: Value) -> Value {
+    app.dock_layout_moved_until = ctx.cumulative_frame_nr() + 1;
+    reply
 }
 
 /// Maximize `p`, or restore the layout when a panel is maximized (also the panel menu's Maximize /

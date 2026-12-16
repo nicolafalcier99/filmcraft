@@ -438,7 +438,9 @@ impl FilmcraftApp {
             self.dock_last_frame_input = now;
         }
         let has_input = self.dock_frame_input;
-        let moved = key_focus.filter(|panel| !app_moved_focus && has_input && self.dock_key_focus != key_focus && *panel != self.ui.focused);
+        // a maximize or restore just moved the panels: the focused control is still reported in the group it was drawn in
+        let layout_moved = frame <= self.dock_layout_moved_until;
+        let moved = key_focus.filter(|panel| !app_moved_focus && !layout_moved && has_input && self.dock_key_focus != key_focus && *panel != self.ui.focused);
         // The key focus blinks off for a pass between two frames of the same control: only a group it
         // names is remembered, so it coming back to the same group is no move.
         if key_focus.is_some() {
@@ -465,6 +467,8 @@ impl FilmcraftApp {
             match event {
                 DockEvent::ToggleMaximize { panel, .. } => {
                     panels::keyboard::toggle_maximize(self, panel);
+                    // as the keys' maximize: focus reported in the next pass is where the control was drawn before
+                    self.dock_layout_moved_until = ctx.cumulative_frame_nr() + 1;
                 }
                 // FilmCraft asks for no destination: a panel or group moves by its tab or bar.
                 DockEvent::PanelCommand { .. } => self.ui.status = tl!("Drag the tab to move the panel").into(),

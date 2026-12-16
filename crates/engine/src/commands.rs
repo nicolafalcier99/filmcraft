@@ -862,6 +862,13 @@ fn audio_only(q: &filmcraft_project::Sequence, mut clips: impl Iterator<Item = C
     clips.all(|c| q.find_item(c).and_then(|(t, _)| q.track(t)).is_some_and(|t| t.kind == TrackKind::Audio))
 }
 
+/// Where a razor through `tracks` (every track when empty) asked for `t` cuts: on the nearest frame where an unlocked
+/// video track is cut, at `t` where only sound is.
+fn razor_time(q: &filmcraft_project::Sequence, tracks: &[TrackId], t: Tick) -> Tick {
+    let cut = |tr: &&filmcraft_project::Track| !tr.locked && (tracks.is_empty() || tracks.contains(&tr.id));
+    if q.all_tracks().filter(cut).all(|tr| tr.kind == TrackKind::Audio) { t } else { q.settings.frame_rate.snap_nearest(t) }
+}
+
 /// `t` cut toward zero to whole frames of `rate`.
 fn frames_toward_zero(rate: FrameRate, t: Tick) -> Tick {
     if t.0 < 0 { -rate.snap(Tick(t.0.saturating_neg())) } else { rate.snap(t) }
@@ -4025,12 +4032,20 @@ fn build() -> Vec<CommandSpec> {
             let t = time_p(s, p, "").unwrap_or(s.playhead());
             let tr = track_p(s, p, "track", "timeline.razor")?;
             let clip = clip_p(p, "clip");
+            // a picture starts and ends on a frame: a cut that takes one goes to the nearest frame, sound alone is cut
+            // where it was asked to (Edit Audio Between Frames)
             let n = if let Some(c) = clip {
                 let clips = with_links(s, &[c]);
-                s.edit_sequence("Razor", |q, ctx, _| Ok(edit::razor_items(q, &clips, t, ctx)))?
+                s.edit_sequence("Razor", |q, ctx, _| {
+                    let t = if audio_only(q, clips.iter().copied()) { t } else { q.settings.frame_rate.snap_nearest(t) };
+                    Ok(edit::razor_items(q, &clips, t, ctx))
+                })?
             } else {
                 let tracks: Vec<TrackId> = tr.into_iter().collect();
-                s.edit_sequence("Razor", |q, ctx, _| Ok(edit::razor(q, &tracks, t, ctx)))?
+                s.edit_sequence("Razor", |q, ctx, _| {
+                    let t = razor_time(q, &tracks, t);
+                    Ok(edit::razor(q, &tracks, t, ctx))
+                })?
             };
             Ok(json!({"cuts": n.len()}))
         }),
@@ -4237,6 +4252,7 @@ fn build() -> Vec<CommandSpec> {
                 // the end, so a ramp across a cut keeps its slope (#1055); the playhead is pinned to the clip
                 let at = time_p(s, p, "");
                 let ph = s.playhead();
+                let rate = s.sequence_rate();
                 let pq = p.clone();
                 // `merge`: a drag of one parameter is one undo step (#201), and a key makes one of a
                 // drag that changes several (the Program monitor's handles); `begin` starts a new one
@@ -4285,7 +4301,7 @@ fn build() -> Vec<CommandSpec> {
                             return Err(bad("effects.setParam", "Warp Stabilizer has no analysis for this clip and its settings: run effects.stabilize"));
                         }
                     }
-                    let mt = it.effect_time_at(at.unwrap_or_else(|| ph.clamp(it.start, (it.end() - Tick(1)).max(it.start))));
+                    let mt = it.effect_time_at(at.unwrap_or_else(|| it.held_time(ph, rate)));
                     let e = match &eff {
                         Value::Number(n) => it.effects.get_mut(n.as_u64().unwrap_or(0) as usize),
                         Value::String(sid) => it.effects.iter_mut().find(|e| &e.effect == sid),
@@ -4398,9 +4414,10 @@ fn build() -> Vec<CommandSpec> {
                 let eff = p.get("effect").cloned().unwrap_or(json!("motion"));
                 let interp = str_p(p, "interp").map(parse_interpolation);
                 let ph = s.playhead();
+                let rate = s.sequence_rate();
                 s.edit_sequence("Toggle Animation", |q, _, _| {
                     let (_, it) = q.find_item_mut(c).ok_or(filmcraft_edit::EditError::NoItem(c))?;
-                    let mt = it.effect_time_at(ph.clamp(it.start, (it.end() - Tick(1)).max(it.start)));
+                    let mt = it.effect_time_at(it.held_time(ph, rate));
                     let e = match &eff {
                         Value::Number(n) => it.effects.get_mut(n.as_u64().unwrap_or(0) as usize),
                         Value::String(sid) => it.effects.iter_mut().find(|e| &e.effect == sid),
@@ -4432,9 +4449,8 @@ fn build() -> Vec<CommandSpec> {
             let idx = u64_p(p, "index").unwrap_or(0) as usize;
             s.edit_sequence("Toggle Effect", |q, _, _| {
                 let (_, it) = q.find_item_mut(c).ok_or(filmcraft_edit::EditError::NoItem(c))?;
-                if let Some(e) = it.effects.get_mut(idx) {
-                    e.enabled = !e.enabled;
-                }
+                let e = it.effects.get_mut(idx).ok_or_else(|| bad("effects.toggleEnabled", format!("clip {} has no effect {idx}", c.0)))?;
+                e.enabled = !e.enabled;
                 Ok(())
             })?;
             Ok(Value::Null)
@@ -4445,12 +4461,12 @@ fn build() -> Vec<CommandSpec> {
             let frame = s.active_sequence().map(|q| (q.settings.width, q.settings.height)).unwrap_or((1920, 1080));
             let source = s.active_sequence().and_then(|q| q.find_item(c)).and_then(|(_, i)| s.project.source_size(i.item)).unwrap_or(frame);
             let ph = s.playhead();
+            let rate = s.sequence_rate();
             s.edit_sequence("Reset Effect", |q, _, _| {
                 let (_, it) = q.find_item_mut(c).ok_or(filmcraft_edit::EditError::NoItem(c))?;
-                let mt = it.effect_time_at(ph.clamp(it.start, (it.end() - Tick(1)).max(it.start)));
-                if let Some(e) = it.effects.get_mut(idx) {
-                    reset_params(e, None, frame, source, mt);
-                }
+                let mt = it.effect_time_at(it.held_time(ph, rate));
+                let e = it.effects.get_mut(idx).ok_or_else(|| bad("effects.reset", format!("clip {} has no effect {idx}", c.0)))?;
+                reset_params(e, None, frame, source, mt);
                 Ok(())
             })?;
             crate::stabilizer::cancel(s, c, idx);
@@ -4468,9 +4484,10 @@ fn build() -> Vec<CommandSpec> {
             let frame = s.active_sequence().map(|q| (q.settings.width, q.settings.height)).unwrap_or((1920, 1080));
             let source = s.active_sequence().and_then(|q| q.find_item(c)).and_then(|(_, i)| s.project.source_size(i.item)).unwrap_or(frame);
             let ph = s.playhead();
+            let rate = s.sequence_rate();
             s.edit_sequence("Reset Parameter", |q, _, _| {
                 let (_, it) = q.find_item_mut(c).ok_or(filmcraft_edit::EditError::NoItem(c))?;
-                let mt = it.effect_time_at(ph.clamp(it.start, (it.end() - Tick(1)).max(it.start)));
+                let mt = it.effect_time_at(it.held_time(ph, rate));
                 let e = match &eff {
                     Value::Number(n) => it.effects.get_mut(n.as_u64().unwrap_or(0) as usize),
                     Value::String(sid) => it.effects.iter_mut().find(|e| &e.effect == sid),
@@ -4859,7 +4876,7 @@ fn parse_interpolation(name: &str) -> filmcraft_project::Interpolation {
 
 /// `effects.addKeyframe` / `deleteKeyframe` / `moveKeyframe` / `setKeyframe` / `setKeyframeInterpolation`.
 /// An explicit `time` keeps its place, outside the clip too (#1055, as in `effects.setParam`); only
-/// the playhead fallback is pinned to the clip's last tick. `add` replies `{added, mediaTime}`:
+/// the playhead fallback is pinned to the clip's last frame. `add` replies `{added, mediaTime}`:
 /// whether it added the keyframe or (it is a toggle) removed the one there, and the media time of
 /// that keyframe. `delete` replies `{removed}`: whether a keyframe sat exactly at `mediaTime`.
 fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
@@ -4868,6 +4885,7 @@ fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
     let eff = p.get("effect").cloned().unwrap_or(json!("motion"));
     let at = time_p(s, p, "");
     let playhead = s.playhead();
+    let rate = s.sequence_rate();
     let mtime = p.get("mediaTime").and_then(Value::as_i64).map(Tick);
     let to = p.get("to").and_then(Value::as_i64).map(Tick);
     let label = match op {
@@ -4885,7 +4903,7 @@ fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
     s.edit_sequence_as(label, merge.as_deref(), |q, _, _| {
         let mut reply = Value::Null;
         let (_, it) = q.find_item_mut(c).ok_or(filmcraft_edit::EditError::NoItem(c))?;
-        let mt_now = it.effect_time_at(at.unwrap_or_else(|| playhead.clamp(it.start, (it.end() - Tick(1)).max(it.start))));
+        let mt_now = it.effect_time_at(at.unwrap_or_else(|| it.held_time(playhead, rate)));
         let e = match &eff {
             Value::Number(n) => it.effects.get_mut(n.as_u64().unwrap_or(0) as usize),
             Value::String(sid) => it.effects.iter_mut().find(|e| &e.effect == sid),
@@ -5860,6 +5878,11 @@ pub fn preview_transition(s: &Session, p: &Value, kind: TrackKind) -> Result<(Tr
     if q.track(track).is_some_and(|tr| tr.locked) {
         return Err(edit::EditError::Locked.into());
     }
+    // dropped over a transition on this cut: the new one keeps that one's length unless a length is asked for
+    let dur = match q.track(track).and_then(|tr| tr.transitions.iter().find(|old| old.from == from && old.to == to)) {
+        Some(old) if p.get("frames").is_none() => old.duration,
+        _ => dur,
+    };
     // A transition has to fit the clips around its cut: `edit::transitions::set_span` keeps that
     // invariant when one is resized, but nothing limited the duration when a transition was
     // created, so a default longer than a short clip can hold went in unchecked (#3455). Clamp

@@ -91,6 +91,43 @@ fn a_file_dropped_on_a_folder_lands_in_it() {
     assert!(d.names(bin).is_empty(), "one undo takes the drop back");
 }
 
+thread_local! {
+    /// Where the stand-in OS says the pointer is on the screen.
+    static SCREEN_POINTER: std::cell::Cell<Option<egui::Pos2>> = const { std::cell::Cell::new(None) };
+}
+
+fn stand_in_os_pointer() -> Option<egui::Pos2> {
+    SCREEN_POINTER.with(std::cell::Cell::get)
+}
+
+/// A file dragged in from another app on macOS: the OS says files hover and then drop, but sends no pointer motion
+/// while they are held, so the pointer the window knows is where it was before (here, over the Timeline). Only the OS,
+/// asked, knows the file is over the folder: the file lands in that folder, not in the folder that is open.
+#[test]
+fn a_file_held_over_a_folder_lands_in_it_with_no_pointer_motion_from_the_os() {
+    let (mut d, bin) = Driver::with_bin();
+    let top = d.top();
+    let file = still(&fixtures(), "held-over-folder.png");
+    let window = egui::Rect::from_min_size(egui::pos2(300.0, 120.0), egui::vec2(1600.0, 1000.0));
+    d.harness.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default().inner_rect = Some(window);
+    d.app().os_pointer = stand_in_os_pointer;
+    let row = egui_rect(d.expect_rect(&format!("project.bin.{}", bin.0))).center();
+    let elsewhere = egui_rect(d.expect_rect("panel.tab.Timeline")).center();
+    d.harness.input_mut().events.push(egui::Event::PointerMoved(elsewhere));
+    d.frames(2);
+    // the drag comes in: the OS knows the pointer is over the folder's row, the window does not
+    SCREEN_POINTER.with(|at| at.set(Some(row + window.min.to_vec2())));
+    d.harness.input_mut().hovered_files.push(egui::HoveredFile { path: Some(file.clone()), mime: String::new() });
+    d.frames(3);
+    d.harness.input_mut().hovered_files.clear();
+    d.harness.input_mut().dropped_files.push(std::sync::Arc::new(OsFile(file.clone())));
+    d.frames(1);
+    d.harness.input_mut().dropped_files.clear();
+    d.frames(3);
+    assert_eq!(d.names(bin), ["held-over-folder.png"], "{}", d.app().ui.status);
+    assert_eq!(d.top(), top, "the open folder (the top of the project) is as it was");
+}
+
 #[test]
 fn a_folder_dropped_on_a_folder_becomes_a_folder_inside_it() {
     let (mut d, bin) = Driver::with_bin();

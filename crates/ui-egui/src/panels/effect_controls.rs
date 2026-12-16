@@ -7,7 +7,7 @@ use egui::Rect;
 #[cfg(test)]
 use egui::vec2;
 use filmcraft_project::{ClipId, EffectInstance, Param, ParamDef, ParamValue, TrackItem, TrackKind};
-use filmcraft_time::Tick;
+use filmcraft_time::{FrameRate, Tick};
 use serde_json::json;
 
 use crate::FilmcraftApp;
@@ -68,9 +68,10 @@ mod timeline_time_tests {
     }
 }
 
-/// The clip's media time the panel shows its values at: the playhead's, held inside the clip.
-pub(crate) fn effect_time_now(it: &TrackItem, ph: Tick) -> Tick {
-    it.effect_time_at(ph.clamp(it.start, (it.end() - Tick(1)).max(it.start)))
+/// The clip's media time the panel shows its values at: the playhead's, held inside the clip on
+/// its last frame at latest (where the engine keys a value set past the clip's end).
+pub(crate) fn effect_time_now(it: &TrackItem, ph: Tick, rate: FrameRate) -> Tick {
+    it.effect_time_at(it.held_time(ph, rate))
 }
 
 /// What a keyframe navigator steps to from the playhead, as media times of `p`'s keys.
@@ -88,9 +89,9 @@ pub(crate) struct KeyNav {
 /// frames, never is.
 pub(crate) fn key_nav(app: &FilmcraftApp, it: &TrackItem, p: &Param) -> KeyNav {
     let (ph, rate) = (app.session.playhead(), app.session.sequence_rate());
-    let mt = effect_time_now(it, ph);
+    let mt = effect_time_now(it, ph, rate);
     // the media time at the next frame: before `mt` in a reversed clip, `mt` itself in a held frame or past the clip
-    let after = effect_time_now(it, rate.tick_of(rate.frame_at(ph).saturating_add(1)));
+    let after = effect_time_now(it, rate.tick_of(rate.frame_at(ph).saturating_add(1)), rate);
     let here = p.keyframes.iter().map(|k| k.time).filter(|&k| k == mt || (k > mt.min(after) && k < mt.max(after))).min_by_key(|&k| (k - mt).abs());
     KeyNav { previous: p.prev_keyframe(mt), next: p.next_keyframe(mt.max(after - Tick(1))), here }
 }
@@ -103,8 +104,9 @@ pub(crate) fn select_all_keyframes(app: &mut FilmcraftApp) -> bool {
     }
     let mut keys = Vec::new();
     let ph = app.session.playhead();
+    let rate = app.session.sequence_rate();
     for (clip, it, _) in selected_clips(app) {
-        let mt = effect_time_now(&it, ph);
+        let mt = effect_time_now(&it, ph, rate);
         for (effect, e) in it.effects.iter().enumerate() {
             let key = |param: &str, mask, time| KeyframeRef { clip: clip.0, effect, param: param.to_string(), mask, time };
             // not a disabled row's (Scale Width while Uniform Scale is on)
@@ -255,6 +257,7 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
     let range = TimeRange::from_bounds(start, end);
     let list = list_width(if app.ui.effect_controls_split > 0.0 { app.ui.effect_controls_split } else { rect.width() * 0.58 }, rect.width());
     let playhead = app.session.playhead();
+    let rate = app.session.sequence_rate();
     let seq_name = seq_name(app);
     let info = [craft::timeline::model::ClipInfo {
         id: craft::timeline::model::ClipId(clip.0),
@@ -269,7 +272,7 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
     let mut builds = Vec::new();
     for (clip, item, _) in clips {
         let mut build = rows::RowsBuild::default();
-        rows::effect_rows(app, &mut build, *clip, item, effect_time_now(item, playhead));
+        rows::effect_rows(app, &mut build, *clip, item, effect_time_now(item, playhead, rate));
         builds.push(build);
     }
     fn with_keys<'a>(row: &PropertyRowInfo<'static>, marks: &'a [craft::timeline::ui::KeyframeMark]) -> PropertyRowInfo<'a> {
@@ -425,7 +428,7 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
                                     if mask.is_none() && e.effect == "warp_stabilizer" && pd.id == "stabilize" {
                                         stabilize_button(app, ui, *clip, *effect, e);
                                     } else {
-                                        let value = p.value_at(effect_time_now(item, playhead));
+                                        let value = p.value_at(effect_time_now(item, playhead, rate));
                                         values::show(app, ui, &values::ParamTarget::Effect { clip: *clip, idx: *effect, mask: *mask }, pd, &value);
                                     }
                                 } else if let rows::RowContent::Detail { speed, .. } = content {
