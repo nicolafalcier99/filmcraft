@@ -80,9 +80,21 @@ impl Plugins {
         let store::Scan { found, truncated, error } = store::scan(&root);
         let mut entries: Vec<Entry> = Vec::with_capacity(found.len());
         for f in found {
-            let manifest = f.manifest.and_then(|m| match entries.iter().find(|e| e.manifest.as_ref().is_ok_and(|other| other.id == m.id)) {
-                Some(first) => Err(format!("the id `{}` is already used by the plug-in in the folder `{}`", m.id, first.folder)),
-                None => Ok(m),
+            let manifest = f.manifest.and_then(|m| {
+                let clash = entries.iter().find_map(|e| {
+                    let other = &e.manifest.as_ref().ok()?.id;
+                    (*other == m.id || nested(&m.id, other)).then_some((other.as_str(), e.folder.as_str()))
+                });
+                match clash {
+                    Some((other, first)) if other == m.id => Err(format!("the id `{}` is already used by the plug-in in the folder `{first}`", m.id)),
+                    // the panel names a plug-in's parts `plugins.<id>.<part>`: `x.enabled` beside `x` would give two
+                    // parts one name, and a press meant for one would reach the other
+                    Some((other, first)) => Err(format!(
+                        "the id `{}` and the id `{other}` of the plug-in in the folder `{first}` would give two parts of the Plug-ins panel one name: choose an id that does not start with the other",
+                        m.id
+                    )),
+                    None => Ok(m),
+                }
             });
             entries.push(Entry { folder: f.folder, manifest });
         }
@@ -166,6 +178,12 @@ impl Plugins {
             "plugins": plugins, "truncated": self.truncated, "limit": MAX_PLUGINS,
         })
     }
+}
+
+/// One id is the other followed by a dot and more: `x.enabled` beside `x`.
+fn nested(a: &str, b: &str) -> bool {
+    let under = |long: &str, short: &str| long.strip_prefix(short).is_some_and(|rest| rest.starts_with('.'));
+    under(a, b) || under(b, a)
 }
 
 fn control_json(c: &Control, value: Option<&Value>) -> Value {

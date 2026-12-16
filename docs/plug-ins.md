@@ -47,7 +47,7 @@ next to it; the others keep working.
 | Key | Meaning |
 |---|---|
 | `schema` | Always `1`. |
-| `id` | Your own short id: letters, digits, dots, dashes, underscores. Two plug-ins cannot share one. The panel uses `search`, `reload`, `openFolder` and `broken` for its own parts: an id cannot be one of them, or start with `broken.`. |
+| `id` | Your own short id: letters, digits, dots, dashes, underscores. Two plug-ins cannot share one, and one id cannot be another followed by a dot (`me.fade` beside `me.fade.slow`): the second folder read is refused. The panel uses `search`, `reload`, `openFolder` and `broken` for its own parts: an id cannot be one of them, or start with `broken.`. |
 | `name` | Shown in the panel and as the name of the undo step. Up to 80 characters. |
 | `description`, `version`, `author` | Optional texts. |
 | `controls` | What the panel draws. Up to 32. |

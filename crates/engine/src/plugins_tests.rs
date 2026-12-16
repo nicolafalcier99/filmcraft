@@ -643,6 +643,18 @@ fn ids_that_would_name_a_part_of_the_panel_are_refused() {
     // ids that only look alike are fine, and so is a dot in a plug-in's own id
     let fine = one_action("me.broken-search", r#"{"type":"checkbox","id":"enabled2","label":"Loud"}"#, STEP);
     assert!(manifest::Manifest::parse(fine.as_bytes()).is_ok());
+    // but not beside a plug-in whose id it starts with, either way round: `plugins.x.enabled` would be the switch of
+    // `x` and the section of `x.enabled`. The folder read first keeps its plug-in; the later one says which it meets.
+    let x = one_action("x", "", STEP);
+    for (first, second) in [(x.as_str(), one_action("x.enabled", "", STEP)), (&one_action("x.reset", "", STEP), x.clone())] {
+        let mut s = demo(&data_dir(&[("a", first), ("b", &second)]));
+        let list = listed(&mut s);
+        assert!(plugin(&list, "a")["error"].is_null(), "{list:?}");
+        assert!(plugin(&list, "b")["error"].as_str().is_some_and(|e| e.contains("`a`")), "the reason names the other folder: {list:?}");
+    }
+    // a shared start that is not a whole id is fine
+    let mut s = demo(&data_dir(&[("a", &x), ("b", &one_action("xy.enabled", "", STEP))]));
+    assert!(listed(&mut s).iter().all(|p| p["error"].is_null()));
 }
 
 /// A Plug-ins folder that is itself a link is not read, and the list says why: an empty list alone reads as "no

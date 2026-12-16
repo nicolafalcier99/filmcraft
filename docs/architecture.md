@@ -865,6 +865,15 @@ All of these dispatch the same command ids.
   hover-scrubbed card are `ProjectPanelUi`, UI state that is never saved and has no `ui.set` key
   (the `projectPanel` key is retired; drive the panel through its `projectPanel.*` commands). The
   browser's tree state is `UiState::media_browser` (`ui.set {"mediaBrowser": …}`).
+- **Plug-ins panel** (`engine::plugins`, `plugins.*`; `Session::plugins`). A plug-in is a data-only
+  `plugin.json` in its own folder under `<data folder>/Plug-ins`: controls, and actions that are lists of existing
+  commands from `plugins::manifest::ALLOWED_COMMANDS` (project edits only; nothing that opens, saves, deletes or
+  exports files, changes settings, quits or runs another plug-in). No code runs. Manifests are checked when read
+  (unknown fields refused, size limits, no file paths, links not followed); on/off and the control values are kept in
+  `<data folder>/plugins.json`. `plugins.run` is one undo step, or none when the press changed nothing, and is one
+  journal entry. `plugins.list`, `reload`, `setEnabled`, `setValues` and `reset` serve the docked Plug-ins panel
+  (`crates/ui-egui/src/panels/plugins.rs`), the CLI and the control channel alike. Writing a plug-in:
+  [plug-ins.md](plug-ins.md).
 
 Protocol reference: [control-protocol.md](control-protocol.md). Agent guide: [agents.md](agents.md).
 
