@@ -1322,12 +1322,17 @@ pub fn rate_stretch_items(seq: &mut Sequence, clips: &[ClipId], edge: Edge, delt
     let speed = lead.src.0 as f64 / lead_len.0 as f64;
     for &c in clips {
         let len = if c == lead_id { lead_len } else { partner_len(lead, lead_len, stretch_member(seq, c)?, edge, d) };
-        let (_, it) = seq.find_item_mut(c).ok_or(EditError::NoItem(c))?;
+        let (tid, it) = seq.find_item_mut(c).ok_or(EditError::NoItem(c))?;
         if edge == Edge::In {
             it.start = it.end() - len;
         }
         it.duration = len;
         it.speed = speed;
+        // the clip's fades stay on its edges and a transition with a neighbour stays within the two, as a regular trim
+        // and a speed change leave them (Nick, 2026-12-16: they stayed where they were)
+        let track = seq.track_mut(tid).ok_or(EditError::NoTrack(tid))?;
+        fades_follow_edges(track, c);
+        transitions_stay_within_clips(track, c, frame);
     }
     Ok(speed)
 }

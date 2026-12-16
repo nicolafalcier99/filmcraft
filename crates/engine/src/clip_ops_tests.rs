@@ -840,6 +840,45 @@ fn speed_duration_ripple_moves_later_sequence_markers() {
     assert_eq!(at(&s, "speed after"), Some(marks[1].1), "one undo puts the marker back");
 }
 
+/// Nick, 2026-12-16: "when I change clip time the transition stays stuck in the same place". A transition keeps its
+/// place on the edge of its clip whatever changes the clip's length: a slowed clip that ripples moves the cut and the
+/// transition on it with it, and a fade at a clip's end follows the end through Speed/Duration and Rate Stretch.
+#[test]
+fn transitions_follow_a_clip_whose_speed_changes_its_length() {
+    let tr = |s: &Session, from: ClipId| s.active_sequence().unwrap().video_tracks[0].transitions.iter().find(|t| t.from == Some(from)).cloned();
+
+    // a transition on the cut between two clips; the first is slowed with ripple
+    let mut s = demo();
+    let c = v1(&s);
+    assert_eq!(c[1].end(), c[2].start, "setup: the clips meet");
+    s.execute("sequence.applyVideoTransition", json!({"clip": c[1].id.0, "edge": "out", "frames": 10})).unwrap();
+    let before = tr(&s, c[1].id).expect("the transition is on the cut");
+    select(&mut s, &[c[1].id.0]);
+    s.execute("clip.speedDuration", json!({"speed": 50.0, "ripple": true})).unwrap();
+    let a = clip(&s, c[1].id.0);
+    assert!(a.end() > c[1].end(), "setup: the slowed clip is longer");
+    let after = tr(&s, c[1].id).expect("the transition is still there");
+    assert_eq!(after.start - a.end(), before.start - c[1].end(), "the transition stays on the cut");
+    assert_eq!(after.duration, before.duration);
+
+    // a fade at the end of the last clip, through Speed/Duration and Rate Stretch
+    let mut s = demo();
+    let last = v1(&s).last().cloned().unwrap();
+    s.execute("sequence.applyVideoTransition", json!({"clip": last.id.0, "edge": "out", "frames": 10})).unwrap();
+    let fade = tr(&s, last.id).expect("a fade at the end");
+    assert_eq!(fade.end(), last.end(), "setup: the fade ends with the clip");
+    select(&mut s, &[last.id.0]);
+    s.execute("clip.speedDuration", json!({"speed": 50.0})).unwrap();
+    let slowed = clip(&s, last.id.0);
+    assert!(slowed.end() > last.end(), "setup: the clip is longer");
+    assert_eq!(tr(&s, last.id).map(|t| t.end()), Some(slowed.end()), "the fade follows the end of the slowed clip");
+    let rate = s.sequence_rate();
+    s.execute("timeline.rateStretch", json!({"clip": last.id.0, "edge": "out", "delta": rate.tick_of(-12).0})).unwrap();
+    let stretched = clip(&s, last.id.0);
+    assert!(stretched.end() < slowed.end(), "setup: Rate Stretch shortened it");
+    assert_eq!(tr(&s, last.id).map(|t| t.end()), Some(stretched.end()), "the fade follows the end through Rate Stretch");
+}
+
 #[test]
 fn field_options_and_time_interpolation_are_stored() {
     let mut s = demo();
