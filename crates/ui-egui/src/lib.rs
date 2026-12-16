@@ -365,6 +365,8 @@ pub struct FilmcraftApp {
     /// Where the pointer is on the screen while files dragged in from another app hover over the window: the OS is
     /// asked, as macOS sends no pointer motion then ([`os_file_hover`]). Tests stand in for the OS here.
     pub os_pointer: os_file_hover::ScreenPointer,
+    /// Shift is held, as the last input said: a Rate Stretch drag with it stretches the whole selection.
+    pub(crate) shift_held: bool,
     /// The panel this pass asks the dock area to focus: `dock_focus` as the pass began. The
     /// request belongs to the whole pass, and the shell can run its body more than once in a pass
     /// (a measuring run before the real one), so every run passes it.

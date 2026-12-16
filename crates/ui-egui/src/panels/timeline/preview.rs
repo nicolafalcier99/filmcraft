@@ -200,6 +200,17 @@ fn engine_edge(edge: ClipEdge) -> filmcraft_edit::Edge {
 /// The delta the release of a trim of `clip`'s `edge` by `delta` applies, `mode` a regular trim or a ripple, and why the
 /// release refuses it (a ripple that would break sync): a refused trim leaves the edge where it is. A caption is no
 /// clip of the sequence and keeps the delta asked.
+/// The selection a Rate Stretch drag of `clip` stretches as a block: with Shift held and `clip` among several selected
+/// clips (more than it and its linked partners). `None` stretches the clip alone.
+pub(crate) fn stretch_group(app: &FilmcraftApp, clip: ClipId) -> Option<Vec<ClipId>> {
+    let selection = &app.session.state.selection;
+    if !app.shift_held || !selection.contains(&clip) {
+        return None;
+    }
+    let own = filmcraft_engine::commands::with_links(&app.session, &[clip]);
+    selection.iter().any(|c| !own.contains(c)).then(|| selection.clone())
+}
+
 fn released_trim(app: &FilmcraftApp, clip: ClipId, edge: ClipEdge, mode: filmcraft_edit::TrimMode, delta: Tick, linked: bool) -> (Tick, Option<String>) {
     match filmcraft_engine::commands::trim_delta_linked(&app.session, clip, engine_edge(edge), mode, delta, linked) {
         Ok(applied) => (applied, None),
@@ -378,6 +389,22 @@ impl ClipGesture {
                     g.items.insert(*clip, e);
                 }
                 g.deltas.push((*clip, *delta));
+                g.follow_edges(seq, Beside::Stays);
+            }
+            ClipEdit::Trim { clip, edge, kind: TrimKind::Stretch, delta, linked } if stretch_group(app, app_clip(*clip)).is_some() => {
+                let clip = app_clip(*clip);
+                // Shift: the selection stretches as a block, every clip where the release puts it
+                let group = stretch_group(app, clip).unwrap_or_default();
+                let stretched = filmcraft_engine::commands::rate_stretch_group_preview(&app.session, &group, clip, engine_edge(*edge), *delta, *linked);
+                if let Ok(after) = stretched {
+                    let moved = if *linked { filmcraft_engine::commands::with_links(&app.session, &group) } else { group };
+                    for c in moved {
+                        if let Some((_, it)) = after.find_item(c) {
+                            g.spans.insert(c, (it.start, it.duration, None));
+                        }
+                    }
+                }
+                g.deltas.push((clip, *delta));
                 g.follow_edges(seq, Beside::Stays);
             }
             ClipEdit::Trim { clip, edge, kind: TrimKind::Stretch, delta, linked } => {

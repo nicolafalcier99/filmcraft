@@ -120,6 +120,7 @@ impl FilmcraftApp {
             dock_focus: None,
             dock_layout_moved_until: 0,
             os_pointer: crate::os_file_hover::no_pointer,
+            shift_held: false,
             dock_focus_pass: None,
             dock_raise: None,
             dock_raise_pass: None,
@@ -554,6 +555,14 @@ impl eframe::App for FilmcraftApp {
         crate::craft_link_drag::release_after_drag(ctx, raw_input);
         // files dragged in from another app: where the pointer is, which macOS does not send while they are held
         crate::os_file_hover::follow(ctx, raw_input, self.os_pointer);
+        // the latest word on Shift: the last event of the frame that carries the modifiers, else as it was
+        if let Some(shift) = raw_input.events.iter().rev().find_map(|e| match e {
+            egui::Event::ModifiersChanged(m) => Some(m.shift),
+            egui::Event::Key { modifiers, .. } | egui::Event::PointerButton { modifiers, .. } => Some(modifiers.shift),
+            _ => None,
+        }) {
+            self.shift_held = shift;
+        }
         crate::framework::before_input(ctx, self);
         self.native_window_focused = Some(raw_input.focused);
         crate::framework::restore_dropped_paste_press(ctx, raw_input);
