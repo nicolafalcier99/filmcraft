@@ -302,7 +302,7 @@ fn the_layout_in_use_at_close_comes_back_without_saving() {
 }
 
 /// The Timeline comes back after a restart as the user set it up: the line between video and audio, the headers'
-/// width, the track heights a new sequence opens with, and what the wrench menu shows.
+/// width, the track heights a new sequence opens with, what the wrench menu shows, and View ▸ Centered Audio Waveforms.
 #[test]
 fn the_timeline_comes_back_as_it_was_set_up() {
     let data = data_dir("timeline");
@@ -312,6 +312,7 @@ fn the_timeline_comes_back_as_it_was_set_up() {
         let tv = &mut d.app().ui.timeline;
         (tv.split, tv.header_w, tv.show_thumbnails, tv.show_waveforms) = (0.25, 240.0, false, false);
     }
+    d.menu("view.centeredAudioWaveforms", json!({"on": true}));
     d.frames(3);
     drop(d);
 
@@ -320,6 +321,7 @@ fn the_timeline_comes_back_as_it_was_set_up() {
     let tv = &d.app().ui.timeline;
     assert_eq!((tv.split, tv.header_w, tv.show_thumbnails, tv.show_waveforms, tv.show_video_names), (0.25, 240.0, false, false, true));
     assert_eq!((tv.video_track_h, tv.audio_track_h), (44.0, 88.0));
+    assert!(d.app().ui.extras.centered_waveforms, "Centered Audio Waveforms stays on");
     drop(d);
 
     // a damaged or edited file never gives a Timeline that cannot be used
