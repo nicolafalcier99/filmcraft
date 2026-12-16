@@ -379,17 +379,10 @@ pub(crate) fn show_held(app: &mut FilmcraftApp, result: &Value) {
     let bin_of = |held: &Value| held.get("bin").and_then(Value::as_u64).unwrap_or(root);
     let bin = bin_of(&held[0]);
     let items: Vec<u64> = held.iter().filter(|h| bin_of(h) == bin).filter_map(|h| h.get("item").and_then(Value::as_u64)).collect();
-    let shown = shown_bin_of(app, Panel::Main).0;
-    if shown != bin || app.ui.project_panel.active_tab.is_some() {
-        app.ui.project_panel.back_to = Some((shown != top_of(app, Panel::Main).0).then_some(shown));
-        app.ui.project_panel.active_tab = None;
-        navigate(app, Panel::Main, Some(bin));
-    }
-    if let Err(e) = app.session.execute("project.select", json!({"items": items})) {
-        app.ui.status = e.to_string();
+    if let Err(e) = open_with_selected(app, bin, &items) {
+        app.ui.status = e;
         return;
     }
-    app.ui.project_panel.reveal = items.first().copied();
     let names: Vec<String> = held
         .iter()
         .filter_map(|h| h.get("item").and_then(Value::as_u64))
@@ -399,6 +392,20 @@ pub(crate) fn show_held(app: &mut FilmcraftApp, result: &Value) {
         [name] => tlf!("Already in the project: {name}", name = name),
         _ => tlf!("{n} files already in the project: {names}", n = names.len(), names = names.join(", ")),
     };
+}
+
+/// Opens `bin` in the main Project panel, with Back to the folder that was open, and selects `items` in it, the first
+/// brought into sight.
+fn open_with_selected(app: &mut FilmcraftApp, bin: u64, items: &[u64]) -> Result<(), String> {
+    let shown = shown_bin_of(app, Panel::Main).0;
+    if shown != bin || app.ui.project_panel.active_tab.is_some() {
+        app.ui.project_panel.back_to = Some((shown != top_of(app, Panel::Main).0).then_some(shown));
+        app.ui.project_panel.active_tab = None;
+        navigate(app, Panel::Main, Some(bin));
+    }
+    app.session.execute("project.select", json!({"items": items})).map_err(|e| e.to_string())?;
+    app.ui.project_panel.reveal = items.first().copied();
+    Ok(())
 }
 
 /// Hand dock actions to the dock area's pass, or apply them when no pass runs.
@@ -920,7 +927,10 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, panel: Panel) {
     let mut actions: Actions = Vec::new();
     let selection_changed = out.events.iter().any(|event| matches!(event, BinEvent::Selection(_)));
     let new_item = out.footer.get(NEW_ITEM).map(|button| button.rect);
+    let shown_before = app.ui.project_panel.main.shown;
     apply_events(app, &ctx, panel, width, out.events, new_item, &mut actions);
+    // An event that opened another bin (files dropped on a folder open it) wins over the pass's own state.
+    let jumped = app.ui.project_panel.main.shown != shown_before;
     forget_stale_hover(app, &ctx);
     // Media Browser files dropped on the bin import into the bin it shows, once the drop lands: a drag let go
     // elsewhere imports nothing.
@@ -933,8 +943,10 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, panel: Panel) {
         // the settings are the preferences', written through the events
         Panel::Main => {
             let main = &mut app.ui.project_panel.main;
-            main.shown = state.shown;
-            main.search = state.search;
+            if !jumped {
+                main.shown = state.shown;
+                main.search = state.search;
+            }
             main.expanded = state.expanded;
         }
         Panel::Bin(n) => {
@@ -1108,7 +1120,23 @@ fn apply_events(
             }
             BinEvent::FileDrop { paths, into, .. } => {
                 let bin = drop_bin(app, panel, Some(&into)).map_or(app.session.project.root.id, BinId);
-                app.import_into(ctx, paths.iter().map(|path| path.to_string_lossy().into_owned()).collect(), bin);
+                let came = app.import_into(ctx, paths.iter().map(|path| path.to_string_lossy().into_owned()).collect(), bin);
+                // The folder the files were dropped on opens with them selected, as a file dropped again opens the
+                // folder that holds it (Nick, 2026-12-16).
+                // A dropped folder came in as a folder inside it: that one shows, and nothing out of sight is selected.
+                let held = |item: &ItemId| {
+                    app.session
+                        .project
+                        .root
+                        .find_bin(bin)
+                        .is_some_and(|b| b.children.iter().any(|c| matches!(c, filmcraft_project::BinEntry::Item(i) if i == item)))
+                };
+                let shown: Vec<u64> = came.iter().filter(|item| held(item)).map(|item| item.0).collect();
+                if !came.is_empty()
+                    && let Err(e) = open_with_selected(app, bin.0, &shown)
+                {
+                    app.ui.status = e;
+                }
             }
             BinEvent::Remove(keys) => {
                 // Delete acts on the selection. With no selected row in sight the list falls back to its keyboard

@@ -137,6 +137,8 @@ fn a_folder_dropped_on_a_folder_becomes_a_folder_inside_it() {
     d.drop_on(&format!("project.bin.{}", bin.0), &folder);
     assert_eq!(d.names(bin), ["Takes/"], "{}", d.app().ui.status);
     assert_eq!(d.top(), top);
+    assert_eq!(d.app().ui.project_panel.main.shown, Some(filmcraft_ui_egui::panels::project::ProjectKey::Bin(bin.0)), "the folder it was dropped on opens");
+    assert!(d.app().session.state.project_selection.is_empty(), "nothing out of sight is selected");
 }
 
 #[test]
@@ -192,6 +194,9 @@ fn a_file_dropped_again_opens_its_folder_and_back_returns() {
         .find_bin(shots)
         .and_then(|bin| bin.children.iter().find_map(|child| if let BinEntry::Item(id) = child { Some(*id) } else { None }));
     let held = held.expect("the file came in");
+    // the first drop opened the folder it landed in: Back returns from it
+    d.click("project.back");
+    d.frames(3);
     let other = BinId(d.exec("file.newBin", json!({"name": "Other"}))["bin"].as_u64().unwrap());
     d.app().ui.project_panel.main.shown = Some(ProjectKey::Bin(other.0));
     d.frames(3);
@@ -211,4 +216,53 @@ fn a_file_dropped_again_opens_its_folder_and_back_returns() {
     d.frames(3);
     assert_eq!(d.app().ui.project_panel.main.shown, Some(ProjectKey::Bin(other.0)), "Back returns to the folder that was open");
     assert!(!d.has("project.back"), "and goes away");
+}
+
+/// Files held over a folder outline that folder's row as the Project panel shows it (Nick, 2026-12-16): the outline
+/// stays inside the panel's rows and clear of the scroll bar, though the row runs on under the columns scrolled out
+/// of sight.
+#[test]
+fn files_held_over_a_folder_outline_its_row_inside_the_panel_and_clear_of_the_scroll_bar() {
+    let mut session = demo_session();
+    // first by name, so its row is in sight
+    let shots = BinId(session.execute("file.newBin", json!({"name": "A Shots"})).unwrap()["bin"].as_u64().unwrap());
+    // folders enough that the rows scroll, so the scroll bar shows
+    for n in 0..30 {
+        session.execute("file.newBin", json!({"name": format!("More {n:02}")})).unwrap();
+    }
+    let mut d = Driver::open(session, builder());
+    d.exec("project.view.set", json!({"view": "list"}));
+    d.frames(3);
+    let list = egui_rect(d.expect_rect("project.list"));
+    let row = egui_rect(d.expect_rect(&format!("project.bin.{}", shots.0)));
+    d.harness.input_mut().events.push(egui::Event::PointerMoved(row.center()));
+    d.harness.input_mut().hovered_files.push(egui::HoveredFile { path: Some(still(&fixtures(), "outline.png")), mime: String::new() });
+    d.frames(2);
+    let ctx = d.harness.ctx.clone();
+    let mark = craft::ui::runtime::drag::mark(&ctx);
+    let Some(craft::ui::contract::DropMark::Into(mark)) = mark else { panic!("the folder under the files is outlined: {mark:?}") };
+    assert!(mark.contains(row.center()), "the outline is the folder's row: {mark:?} {row:?}");
+    assert!(list.contains_rect(mark), "the outline stays inside the panel's rows: {mark:?} in {list:?}");
+    // the floating scroll bar sits along the end of the rows: at least a few points wide
+    assert!(mark.max.x <= list.max.x - 4.0, "the outline stays clear of the scroll bar: {mark:?} in {list:?}");
+    d.harness.input_mut().hovered_files.clear();
+    d.frames(2);
+}
+
+/// A file dropped on a folder opens that folder with the file selected (Nick, 2026-12-16), as a file dropped again
+/// does: Back then returns to the folder that was open.
+#[test]
+fn a_file_dropped_on_a_folder_opens_it_with_the_file_selected() {
+    use filmcraft_ui_egui::panels::project::ProjectKey;
+    let (mut d, bin) = Driver::with_bin();
+    let file = still(&fixtures().join("opens"), "opens.png");
+    d.drop_on(&format!("project.bin.{}", bin.0), &file);
+    assert_eq!(d.names(bin), ["opens.png"], "premise: {}", d.app().ui.status);
+    let new = d.app().session.project.items.iter().find(|(_, item)| item.name == "opens.png").map(|(id, _)| *id).expect("the file came in");
+    assert_eq!(d.app().ui.project_panel.main.shown, Some(ProjectKey::Bin(bin.0)), "the folder it was dropped on opens");
+    assert_eq!(d.app().session.state.project_selection, vec![new], "with the file selected");
+    assert!(d.has("project.back"), "Back shows");
+    d.click("project.back");
+    d.frames(3);
+    assert_eq!(d.app().ui.project_panel.main.shown, None, "Back returns to the folder that was open");
 }
