@@ -151,6 +151,8 @@ fn a_command_outside_the_allowed_list_is_refused() {
         "plugins.run",
         "export.quick",
         "project.removeUnused",
+        "project.delete",
+        "app.quit",
         "command.list",
         "no.such.command",
     ] {
@@ -660,4 +662,25 @@ fn a_plug_ins_folder_that_is_a_link_is_not_read_and_says_so() {
     // a real folder has no such reason
     let real = demo(&outside).execute("plugins.list", json!({})).unwrap();
     assert!(real["folderError"].is_null() && real["plugins"].as_array().is_some_and(|p| p.len() == 1), "{real}");
+}
+
+/// Saving the values writes a new file beside `plugins.json` and moves it into place: a link already standing at that
+/// name is taken away, not written through, so a save never changes a file outside the data folder.
+#[cfg(unix)]
+#[test]
+fn saving_the_values_does_not_write_through_a_link() {
+    let dir = data_dir(&[(EXAMPLE_FOLDER, EXAMPLE_MANIFEST)]);
+    let outside = tmp_dir("plugins-save-link");
+    std::fs::create_dir_all(&outside).unwrap();
+    let target = outside.join("kept.txt");
+    std::fs::write(&target, "kept").unwrap();
+    std::os::unix::fs::symlink(&target, dir.join(format!("{STATE_FILE}.tmp"))).unwrap();
+    let mut s = demo(&dir);
+    s.execute("plugins.setValues", json!({"plugin": FADE, "values": {"frames": 9}})).unwrap();
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "kept", "the file behind the link is unchanged");
+    let saved = std::fs::symlink_metadata(dir.join(STATE_FILE)).unwrap();
+    assert!(saved.is_file(), "the values are in a plain file of the data folder");
+    let mut again = demo(&dir);
+    again.plugins.set_dir(&dir);
+    assert_eq!(plugin(again.plugins.list()["plugins"].as_array().unwrap(), EXAMPLE_FOLDER)["controls"][0]["value"], json!(9), "the value is on disk");
 }

@@ -2,7 +2,7 @@
 //! control values of each plug-in). Links are not followed: a plug-in cannot point out of the folder.
 
 use std::collections::BTreeMap;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -151,7 +151,13 @@ pub fn save_state(data_dir: &Path, saved: &BTreeMap<String, Saved>, loaded: &[&s
     let text = serde_json::to_vec_pretty(&Written { version: STATE_VERSION, plugins }).map_err(std::io::Error::other)?;
     let path = data_dir.join(STATE_FILE);
     let tmp = data_dir.join(format!("{STATE_FILE}.tmp"));
-    std::fs::write(&tmp, text)?;
+    // a new file only: whatever is at the temporary name (a link, a file left by a failed save) is taken away first,
+    // and `create_new` does not write through a link that appears there meanwhile
+    match std::fs::remove_file(&tmp) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?.write_all(&text)?;
     std::fs::rename(&tmp, &path)
 }
 
