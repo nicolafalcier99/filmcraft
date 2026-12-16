@@ -139,6 +139,45 @@ fn menu_items_toggles_and_help() {
     assert_eq!(d.call("ui.menu.invoke", json!({"id": "file.importFromMediaBrowser"}))["ok"], false);
 }
 
+/// View ▸ Centered Audio Waveforms is off by default, the menu item turns it on and off with its check mark, an `on`
+/// parameter sets it either way, and it leaves Dynamic Audio Waveforms as it was.
+#[test]
+fn centered_audio_waveforms_is_a_view_toggle() {
+    let mut d = Driver::new();
+    let id = "view.centeredAudioWaveforms";
+    let item = |d: &mut Driver, id: &str| {
+        let menus = d.ok("ui.menu.list", json!({}));
+        menus.as_array().unwrap().iter().find(|entry| entry["id"] == id).cloned().unwrap_or_else(|| panic!("{id} not in menus"))
+    };
+    let initial = item(&mut d, id);
+    assert_eq!(initial["path"], json!(["View"]));
+    assert_eq!(initial["checked"], false, "rectified waveforms stay the default");
+    let dynamic = item(&mut d, "view.dynamicAudioWaveforms")["checked"].clone();
+
+    // macOS shows the menus in the system menu bar, not in the window
+    if cfg!(target_os = "macos") {
+        d.menu(id);
+    } else {
+        d.click("menu.View");
+        d.frames(3);
+        d.click(&format!("menu.{id}"));
+        d.frames(3);
+    }
+    assert!(d.app().ui.extras.centered_waveforms, "the menu item turns it on");
+    assert_eq!(item(&mut d, id)["checked"], true);
+    d.menu(id);
+    assert!(!d.app().ui.extras.centered_waveforms, "choosing it again turns it off");
+    assert_eq!(item(&mut d, id)["checked"], false);
+
+    for on in [true, true, false, false] {
+        let r = d.ok("ui.menu.invoke", json!({"id": id, "params": {"on": on}}));
+        assert_eq!(r["centeredAudioWaveforms"], on, "{r}");
+        assert_eq!(d.app().ui.extras.centered_waveforms, on, "`on: {on}` sets it rather than toggling");
+        assert_eq!(item(&mut d, id)["checked"], on);
+    }
+    assert_eq!(item(&mut d, "view.dynamicAudioWaveforms")["checked"], dynamic, "Dynamic Audio Waveforms is a separate option");
+}
+
 #[test]
 fn quiet_waveform_boost_is_a_separate_persisted_view_option() {
     let dir = tempfile::tempdir().unwrap();
