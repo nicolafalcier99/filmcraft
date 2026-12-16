@@ -323,9 +323,10 @@ fn fx_badge_ink(tokens: &craft::theme::Tokens, standard: bool, fill: craft::them
     ensure_contrast(ink, fill, text_contrast_min(contrast))
 }
 
-/// Paints what a clip carries over the fill and name its lane draws: `face` is the lane's split of the body, `visible`
-/// the part of the body inside the lane and `info` the clip as the model lists it. The clip is read from the previewed
-/// item while a gesture changes it, so a waveform stays on its media.
+/// Paints what a clip carries over its fill: `face` is the lane's split of the body, `visible` the part of the body
+/// inside the lane and `info` the clip as the model lists it. The lane paints the clip's name after this, so anything
+/// kept at the end of the name band calls [`ClipFace::keep_name_end`]. The clip is read from the previewed item while a
+/// gesture changes it, so a waveform stays on its media.
 pub(super) fn paint(app: &FilmcraftApp, cx: &ContentPainterCx<'_>, face: &ClipFace, visible: Rect, info: &ClipInfo<'_>) {
     let Some(seq) = app.session.active_sequence() else { return };
     let id = ClipId(info.id.0);
@@ -367,7 +368,9 @@ pub(super) fn paint(app: &FilmcraftApp, cx: &ContentPainterCx<'_>, face: &ClipFa
             let tone = fx_badge_ink(tokens, it.has_standard_effects(), fill.into(), sx.contrast());
             let room = Rect::from_min_max(face.name_band.min, pos2(face.name_band.max.x - tokens.space.pad.control, face.name_band.max.y));
             cx.with_draw(|draw| {
-                let _ = draw.text(room, &TextRun::new("fx").role(TypeRole::Caption).color(sx.color(tone)).align(HAlign::End));
+                let badge = draw.text(room, &TextRun::new("fx").role(TypeRole::Caption).color(sx.color(tone)).align(HAlign::End));
+                // The lane paints the clip's name after this: it ends the name before the badge.
+                face.keep_name_end(room.right() - badge.size().x);
             });
         }
         // corner triangles where the clip reaches the media's first/last frame (no handles)

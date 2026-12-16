@@ -67,22 +67,28 @@ fn a_clip_name_is_clipped_before_its_fx_badge() {
     d.ok("engine.execute", json!({"command": "clip.rename", "params": {"clip": clip.0, "name": name}}));
     d.ok("engine.execute", json!({"command": "effects.apply", "params": {"clips": [clip.0], "effect": "gaussian_blur"}}));
 
-    let shapes = &d.harness.output().shapes;
-    let label_clip = shapes
+    // Every text drawn, where it lies: the lane cuts the long name, so it is found as a start of the name and an ellipsis.
+    let runs: Vec<(String, egui::Rect)> = d
+        .harness
+        .output()
+        .shapes
         .iter()
-        .find_map(|shape| match &shape.shape {
-            egui::Shape::Text(text) if text.galley.text().starts_with(&name) => Some(shape.clip_rect),
+        .filter_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) => Some((text.galley.text().to_owned(), text.galley.rect.translate(text.pos.to_vec2()))),
             _ => None,
         })
-        .expect("the timeline paints the clip name");
-    let badge_left = shapes
+        .collect();
+    let label = runs
         .iter()
-        .find_map(|shape| match &shape.shape {
-            egui::Shape::Text(text) if text.galley.text() == "fx" && shape.clip_rect.min == label_clip.min => Some(text.pos.x),
-            _ => None,
-        })
+        .find_map(|(text, rect)| text.strip_suffix('…').is_some_and(|start| !start.is_empty() && name.starts_with(start)).then_some(*rect))
+        .unwrap_or_else(|| panic!("the timeline paints the clip name, cut with an ellipsis: {runs:?}"));
+    let badge = runs
+        .iter()
+        .filter(|(text, rect)| text == "fx" && rect.min.x > label.min.x && rect.y_range().intersects(label.y_range()))
+        .map(|(_, rect)| *rect)
+        .min_by(|a, b| a.min.x.total_cmp(&b.min.x))
         .expect("the same clip paints an fx badge");
-    assert!(label_clip.max.x < badge_left, "the clip name must end before the badge");
+    assert!(label.max.x < badge.min.x, "the clip name must end before the badge: {label:?}, fx at {badge:?}");
 }
 
 /// The Timeline panel's own menu has the same two toggles, each with an automation id.
