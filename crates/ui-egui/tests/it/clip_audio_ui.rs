@@ -4,7 +4,7 @@
 //!
 //! With `FILMCRAFT_UI_SHOTS=<dir>` the tests also render the UI with wgpu and write PNGs there.
 
-use crate::support::{Drive, Launch, builder, demo_session, driver, reveal_in_effect_controls, save_shot, with_shots};
+use crate::support::{Drive, Launch, builder, demo_session, driver, reveal_in_effect_controls, reveal_in_panel, save_shot, with_shots};
 use filmcraft_project::{ClipId, TrackItem, TrackKind};
 use serde_json::json;
 
@@ -523,4 +523,40 @@ fn copy_in_effect_controls_copies_the_selected_effect_for_another_clip() {
     assert_eq!(clips(&d), count, "Paste over the effect places no clip either");
     assert!((d.level(c).0 - -7.0).abs() < 1e-6, "the copied Volume is on the third clip: {}", d.level(c).0);
     assert!((d.level(a).0 - -7.0).abs() < 1e-6, "and the first clip keeps its own");
+}
+
+/// A mouse press on the Level value empties it for typing (Nick, 2026-12-15): a number typed next replaces the level,
+/// also a negative one, and text starting with + * / is a sum on the level that was there.
+#[test]
+fn a_mouse_click_on_the_level_lets_typing_replace_it_or_work_on_it() {
+    for (panel, field) in [("Properties", "properties.volume.level.value"), ("EffectControls", "effectControls.volume.level")] {
+        let (mut d, pair) = Driver::demo(&[panel]);
+        d.exec("timeline.select", json!({"clips": [pair.audio]}));
+        d.frames(3);
+        if panel == "EffectControls" {
+            reveal_in_effect_controls(&mut d, field, Driver::rect);
+        } else {
+            reveal_in_panel(&mut d, field);
+        }
+        for (typed, want) in [("-24", -24.0), ("3", 3.0), ("+3", 9.0), ("/3", 2.0), ("*2", 12.0)] {
+            d.exec("effects.setParam", json!({"clip": pair.audio, "effect": "volume", "param": "level", "value": 6.0}));
+            d.frames(3);
+            d.rect(field);
+            // As a hand does it: down, held for a few frames, up.
+            let at = d.rect(field);
+            let pos = egui::pos2((at[0] + at[2] / 2.0) as f32, (at[1] + at[3] / 2.0) as f32);
+            for pressed in [true, false] {
+                crate::support::step(&mut d.harness, |raw| {
+                    raw.events.push(egui::Event::PointerMoved(pos));
+                    raw.events.push(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() });
+                });
+                d.frames(6);
+            }
+            assert!(d.harness.ctx.text_edit_focused(), "{panel}: the click starts an edit");
+            d.ok("ui.type", json!({"text": typed}));
+            d.ok("ui.key", json!({"key": "Enter"}));
+            d.frames(3);
+            assert!((d.level(pair.audio).0 - want).abs() < 1e-6, "{panel}: 6 then \"{typed}\" is {want}, not {}", d.level(pair.audio).0);
+        }
+    }
 }
