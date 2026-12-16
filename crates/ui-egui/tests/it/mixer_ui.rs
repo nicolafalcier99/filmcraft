@@ -556,3 +556,30 @@ fn mute_buttons_agree_under_mute_automation() {
         assert_eq!((shown(&mut d, mixer), shown(&mut d, header)), (after, after), "after a click on {id} both M buttons show what is heard");
     }
 }
+
+/// Cmd-click on the Track Mixer's M or S of one strip and then of another sets both and the strips between, as the
+/// Timeline headers do; the two clicks may be one in each place (Nick, 2026-12-16).
+#[test]
+fn cmd_on_two_mixer_switches_sets_them_and_every_strip_between() {
+    let mut d = Driver::demo();
+    d.ok("ui.set", json!({"workspace": "Audio"}));
+    d.frames(3);
+    let cmd = json!({"command": true});
+    let on = |d: &mut Driver, field: &str| -> String { ["A1", "A2", "A3"].iter().map(|r| if d.strip(r)[field] == true { '1' } else { '0' }).collect() };
+    let press = |d: &mut Driver, id: &str| {
+        let [x, y, w, h] = d.expect_rect(id);
+        d.ok("ui.click", json!({"x": x + w / 2.0, "y": y + h * 0.3, "modifiers": cmd}));
+        d.frames(4);
+    };
+    assert_eq!((on(&mut d, "muted"), on(&mut d, "solo")), ("000".into(), "000".into()), "premise");
+    press(&mut d, "mixer.A1.mute");
+    press(&mut d, "mixer.A3.mute");
+    assert_eq!(on(&mut d, "muted"), "111", "the mixer's M from A1 to A3");
+    press(&mut d, "mixer.A3.solo");
+    press(&mut d, "mixer.A2.solo");
+    assert_eq!(on(&mut d, "solo"), "011", "the mixer's S from A3 to A2");
+    // started on the Timeline, ended in the mixer
+    press(&mut d, "timeline.track.A1.muted");
+    press(&mut d, "mixer.A2.mute");
+    assert_eq!(on(&mut d, "muted"), "001", "{}", on(&mut d, "muted"));
+}

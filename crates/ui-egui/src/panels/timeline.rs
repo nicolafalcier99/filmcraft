@@ -23,6 +23,7 @@ mod audio_units;
 mod clips;
 mod drops;
 mod edits;
+pub(crate) use edits::switch_range;
 mod empty;
 pub(super) mod lines;
 mod menus;

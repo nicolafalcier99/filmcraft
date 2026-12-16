@@ -367,6 +367,9 @@ pub struct FilmcraftApp {
     pub os_pointer: os_file_hover::ScreenPointer,
     /// Shift is held, as the last input said: a Rate Stretch drag with it stretches the whole selection.
     pub(crate) shift_held: bool,
+    /// The track switch the last Cmd-click set, in a Timeline header or the Track Mixer: the track, the switch and the
+    /// value it got. A Cmd-click on the same switch of another track of its kind sets the tracks between to it.
+    pub(crate) switch_anchor: Option<(u64, craft::timeline::ui::TrackSwitch, bool)>,
     /// The panel this pass asks the dock area to focus: `dock_focus` as the pass began. The
     /// request belongs to the whole pass, and the shell can run its body more than once in a pass
     /// (a measuring run before the real one), so every run passes it.

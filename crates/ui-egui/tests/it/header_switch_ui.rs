@@ -14,6 +14,11 @@ impl Driver {
         self.frames(4);
     }
 
+    /// How many steps Undo can take back.
+    fn undo_len(&mut self) -> usize {
+        self.exec("history.list", json!({}))["undo"].as_array().unwrap().len()
+    }
+
     /// The switch `key` of every track of the list `tracks`, as ones and noughts.
     fn states(&mut self, tracks: &str, key: &str) -> String {
         let shown = self.app().session.execute("sequence.inspect", json!({})).unwrap();
@@ -103,4 +108,42 @@ fn shift_on_a_lock_or_a_source_button_reaches_every_track_of_its_kind() {
         assert!(reached == [0, every] || reached == [every, 0], "{track}: all off then all on, or the other way: {reached:?}");
         assert_eq!(kept, [if kind == 0 { before.1 } else { before.0 }; 2], "{track}: the other kind keeps its own");
     }
+}
+
+/// Cmd-click on one track's switch and then on another's sets both and every track between them to what the first
+/// Cmd-click set, as one undo step; the next Cmd-click starts a new range, and a click without Cmd forgets the first
+/// track (Nick, 2026-12-16).
+#[test]
+fn cmd_on_two_switches_sets_them_and_every_track_between() {
+    // tall enough that the third audio track's header is in view
+    let mut d = Driver::open(demo_session(), builder().with_size(egui::vec2(1600.0, 1400.0)));
+    d.frames(5);
+    let cmd = || json!({"command": true});
+    let mutes = |d: &mut Driver| d.states("audio", "muted");
+    let eyes = |d: &mut Driver| d.states("video", "enabled");
+    assert_eq!(mutes(&mut d), "000", "premise: three heard audio tracks");
+    assert_eq!(eyes(&mut d), "111", "premise: three shown video tracks");
+
+    d.press_switch("timeline.track.A1.muted", cmd());
+    assert_eq!(mutes(&mut d), "100", "the first Cmd-click switches its own track");
+    let undo = d.undo_len();
+    d.press_switch("timeline.track.A3.muted", cmd());
+    assert_eq!(mutes(&mut d), "111", "the second mutes the tracks from the first to it");
+    assert_eq!(d.undo_len(), undo + 1, "the range is one undo step");
+
+    // from the bottom up, and back to heard: the first Cmd-click's value is the range's
+    d.press_switch("timeline.track.A3.muted", cmd());
+    d.press_switch("timeline.track.A1.muted", cmd());
+    assert_eq!(mutes(&mut d), "000");
+
+    d.press_switch("timeline.track.V3.enabled", cmd());
+    d.press_switch("timeline.track.V1.enabled", cmd());
+    assert_eq!(eyes(&mut d), "000", "the eyes too");
+    assert_eq!(mutes(&mut d), "000", "and no other kind of switch");
+
+    // a click without Cmd in between: the next Cmd-click starts again
+    d.press_switch("timeline.track.A1.muted", cmd());
+    d.press_switch("timeline.track.A1.muted", json!({}));
+    d.press_switch("timeline.track.A3.muted", cmd());
+    assert_eq!(mutes(&mut d), "001", "{}", mutes(&mut d));
 }
