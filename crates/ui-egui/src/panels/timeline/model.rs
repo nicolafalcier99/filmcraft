@@ -14,7 +14,6 @@ use filmcraft_time::{TICKS_PER_SECOND, Tick};
 use super::lines::{LineData, clip_line, track_line};
 use super::preview::carried_move;
 use crate::FilmcraftApp;
-use crate::panels::labels;
 use crate::panels::voiceover::{self, TrackActionData};
 
 use crate::panels::labels::marker_color;
@@ -60,30 +59,22 @@ pub(super) struct Storage {
     audio_dest: Option<TrackId>,
 }
 
-fn byte(v: f32) -> u8 {
-    (v.clamp(0.0, 1.0) * 255.0).round() as u8
-}
-
 impl Storage {
     /// Gathers the per-pass data of `seq` from `app`.
     pub(super) fn new(app: &FilmcraftApp, seq: &Sequence) -> Self {
         let state = &app.session.state;
         let selection = state.selection.iter().chain(&state.caption_selection).map(|c| ct::ClipId(c.0)).collect();
-        let prefs = &app.session.prefs.labels;
         let markers = seq
             .markers
             .iter()
-            .map(|m| {
-                let c = labels::rgba(prefs, m.color, m.custom_color);
-                ct::Marker {
-                    id: ct::MarkerId(m.id.0),
-                    start: m.start,
-                    duration: m.duration,
-                    name: m.name.clone(),
-                    comment: m.comment.clone(),
-                    color: marker_color(m.color),
-                    custom: Some([byte(c.r), byte(c.g), byte(c.b)]),
-                }
+            .map(|m| ct::Marker {
+                id: ct::MarkerId(m.id.0),
+                start: m.start,
+                duration: m.duration,
+                name: m.name.clone(),
+                comment: m.comment.clone(),
+                color: marker_color(m.color),
+                custom: m.custom_color.map(|c| c.0),
             })
             .collect();
         let named = |tr: &Track, name: &str| (!tr.name.is_empty() && tr.name != name).then(|| tr.name.clone());
