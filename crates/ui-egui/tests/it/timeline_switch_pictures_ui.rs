@@ -16,7 +16,7 @@ const SWITCHES: [(&str, &str); 3] = [
 
 driver!(Driver);
 
-/// What a picture is made of: each line, outline or image painted inside a button, as its points from the button's
+/// What a picture is made of: each line, outline, word or image painted inside a button, as its points from the button's
 /// corner in tenths of a point (an image also names its texture and the part of it shown). No colours and no plates: a
 /// lit button differs from an unlit one in those anyway.
 type Picture = Vec<String>;
@@ -38,6 +38,11 @@ fn picture(h: &AppHarness, within: egui::Rect) -> Picture {
                 let points: Vec<egui::Pos2> = mesh.vertices.iter().map(|v| v.pos).collect();
                 let shown: Vec<egui::Pos2> = mesh.vertices.iter().map(|v| v.uv).collect();
                 out.extend(from_corner(&points).map(|points| format!("image {:?} {shown:?} {points:?}", mesh.texture_id)));
+            }
+            // a word: where it stands and what it says
+            egui::Shape::Text(text) => {
+                let rect = text.visual_bounding_rect();
+                out.extend(from_corner(&[rect.min, rect.max]).map(|points| format!("text {:?} {points:?}", text.galley.text())));
             }
             egui::Shape::Rect(rect) => {
                 if let Some(brush) = &rect.brush {

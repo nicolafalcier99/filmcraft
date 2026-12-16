@@ -1,10 +1,10 @@
 //! The pictures of the Timeline's three audio switches. Each switch shows the option it is on, so its two options
 //! look different without the lit plate: the scale the waveforms are drawn on, where they stand in their row, and
-//! what audio edits land on.
+//! what audio edits land on (the unit, fps or Hz).
 
 use craft::ui::primitives::Glyph;
 use craft::ui::style::UiTokens;
-use egui::{Color32, Painter, Pos2, Rect, Shape, Stroke, pos2};
+use egui::{Color32, Painter, Pos2, Rect, Stroke, pos2};
 
 /// The picture of one option of a switch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, craft::ui::contract::MemoProps)]
@@ -17,9 +17,9 @@ pub(crate) enum SwitchGlyph {
     CenteredWave,
     /// Waveforms standing on the bottom edge of their row.
     StandingWave,
-    /// Audio edits land on frames.
+    /// Audio edits land on frames: the word "fps".
     OnFrames,
-    /// Audio edits land between frames.
+    /// Audio edits land between frames, on the samples: the word "Hz".
     BetweenFrames,
 }
 
@@ -47,17 +47,9 @@ const PLACED: [f32; 5] = [0.30, 0.62, 0.44, 0.78, 0.36];
 const MIDDLE: f32 = 0.50;
 /// The line the standing bars and the ticks of the edit picture stand on.
 const FLOOR: f32 = 0.88;
-/// Where the frame ticks of the edit picture stand and where they end, and the same for the finer ticks between them.
-const FRAME_TICKS: [f32; 3] = [0.14, 0.50, 0.86];
-const FRAME_TICK_TOP: f32 = 0.52;
-const FINE_TICKS: [f32; 2] = [0.32, 0.68];
-const FINE_TICK_TOP: f32 = 0.68;
-/// The edit mark over the ticks: its top, its tip, half its width, and where it stands on a frame and between two.
-const MARK_TOP: f32 = 0.10;
-const MARK_TIP: f32 = 0.42;
-const MARK_HALF: f32 = 0.15;
-const MARK_ON_FRAME: f32 = 0.50;
-const MARK_BETWEEN: f32 = 0.32;
+/// The widest share of the square the unit words of the edit picture take, and their size before they are fitted.
+const UNIT_WIDTH: f32 = 0.96;
+const UNIT_SIZE: f32 = 0.62;
 
 impl Glyph for SwitchGlyph {
     fn paint(&self, painter: &Painter, tokens: &UiTokens, rect: Rect, color: Color32, _: bool) {
@@ -88,19 +80,13 @@ impl Glyph for SwitchGlyph {
                 line(at(LEFT, FLOOR), at(RIGHT, FLOOR));
             }
             SwitchGlyph::OnFrames | SwitchGlyph::BetweenFrames => {
-                let between = *self == SwitchGlyph::BetweenFrames;
-                line(at(LEFT, FLOOR), at(RIGHT, FLOOR));
-                for x in FRAME_TICKS {
-                    line(at(x, FLOOR), at(x, FRAME_TICK_TOP));
-                }
-                if between {
-                    for x in FINE_TICKS {
-                        line(at(x, FLOOR), at(x, FINE_TICK_TOP));
-                    }
-                }
-                let x = if between { MARK_BETWEEN } else { MARK_ON_FRAME };
-                let mark = vec![at(x - MARK_HALF, MARK_TOP), at(x + MARK_HALF, MARK_TOP), at(x, MARK_TIP)];
-                painter.add(Shape::convex_polygon(mark, color, Stroke::NONE));
+                // the unit audio edits move by: frames of the picture, or samples of the sound (Nick picked the words)
+                let word = if *self == SwitchGlyph::BetweenFrames { "Hz" } else { "fps" };
+                // both words at one size: the one that fits the wider word, so the pair reads as one switch
+                let size = side * UNIT_SIZE;
+                let wide = painter.layout_no_wrap("fps".to_owned(), egui::FontId::proportional(size), color).size().x;
+                let size = if wide > side * UNIT_WIDTH { size * side * UNIT_WIDTH / wide } else { size };
+                painter.text(square.center(), egui::Align2::CENTER_CENTER, word, egui::FontId::proportional(size), color);
             }
         }
     }
