@@ -74,8 +74,8 @@ pub struct Original {
 
 /// Where an application is ([`launcher`], or a test's stand-in).
 pub(crate) type Find<'a> = &'a dyn Fn(App) -> std::result::Result<Launcher, String>;
-/// Starts an application with a project ([`start`], or a test's stand-in).
-pub(crate) type Start<'a> = &'a dyn Fn(&Launcher, &Path) -> std::result::Result<(), String>;
+/// Starts an application with a project and the composition to show ([`start`], or a test's stand-in).
+pub(crate) type Start<'a> = &'a dyn Fn(&Launcher, &Path, &str) -> std::result::Result<(), String>;
 
 /// The link file `item` plays, as the project stores it: `None` for anything but a media item (or a
 /// subclip of one) whose file is a `.craftlink`.
@@ -238,8 +238,10 @@ pub fn launcher(app: App) -> std::result::Result<Launcher, String> {
 /// `open -n -a <bundle> --args <project>` (a new instance: `--args` does not reach one that is
 /// already running), waiting at most two seconds for the system to refuse; with an executable it
 /// runs `<program> <project>` without waiting. The ended process is reaped on its own thread.
+/// `target` (the link file's composition) goes in [`::craft_link::proto::OPEN_TARGET_ENV`], which the started
+/// application inherits (`open` passes its environment on), so it shows that composition.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn start(launcher: &Launcher, project: &Path) -> std::result::Result<(), String> {
+pub fn start(launcher: &Launcher, project: &Path, target: &str) -> std::result::Result<(), String> {
     use std::process::{Command, Stdio};
     // absolute: the other application has its own working folder, and a leading `-` must not read as an option
     let project = std::path::absolute(project).map_err(|e| e.to_string())?;
@@ -253,13 +255,13 @@ pub fn start(launcher: &Launcher, project: &Path) -> std::result::Result<(), Str
                 return Err(format!("{} is not an application", bundle.display()));
             }
             let mut command = Command::new("open");
-            command.arg("-n").arg("-a").arg(bundle).arg("--args").arg(&project);
+            command.arg("-n").arg("-a").arg(bundle).arg("--args").arg(&project).env(::craft_link::proto::OPEN_TARGET_ENV, target);
             command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
             wait_for_refusal(command)
         }
         Launcher::Program(program) => {
             let mut command = Command::new(program);
-            command.arg(&project).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+            command.arg(&project).env(::craft_link::proto::OPEN_TARGET_ENV, target).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
             let child = command.spawn().map_err(|e| e.to_string())?;
             reap(child);
             Ok(())
@@ -269,7 +271,7 @@ pub fn start(launcher: &Launcher, project: &Path) -> std::result::Result<(), Str
 
 /// The web build cannot start another application.
 #[cfg(target_arch = "wasm32")]
-pub fn start(_launcher: &Launcher, _project: &Path) -> std::result::Result<(), String> {
+pub fn start(_launcher: &Launcher, _project: &Path, _target: &str) -> std::result::Result<(), String> {
     Err("Craft Link needs the desktop application".into())
 }
 
@@ -329,7 +331,7 @@ pub(crate) fn edit_original(s: &Session, p: &Value, dry_run: bool, find: Find<'_
     let mut opened = Vec::new();
     for (o, launcher) in &launches {
         if !dry_run {
-            start(launcher, &o.project).map_err(|why| EngineError::Other(format!("{} could not be started: {why}", o.app.display_name())))?;
+            start(launcher, &o.project, &o.target).map_err(|why| EngineError::Other(format!("{} could not be started: {why}", o.app.display_name())))?;
         }
         opened.push(json!({
             "item": o.item.0,
@@ -431,9 +433,9 @@ mod tests {
     fn starts_the_application_with_the_project_the_link_names() {
         let dir = tempfile::tempdir().unwrap();
         let (mut s, id) = linked(dir.path(), true);
-        let started: RefCell<Vec<(Launcher, PathBuf)>> = RefCell::new(Vec::new());
-        let start = |l: &Launcher, p: &Path| -> Result<(), String> {
-            started.borrow_mut().push((l.clone(), p.to_path_buf()));
+        let started: RefCell<Vec<(Launcher, PathBuf, String)>> = RefCell::new(Vec::new());
+        let start = |l: &Launcher, p: &Path, t: &str| -> Result<(), String> {
+            started.borrow_mut().push((l.clone(), p.to_path_buf(), t.to_string()));
             Ok(())
         };
         // by name
@@ -446,8 +448,9 @@ mod tests {
         edit_original(&s, &json!({}), false, &found, &start).unwrap();
         let started = started.borrow();
         assert_eq!(started.len(), 2);
-        for (launcher, project) in started.iter() {
+        for (launcher, project, target) in started.iter() {
             assert!(matches!(launcher, Launcher::Bundle(_)));
+            assert_eq!(target, "12", "the started application is told which composition to show");
             assert!(project.is_file() && project.ends_with("intro.ecproj"), "{}", project.display());
         }
     }
@@ -456,7 +459,7 @@ mod tests {
     fn a_dry_run_starts_nothing() {
         let dir = tempfile::tempdir().unwrap();
         let (s, id) = linked(dir.path(), true);
-        let start = |_: &Launcher, _: &Path| -> Result<(), String> { Err("started".into()) };
+        let start = |_: &Launcher, _: &Path, _: &str| -> Result<(), String> { Err("started".into()) };
         let r = edit_original(&s, &json!({"item": id.0}), true, &found, &start).unwrap();
         assert_eq!(r["launched"], json!(false));
         assert_eq!(r["opened"].as_array().map(Vec::len), Some(1));
@@ -464,7 +467,7 @@ mod tests {
 
     #[test]
     fn a_missing_project_or_application_is_said_and_nothing_starts() {
-        let start = |_: &Launcher, _: &Path| -> Result<(), String> { Err("started".into()) };
+        let start = |_: &Launcher, _: &Path, _: &str| -> Result<(), String> { Err("started".into()) };
         // the project file is gone
         let dir = tempfile::tempdir().unwrap();
         let (s, id) = linked(dir.path(), false);
@@ -483,7 +486,7 @@ mod tests {
 
     #[test]
     fn a_link_that_names_anything_but_a_project_of_the_other_application_starts_nothing() {
-        let start = |_: &Launcher, _: &Path| -> Result<(), String> { Err("started".into()) };
+        let start = |_: &Launcher, _: &Path, _: &str| -> Result<(), String> { Err("started".into()) };
         let dir = tempfile::tempdir().unwrap();
         let (s, id) = linked(dir.path(), true);
         let link = dir.path().join("intro - Intro.craftlink");
@@ -503,7 +506,7 @@ mod tests {
     fn a_named_clip_that_is_not_a_link_is_refused() {
         let dir = tempfile::tempdir().unwrap();
         let (s, id) = linked(dir.path(), true);
-        let start = |_: &Launcher, _: &Path| -> Result<(), String> { Err("started".into()) };
+        let start = |_: &Launcher, _: &Path, _: &str| -> Result<(), String> { Err("started".into()) };
         let other = s.project.items.keys().copied().find(|i| *i != id && s.project.resolve_media(*i).is_some()).unwrap();
         let e = edit_original(&s, &json!({"item": other.0}), false, &found, &start).unwrap_err().to_string();
         assert!(e.contains("not a Craft Link clip"), "{e}");
