@@ -225,7 +225,8 @@ fn settings(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which) {
     });
 }
 
-fn choices(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, source_drag: bool) {
+/// The zoom select of `which`.
+fn zoom(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which) {
     let prefix = monitor_view::prefix(which);
     let rt = &app.ui.monitors[which as usize].view;
     let zoom = rt.device_zoom() as f32;
@@ -245,9 +246,11 @@ fn choices(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, source_drag:
             ZoomPick::Other => {}
         }
     }
-    if source_drag {
-        super::source_drag::buttons(app, ui);
-    }
+}
+
+/// The playback resolution select of `which` and its settings (wrench) menu.
+fn resolution(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which) {
+    let prefix = monitor_view::prefix(which);
     let resolution = monitor_view::view(app, which).res;
     let entries: Vec<_> = PlaybackRes::ALL.into_iter().map(|r| Entry::new(r, crate::i18n::t(r.label()).to_string())).collect();
     if let Some(pick) = Select::new(tl!("Select Playback Resolution"), Bind::given(resolution), &entries)
@@ -295,13 +298,36 @@ fn duration(ui: &mut egui::Ui, strip: &StripCtx) {
     Text::new(craft::timeline::format_time(end - start, &strip.format)).role(TypeRole::BodyLarge).shade(Shade::Muted).show(ui);
 }
 
-/// The controls `Bar` of `which` over the time strip `strip`: the current time at the start, the duration at the end
-/// and the view choices between them, on a centred line of their own when the three do not fit one line. It stands
-/// close under the picture and over the strip, as production's controls row did, so the picture keeps its height.
+/// The controls `Bar` of `which` over the time strip `strip`: the current time and the zoom at the start, the
+/// resolution, the settings and the duration at the end (Nick, 2026-12-16), and Source's drag buttons between them.
+/// When they do not fit one line the times keep it and the choices move, together, to a centred line of their own. It
+/// stands close under the picture and over the strip, as production's controls row did, so the picture keeps its
+/// height.
 pub(crate) fn controls(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, strip: &StripCtx) {
-    Bar::new(tl!("Monitor controls"), BarKind::Options).under_picture().show_middle_drops(ui, |ui, group| match group {
-        BarGroup::Start => timecode(app, ui, which, strip),
-        BarGroup::Middle => choices(app, ui, which, which == Which::Source),
-        _ => duration(ui, strip),
+    let source = which == Which::Source;
+    Bar::new(tl!("Monitor controls"), BarKind::Options).under_picture().show_middle_drops_moving(ui, |ui, group, one_line| match group {
+        BarGroup::Start => {
+            timecode(app, ui, which, strip);
+            if one_line {
+                zoom(app, ui, which);
+            }
+        }
+        BarGroup::Middle => {
+            if !one_line {
+                zoom(app, ui, which);
+            }
+            if source {
+                super::source_drag::buttons(app, ui);
+            }
+            if !one_line {
+                resolution(app, ui, which);
+            }
+        }
+        _ => {
+            if one_line {
+                resolution(app, ui, which);
+            }
+            duration(ui, strip);
+        }
     });
 }
