@@ -911,3 +911,96 @@ fn quick_export_follows_the_version_number_setting() {
     open(&mut d);
     assert!(version_number_ticked(&d), "and the box is back as the setting says");
 }
+
+/// The length beside Range counts the frames the file holds: at the export's frame rate, when it is not the
+/// sequence's, as the export's own frame span counts them.
+#[test]
+fn range_duration_counts_frames_at_the_export_rate() {
+    use filmcraft_engine::time::{FrameRate, Tick, TimeRange};
+    let mut d = Driver::new("range-export-rate");
+    d.ok("ui.set", json!({"mode": "export"}));
+    d.frames(2);
+    d.ok("ui.set", json!({"export": {"range": "custom", "customStart": 0.0, "customEnd": 0.2}}));
+    let seq_rate = d.app().session.sequence_rate();
+    let out_rate = if seq_rate == FrameRate::FPS_29_97 { FrameRate::FPS_23_976 } else { FrameRate::FPS_29_97 };
+    d.app().ui.export.settings.frame_rate = Some(out_rate);
+    d.frames(3);
+    let span = TimeRange::from_bounds(Tick::from_seconds_f64(0.0), Tick::from_seconds_f64(0.2));
+    let count = |rate: FrameRate| {
+        let (first, end) = filmcraft_engine::export::frame_span(rate, span);
+        end - first
+    };
+    let resolved = d.app().ui.export.settings.resolve(1920, 1080, seq_rate, 48_000);
+    assert_eq!(resolved.rate, out_rate, "premise: the export has its own frame rate");
+    assert_ne!(count(out_rate), count(seq_rate), "premise: the two rates hold different numbers of frames");
+    let label = d.find_element("export.range.duration").expect("the range's length")["label"].as_str().unwrap_or_default().to_string();
+    let shown: i64 = label.split_whitespace().next().and_then(|n| n.parse().ok()).unwrap_or_else(|| panic!("a frame count: {label}"));
+    assert_eq!(shown, count(resolved.rate), "the frames of the file: {label}");
+}
+
+/// A custom range that ends before it starts is refused by the export: the page says so where the length goes, and
+/// Export and Send to Queue are greyed out until End is after Start again.
+#[test]
+fn a_custom_range_ending_before_it_starts_cannot_be_exported() {
+    let mut d = Driver::new("range-backwards");
+    d.ok("ui.set", json!({"mode": "export"}));
+    d.frames(2);
+    let loc = d.dir.to_string_lossy().to_string();
+    d.ok(
+        "ui.set",
+        json!({"export": {"preset": "Waveform Audio 48 kHz 16-bit", "location": loc, "fileName": "backwards", "range": "custom", "customStart": 5.0, "customEnd": 2.0}}),
+    );
+    d.frames(3);
+    let greyed = |d: &mut Driver, id: &str| d.find_element(id).unwrap_or_else(|| panic!("no element {id}"))["enabled"] == json!(false);
+    let length = |d: &mut Driver| d.find_element("export.range.duration").expect("the range's length")["label"].as_str().unwrap_or_default().to_string();
+    assert!(greyed(&mut d, "export.button"), "Export is greyed out");
+    assert!(greyed(&mut d, "export.sendToQueue"), "Send to Queue is greyed out");
+    let said = length(&mut d);
+    assert!(!said.contains("frame"), "no length for a range that ends before it starts: {said}");
+    assert!(d.queue().is_empty(), "nothing is queued");
+    // End after Start again: both buttons work and the length is back
+    d.ok("ui.set", json!({"export": {"customEnd": 6.0}}));
+    d.frames(3);
+    assert!(!greyed(&mut d, "export.button"), "Export is usable again");
+    assert!(!greyed(&mut d, "export.sendToQueue"), "Send to Queue is usable again");
+    let said = length(&mut d);
+    assert!(said.contains("frames"), "the range's length: {said}");
+}
+
+/// The Width and Height fields show the size the file gets: an odd size typed for H.264 reads as the even size the
+/// export writes and the Summary names, while GIF, which stores odd sizes, keeps it.
+#[test]
+fn an_odd_frame_size_shows_the_size_the_file_gets() {
+    use filmcraft_engine::export::Format;
+    let mut d = Driver::new("odd-size");
+    d.ok("ui.set", json!({"mode": "export"}));
+    d.frames(4);
+    d.ok("ui.set", json!({"export": {"preset": "YouTube 1080p Full HD"}}));
+    d.frames(3);
+    if d.app().ui.export.settings.frame_size.is_none() {
+        d.click("export.video.matchSize");
+    }
+    let field = |d: &mut Driver, id: &str| -> u32 {
+        let element = d.find_element(id).unwrap_or_else(|| panic!("no element {id}"));
+        let digits: String = element["value"].as_str().unwrap_or_default().chars().filter(char::is_ascii_digit).collect();
+        digits.parse().unwrap_or_else(|_| panic!("a size in {element}"))
+    };
+    for format in [Format::H264, Format::Gif] {
+        d.app().ui.export.settings.format = format;
+        d.frames(3);
+        let (w, h) = d.app().ui.export.settings.frame_size.expect("a frame size of its own");
+        let typed = (w | 1, h | 1);
+        type_into(&mut d, "export.video.width", &typed.0.to_string());
+        type_into(&mut d, "export.video.height", &typed.1.to_string());
+        let out = d.app().ui.export.settings.resolve(1920, 1080, filmcraft_time::FrameRate::FPS_24, 48_000);
+        let shown = (field(&mut d, "export.video.width"), field(&mut d, "export.video.height"));
+        assert_eq!(shown, (out.width, out.height), "{format:?}: the fields show the size the file gets");
+        if format == Format::H264 {
+            assert_ne!(shown, typed, "premise: H.264 stores even sizes");
+            let summary = d.find_element("export.summary.video").expect("the summary")["label"].as_str().unwrap_or_default().to_string();
+            assert!(summary.contains(&format!("{}x{}", out.width, out.height)), "the Summary names the same size: {summary}");
+        } else {
+            assert_eq!(shown, typed, "GIF keeps an odd size");
+        }
+    }
+}

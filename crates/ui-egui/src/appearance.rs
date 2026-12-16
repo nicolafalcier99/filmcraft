@@ -110,6 +110,9 @@ pub fn root_env(selection: &Accepted, system: &SystemState, highlight: &str) -> 
     env.text_size = chosen.text_size;
     env.sizes = Arc::clone(&SIZES);
     env.shortcuts_repeat = true;
+    // A focused number field takes the wheel only while the pointer is over it; elsewhere the wheel scrolls or zooms
+    // what is under the pointer (the timeline, a monitor), so it does not change a value the user is not looking at.
+    env.pointer_scoped_field_wheel = true;
     // Escape in a text field ends its typing and gives the keyboard back to the window, so the next key is a shortcut
     // (C picks the Razor), not a letter typed into the field.
     env.escape_leaves_fields = true;

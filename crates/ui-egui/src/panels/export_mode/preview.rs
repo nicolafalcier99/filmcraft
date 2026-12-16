@@ -147,6 +147,9 @@ pub(super) fn preview_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq_id: 
         None
     };
     let locked = are_settings_locked(app);
+    // A custom range that ends before it starts, which the engine refuses, is neither exported nor queued: the range
+    // row says why, and so do the two buttons' tooltips.
+    let range_ok = !is_backwards(&app.ui.export);
     let queue_active = app.session.export_queue.is_active();
     // The export the button cancels: the click acts on the job its label was drawn for, not one looked up again.
     let running = crate::jobs::running_export(app).map(|job| std::sync::Arc::clone(&job.progress));
@@ -172,22 +175,25 @@ pub(super) fn preview_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq_id: 
             };
             craft::ui::runtime::env::with_env(ui, place, |ui| {
                 Row::new().fill_width().align(RowAlign::End).show(ui, |ui, _| {
-                    send.set(clicked(
-                        &Button::new(tl!("Send to Queue"))
-                            .variant(craft::ui::buttons::PILL_OUTLINE)
-                            .least_width(LeastWidth::Points(122))
-                            .enabled(!locked)
-                            .automation_key("export.sendToQueue")
-                            .show(ui),
-                    ));
-                    go.set(clicked(
-                        &Button::new(label)
-                            .variant(if active { Variant::DANGER } else { craft::ui::buttons::PILL_ACCEPT })
-                            .least_width(LeastWidth::Points(104))
-                            .enabled(!queue_active)
-                            .automation_key("export.button")
-                            .show(ui),
-                    ));
+                    let mut queue_button = Button::new(tl!("Send to Queue"))
+                        .variant(craft::ui::buttons::PILL_OUTLINE)
+                        .least_width(LeastWidth::Points(122))
+                        .enabled(!locked && range_ok)
+                        .automation_key("export.sendToQueue");
+                    if !range_ok {
+                        queue_button = queue_button.tooltip(range_refused_tooltip());
+                    }
+                    send.set(clicked(&queue_button.show(ui)));
+                    // Cancel stays usable whatever the range.
+                    let mut export_button = Button::new(label)
+                        .variant(if active { Variant::DANGER } else { craft::ui::buttons::PILL_ACCEPT })
+                        .least_width(LeastWidth::Points(104))
+                        .enabled(!queue_active && (active || range_ok))
+                        .automation_key("export.button");
+                    if !active && !range_ok {
+                        export_button = export_button.tooltip(range_refused_tooltip());
+                    }
+                    go.set(clicked(&export_button.show(ui)));
                 });
             });
         })
@@ -201,7 +207,7 @@ pub(super) fn preview_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq_id: 
             if !progress.finished.load(std::sync::atomic::Ordering::Relaxed) {
                 progress.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
             }
-        } else {
+        } else if range_ok {
             match app.session.execute("file.exportMedia", export_params(app)) {
                 Ok(v) => {
                     app.ui.status = tlf!("Exporting {path}", path = v["path"].as_str().unwrap_or(""));
@@ -212,7 +218,7 @@ pub(super) fn preview_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq_id: 
             }
         }
     }
-    if send.get() && !locked {
+    if send.get() && !locked && range_ok {
         let mut p = export_params(app);
         if app.ui.export.preset != CUSTOM {
             p["preset"] = json!(app.ui.export.preset);
@@ -312,16 +318,11 @@ fn preview_details(
             ex.custom_start = start.unwrap_or(ex.custom_start);
             ex.custom_end = end.unwrap_or(ex.custom_end);
         }
-        let (start, end) = range_ticks(ex, q);
-        let span = filmcraft_time::TimeRange::from_bounds(start, end);
-        let frames = rate.frame_at(end - Tick(1)).saturating_add(1).saturating_sub(rate.frame_at(start)).max(0);
-        let seconds = format!("{:.3}", span.duration.seconds());
-        let duration = if frames == 1 {
-            tlf!("1 frame ({seconds} s)", seconds = seconds)
-        } else {
-            tlf!("{frames} frames ({seconds} s)", frames = frames, seconds = seconds)
+        // The frames the file holds, at the export's frame rate; a range the export refuses says why instead.
+        match range_length(ex, q, resolved.rate) {
+            Some(duration) => Text::new(duration).shade(Shade::Muted).automation_key("export.range.duration").show(ui),
+            None => Text::new(range_refused_why()).tone(Tone::Bad).automation_key("export.range.duration").show(ui),
         };
-        Text::new(duration).shade(Shade::Muted).automation_key("export.range.duration").show(ui);
     });
     let (start, end) = range_ticks(ex, q);
     if ex.range == "inOut" && filmcraft_engine::export_tools::single_frame_in_out(q, filmcraft_time::TimeRange::from_bounds(start, end)) {
@@ -389,6 +390,36 @@ fn range_ticks(ex: &ExportUi, q: &filmcraft_engine::project::Sequence) -> (Tick,
         "custom" => (Tick::from_seconds_f64(ex.custom_start.max(0.0)), Tick::from_seconds_f64(ex.custom_end.max(ex.custom_start + 0.001))),
         _ => (Tick::ZERO, end),
     }
+}
+
+/// Whether the page's range is a custom range that does not end after it starts, which the engine refuses (as
+/// `range_can_be_exported` says too).
+fn is_backwards(ex: &ExportUi) -> bool {
+    let ends_after_start = ex.custom_end > ex.custom_start;
+    ex.range == "custom" && !ends_after_start
+}
+
+/// Why the page's range is not exported: a custom range that ends before it starts, which the engine refuses.
+fn range_refused_why() -> &'static str {
+    tl!("End must be after Start")
+}
+
+/// The Export and Send to Queue tooltip while the range is refused; it also keeps the disabled buttons focusable.
+fn range_refused_tooltip() -> craft::ui::contract::TooltipSpec {
+    craft::ui::contract::TooltipSpec::new(range_refused_why()).disabled_text(range_refused_why())
+}
+
+/// The range's length as the Range row shows it: the frames the file holds at the export's frame rate `out_rate`
+/// (the export's own frame span) and the seconds. `None` for a custom range that ends before it starts.
+fn range_length(ex: &ExportUi, q: &filmcraft_engine::project::Sequence, out_rate: filmcraft_time::FrameRate) -> Option<String> {
+    if is_backwards(ex) {
+        return None;
+    }
+    let (start, end) = range_ticks(ex, q);
+    let span = filmcraft_time::TimeRange::from_bounds(start, end);
+    let frames = out_rate.frame_at(end - Tick(1)).saturating_add(1).saturating_sub(out_rate.frame_at(start)).max(0);
+    let seconds = format!("{:.3}", span.duration.seconds());
+    Some(if frames == 1 { tlf!("1 frame ({seconds} s)", seconds = seconds) } else { tlf!("{frames} frames ({seconds} s)", frames = frames, seconds = seconds) })
 }
 
 #[cfg(test)]

@@ -99,7 +99,7 @@ fn read_manifest(dir: &Path) -> Result<Manifest, String> {
     let Ok(meta) = std::fs::symlink_metadata(&path) else {
         return Err(format!("there is no {MANIFEST_FILE} in this folder"));
     };
-    if meta.file_type().is_symlink() {
+    if meta.file_type().is_symlink() || has_other_names(&meta) {
         return Err(format!("{MANIFEST_FILE} is a link, and links are not followed"));
     }
     if !meta.is_file() {
@@ -111,6 +111,21 @@ fn read_manifest(dir: &Path) -> Result<Manifest, String> {
         .and_then(|f| f.take(MAX_MANIFEST_BYTES + 1).read_to_end(&mut bytes))
         .map_err(|e| format!("{MANIFEST_FILE} cannot be read ({})", e.kind()))?;
     Manifest::parse(&bytes)
+}
+
+/// A file with more than one name (a hard link) may also live outside the folder, so it counts as a link.
+/// Where the count of names cannot be read (not unix), only symbolic links are found.
+fn has_other_names(meta: &std::fs::Metadata) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        meta.nlink() > 1
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = meta;
+        false
+    }
 }
 
 /// The remembered plug-ins. A missing, linked, oversized or garbled file means none.

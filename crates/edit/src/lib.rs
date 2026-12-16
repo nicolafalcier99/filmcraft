@@ -1234,8 +1234,8 @@ pub fn slide(seq: &mut Sequence, clip: ClipId, delta: Tick, ctx: &mut EditCtx) -
 }
 
 /// Slide several items (a linked picture/sound pair, a selection) by one common delta: the most
-/// restrictive item's neighbour limit clamps them all, so their relative timing is kept.
-/// Returns the delta applied.
+/// restrictive item's neighbour limit clamps them all, so their relative timing is kept. With a
+/// picture among them the delta is whole frames. Returns the delta applied.
 pub fn slide_items(seq: &mut Sequence, clips: &[ClipId], delta: Tick, ctx: &mut EditCtx) -> Result<Tick> {
     let mut d = delta;
     for c in clips {
@@ -1245,6 +1245,14 @@ pub fn slide_items(seq: &mut Sequence, clips: &[ClipId], delta: Tick, ctx: &mut 
         } else if x.abs() < d.abs() {
             d = x;
         }
+    }
+    // A picture in the group stands on frames: a delta asked between two frames, or a partner's limit between two
+    // frames (sound trimmed apart with Alt), stops the whole group on the frame inside it, so the picture and the
+    // neighbours' cuts stay on the grid.
+    let frame = seq.settings.frame_rate.frame_duration();
+    let picture = clips.iter().any(|c| seq.find_item(*c).and_then(|(t, _)| seq.track(t)).is_some_and(|t| t.kind != TrackKind::Audio));
+    if picture && frame > Tick::ZERO {
+        d = Tick(d.0 / frame.0 * frame.0);
     }
     if d != Tick::ZERO {
         for c in clips {
@@ -1297,23 +1305,121 @@ pub fn rate_stretch_items(seq: &mut Sequence, clips: &[ClipId], edge: Edge, delt
             d = x;
         }
     }
-    let mut speed = 1.0;
-    for c in clips {
-        let (_, it) = seq.find_item(*c).ok_or(EditError::NoItem(*c))?;
-        let src_len = it.source_out() - it.source_in;
-        let new_dur = match edge {
-            Edge::Out => it.duration + d,
-            Edge::In => it.duration - d,
-        };
-        speed = src_len.0 as f64 / new_dur.0 as f64;
-        let (_, it) = seq.find_item_mut(*c).ok_or(EditError::NoItem(*c))?;
+    // The first picture (else the first clip) leads: its edge moves by the delta, and every member takes its speed, so
+    // a pair whose sound was trimmed apart (Alt) to another length keeps one speed and stays in sync.
+    let is_picture = |c: &ClipId| seq.find_item(*c).and_then(|(t, _)| seq.track(t)).is_some_and(|t| t.kind != TrackKind::Audio);
+    let picture = clips.iter().any(is_picture);
+    let lead_id = clips.iter().copied().find(is_picture).or_else(|| clips.first().copied()).ok_or(EditError::Nothing)?;
+    // a picture's edges stand on frames: the stretch moves them by whole frames, toward zero so it stays inside the limits
+    let frame = seq.settings.frame_rate.frame_duration();
+    let grid = (picture && frame > Tick::ZERO).then_some(frame);
+    let lead = stretch_member(seq, lead_id)?;
+    let d = fit_stretch(seq, clips, lead, edge, on_grid(d, grid), grid, ctx)?;
+    if d == Tick::ZERO {
+        return Ok(lead.src.0 as f64 / lead.dur.0 as f64);
+    }
+    let lead_len = stretched(edge, lead.dur, d);
+    let speed = lead.src.0 as f64 / lead_len.0 as f64;
+    for &c in clips {
+        let len = if c == lead_id { lead_len } else { partner_len(lead, lead_len, stretch_member(seq, c)?, edge, d) };
+        let (_, it) = seq.find_item_mut(c).ok_or(EditError::NoItem(c))?;
         if edge == Edge::In {
-            it.start += d;
+            it.start = it.end() - len;
         }
-        it.duration = new_dur;
+        it.duration = len;
         it.speed = speed;
     }
     Ok(speed)
+}
+
+/// One member of a rate stretch as it stands: the media it uses and its length.
+#[derive(Clone, Copy)]
+struct StretchMember {
+    id: ClipId,
+    src: Tick,
+    dur: Tick,
+}
+
+fn stretch_member(seq: &Sequence, clip: ClipId) -> Result<StretchMember> {
+    let (_, it) = seq.find_item(clip).ok_or(EditError::NoItem(clip))?;
+    Ok(StretchMember { id: clip, src: it.source_out() - it.source_in, dur: it.duration })
+}
+
+/// The length a stretch by `d` on `edge` gives a clip `dur` long.
+fn stretched(edge: Edge, dur: Tick, d: Tick) -> Tick {
+    match edge {
+        Edge::Out => dur + d,
+        Edge::In => dur - d,
+    }
+}
+
+/// The stretch on `edge` that makes a clip `dur` long `len` long.
+fn stretch_to(edge: Edge, dur: Tick, len: Tick) -> Tick {
+    match edge {
+        Edge::Out => len - dur,
+        Edge::In => dur - len,
+    }
+}
+
+/// `d` moved toward zero onto the frame `grid`, when there is one.
+fn on_grid(d: Tick, grid: Option<Tick>) -> Tick {
+    grid.map_or(d, |f| Tick(d.0 / f.0 * f.0))
+}
+
+/// The length member `m` takes at the lead's new speed (the lead `lead_len` long): its own media at that speed,
+/// rounded to the nearest tick. A member or lead without media follows the delta as it is.
+fn partner_len(lead: StretchMember, lead_len: Tick, m: StretchMember, edge: Edge, d: Tick) -> Tick {
+    if lead.src.0 <= 0 || m.src.0 <= 0 || lead_len.0 <= 0 {
+        return stretched(edge, m.dur, d);
+    }
+    let src = i128::from(lead.src.0);
+    let len = (i128::from(m.src.0) * i128::from(lead_len.0) + src / 2) / src;
+    i64::try_from(len).map_or_else(|_| stretched(edge, m.dur, d), Tick)
+}
+
+/// The delta of a rate stretch led by `lead`, as close to `d` as every member allows: a member longer than the
+/// lead grows (or shrinks) by more than the lead, and its neighbour or the one-frame minimum can stop the lead
+/// earlier. Zero when nothing fits.
+fn fit_stretch(seq: &Sequence, clips: &[ClipId], lead: StretchMember, edge: Edge, d: Tick, grid: Option<Tick>, ctx: &EditCtx) -> Result<Tick> {
+    let mut d = d;
+    for _ in 0..clips.len() + 2 {
+        if d == Tick::ZERO {
+            return Ok(d);
+        }
+        let mut limited = false;
+        for &c in clips.iter().filter(|c| **c != lead.id) {
+            if let Some(x) = partner_limit(seq, c, lead, edge, d, ctx)? {
+                d = x;
+                limited = true;
+            }
+        }
+        if !limited {
+            return Ok(d);
+        }
+        d = on_grid(d, grid);
+    }
+    Ok(Tick::ZERO)
+}
+
+/// When member `c` has no room for its part of a stretch by `d` led by `lead`: the smaller delta (toward zero) that
+/// leaves it inside its room, or zero. `None` when it fits.
+fn partner_limit(seq: &Sequence, c: ClipId, lead: StretchMember, edge: Edge, d: Tick, ctx: &EditCtx) -> Result<Option<Tick>> {
+    let m = stretch_member(seq, c)?;
+    let want = stretch_to(edge, m.dur, partner_len(lead, stretched(edge, lead.dur, d), m, edge, d));
+    let room = clamp_rate_stretch(seq, c, edge, want, ctx)?;
+    if room == want {
+        return Ok(None);
+    }
+    // the lead length that gives the member the length it has room for: lead.src * allowed / m.src, rounded inwards
+    let allowed = stretched(edge, m.dur, room);
+    if m.src.0 <= 0 || lead.src.0 < 0 || allowed.0 < 0 {
+        return Ok(Some(Tick::ZERO));
+    }
+    let (num, den) = (i128::from(lead.src.0) * i128::from(allowed.0), i128::from(m.src.0));
+    let floor = num / den;
+    let ceil = floor + i128::from(num % den != 0);
+    let inner = [floor, ceil].into_iter().filter_map(|l| i64::try_from(l).ok()).map(|l| stretch_to(edge, lead.dur, Tick(l))).min_by_key(|x| x.abs());
+    Ok(Some(inner.filter(|x| x.0.signum() == d.0.signum() && x.abs() < d.abs()).unwrap_or(Tick::ZERO)))
 }
 
 /// Set speed/duration (Clip ▸ Speed/Duration…). `ripple` shifts following material.
@@ -1335,10 +1441,10 @@ pub fn set_speed_group(seq: &mut Sequence, clips: &[ClipId], speed: f64, reverse
         unlocked_track(seq, *clip)?;
     }
     let mut work = seq.clone();
-    // A picture in the group stands on frames: every member's new length is rounded to the nearest whole frame, so
-    // the picture ends on one, a ripple moves the later material by whole frames and the sound keeps the picture's length.
-    let picture = clips.iter().any(|c| work.find_item(*c).and_then(|(t, _)| work.track(t)).is_some_and(|t| t.kind != TrackKind::Audio));
-    let rate = work.settings.frame_rate;
+    // Every member's length changes by whole steps of one grid ([`speed_on_frames`]), so an edge on that grid stays on
+    // it, a ripple moves the later material by whole steps and a split edit keeps its offset.
+    let frames = speed_on_frames(&work, clips, ripple);
+    let (rate, sample_rate) = (work.settings.frame_rate, work.settings.sample_rate);
     // per member track: where its later material starts, and by how much the member's length changed
     let mut origins: Vec<(TrackId, Tick, Tick)> = Vec::new();
     for clip in clips {
@@ -1349,10 +1455,9 @@ pub fn set_speed_group(seq: &mut Sequence, clips: &[ClipId], speed: f64, reverse
         let src_len = it.source_out() - it.source_in;
         // a tiny speed saturates the cast: keep the clip's end representable
         let room = Tick(Tick::MAX.0.saturating_sub(it.start.0.max(0)));
-        let mut new_dur = Tick((src_len.0 as f64 / speed).round() as i64).min(room).max(ctx.min_duration);
-        if picture {
-            new_dur = rate.snap_nearest(new_dur).min(room).max(ctx.min_duration);
-        }
+        let exact = Tick((src_len.0 as f64 / speed).round() as i64).min(room).max(ctx.min_duration);
+        let step = round_speed_delta(exact - it.duration, frames, rate, sample_rate);
+        let mut new_dur = (it.duration + step).min(room).max(ctx.min_duration);
         let old_end = it.end();
         let tr = work.track(tid).ok_or(EditError::NoTrack(tid))?;
         let (_, next_start) = neighbours(tr, *clip);
@@ -1407,6 +1512,30 @@ pub fn set_speed_group(seq: &mut Sequence, clips: &[ClipId], speed: f64, reverse
     work.check().map_err(EditError::Other)?;
     *seq = work;
     Ok(())
+}
+
+/// Whether a Speed/Duration change on `clips` changes the members' lengths by whole frames: when a picture is in the
+/// group, so it ends on a frame and its sound keeps its length, or when the ripple moves later pictures (on an unlocked
+/// sync-locked picture track, from the first member's end), so they move by whole frames. Otherwise the sound alone
+/// changes by whole samples, so its end stays on a sample.
+fn speed_on_frames(seq: &Sequence, clips: &[ClipId], ripple: bool) -> bool {
+    let picture = clips.iter().any(|c| seq.find_item(*c).and_then(|(t, _)| seq.track(t)).is_some_and(|t| t.kind != TrackKind::Audio));
+    let from = clips.first().and_then(|c| seq.find_item(*c)).map(|(_, it)| it.end());
+    let moves_picture = |end: Tick| seq.all_tracks().any(|t| t.kind != TrackKind::Audio && !t.locked && t.sync_lock && t.items.iter().any(|i| i.start >= end));
+    picture || (ripple && from.is_some_and(moves_picture))
+}
+
+/// `delta` rounded to the nearest whole frame of `rate` when `frames`, else to the nearest whole sample of
+/// `sample_rate` (as it is without a sample rate).
+fn round_speed_delta(delta: Tick, frames: bool, rate: FrameRate, sample_rate: u32) -> Tick {
+    if frames {
+        return rate.snap_nearest(delta);
+    }
+    let per_second = i64::from(sample_rate);
+    if per_second <= 0 {
+        return delta;
+    }
+    Tick::from_units(delta.to_rational_round(1, per_second), per_second)
 }
 
 /// Add a transition at the cut between `from` and `to` (or at a single clip edge). One at the other end of a clip it

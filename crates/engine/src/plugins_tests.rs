@@ -419,9 +419,14 @@ fn links_out_of_the_folder_are_not_followed() {
     std::os::unix::fs::symlink(outside.join("linked"), dir.join(FOLDER).join("a-folder-link")).unwrap();
     std::fs::create_dir_all(dir.join(FOLDER).join("b-file-link")).unwrap();
     std::os::unix::fs::symlink(outside.join("linked").join(MANIFEST_FILE), dir.join(FOLDER).join("b-file-link").join(MANIFEST_FILE)).unwrap();
+    // a hard link is a second name for the outside file: it is refused the same way
+    std::fs::create_dir_all(dir.join(FOLDER).join("c-hard-link")).unwrap();
+    std::fs::hard_link(outside.join("linked").join(MANIFEST_FILE), dir.join(FOLDER).join("c-hard-link").join(MANIFEST_FILE)).unwrap();
     let mut s = demo(&dir);
+    // a clip is selected, so the run below fails only because the plug-in is not loaded
+    s.state.selection = vec![clips(&s, TrackKind::Video, 0)[0]];
     let list = listed(&mut s);
-    for linked in ["a-folder-link", "b-file-link"] {
+    for linked in ["a-folder-link", "b-file-link", "c-hard-link"] {
         assert!(plugin(&list, linked)["error"].as_str().unwrap().contains("link"), "{linked}: {list:?}");
     }
     assert!(s.execute("plugins.run", json!({"plugin": "linked"})).is_err(), "the linked plug-in is not loaded");

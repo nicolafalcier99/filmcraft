@@ -562,6 +562,35 @@ pub(crate) fn item_p(p: &Value, k: &str) -> Option<ItemId> {
     u64_p(p, k).map(ItemId)
 }
 
+/// A picture stands on frames: each planned move whose clip lands on a video track goes to the
+/// nearest frame, and the clips linked to it in the same move shift by the same amount, so picture
+/// and sound stay in sync. Sound on its own, and a clip that only changes track, keep their time.
+/// Says whether a picture was put on a frame.
+fn snap_pictures_to_frames(q: &filmcraft_project::Sequence, plan: &mut [(ClipId, TrackId, i128, Option<i128>, bool)], rate: FrameRate) -> bool {
+    let links: Vec<_> = plan.iter().map(|m| q.find_item(m.0).and_then(|(_, it)| it.link)).collect();
+    let mut shift: Vec<Option<i128>> = vec![None; plan.len()];
+    let mut picture = false;
+    for (i, m) in plan.iter().enumerate() {
+        // a clip that only changes track keeps its time
+        let stays = q.find_item(m.0).is_some_and(|(_, it)| i128::from(it.start.0) == m.2);
+        if stays || shift[i].is_some() || !q.track(m.1).is_some_and(|t| t.kind == TrackKind::Video) {
+            continue;
+        }
+        picture = true;
+        let Ok(start) = i64::try_from(m.2) else { continue }; // out of range: refused below
+        let d = i128::from(rate.snap_nearest(Tick(start)).0) - m.2;
+        for (j, link) in links.iter().enumerate() {
+            if shift[j].is_none() && (j == i || (link.is_some() && *link == links[i])) {
+                shift[j] = Some(d);
+            }
+        }
+    }
+    for (m, d) in plan.iter_mut().zip(shift) {
+        m.2 += d.unwrap_or(0);
+    }
+    picture
+}
+
 /// `timeline.move`: move the listed clips to (track, time). With Linked Selection on (or
 /// `linked: true`) the linked partners of a listed clip that are not listed themselves follow by
 /// the same time offset on their own tracks, so picture and sound stay in sync; a partner on a
@@ -631,7 +660,13 @@ fn move_clips(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
     }
+    let picture = snap_pictures_to_frames(q, &mut plan, rate);
     let late = plan.iter().map(|m| -m.2).max().unwrap_or(0).max(0);
+    // with a picture in the move, the shift that keeps every clip after the sequence start is whole frames
+    let late = match i64::try_from(late) {
+        Ok(l) if picture && l > 0 => i128::from(rate.tick_of(rate.frame_at(Tick(l - 1)).saturating_add(1)).0),
+        _ => late,
+    };
     // `captions` ride along by the first listed clip's offset (shift above included), so subtitles
     // stay on the dialogue they belong to
     let caption_ids = caption_ids_p(p)?;
@@ -788,8 +823,14 @@ pub(crate) fn slip_together(q: &mut filmcraft_project::Sequence, ctx: &mut edit:
     if !any && deltas.iter().any(|(_, d)| d.0 != 0) {
         return Err(edit::EditError::Locked.into());
     }
+    // held back by a media end, a group with picture stops on a whole frame: the scaled delta is
+    // cut toward zero to whole frames (inside every clip's limit), so the picture's source In stays
+    // on its frames and linked sound stops with it
+    let rate = q.settings.frame_rate;
+    let whole_frames = scale < 1.0 && !audio_only(q, deltas.iter().map(|(c, _)| *c));
     for (c, d) in deltas {
         let dd = if scale < 1.0 { Tick((d.0 as f64 * scale).round() as i64) } else { *d };
+        let dd = if whole_frames { frames_toward_zero(rate, dd) } else { dd };
         match edit::slip(q, *c, dd, ctx) {
             Err(edit::EditError::Locked) => continue,
             Err(e) => return Err(e.into()),
@@ -804,8 +845,26 @@ pub(crate) fn slip_together(q: &mut filmcraft_project::Sequence, ctx: &mut edit:
 /// function on a copy of the sequence ([`crate::slip::preview`]), so the drag shows what the
 /// release commits.
 pub(crate) fn slip_linked(q: &mut filmcraft_project::Sequence, ctx: &mut edit::EditCtx<'_>, clips: &[ClipId], delta: Tick) -> Result<()> {
+    let delta = slip_step(q, clips, delta);
     let deltas: Vec<(ClipId, Tick)> = clips.iter().map(|c| (*c, delta)).collect();
     slip_together(q, ctx, &deltas)
+}
+
+/// The media delta [`slip_linked`] applies to `clips`: whole sequence frames unless every one of
+/// them is sound, so a picture's source In stays on its frames and linked sound moves the same
+/// (the Timeline snaps a drag the same way); sound alone slips between frames.
+pub(crate) fn slip_step(q: &filmcraft_project::Sequence, clips: &[ClipId], delta: Tick) -> Tick {
+    if audio_only(q, clips.iter().copied()) { delta } else { q.settings.frame_rate.snap_nearest(delta) }
+}
+
+/// Whether every clip of `clips` is on an audio track.
+fn audio_only(q: &filmcraft_project::Sequence, mut clips: impl Iterator<Item = ClipId>) -> bool {
+    clips.all(|c| q.find_item(c).and_then(|(t, _)| q.track(t)).is_some_and(|t| t.kind == TrackKind::Audio))
+}
+
+/// `t` cut toward zero to whole frames of `rate`.
+fn frames_toward_zero(rate: FrameRate, t: Tick) -> Tick {
+    if t.0 < 0 { -rate.snap(Tick(t.0.saturating_neg())) } else { rate.snap(t) }
 }
 
 /// The media delta of `timeline.slip` / `timeline.slipPreview`: `delta` ticks, else `deltaFrames`
@@ -986,6 +1045,17 @@ fn clamp_trim_linked(q: &filmcraft_project::Sequence, clips: &[ClipId], edge: Ed
     Ok(d)
 }
 
+/// How far a trim of `edge` moved the trimmed clip, from its range `before` and its length `after`:
+/// an edge already past the end of its media is pulled back to it, further than the delta asked for,
+/// so the reply names the move that was made. `fallback` when the clip is not found.
+fn applied_trim_delta(before: Option<TimeRange>, after: Option<Tick>, edge: Edge, fallback: Tick) -> Tick {
+    match (before, after, edge) {
+        (Some(b), Some(a), Edge::In) => b.duration - a,
+        (Some(b), Some(a), Edge::Out) => a - b.duration,
+        _ => fallback,
+    }
+}
+
 /// The delta `timeline.trim` would apply for `delta`, without editing anything: the Timeline's
 /// trim drag shows this, so the edge stops at the end of the media or the neighbouring clip
 /// instead of following the pointer past it (#653).
@@ -1000,9 +1070,28 @@ pub fn trim_delta_linked(s: &Session, clip: ClipId, edge: Edge, mode: TrimMode, 
     let durations = |id: ItemId| crate::media_duration(&s.project, &s.media, id);
     let starts = |id: ItemId| crate::media_start(&s.project, id);
     let mut next = s.project.next_id;
-    let ctx = edit::EditCtx { next_id: &mut next, media_duration: &durations, media_start: &starts, min_duration: q.settings.frame_rate.frame_duration() };
+    let mut ctx = edit::EditCtx { next_id: &mut next, media_duration: &durations, media_start: &starts, min_duration: q.settings.frame_rate.frame_duration() };
     let clips = if linked { with_links(s, &[clip]) } else { vec![clip] };
-    clamp_trim_linked(q, &clips, edge, mode, delta, &ctx)
+    let d = clamp_trim_linked(q, &clips, edge, mode, delta, &ctx)?;
+    if mode != TrimMode::Ripple {
+        return Ok(d);
+    }
+    // the release refuses a ripple that would break sync (a sync-locked track with a clip in the way, as a music bed
+    // under the cut): the ripple runs on a copy, so the drag shows the refusal the release gives
+    let group = ripple_group(q, clip, &clips)?;
+    edit::ripple_trim_group(&mut q.clone(), &group, edge, d, &mut ctx).map_err(EngineError::from)
+}
+
+/// The clips a ripple trim of `clip` and its partners `clips` moves as one edit: `clip` first, those on locked tracks
+/// left out. With none left the ripple is refused.
+fn ripple_group(q: &filmcraft_project::Sequence, clip: ClipId, clips: &[ClipId]) -> Result<Vec<ClipId>> {
+    let mut group = vec![clip];
+    group.extend(clips.iter().copied().filter(|o| *o != clip));
+    group.retain(|id| q.find_item(*id).is_some_and(|(t, _)| q.track(t).is_some_and(|tr| !tr.locked)));
+    if group.is_empty() {
+        return Err(edit::EditError::Locked.into());
+    }
+    Ok(group)
 }
 
 /// `clip` and, unless `p` has `"linked": false` (Alt held), its linked partners.
@@ -1041,6 +1130,19 @@ fn slid_clips(q: &filmcraft_project::Sequence, clips: &[ClipId]) -> Result<Vec<C
         return Err(edit::EditError::Locked.into());
     }
     Ok(unlocked)
+}
+
+/// The clips of `clips` an effect command may change: all but those on a locked track (a clip the
+/// sequence does not hold stays, so the command answers it with its own error). With only locked
+/// clips the command is refused, as `timeline.trim` refuses a locked clip, so a locked track keeps
+/// its effects as they are while a mixed selection still changes its unlocked clips.
+pub(crate) fn unlocked_effect_targets(s: &Session, clips: &[ClipId]) -> Result<Vec<ClipId>> {
+    let locked = |c: &ClipId| s.active_sequence().is_some_and(|q| q.find_item(*c).is_some_and(|(t, _)| q.track(t).is_some_and(|tr| tr.locked)));
+    let open: Vec<ClipId> = clips.iter().copied().filter(|c| !locked(c)).collect();
+    if open.is_empty() && !clips.is_empty() {
+        return Err(edit::EditError::Locked.into());
+    }
+    Ok(open)
 }
 
 /// Sequence settings matching a media clip (New Sequence From Clip, New Sequence from an item):
@@ -1607,6 +1709,7 @@ fn place_one(s: &mut Session, p: &Value) -> Result<Value> {
     let rate = s.sequence_rate();
     let end = rate.snap_nearest(Tick(at.0.saturating_add(dur.0)));
     let at = rate.snap_nearest(at);
+    let end = sound_end_inside_media(v.is_none(), rate, (at, end), dur, full - sin);
     let dur = end - at;
     let ids = place_item(
         s,
@@ -1622,6 +1725,19 @@ fn place_one(s: &mut Session, p: &Value) -> Result<Value> {
         },
     )?;
     Ok(json!({"clips": ids.iter().map(|c| c.0).collect::<Vec<_>>()}))
+}
+
+/// Where a placed clip that starts at `at` (on a frame) ends, given `end`, its end rounded to the
+/// nearest frame. A sound alone (`sound_only`) whose length is not a whole number of frames rounds
+/// up past the end of its media, which then holds silence: when the range asked for (`dur`) fits in
+/// the media left after the source In (`room`), it ends on the last frame inside the media instead.
+/// A picture, and a sound shorter than a frame, keep `end`.
+fn sound_end_inside_media(sound_only: bool, rate: FrameRate, (at, end): (Tick, Tick), dur: Tick, room: Tick) -> Tick {
+    if !sound_only || dur > room || end - at <= room {
+        return end;
+    }
+    let inside = rate.snap(Tick(at.0.saturating_add(room.0)));
+    if inside > at { inside } else { end }
 }
 
 /// Most items one `timeline.place` with `items` takes: a larger list is refused, not cut.
@@ -1887,12 +2003,11 @@ pub(crate) fn source_range(s: &Session) -> Option<(ItemId, TimeRange)> {
 fn edit_at_source(s: &mut Session, insert: bool) -> Result<Value> {
     let (item, mut range) = source_range(s).ok_or_else(|| EngineError::Other("no source clip".into()))?;
     let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
-    // Three-point editing: sequence In wins over the playhead.
-    let at = seq.mark_in.unwrap_or(s.playhead());
+    let (mark_in, mark_out) = (seq.mark_in, seq.mark_out);
     // With the sequence In and Out both set, the marked span sets the length of a source that leaves
     // an end open: an open Out ends the span after the source In, an open In back-times it from the
     // source Out. With all four marks the source length wins; a subclip's range counts as marked.
-    if let (Some(i), Some(end)) = (seq.mark_in, marked_end(seq.mark_out, s.sequence_rate()))
+    if let (Some(i), Some(end)) = (mark_in, marked_end(mark_out, s.sequence_rate()))
         && end > i
     {
         let span = end - i;
@@ -1913,6 +2028,7 @@ fn edit_at_source(s: &mut Session, insert: bool) -> Result<Value> {
     // without them both are the ordinary range at `at`
     let (vr, ar) = crate::sequence_tools::split_source_ranges(s, item, range)?;
     let base = vr.start.min(ar.start);
+    let at = source_edit_start(s, mark_in, mark_out, vr, ar);
     let (vat, aat) = (at + (vr.start - base), at + (ar.start - base));
     let ids =
         place_item(s, ItemPlacement { item, range: vr, at: vat, vdest: tg.video_dest, adest: tg.audio_dest, insert, label, audio_split: Some((ar, aat)) })?;
@@ -1922,6 +2038,24 @@ fn edit_at_source(s: &mut Session, insert: bool) -> Result<Value> {
         s.set_playhead(s.sequence_rate().snap_nearest(end));
     }
     Ok(json!({"clips": ids.iter().map(|c| c.0).collect::<Vec<_>>()}))
+}
+
+/// Where a source edit starts in the active sequence (three-point editing): the sequence In wins
+/// over the playhead, and a sequence Out alone back-times the edit, so the channel that reaches
+/// furthest ends at the end of the Out frame. A back-timed edit starts no earlier than the sequence.
+fn source_edit_start(s: &Session, mark_in: Option<Tick>, mark_out: Option<Tick>, vr: TimeRange, ar: TimeRange) -> Tick {
+    let rate = s.sequence_rate();
+    match (mark_in, marked_end(mark_out, rate)) {
+        (Some(i), _) => i,
+        (None, Some(end)) => {
+            let base = vr.start.min(ar.start);
+            // how far past the edit's start a channel ends: its split offset, and its length as a
+            // clip gets it (whole sequence frames, at least one)
+            let reach = |r: TimeRange| r.start - base + rate.snap_nearest(r.duration).max(rate.frame_duration());
+            (end - reach(vr).max(reach(ar))).max(Tick::ZERO)
+        }
+        (None, None) => s.playhead(),
+    }
 }
 
 /// Where clips just placed in the active sequence end: the end of the edit that placed them.
@@ -3720,12 +3854,7 @@ fn build() -> Vec<CommandSpec> {
                     let mut dd = clamp_trim_linked(q, &clips, edge, mode, d, ctx)?;
                     if mode == TrimMode::Ripple {
                         // the clip and its linked partners ripple as one edit
-                        let mut group = vec![c];
-                        group.extend(clips.iter().copied().filter(|o| *o != c));
-                        group.retain(|id| q.find_item(*id).is_some_and(|(t, _)| q.track(t).is_some_and(|tr| !tr.locked)));
-                        if group.is_empty() {
-                            return Err(edit::EditError::Locked.into());
-                        }
+                        let group = ripple_group(q, c, &clips)?;
                         dd = edit::ripple_trim_group(q, &group, edge, dd, ctx)?;
                         if st.ripple_sequence_markers
                             && let Some(r) = before
@@ -3746,7 +3875,8 @@ fn build() -> Vec<CommandSpec> {
                             }
                         }
                     }
-                    Ok(dd)
+                    let after = q.find_item(c).map(|(_, i)| i.duration);
+                    Ok(applied_trim_delta(before, after, edge, dd))
                 });
                 s.command_origin = outer;
                 Ok(json!({"delta": applied?.0}))
@@ -4005,6 +4135,7 @@ fn build() -> Vec<CommandSpec> {
             if clips.is_empty() {
                 return Err(bad("effects.apply", "audio effects need an audio clip (or a video clip with linked audio)"));
             }
+            let clips = unlocked_effect_targets(s, &clips)?;
             let (fw, fh) = s.active_sequence().map(|q| (q.settings.width, q.settings.height)).unwrap_or((1920, 1080));
             let label = format!("Apply {}", def.name);
             // standard effects run on the clip's source picture, so "auto" points (the centre) are
@@ -4047,6 +4178,7 @@ fn build() -> Vec<CommandSpec> {
         cmd!("effects.remove", "Remove Effect", [], None, r#"{"clip":id,"index":n}"#, has_seq, |s, p| {
             let c = clip_p(p, "clip").ok_or_else(|| bad("effects.remove", "need `clip`"))?;
             let idx = u64_p(p, "index").ok_or_else(|| bad("effects.remove", "need `index`"))? as usize;
+            unlocked_effect_targets(s, &[c])?;
             // the selected effect: where it is, and its selection once the effect at `idx` is gone
             let effects = s.active_sequence().and_then(|q| q.find_item(c)).map(|(_, it)| it.effects.clone()).unwrap_or_default();
             let sel = s.state.selected_effect.clone().filter(|e| e.clip == c).and_then(|e| e.index(&effects));
@@ -4095,6 +4227,7 @@ fn build() -> Vec<CommandSpec> {
             has_seq,
             |s, p| {
                 let c = clip_p(p, "clip").ok_or_else(|| bad("effects.setParam", "need `clip`"))?;
+                unlocked_effect_targets(s, &[c])?;
                 let pid = str_p(p, "param").ok_or_else(|| bad("effects.setParam", "need `param`"))?.to_string();
                 let val = p.get("value").cloned().ok_or_else(|| bad("effects.setParam", "need `value`"))?;
                 let eff = p.get("effect").cloned().unwrap_or(json!("motion"));

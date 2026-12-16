@@ -38,7 +38,7 @@ fn mb(b: u64) -> String {
     if b >= 1 << 30 { format!("{:.2} GB", b as f64 / (1u64 << 30) as f64) } else { format!("{:.1} MB", b as f64 / (1u64 << 20) as f64) }
 }
 
-/// The selected items that are file media, the ones a proxy can be attached to.
+/// The selected items that are file media, the ones a proxy can be attached to and Make Offline acts on.
 fn file_clips(app: &FilmcraftApp) -> Vec<u64> {
     let project = &app.session.project;
     let file = |id: &filmcraft_project::ItemId| {
@@ -65,8 +65,9 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
             Some(r)
         }
         "media.makeOffline" => Some(enabled(app, id).and_then(|_| {
-            // The clips the dialog counts are the ones it makes offline, whatever is selected when it is accepted.
-            let items: Vec<u64> = app.session.state.project_selection.iter().map(|i| i.0).collect();
+            // The clips the dialog counts are the ones it makes offline, whatever is selected when it is accepted: the
+            // selected file media, since bins, sequences and generated clips have no file to take offline.
+            let items = file_clips(app);
             let count = items.len();
             let form = HostedParamDialog::command(ctx, "makeOffline", DialogFields::new(), move |fields| {
                 ParamDialog::command(
@@ -944,6 +945,8 @@ fn finish(host: &craft::ui::shell::WindowDialogs, mut update: Update) {
 
 fn run_link_request(app: &mut FilmcraftApp, request: RelinkRequest<u64>, mut params: Value, slot: Located) -> Update {
     match request {
+        // No folder was typed: nothing was searched, so the dialog asks for one instead of saying nothing matched.
+        RelinkRequest::Search { folder, .. } if folder.is_empty() => Update { message: Some(tl!("Choose a folder to search.").into()), ..Update::default() },
         RelinkRequest::Search { key, folder, exact_names, .. } => {
             params["folder"] = json!(folder);
             params["item"] = json!(key);

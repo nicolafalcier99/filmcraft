@@ -58,6 +58,45 @@ fn unlinked_rate_stretch_leaves_the_partner_alone() {
     assert_eq!(state(&s, sound).1, before_a.1 + s.sequence_rate().tick_of(12), "the linked audio follows");
 }
 
+/// A rate stretch gives a linked picture and its sound one speed, also when the sound was trimmed apart (Alt) between
+/// two frames so the two differ in length: the picture's edges stay on frames, each member keeps its media, and the
+/// command answers the speed both took. A stretch asked between two frames on the sound moves the picture by whole
+/// frames.
+#[test]
+fn rate_stretch_of_a_split_linked_pair_gives_one_speed_and_keeps_video_on_frames() {
+    let media = |s: &Session, id: ClipId| {
+        let (_, it) = s.active_sequence().unwrap().find_item(id).unwrap();
+        it.source_out() - it.source_in
+    };
+    for edge in ["in", "out"] {
+        for on_sound in [false, true] {
+            let (mut s, video, sound) = linked_pair();
+            let rate = s.sequence_rate();
+            let between = Tick(rate.frame_duration().0 / 3);
+            let cut = if edge == "in" { between } else { -between };
+            s.execute("timeline.trim", json!({"clip": sound.0, "edge": edge, "mode": "regular", "delta": cut.0, "linked": false})).unwrap();
+            let lengths = (state(&s, video).1, state(&s, sound).1);
+            assert_ne!(lengths.0, lengths.1, "{edge}: the sound is now shorter than the picture");
+            let before = (media(&s, video), media(&s, sound));
+            // a whole-frame stretch from the picture, or one between two frames from the sound
+            let (target, delta) = if on_sound { (sound, rate.tick_of(10) + Tick(1_000_000_000)) } else { (video, rate.tick_of(10)) };
+            let r = s.execute("timeline.rateStretch", json!({"clip": target.0, "edge": edge, "delta": delta.0})).unwrap();
+            let q = s.active_sequence().unwrap();
+            let (v, a) = (q.find_item(video).unwrap().1, q.find_item(sound).unwrap().1);
+            let what = format!("{edge} edge from the {}", if on_sound { "sound" } else { "picture" });
+            assert_ne!(v.duration, lengths.0, "{what}: the picture is stretched");
+            assert_ne!(a.duration, lengths.1, "{what}: the sound is stretched");
+            assert!((v.speed - a.speed).abs() < 1e-12, "{what}: one speed for the pair: picture {} sound {}", v.speed, a.speed);
+            assert!((r["speed"].as_f64().unwrap() - v.speed).abs() < 1e-12, "{what}: the command answers the pair's speed");
+            assert_eq!((rate.snap(v.start), rate.snap(v.end())), (v.start, v.end()), "{what}: the picture stays on frames");
+            for (name, it, src) in [("picture", v, before.0), ("sound", a, before.1)] {
+                let used = it.duration.0 as f64 * it.speed;
+                assert!((used - src.0 as f64).abs() <= 1.0, "{what}: the {name} keeps its media: {used} of {}", src.0);
+            }
+        }
+    }
+}
+
 /// A picture edge stays on the frame grid through a linked trim: a delta asked between two frames, and a trim stopped
 /// by a partner whose edge stands between two frames (sound trimmed apart with Alt), move the pair by whole frames, so
 /// the sound keeps its offset from the picture.

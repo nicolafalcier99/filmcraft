@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use super::preview::carried_move;
 use crate::FilmcraftApp;
 use crate::dock::PanelKind;
-use crate::panels::mixer::{FADER_RANGE, FADER_SCALE};
+use crate::panels::mixer::{self, FADER_RANGE, FADER_SCALE};
 use crate::panels::timeline_volume::VolumesDrag;
 use crate::state::Tool;
 
@@ -386,7 +386,9 @@ fn work_area(app: &mut FilmcraftApp, event: &DragEvent<craft::timeline::TimeRang
         DragEvent::Set(r) => (r, true),
         _ => return,
     };
-    let (start, end) = (range.start, if clamp { range.end().min(end_limit) } else { range.end() });
+    // a snap onto an audio edge between two frames still leaves the work area on frames, as the playhead lands
+    let rate = app.session.sequence_rate();
+    let (start, end) = (rate.snap_nearest(range.start), rate.snap_nearest(if clamp { range.end().min(end_limit) } else { range.end() }));
     // a double click past the end of the sequence leaves the bar as it is
     if end > start {
         exec(app, "sequence.setWorkArea", json!({"start": start.0, "end": end.0}));
@@ -511,16 +513,24 @@ fn switch_track(app: &mut FilmcraftApp, track: craft::timeline::TrackId, switch:
     };
     let kind = seq.track(TrackId(track.0)).map(|t| t.kind);
     let same_kind: Vec<&filmcraft_project::Track> = seq.all_tracks().filter(|t| Some(t.kind) == kind).collect();
+    let mute = matches!(switch, TrackSwitch::Muted);
+    let at = app.session.playhead();
+    // the tracks whose Mute is heard from their automation: there the header shows that, and a click keys it
+    let keyed: Vec<u64> = same_kind.iter().filter(|t| mute && mixer::mute_follows_automation(t)).map(|t| t.id.0).collect();
     // the command and its parameters for everything this click changes
-    let set = |id: u64, value: bool| (command, json!({"track": id, key: value}));
+    let set = |id: u64, value: bool| {
+        if keyed.contains(&id) { ("mixer.setValue", mixer::mute_key(TrackId(id), value, at)) } else { (command, json!({"track": id, key: value})) }
+    };
     let changes: Vec<(&str, Value)> = match (reach, switch) {
         // A source goes to one track only, so a source patch is never set on all of them.
         (Reach::One, _) | (Reach::Every, TrackSwitch::SourcePatch) => vec![set(track.0, value)],
         (Reach::Every, _) => same_kind.iter().map(|t| set(t.id.0, value)).collect(),
         // Not the click's value: on a mute that would mute the track that was clicked.
         (Reach::Only, TrackSwitch::Enabled | TrackSwitch::Muted) => {
-            let mute = matches!(switch, TrackSwitch::Muted);
-            let tracks = same_kind.iter().map(|t| Shown { track: t.id.0, value: Some(if mute { t.muted } else { t.enabled }), solo: mute && t.solo });
+            let tracks = same_kind.iter().map(|t| {
+                let value = if mute { mixer::mute_shown(app, t, at) } else { t.enabled };
+                Shown { track: t.id.0, value: Some(value), solo: mute && t.solo }
+            });
             let submixes = seq.submix_tracks.iter().filter(|_| mute).map(|t| Shown { track: t.id.0, value: None, solo: t.solo });
             let now: Vec<Shown> = tracks.chain(submixes).collect();
             let then = show_only(app, key, &now, track.0, !mute);

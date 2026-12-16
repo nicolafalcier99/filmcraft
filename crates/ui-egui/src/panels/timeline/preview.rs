@@ -144,7 +144,8 @@ pub(super) fn carried_move(app: &FilmcraftApp, seq: &Sequence, named: &[ClipId],
         filmcraft_engine::commands::with_groups_and_links(&app.session, named).into_iter().filter(|c| !named.contains(c)).collect()
     };
     if partners.is_empty() {
-        let clips = named.iter().map(|&c| (c, land(c, track_delta))).collect();
+        let clips: Vec<(ClipId, Option<TrackId>)> = named.iter().map(|&c| (c, land(c, track_delta))).collect();
+        let delta = on_frames(seq, &clips, delta);
         return CarriedMove { clips, delta, partners: false };
     }
     // (clip, whether it is on a video track, its row, the rows there are)
@@ -165,7 +166,23 @@ pub(super) fn carried_move(app: &FilmcraftApp, seq: &Sequence, named: &[ClipId],
     let clips: Vec<(ClipId, Option<TrackId>)> =
         places.iter().map(|&(c, at)| (c, land(c, if at.is_some_and(|(video, ..)| video) { video_rows } else { audio_rows }))).collect();
     let first = clips.iter().filter(|(_, to)| to.is_some()).filter_map(|(c, _)| seq.find_item(*c)).map(|(_, it)| it.start).min().unwrap_or(Tick::ZERO);
-    CarriedMove { clips, delta: delta.max(-first), partners: true }
+    let delta = on_frames(seq, &clips, delta.max(-first));
+    CarriedMove { clips, delta, partners: true }
+}
+
+/// `delta`, changed so the first picture clip of the move lands on the nearest frame, as
+/// `timeline.move` puts it: the preview then shows where the drop lands. A move that only changes
+/// track keeps every time.
+fn on_frames(seq: &Sequence, clips: &[(ClipId, Option<TrackId>)], delta: Tick) -> Tick {
+    if delta == Tick::ZERO {
+        return delta;
+    }
+    let video = |to: &Option<TrackId>| to.is_some_and(|t| seq.video_tracks.iter().any(|v| v.id == t));
+    let Some(start) = clips.iter().filter(|(_, to)| video(to)).filter_map(|(c, _)| seq.find_item(*c)).map(|(_, it)| it.start).min() else {
+        return delta;
+    };
+    let rate = seq.settings.frame_rate;
+    (rate.snap_nearest(start + delta) - start).max(-start)
 }
 
 /// The app's id of a framework clip id: both wrap the same number.
@@ -177,6 +194,17 @@ fn engine_edge(edge: ClipEdge) -> filmcraft_edit::Edge {
     match edge {
         ClipEdge::In => filmcraft_edit::Edge::In,
         ClipEdge::Out => filmcraft_edit::Edge::Out,
+    }
+}
+
+/// The delta the release of a trim of `clip`'s `edge` by `delta` applies, `mode` a regular trim or a ripple, and why the
+/// release refuses it (a ripple that would break sync): a refused trim leaves the edge where it is. A caption is no
+/// clip of the sequence and keeps the delta asked.
+fn released_trim(app: &FilmcraftApp, clip: ClipId, edge: ClipEdge, mode: filmcraft_edit::TrimMode, delta: Tick, linked: bool) -> (Tick, Option<String>) {
+    match filmcraft_engine::commands::trim_delta_linked(&app.session, clip, engine_edge(edge), mode, delta, linked) {
+        Ok(applied) => (applied, None),
+        Err(e) if app.session.active_sequence().is_some_and(|seq| seq.find_item(clip).is_some()) => (Tick::ZERO, Some(e.to_string())),
+        Err(_) => (delta, None),
     }
 }
 
@@ -376,9 +404,12 @@ impl ClipGesture {
                     TrimKind::Ripple => Some(filmcraft_edit::TrimMode::Ripple),
                     _ => None,
                 };
-                let delta = &mode
-                    .and_then(|mode| filmcraft_engine::commands::trim_delta_linked(&app.session, *clip, engine_edge(*edge), mode, *delta, *linked).ok())
-                    .unwrap_or(*delta);
+                let (applied, refused) = match mode {
+                    Some(mode) => released_trim(app, *clip, *edge, mode, *delta, *linked),
+                    None => (*delta, None),
+                };
+                let delta = &applied;
+                g.tip = refused;
                 for c in Self::partners(app, *clip, *linked) {
                     if let Some((_, it)) = seq.find_item(c) {
                         g.edge_moved(it, engine_edge(*edge), *delta);
@@ -607,6 +638,28 @@ mod tests {
         }
     }
 
+    /// b13-clip-drags#3: a ripple the release refuses (the demo's sync-locked music bed is in the way of a shorter first
+    /// clip) is drawn as the release leaves it, the clip and its linked sound unchanged, and its tip gives the reason the
+    /// release gives.
+    #[test]
+    fn a_ripple_the_release_refuses_is_drawn_unchanged_with_its_reason() {
+        let (mut app, seq) = demo();
+        let first = seq.video_tracks[0].items[0].clone();
+        let delta = Tick(-12 * seq.settings.frame_rate.frame_duration().0);
+        let p = update(&app, ClipEdit::Trim { clip: fw_clip(first.id), edge: ClipEdge::Out, kind: TrimKind::Ripple, delta, linked: true });
+        let params = serde_json::json!({"clip": first.id.0, "edge": "out", "mode": "ripple", "delta": delta.0, "linked": true});
+        let refused = app.session.execute("timeline.trim", params).expect_err("premise: the release refuses the ripple");
+        let partners = filmcraft_engine::commands::with_links(&app.session, &[first.id]);
+        assert!(partners.len() > 1, "premise: the clip has linked sound");
+        for c in partners {
+            let was = seq.find_item(c).unwrap().1;
+            let shown = p.span(c).map(|(start, duration, _)| (start, duration));
+            assert!(shown.is_none_or(|shown| shown == (was.start, was.duration)), "{} is drawn where the release leaves it", was.name);
+        }
+        assert_eq!(p.tip(), Some(refused.to_string()), "the tip says why the release refuses it");
+        assert_eq!(p.delta(first.id), Some(Tick::ZERO), "the running delta is the one the release applies");
+    }
+
     /// The transitions of the active sequence: their clips and their span.
     fn transition_spans(app: &FilmcraftApp) -> HashMap<TransitionId, ([Option<ClipId>; 2], (Tick, Tick))> {
         let seq = app.session.active_sequence().unwrap();
@@ -731,7 +784,9 @@ mod tests {
         let p = update(&app, ClipEdit::Roll { left: fw_clip(left.id), right: fw_clip(right.id), delta });
         assert_same_media(&left, p.item(left.id).unwrap());
         assert_same_media(&right, p.item(right.id).unwrap());
-        assert_eq!(p.item(right.id).unwrap().start, right.start + delta);
+        // the demo's sound is linked to pictures, so the roll stops on the whole frame inside the half second
+        let frame = seq.settings.frame_rate.frame_duration();
+        assert_eq!(p.item(right.id).unwrap().start, right.start + Tick(delta.0 / frame.0 * frame.0));
         // Rate Stretch keeps the same media in a new length: drawn from the original item
         let p = update(&app, ClipEdit::Trim { clip: fw_clip(left.id), edge: ClipEdge::Out, kind: TrimKind::Stretch, delta, linked: true });
         assert!(p.item(left.id).is_none() && p.span(left.id).is_some());

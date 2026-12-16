@@ -253,6 +253,10 @@ fn effect_preview(app: &FilmcraftApp, seq: &Sequence, spot: &Spot, effect: &str)
         let plan = transition_plan(app, seq, effect, &l, spot.at)?;
         return Some(DropPreview::span(l.track, plan.range, plan.cut, plan.label));
     }
+    // a locked track takes no effect or preset, as it takes no transition: no outline, no drop
+    if l.locked {
+        return None;
+    }
     Some(DropPreview::outline(l.track, TimeRange::new(l.start, l.end - l.start)))
 }
 
@@ -375,7 +379,9 @@ fn apply_effect(app: &mut FilmcraftApp, spot: &Spot, effect: &str) {
         } else {
             None
         };
-        let whole = transition.is_none() && app.session.state.selection.contains(&l.clip);
+        // a clip on a locked track is sent alone, so the engine's refusal names the lock and the
+        // rest of the selection is not changed in its place
+        let whole = transition.is_none() && !l.locked && app.session.state.selection.contains(&l.clip);
         (l.clip, whole, transition)
     };
     let clips: Vec<u64> = if whole { app.session.state.selection.iter().map(|c| c.0).collect() } else { vec![clip.0] };

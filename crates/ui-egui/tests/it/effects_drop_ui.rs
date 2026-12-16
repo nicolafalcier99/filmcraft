@@ -57,3 +57,32 @@ fn an_effect_dropped_on_a_selected_clip_lands_on_the_whole_selection() {
     let now = &d.app().session.state.selection;
     assert!(now.contains(&ClipId(c)) && !now.contains(&ClipId(a)) && !now.contains(&ClipId(b)), "{now:?}");
 }
+
+/// An effect dragged onto a clip of a locked track is refused, as a dropped transition already
+/// is: no effect lands, nothing becomes selected and no undo step is added. Unlocked, the same
+/// drag puts the effect on that clip.
+#[test]
+fn an_effect_dropped_on_a_locked_clip_changes_nothing() {
+    let mut d = Driver::demo();
+    let seq = d.exec("sequence.inspect", json!({}));
+    let first = |track: usize| seq["video"][track]["items"].as_array().and_then(|items| items.first()).and_then(|c| c["clip"].as_u64());
+    let (Some(clip), Some(other)) = (first(0), first(1)) else { panic!("V1 and V2 hold clips: {seq}") };
+    d.ok("ui.panel.show", json!({"panel": "Effects"}));
+    d.ok("ui.set", json!({"effectsSearch": "Gaussian Blur"}));
+    d.exec("timeline.select", json!({"clips": [other]}));
+    d.exec("timeline.setTrack", json!({"track": "V1", "locked": true}));
+    let selected = d.app().session.state.selection.clone();
+    let undo = d.app().session.history.undo.len();
+    let project = d.app().session.project.clone();
+
+    d.drop_on("gaussian_blur", clip);
+    assert_eq!(d.count(clip, "gaussian_blur"), 0, "a locked clip takes no effect");
+    assert!(*d.app().session.project == *project, "the drop changed the project");
+    assert_eq!(d.app().session.state.selection, selected, "a refused drop selects nothing");
+    assert_eq!(d.app().session.history.undo.len(), undo, "a refused drop adds no undo step");
+
+    // unlocked, the same drag lands
+    d.exec("timeline.setTrack", json!({"track": "V1", "locked": false}));
+    d.drop_on("gaussian_blur", clip);
+    assert_eq!(d.count(clip, "gaussian_blur"), 1, "the unlocked clip takes the effect");
+}

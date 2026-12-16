@@ -210,7 +210,9 @@ editing anything: `previous` / `in` / `out` / `next` (null where no clip touches
 those of the media its chain of subclips ends in), `shown` (the linked picture when the dragged clip is
 sound), `delta` (the slip after clamping at the media's ends), `offsetFrames`, `atLimit` and `clips`
 (each slipped clip's new `sourceIn` / `sourceOut`). Linked partners are clamped together, as
-`timeline.slip` does them.
+`timeline.slip` does them. When the clip or a linked partner is picture, both commands slip by whole
+sequence frames: `delta` goes to the nearest frame, and a slip held back by a media end stops on the
+last whole frame before it; sound alone slips by the exact `delta`.
 
 **Replace With Clip**: `clip.replaceFromSource`, `clip.replaceFromSourceMatchFrame` and
 `clip.replaceFromBin {clips?, item?, keepSourceIn?}` swap the media of the clips and return

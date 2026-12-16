@@ -898,6 +898,37 @@ fn media_browser_count_never_selects_more_than_it_lists() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The Media Browser opened on `folder` (whose `last` entry shows once it is listed): its count line's numbers, and its
+/// words with the numbers taken out.
+fn media_browser_count_in(d: &mut Driver, folder: &std::path::Path, last: &str) -> (Vec<usize>, String) {
+    d.exec("mediaBrowser.navigate", json!({"path": folder.to_string_lossy()}));
+    d.frames(3);
+    d.wait_for(&format!("mediaBrowser.entry.{last}"));
+    let words: String = d.label("mediaBrowser.count").chars().filter(|c| !c.is_ascii_digit()).collect();
+    (media_browser_counts(d), words)
+}
+
+/// One listed row is counted in the singular: the words of the count line for one row differ from those for two.
+#[test]
+fn media_browser_count_of_one_row_is_singular() {
+    let dir = std::env::temp_dir().join(format!("fc-mb-ui-singular-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let (one, two) = (dir.join("One"), dir.join("Two"));
+    std::fs::create_dir_all(one.join("Shoot-A")).unwrap();
+    for name in ["Shoot-A", "Shoot-B"] {
+        std::fs::create_dir_all(two.join(name)).unwrap();
+    }
+    let mut d = Driver::with(Session::default());
+    d.ok("ui.panel.show", json!({"panel": "MediaBrowser"}));
+    d.ok("ui.set", json!({"focused": "MediaBrowser"}));
+    let (single, single_words) = media_browser_count_in(&mut d, &one, "Shoot-A");
+    let (double, double_words) = media_browser_count_in(&mut d, &two, "Shoot-B");
+    assert_eq!(single, [1], "nothing selected: one row listed");
+    assert_eq!(double, [2], "nothing selected: two rows listed");
+    assert_ne!(single_words, double_words, "one row is not counted as several: {single_words:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn media_browser_column_dragged_past_the_header_is_still_saved() {
     let dir = media_dir("resize-out");

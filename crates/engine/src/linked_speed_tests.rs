@@ -196,3 +196,87 @@ fn maintain_audio_pitch_leaves_a_locked_linked_sound_alone() {
     assert!(flag(&s, picture), "the picture's own setting changes");
     assert!(!flag(&s, sound), "the locked sound keeps its setting");
 }
+
+/// `t` stands on a sample of the sequence's sample rate.
+fn on_sample(s: &Session, t: Tick) -> bool {
+    let per_second = i64::from(s.active_sequence().unwrap().settings.sample_rate);
+    Tick::from_units(t.to_units_floor(per_second), per_second) == t
+}
+
+/// One sample of the sequence's sample rate.
+fn one_sample(s: &Session) -> Tick {
+    Tick::from_units(1, i64::from(s.active_sequence().unwrap().settings.sample_rate))
+}
+
+/// The picture edges of the sequence that stand between two frames.
+fn pictures_off_frames(s: &Session) -> Vec<(ClipId, Tick, Tick)> {
+    let rate = s.sequence_rate();
+    let q = s.active_sequence().unwrap();
+    let items = q.video_tracks.iter().flat_map(|t| t.items.iter());
+    items.filter(|i| rate.snap(i.start) != i.start || rate.snap(i.end()) != i.end()).map(|i| (i.id, i.start, i.end())).collect()
+}
+
+/// Speed/Duration on a sound alone whose length is an odd number of samples (here after a one-sample trim): 200%
+/// halved it to half a sample, so the sound ended between two samples.
+#[test]
+fn speed_on_a_sound_alone_keeps_its_end_on_a_sample() {
+    let mut s = Session::default();
+    let [_, (_, sound2), (picture3, sound3)] = three_clips(&mut s);
+    let sample = one_sample(&s);
+    s.execute("timeline.trim", json!({"clip": sound2.0, "edge": "in", "mode": "regular", "delta": sample.0, "linked": false})).unwrap();
+    let (start, end) = range(&s, sound2);
+    assert!(on_sample(&s, start) && on_sample(&s, end), "fixture: the trimmed sound stands on samples");
+    let later = (range(&s, picture3), range(&s, sound3));
+    s.execute("sequence.linkedSelection", json!({"on": false})).unwrap();
+    s.execute("clip.speedDuration", json!({"clips": [sound2.0], "speed": 200})).unwrap();
+    s.active_sequence().unwrap().check().unwrap();
+    let (now_start, now_end) = range(&s, sound2);
+    assert_eq!(now_start, start, "the sound keeps its start");
+    assert!(on_sample(&s, now_end), "the sound ends on a sample: {now_end:?}");
+    assert!(((now_end - now_start) - Tick((end - start).0 / 2)).abs() <= sample, "the sound is half as long, within a sample");
+    assert_eq!((range(&s, picture3), range(&s, sound3)), later, "without ripple nothing later moves");
+}
+
+/// Speed/Duration with Ripple on a sound alone moved the sync-locked pictures after it by the sound's change in
+/// length, which was no whole number of frames, so every later picture stood between two frames.
+#[test]
+fn speed_with_ripple_on_a_sound_alone_moves_later_pictures_by_whole_frames() {
+    let mut s = Session::default();
+    let [_, (picture2, sound2), (picture3, sound3)] = three_clips(&mut s);
+    let sample = one_sample(&s);
+    s.execute("timeline.trim", json!({"clip": sound2.0, "edge": "in", "mode": "regular", "delta": sample.0, "linked": false})).unwrap();
+    s.execute("sequence.linkedSelection", json!({"on": false})).unwrap();
+    // the sound plays alone: its picture is gone, so the later picture has room to move up
+    s.execute("timeline.select", json!({"clips": [picture2.0]})).unwrap();
+    s.execute("edit.clear", json!({})).unwrap();
+    let (picture3_at, sound3_at) = (range(&s, picture3).0, range(&s, sound3).0);
+    s.execute("clip.speedDuration", json!({"clips": [sound2.0], "speed": 200, "ripple": true})).unwrap();
+    s.active_sequence().unwrap().check().unwrap();
+    let off = pictures_off_frames(&s);
+    assert!(off.is_empty(), "every picture edge stands on a frame: {off:?}");
+    let (_, end) = range(&s, sound2);
+    assert!(on_sample(&s, end), "the sound ends on a sample: {end:?}");
+    let moved = range(&s, picture3).0 - picture3_at;
+    assert!(moved < Tick::ZERO, "the later clips move up");
+    assert_eq!(range(&s, sound3).0 - sound3_at, moved, "the later sound moves with its picture");
+    assert!(end <= range(&s, sound3).0, "the faster sound does not run into the next one");
+}
+
+/// A split edit whose sound ends half a frame before its picture: Speed/Duration with Ripple moved the later clips by
+/// the sound's change in length, half a frame off the picture's, so the later pictures stood between two frames.
+#[test]
+fn speed_with_ripple_on_a_split_edit_between_frames_keeps_later_pictures_on_frames() {
+    let mut s = Session::default();
+    let [_, (picture2, sound2), (picture3, sound3)] = three_clips(&mut s);
+    let half = Tick(s.sequence_rate().frame_duration().0 / 2);
+    s.execute("timeline.trim", json!({"clip": sound2.0, "edge": "out", "mode": "regular", "delta": -half.0, "linked": false})).unwrap();
+    let (picture3_at, sound3_at) = (range(&s, picture3).0, range(&s, sound3).0);
+    s.execute("clip.speedDuration", json!({"clips": [picture2.0], "speed": 200, "ripple": true})).unwrap();
+    s.active_sequence().unwrap().check().unwrap();
+    let off = pictures_off_frames(&s);
+    assert!(off.is_empty(), "every picture edge stands on a frame: {off:?}");
+    let moved = range(&s, picture3).0 - picture3_at;
+    assert!(moved < Tick::ZERO, "the later clips move up");
+    assert_eq!(range(&s, sound3).0 - sound3_at, moved, "the later sound moves with its picture");
+    assert!(range(&s, sound2).1 <= range(&s, sound3).0 && range(&s, picture2).1 <= range(&s, picture3).0, "nothing runs into the next clip");
+}

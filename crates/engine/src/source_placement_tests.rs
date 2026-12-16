@@ -370,8 +370,9 @@ fn sub_frame_place_ends_at_requested_end_and_inspect_matches_export_frames() {
     assert_eq!(frames, 120);
 }
 
-/// A sequence that ends between frames (a clip moved to a sub-frame time) still reports the
-/// frame count export renders, the partial last frame included.
+/// A sequence that ends between frames (a sound clip moved on its own to a sub-frame time; a
+/// picture would land on a frame) still reports the frame count export renders, the partial last
+/// frame included.
 #[test]
 fn inspect_duration_frames_counts_a_partial_last_frame_like_export() {
     let mut s = setup();
@@ -380,7 +381,7 @@ fn inspect_duration_frames_counts_a_partial_last_frame_like_export() {
     let clips: Vec<u64> = placed["clips"].as_array().unwrap().iter().filter_map(|v| v.as_u64()).collect();
     let tracks = s.active_sequence().map(|q| (q.video_tracks[0].id.0, q.audio_tracks[0].id.0)).unwrap();
     let t = rate.frame_duration().0 / 3;
-    s.execute("timeline.move", json!({"moves":[{"clip":clips[0],"track":tracks.0,"time":t},{"clip":clips[1],"track":tracks.1,"time":t}]})).unwrap();
+    s.execute("timeline.move", json!({"moves":[{"clip":clips[1],"track":tracks.1,"time":t}],"linked":false})).unwrap();
     let js = s.execute("sequence.inspect", json!({})).unwrap();
     let frames = s.execute("export.resolve", json!({})).unwrap()["frames"].clone();
     assert_eq!(js["durationFrames"], frames);
@@ -472,6 +473,41 @@ fn program_in_and_out_limit_a_source_edit_without_an_out() {
                 let (now_track, clip) = q.find_item(*id).unwrap();
                 assert_eq!(now_track, *track);
                 assert_eq!((clip.start, clip.duration, clip.source_in), (*start + shift, *duration, *sin), "{command} {source_in:?}");
+            }
+        }
+    }
+}
+
+/// Three-point editing: a Program Out with no In back-times Insert and Overwrite, so the source
+/// range ends at the end of the Out frame instead of starting at the playhead. An edit longer than
+/// the time before the Out starts at the sequence start, never before it.
+#[test]
+fn program_out_alone_back_times_the_source_range() {
+    for command in ["source.insert", "source.overwrite"] {
+        for out in [200, 5] {
+            let mut s = Session::default();
+            s.execute("file.openDemoProject", json!({})).unwrap();
+            s.execute("source.open", json!({"item": 9})).unwrap();
+            s.execute("markers.markIn", json!({"frame": 30, "target": "source"})).unwrap();
+            s.execute("markers.markOut", json!({"frame": 50, "target": "source"})).unwrap();
+            s.execute("markers.markOut", json!({"frame": out, "target": "program"})).unwrap();
+            s.execute("playhead.set", json!({"frame": 102})).unwrap();
+            let playhead = s.playhead();
+            let q = s.active_sequence().unwrap();
+            assert_eq!(q.mark_in, None);
+            let end = marked_end(q.mark_out, q.settings.frame_rate).unwrap();
+            let v = s.execute(command, json!({})).unwrap();
+            let ids: Vec<ClipId> = v["clips"].as_array().unwrap().iter().map(|id| ClipId(id.as_u64().unwrap())).collect();
+            assert!(!ids.is_empty());
+            let q = s.active_sequence().unwrap();
+            for id in &ids {
+                let (_, clip) = q.find_item(*id).unwrap();
+                assert_ne!(clip.start, playhead, "{command}, Out {out}: the Out mark is used, not the playhead");
+                if clip.duration < end {
+                    assert_eq!(clip.end(), end, "{command}, Out {out}: the source range ends at the end of the Out frame");
+                } else {
+                    assert_eq!(clip.start, Tick::ZERO, "{command}, Out {out}: a back-timed edit starts no earlier than the sequence");
+                }
             }
         }
     }

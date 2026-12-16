@@ -70,14 +70,18 @@ fn shown_keys(it: &TrackItem) -> impl Iterator<Item = (Tick, &filmcraft_project:
 /// keyframes otherwise. The keys sit at the timeline times their media times play at; keys trimmed off the clip are
 /// not shown. `None` for a clip without a Volume effect.
 pub(super) fn clip_line(it: &TrackItem) -> Option<LineData> {
-    level(it)?;
+    let animated = !level(it)?.keyframes.is_empty();
     let end = Tick(it.start.0.saturating_add(it.duration.0.max(0)));
     let keys: Vec<ValueKey> = shown_keys(it).map(|(t, k)| ValueKey::new(t, position(k.value.as_f64().unwrap_or(0.0)))).collect();
     // a level that is not animated has no keys: the clip's two ends make its flat line
     let mut anchors = vec![it.start, end];
     anchors.extend(keys.iter().map(|k| k.at));
     let points = sampled(anchors, |t| position(level_at(it, t)));
-    Some(LineData { points, keys, name: None, key: format!("timeline.clip.{}.volume", it.id.0) })
+    // A level that is not animated reads in dB, worded as the mixer words a level ("-6.0 dB"), not as its place on the
+    // fader.
+    let steady = (!animated).then(|| level_at(it, it.start)).filter(|db| db.is_finite());
+    let text = steady.map(|db| format!("{} dB", super::mixer::db_text(db)));
+    Some(LineData { points, keys, name: None, text, key: format!("timeline.clip.{}.volume", it.id.0) })
 }
 
 /// The media time and level (dB) of each keyframe of `it` that the Volume line shows at one of the timeline times `at`.

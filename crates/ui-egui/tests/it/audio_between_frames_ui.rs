@@ -133,3 +133,35 @@ fn a_linked_pair_stays_on_frames_with_the_switch_on() {
     assert_eq!(picture, sound, "the picture and its sound end together");
     assert!(d.on_grids(sound).0, "on a frame: {sound:?}");
 }
+
+/// An audio edge left between two frames while the switch was on is still a snap target once it is off. A picture
+/// dragged onto it lands on the nearest frame, as it does with the switch on, not on the edge between two frames.
+#[test]
+fn with_the_switch_off_a_picture_snapped_to_an_audio_edge_between_frames_lands_on_a_frame() {
+    let mut d = Driver::demo();
+    let (music, ..) = d.clips();
+    let (picture, rate, samples) = {
+        let seq = d.harness.state().session.active_sequence().expect("sequence");
+        (seq.video_tracks[1].items[0].id.0, seq.settings.frame_rate, FrameRate::new(i64::from(seq.settings.sample_rate), 1))
+    };
+    let (start, _) = d.span(picture);
+    let (_, end) = d.span(music);
+    // the music ends a few hundred samples after a frame, left of the picture
+    let target = rate.snap_nearest(start.mul_ratio(2, 5)) + samples.tick_of(300);
+    assert!(target < start && target < end, "premise: the picture can be dragged left onto the music's new end");
+    d.exec("timeline.trim", json!({"clip": music, "edge": "out", "mode": "regular", "delta": (target - end).0}));
+    assert_eq!(d.on_grids(d.span(music).1), (false, true), "premise: the music ends between two frames");
+    d.exec("sequence.snap", json!({"on": true}));
+    d.frames(2);
+    // `ui.timeline.locate` answers with points 2 px inside the edges, and the centre of a clip without one
+    let x = |v: &Value| v["x"].as_f64().expect("x") as f32;
+    let from = x(&d.ok("ui.timeline.locate", json!({"clip": picture, "edge": "in"}))) - 2.0;
+    let to = x(&d.ok("ui.timeline.locate", json!({"clip": music, "edge": "out"}))) + 2.0;
+    let centre = d.ok("ui.timeline.locate", json!({"clip": picture}));
+    let (cx, cy) = (x(&centre), centre["y"].as_f64().expect("y") as f32);
+    pointer_drag(&mut d, pos2(cx, cy), pos2(cx + to - from, cy), 12);
+    d.frames(2);
+    let (at, until) = d.span(picture);
+    assert!(at < start && (at - target).abs() < rate.frame_duration(), "the picture snapped to the music's end: {at:?}, {target:?}");
+    assert!(d.on_grids(at).0 && d.on_grids(until).0, "and it starts and ends on frames: {at:?}..{until:?}");
+}

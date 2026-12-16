@@ -25,7 +25,8 @@ pub(super) fn grid(app: &FilmcraftApp, seq: &Sequence, track: TrackId) -> Option
 /// `edit` as it is shown and applied: on frames again where it takes anything but audio clips. An edit that moves what
 /// comes after it on other tracks (a ripple trim, an insert, a track select drag, a cut through all tracks) takes
 /// pictures and captions with it, so it stays on frames too. An insert lands on a frame, switch on or off: it cuts every
-/// sync-locked track where its first clip lands, and that clip may start between frames.
+/// sync-locked track where its first clip lands, and that clip may start between frames. A move that takes a picture
+/// goes by whole frames, switch on or off: a snap onto an audio edge left between frames would put it between them.
 pub(super) fn held(app: &FilmcraftApp, edit: &ClipEdit) -> ClipEdit {
     let mut edit = edit.clone();
     let Some(seq) = app.session.active_sequence() else { return edit };
@@ -43,14 +44,14 @@ pub(super) fn held(app: &FilmcraftApp, edit: &ClipEdit) -> ClipEdit {
         }
         return edit;
     }
-    if !app.ui.extras.audio_between_frames {
-        return edit;
-    }
+    let between_frames = app.ui.extras.audio_between_frames;
     let audio_only = |clips: &[ClipId]| {
         clips.iter().all(|clip| seq.find_item(*clip).and_then(|(track, _)| seq.track(track)).is_some_and(|track| track.kind == TrackKind::Audio))
     };
     let with_links = |clips: &[ClipId]| filmcraft_engine::commands::with_links(&app.session, clips);
     match &mut edit {
+        // switch on or off: an audio edge left between frames while the switch was on is still a snap target once it is
+        // off, and a picture snapped onto it would land between frames
         ClipEdit::Move { clips, delta, track_delta, copy, .. } => {
             let named: Vec<ClipId> = clips.iter().map(|clip| ClipId(clip.0)).collect();
             let carried: Vec<ClipId> = carried_move(app, seq, &named, *delta, *track_delta, *copy).clips.iter().map(|(clip, _)| *clip).collect();
@@ -59,6 +60,8 @@ pub(super) fn held(app: &FilmcraftApp, edit: &ClipEdit) -> ClipEdit {
                 *delta = rate.snap_nearest(*delta);
             }
         }
+        // with the switch off every other edit is left as it came
+        _ if !between_frames => {}
         ClipEdit::Trim { clip, kind, delta, linked, .. } => {
             let taken = if *linked { with_links(&[ClipId(clip.0)]) } else { vec![ClipId(clip.0)] };
             if matches!(kind, TrimKind::Ripple) || !audio_only(&taken) {
@@ -193,5 +196,22 @@ mod tests {
         app.ui.extras.audio_between_frames = false;
         let edit = trim(&music, TrimKind::Ripple, -fine, true);
         assert_eq!(held(&app, &edit), edit);
+    }
+
+    #[test]
+    fn with_the_switch_off_a_move_that_carries_a_picture_still_lands_on_a_frame() {
+        let (mut app, ..) = demo();
+        let fine = fine(&app);
+        app.ui.extras.audio_between_frames = false;
+        let seq = app.session.active_sequence().unwrap();
+        let (rate, picture) = (seq.settings.frame_rate, seq.video_tracks[0].items[0].clone());
+        assert!(on_frames(&app, picture.start), "premise: the picture starts on a frame");
+        // a distance off the frames comes from a snap onto an audio edge left between frames while the switch was on
+        for asked in [fine, rate.tick_of(5) + fine, rate.tick_of(40) - fine] {
+            let edit = ClipEdit::Move { clips: vec![FwClip(picture.id.0)], delta: asked, track_delta: 0, new_track: false, copy: false, insert: false };
+            let delta = delta_of(&held(&app, &edit));
+            assert!(on_frames(&app, picture.start + delta), "a move by {asked:?} lands at {:?}, between frames", picture.start + delta);
+            assert!(delta - asked <= rate.tick_of(1) && asked - delta <= rate.tick_of(1), "{delta:?} stays within a frame of {asked:?}");
+        }
     }
 }
