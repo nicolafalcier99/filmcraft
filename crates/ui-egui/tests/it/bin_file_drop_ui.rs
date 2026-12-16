@@ -151,8 +151,9 @@ fn a_file_dropped_on_a_folder_in_the_icon_view_lands_in_it() {
     assert_eq!(d.names(bin), ["onto-icon.png"], "{}", d.app().ui.status);
 }
 
+/// Files resting on a closed folder leave it closed: a slow drag no longer opens folders on its way (Nick, 2026-12-16).
 #[test]
-fn files_held_over_a_closed_folder_open_it() {
+fn files_held_over_a_closed_folder_leave_it_closed() {
     let (mut d, bin) = Driver::with_bin();
     let inner = d.app().session.execute("file.newBin", json!({"name": "Inside", "parent": bin.0})).unwrap();
     let row = format!("project.bin.{}", inner["bin"].as_u64().unwrap());
@@ -170,7 +171,9 @@ fn files_held_over_a_closed_folder_open_it() {
     d.frames(1);
     assert!(!d.has(&row), "not at once");
     d.frames(90);
-    assert!(d.has(&row), "files resting on the folder open it");
+    assert!(!d.has(&row), "nor after files rest on it: the folder opens only once they drop (Nick, 2026-12-16)");
+    d.harness.input_mut().hovered_files.clear();
+    d.frames(2);
 }
 
 /// A file dropped again is not imported a second time (Nick, 2026-12-16): the Project panel opens the folder that holds
