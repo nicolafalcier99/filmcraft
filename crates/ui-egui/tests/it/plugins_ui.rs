@@ -344,3 +344,81 @@ fn every_kind_of_control_is_drawn_and_a_text_typed_as_a_path_is_refused_in_plain
     assert!(said["message"].as_str().unwrap().contains("Nothing was changed"), "{said}");
     let _ = std::fs::remove_dir_all(&data);
 }
+
+/// A data folder with one plug-in that has a text control and a button that renames the selected clips to it.
+fn with_a_text(name: &str) -> PathBuf {
+    let data = data_dir(name);
+    let manifest = r##"{"schema":1,"id":"test.text","name":"Rename","controls":[
+        {"type":"text","id":"title","label":"New name","default":"Take"},
+        {"type":"button","id":"go","label":"Rename Clips","action":"rename"}],
+        "actions":[{"id":"rename","steps":[{"command":"clip.rename","target":"selectedClips","params":{"name":"{title}"}}]}]}"##;
+    let dir = data.join(FOLDER).join("Rename");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join(MANIFEST_FILE), manifest).unwrap();
+    data
+}
+
+/// A text is stored when its edit ends (Tab, Enter, a press elsewhere), not at each key: storing writes the file of
+/// remembered values.
+#[test]
+fn a_typed_text_is_stored_when_its_edit_ends() {
+    let data = with_a_text("typed");
+    let mut d = Driver::launch(&data);
+    d.open_panel();
+    let stored = |d: &mut Driver| d.exec("plugins.list", json!({}))["plugins"][0]["controls"][0]["value"].clone();
+    assert_eq!(stored(&mut d), json!("Take"), "premise: the default");
+    d.click("plugins.test.text.title");
+    d.ok("ui.key", json!({"key": "Cmd+A"}));
+    d.ok("ui.type", json!({"text": "Opening"}));
+    d.frames(4);
+    assert_eq!(stored(&mut d), json!("Take"), "nothing is stored while the text is typed");
+    assert!(!data.join(STATE_FILE).exists(), "and the file of remembered values is not written");
+    d.ok("ui.key", json!({"key": "Tab"}));
+    d.frames(4);
+    assert_eq!(stored(&mut d), json!("Opening"), "the text is stored when the field is left");
+    // a press right after typing takes the typed text, with no key between
+    d.click("plugins.test.text.title");
+    d.ok("ui.key", json!({"key": "Cmd+A"}));
+    d.ok("ui.type", json!({"text": "Closing"}));
+    let overlay = d.overlay();
+    d.exec("timeline.select", json!({"clips": [overlay]}));
+    d.click("plugins.test.text.go");
+    d.frames(3);
+    let name = d.app().session.active_sequence().unwrap().video_tracks[1].items[0].name.clone();
+    assert_eq!(name, "Closing", "{}", d.result("test.text"));
+    let _ = std::fs::remove_dir_all(&data);
+}
+
+/// Reload reads the plug-ins again: what the last press of the old ones said is no longer shown under them.
+#[test]
+fn reload_forgets_what_the_last_press_said() {
+    let data = with_a_text("reload-notice");
+    let mut d = Driver::launch(&data);
+    d.open_panel();
+    d.exec("edit.deselectAll", json!({}));
+    d.click("plugins.test.text.go");
+    d.frames(3);
+    assert_eq!(d.result("test.text")["ok"], json!(false), "premise: a press with nothing selected says why it did nothing");
+    d.click("plugins.reload");
+    d.frames(3);
+    assert!(d.result("test.text").is_null(), "the notice of the old press is gone: {}", d.result("test.text"));
+    let _ = std::fs::remove_dir_all(&data);
+}
+
+/// A Plug-ins folder that is a link is not read. The panel says so, instead of "No plug-ins yet" and the advice to put
+/// a plug-in into the folder, which would change nothing.
+#[cfg(unix)]
+#[test]
+fn a_plug_ins_folder_that_is_a_link_says_so_in_the_panel() {
+    let real = with_a_text("link-target");
+    let data = data_dir("link");
+    std::os::unix::fs::symlink(real.join(FOLDER), data.join(FOLDER)).unwrap();
+    let mut d = Driver::launch(&data);
+    d.open_panel();
+    let painted = d.painted();
+    assert!(painted.contains("link"), "the reason is on the panel: {painted}");
+    assert!(!painted.contains("No plug-ins yet"), "{painted}");
+    assert!(!d.has("plugins.test.text.go"), "nothing behind the link is loaded");
+    let _ = std::fs::remove_dir_all(&data);
+    let _ = std::fs::remove_dir_all(&real);
+}

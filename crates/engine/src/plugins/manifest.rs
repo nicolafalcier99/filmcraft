@@ -197,7 +197,8 @@ impl Manifest {
             Some(newer) if newer > SCHEMA => return Err(format!("made for a newer FilmCraft (schema {newer}; this version reads schema {SCHEMA})")),
             _ => return Err(format!("`schema` must be {SCHEMA}")),
         }
-        let raw: RawManifest = serde_json::from_value(value).map_err(|e| format!("plugin.json: {e}"))?;
+        // the reader quotes what it did not expect (a key, a wrong value): untrusted text, shown short and clean
+        let raw: RawManifest = serde_json::from_value(value).map_err(|e| format!("plugin.json: {}", shown(&e.to_string(), 200)))?;
         raw.check()
     }
 
@@ -221,6 +222,9 @@ impl RawManifest {
             return Err(format!("`schema` must be {SCHEMA}"));
         }
         check_id("id", &self.id)?;
+        if PANEL_PARTS.contains(&self.id.as_str()) || self.id.starts_with("broken.") {
+            return Err(format!("the id `{}` is a name the Plug-ins panel uses for one of its own parts: choose another", self.id));
+        }
         check_text("name", &self.name, MAX_NAME, false)?;
         if self.name.trim().is_empty() {
             return Err("`name` is empty".into());
@@ -265,6 +269,12 @@ impl RawControl {
     fn check(self) -> Result<Control, String> {
         check_id("control id", &self.id)?;
         let id = &self.id;
+        if id.contains('.') {
+            return Err(format!("control id `{id}` has a dot: a control id is letters, digits, dashes and underscores"));
+        }
+        if PLUGIN_PARTS.contains(&id.as_str()) {
+            return Err(format!("control id `{id}` is a name the Plug-ins panel uses for a part of every plug-in: choose another"));
+        }
         check_text(&format!("label of `{id}`"), &self.label, MAX_LABEL, false)?;
         if self.label.trim().is_empty() {
             return Err(format!("control `{id}` has no label"));
@@ -518,6 +528,22 @@ fn color(s: &str) -> Option<String> {
     (hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit())).then(|| format!("#{}", hex.to_ascii_lowercase()))
 }
 
+/// Parameters that hold words for people (a clip's name, a marker's name and comment): free text, refused only
+/// when it reads as a path. Every other text parameter names something (an effect, a parameter, a label, an
+/// option), and a name has no separator in it.
+const FREE_TEXT_KEYS: &[&str] = &["name", "comment"];
+
+/// Text that could name a file in any way: a separator, a step to another folder, a drive, a home folder. Words are
+/// none of these: a letter and a colon before a space ("Q: What now?") is no drive, and a "~" before several words
+/// ("~5 minutes") no home folder.
+fn could_name_a_file(text: &str) -> bool {
+    let t = text.trim();
+    let b = t.as_bytes();
+    let drive = b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' && b.get(2).is_none_or(|c| !c.is_ascii_whitespace());
+    let home = t.starts_with('~') && !t.contains(char::is_whitespace);
+    t.contains('/') || t.contains('\\') || t == "." || t == ".." || home || drive
+}
+
 /// Text that reads as a file, a folder or an address. Plug-ins never get one into a command.
 pub fn looks_like_path(text: &str) -> bool {
     let t = text.trim_start();
@@ -539,9 +565,10 @@ fn check_literal(key: &str, text: &str) -> Result<(), String> {
     if text.chars().count() > MAX_TEXT {
         return Err(format!("the text of `{key}` is longer than {MAX_TEXT} characters"));
     }
-    // an effect value is a number, a switch, a color or an option name: never a text with a
-    // separator, so nothing that could name a file reaches a file-typed effect setting
-    let strict = key == "value" && (text.contains('/') || text.contains('\\'));
+    // an effect value is a number, a switch, a color or an option name, and the other parameters outside the
+    // free texts are names too: never a text with a separator, so nothing that could name a file reaches a
+    // file-typed setting, today's or one of a command allowed later
+    let strict = !FREE_TEXT_KEYS.contains(&key) && could_name_a_file(text);
     if strict || looks_like_path(text) {
         return Err(path_refusal(key));
     }
@@ -556,8 +583,13 @@ fn check_param(command: &str, key: &str, value: &Value, depth: usize, count: &mu
     if PATH_KEYS.iter().any(|k| k.eq_ignore_ascii_case(key)) {
         return Err(format!("step `{command}`: {}", path_refusal(&short(key))));
     }
+    // commands echo a parameter name they do not know, so it is held to the limits of everything else that is shown
+    check_text("a parameter name", key, MAX_ID, false).map_err(|e| format!("step `{command}`: {e}"))?;
     match value {
         Value::String(text) => {
+            // a text the manifest itself gives is shown or stored as it is: no hidden characters (what the user
+            // types into a control is their own text, checked by the control)
+            check_text(&format!("the text of `{key}`"), text, MAX_TEXT, true).map_err(|e| format!("step `{command}`: {e}"))?;
             for name in placeholders(text) {
                 if !is_control(name) {
                     return Err(format!("step `{command}`: `{{{name}}}` is not a control with a value in this plug-in"));
@@ -571,7 +603,12 @@ fn check_param(command: &str, key: &str, value: &Value, depth: usize, count: &mu
     }
 }
 
-fn is_id(text: &str) -> bool {
+/// The names the Plug-ins panel gives its own parts beside the plug-ins (`plugins.search`, …): no plug-in id.
+const PANEL_PARTS: [&str; 4] = ["search", "reload", "openFolder", "broken"];
+/// The names it gives the parts of every plug-in beside its controls (`plugins.<plug-in>.enabled`, …): no control id.
+const PLUGIN_PARTS: [&str; 2] = ["enabled", "reset"];
+
+pub(crate) fn is_id(text: &str) -> bool {
     !text.is_empty() && text.len() <= MAX_ID && text.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
@@ -642,8 +679,14 @@ fn check_text(what: &str, text: &str, max: usize, lines: bool) -> Result<(), Str
     Ok(())
 }
 
-/// A piece of untrusted text short enough to show in a reason.
-fn short(text: &str) -> String {
-    let clean: String = text.chars().filter(|c| !c.is_control() && !hidden(*c)).take(60).collect();
+/// A piece of untrusted text short enough to show in a reason: without control characters and without the hidden
+/// ones that turn the reading direction or take no room, cut after 60 characters.
+pub fn short(text: &str) -> String {
+    shown(text, 60)
+}
+
+/// `text` without hidden and control characters, cut after `max` characters.
+pub(crate) fn shown(text: &str, max: usize) -> String {
+    let clean: String = text.chars().filter(|c| !c.is_control() && !hidden(*c)).take(max).collect();
     if clean.chars().count() < text.chars().count() { format!("{clean}…") } else { clean }
 }
