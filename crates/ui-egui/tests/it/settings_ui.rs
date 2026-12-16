@@ -172,7 +172,8 @@ fn snap_playhead_and_return_to_beginning() {
 }
 
 /// Settings ▸ Timeline ▸ Snap playhead in Timeline: on, a scrub near a cut stops at it while Snap is on; off, it moves
-/// freely. With Shift held it stops at the clips' In and Out on every track either way, with Snap off too.
+/// freely. With Shift held it stops at the clips' In and Out on every track either way, with Snap off too. A press on
+/// the ruler and a drag along it behave alike, for every setting, Snap and Shift.
 #[test]
 fn the_playhead_snaps_as_the_setting_says_and_with_shift() {
     let mut d = Driver::demo();
@@ -188,10 +189,8 @@ fn the_playhead_snaps_as_the_setting_says_and_with_shift() {
     let cut = cut.expect("a cut of its own on a track above the first");
     d.ok("ui.set", json!({"timeline": {"pps": 200.0, "scroll": (cut.seconds() - 2.0).max(0.0)}}));
     d.frames(3);
-    let scrub = |d: &mut Driver, snap: bool, setting: bool, shift: bool| {
-        if d.harness.state().session.state.snapping != snap {
-            d.exec("sequence.snap", json!({}));
-        }
+    let scrub = |d: &mut Driver, snap: bool, setting: bool, shift: bool, press: bool| {
+        d.exec("sequence.snap", json!({"on": snap}));
         d.exec("prefs.set", json!({"key": "timeline.snapPlayhead", "value": setting}));
         d.exec("playhead.set", json!({"time": 0}));
         d.ok("ui.set", json!({"timeline": {"pps": 200.0, "scroll": (cut.seconds() - 2.0).max(0.0)}}));
@@ -200,17 +199,28 @@ fn the_playhead_snaps_as_the_setting_says_and_with_shift() {
         // half the snap reach from the cut, and off it by a few frames
         let x = rect[0] + (cut - view.start).seconds() * view.points_per_second + 5.0;
         let y = rect[1] + rect[3] * 0.6;
-        d.ok("ui.drag", json!({"from": {"x": x + 120.0, "y": y}, "to": {"x": x, "y": y}, "steps": 8, "modifiers": {"shift": shift}}));
+        if press {
+            d.ok("ui.click", json!({"x": x, "y": y, "modifiers": {"shift": shift}}));
+        } else {
+            d.ok("ui.drag", json!({"from": {"x": x + 120.0, "y": y}, "to": {"x": x, "y": y}, "steps": 8, "modifiers": {"shift": shift}}));
+        }
         d.frames(3);
         d.harness.state().session.playhead()
     };
     let free = rate.snap_nearest(cut + filmcraft_time::Tick::from_seconds_f64(5.0 / 200.0));
     assert_ne!(free, cut);
-    assert_eq!(scrub(&mut d, true, true, false), cut, "the setting on, as it was");
-    assert_eq!(scrub(&mut d, true, false, false), free, "the setting off: free");
-    assert_eq!(scrub(&mut d, true, false, true), cut, "with Shift");
-    assert_eq!(scrub(&mut d, false, true, false), free, "Snap off: free");
-    assert_eq!(scrub(&mut d, false, false, true), cut, "with Shift, Snap off too");
+    for setting in [true, false] {
+        for snap in [true, false] {
+            for shift in [false, true] {
+                for press in [false, true] {
+                    let stops = shift || (setting && snap);
+                    let at = scrub(&mut d, snap, setting, shift, press);
+                    let how = if press { "press" } else { "drag" };
+                    assert_eq!(at, if stops { cut } else { free }, "{how}: setting {setting}, Snap {snap}, Shift {shift}");
+                }
+            }
+        }
+    }
 }
 
 /// #1090: a press on the ruler moves the playhead there at once, before the pointer moves or the
