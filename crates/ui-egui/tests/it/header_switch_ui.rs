@@ -147,3 +147,29 @@ fn cmd_on_two_switches_sets_them_and_every_track_between() {
     d.press_switch("timeline.track.A3.muted", cmd());
     assert_eq!(mutes(&mut d), "001", "{}", mutes(&mut d));
 }
+
+/// Undo brings back an earlier Alt click with what it kept: a second Alt click then restores the mutes from before
+/// that click, not those of a later Alt click on the same track that was undone.
+#[test]
+fn after_undo_a_second_alt_click_restores_the_mutes_of_the_isolation_it_returned_to() {
+    let mut d = Driver::open(demo_session(), builder());
+    d.frames(5);
+    d.press_switch("timeline.track.A1.muted", json!({}));
+    let before = d.states("audio", "muted");
+    assert!(before.starts_with("10"), "premise: A1 is muted: {before}");
+    d.press_switch("timeline.track.A2.muted", json!({"alt": true}));
+    let isolated = d.states("audio", "muted");
+    d.press_switch("timeline.track.A2.muted", json!({"alt": true}));
+    assert_eq!(d.states("audio", "muted"), before);
+    // A1 heard, then a second isolation of A2 that keeps those mutes
+    d.press_switch("timeline.track.A1.muted", json!({}));
+    assert_ne!(d.states("audio", "muted"), before, "A1 is heard");
+    d.press_switch("timeline.track.A2.muted", json!({"alt": true}));
+    for _ in 0..3 {
+        d.exec("edit.undo", json!({}));
+    }
+    d.frames(2);
+    assert_eq!(d.states("audio", "muted"), isolated, "undo is back at the first isolation");
+    d.press_switch("timeline.track.A2.muted", json!({"alt": true}));
+    assert_eq!(d.states("audio", "muted"), before, "the mutes from before the first isolation come back");
+}
