@@ -122,6 +122,7 @@ impl FilmcraftApp {
             os_pointer: crate::os_file_hover::no_pointer,
             shift_held: false,
             switch_anchor: None,
+            missing_watch: Default::default(),
             dock_focus_pass: None,
             dock_raise: None,
             dock_raise_pass: None,

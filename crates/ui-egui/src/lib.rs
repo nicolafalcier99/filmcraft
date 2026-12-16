@@ -370,6 +370,8 @@ pub struct FilmcraftApp {
     /// The track switch the last Cmd-click set, in a Timeline header or the Track Mixer: the track, the switch and the
     /// value it got. A Cmd-click on the same switch of another track of its kind sets the tracks between to it.
     pub(crate) switch_anchor: Option<(u64, craft::timeline::ui::TrackSwitch, bool)>,
+    /// Looks for missing media files coming back (a drive plugged back in): `panels::media_dialogs::poll_missing_media`.
+    pub(crate) missing_watch: crate::panels::media_dialogs::MissingWatch,
     /// The panel this pass asks the dock area to focus: `dock_focus` as the pass began. The
     /// request belongs to the whole pass, and the shell can run its body more than once in a pass
     /// (a measuring run before the real one), so every run passes it.
