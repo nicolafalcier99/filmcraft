@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use filmcraft_project::{BinEntry, BinId};
 use serde_json::json;
 
-use crate::support::{Drive, Launch, builder, demo_session, egui_rect};
+use crate::support::{Drive, Launch, builder, demo_session, egui_rect, save_shot, with_shots};
 
 crate::support::driver!(Driver);
 
@@ -169,4 +169,46 @@ fn files_held_over_a_closed_folder_open_it() {
     assert!(!d.has(&row), "not at once");
     d.frames(90);
     assert!(d.has(&row), "files resting on the folder open it");
+}
+
+/// A file dropped again is not imported a second time (Nick, 2026-12-16): the Project panel opens the folder that holds
+/// it, with it selected, and says so; Back then returns to the folder that was open and goes away.
+#[test]
+fn a_file_dropped_again_opens_its_folder_and_back_returns() {
+    use filmcraft_ui_egui::panels::project::ProjectKey;
+    let mut session = demo_session();
+    let shots = BinId(session.execute("file.newBin", json!({"name": "Shots"})).unwrap()["bin"].as_u64().unwrap());
+    let mut d = Driver::open(session, with_shots(builder()));
+    d.exec("project.view.set", json!({"view": "list"}));
+    d.frames(3);
+    let file = still(&fixtures().join("again"), "again.png");
+    d.drop_on(&format!("project.bin.{}", shots.0), &file);
+    assert_eq!(d.names(shots), ["again.png"], "premise: {}", d.app().ui.status);
+    let held = d
+        .app()
+        .session
+        .project
+        .root
+        .find_bin(shots)
+        .and_then(|bin| bin.children.iter().find_map(|child| if let BinEntry::Item(id) = child { Some(*id) } else { None }));
+    let held = held.expect("the file came in");
+    let other = BinId(d.exec("file.newBin", json!({"name": "Other"}))["bin"].as_u64().unwrap());
+    d.app().ui.project_panel.main.shown = Some(ProjectKey::Bin(other.0));
+    d.frames(3);
+    assert!(!d.has("project.back"), "no Back before a jump");
+    let items = d.app().session.project.items.len();
+
+    // dropped on the window again: it would land in the open folder
+    d.drop_on("panel.tab.Timeline", &file);
+    assert_eq!(d.app().session.project.items.len(), items, "no second copy");
+    assert!(d.names(other).is_empty(), "nothing lands in the open folder");
+    assert_eq!(d.app().ui.project_panel.main.shown, Some(ProjectKey::Bin(shots.0)), "the folder holding the file opens");
+    assert_eq!(d.app().session.state.project_selection, vec![held], "with the file selected");
+    assert!(d.app().ui.status.contains("again.png"), "the status line names it: {}", d.app().ui.status);
+    save_shot(&mut d, 3, "project-back.png");
+
+    d.click("project.back");
+    d.frames(3);
+    assert_eq!(d.app().ui.project_panel.main.shown, Some(ProjectKey::Bin(other.0)), "Back returns to the folder that was open");
+    assert!(!d.has("project.back"), "and goes away");
 }
