@@ -411,8 +411,8 @@ impl ClipGesture {
                     g.spans.insert(*clip, (e.start, e.duration, None));
                     g.items.insert(*clip, e);
                 }
+                // the remix's commit changes only the clip's length and leaves its fades where they are
                 g.deltas.push((*clip, *delta));
-                g.follow_edges(seq, Beside::Stays);
             }
             ClipEdit::Trim { clip, edge, kind: TrimKind::Stretch, delta, linked } if stretch_group(app, app_clip(*clip)).is_some() => {
                 let clip = app_clip(*clip);
@@ -965,6 +965,28 @@ mod tests {
         assert_eq!((item.start, item.source_in), (music.start, music.source_in), "the waveform stays anchored at its start");
         assert_eq!(item.duration, span, "the item spans exactly the previewed body, so no media is squeezed");
         assert_same_media(&music, item);
+    }
+
+    /// A remix's release changes only the clip's length and leaves its fades where they are, so its preview draws them
+    /// there too, not moved along with the dragged edge.
+    #[test]
+    fn a_remix_preview_leaves_the_clips_fades_where_the_release_leaves_them() {
+        let (mut app, seq) = demo();
+        let music = music(&seq);
+        let applied = app.session.execute("sequence.applyAudioTransition", serde_json::json!({"clip": music.id.0, "edge": "out", "frames": 12})).unwrap();
+        let id = TransitionId(applied["transition"].as_u64().unwrap());
+        let fade = |app: &FilmcraftApp| {
+            let seq = app.session.active_sequence().unwrap();
+            seq.all_tracks().find_map(|t| t.transitions.iter().find(|x| x.id == id).map(|x| (x.range(), x.from, x.to))).unwrap()
+        };
+        let (was, from, to) = fade(&app);
+        assert_eq!((from, to), (Some(music.id), None), "fixture: a fade out of the music");
+        let delta = Tick(-8 * TICKS_PER_SECOND);
+        let p = update(&app, ClipEdit::Trim { clip: fw_clip(music.id), edge: ClipEdge::Out, kind: TrimKind::Remix, delta, linked: false });
+        assert!(p.span(music.id).is_some(), "fixture: the remix drag runs");
+        app.session.execute("clip.remix", serde_json::json!({"clip": music.id.0, "duration": (music.duration + delta).0})).unwrap();
+        assert_eq!(fade(&app).0, was, "fixture: the release leaves the fade where it was");
+        assert_eq!(p.transition(id), None, "the preview leaves the fade where the release leaves it");
     }
 
     /// A track's line reads its own lane: the volume lane in dB, as a clip's volume line does, and the pan lane its
