@@ -591,6 +591,24 @@ fn timed_push_is_one_smear_not_copies() {
 }
 
 #[test]
+fn a_short_push_moving_further_than_its_samples_is_one_smear() {
+    // 1920 px from the west at 50: the middle of a six or four frame Push moves 440 and 635 px while the shutter is
+    // open, more than the samples a frame takes, so they land over two pixels apart.
+    let (a, b) = column_frames(1920, 8, 480);
+    for frames in [6.0, 4.0] {
+        let (_, n) = push_shutter(&push_at(50.0), 0.5, Some(frames), 1920.0, 8.0);
+        assert_eq!(n, MAX_BLUR_SAMPLES, "{frames} frames");
+        let m = apply_timed(&push_at(50.0), &a, &b, 0.5, 1.0, Some(frames));
+        let (first, last, run) = lit_run(&m, 4, 1e-4);
+        assert!(last - first > 400, "{frames} frames: the smear is {} px long", last - first + 1);
+        let inner = &run[2..run.len() - 2];
+        let mean = inner.iter().sum::<f32>() / inner.len() as f32;
+        let darkest = inner.iter().copied().fold(f32::INFINITY, f32::min);
+        assert!(darkest > mean * 0.5, "{frames} frames: gaps inside the smear: darkest {darkest}, mean {mean}");
+    }
+}
+
+#[test]
 fn untimed_push_is_unchanged() {
     let (a, b) = (frame_a(), frame_b());
     let e = push_at(50.0);
@@ -777,4 +795,56 @@ fn a_timed_motion_camera_blurs_more_in_a_shorter_transition() {
     let (short, long) = (blur(9.0), blur(36.0));
     assert!(long > 0.0, "no blur at 36 frames");
     assert!(short > long * 1.5, "9 frames differ from sharp by {short}, 36 frames by {long}");
+}
+
+#[test]
+fn a_short_block_motion_moving_further_than_its_samples_is_one_smear() {
+    // One lane of six blocks across 1920 px, the column in the middle of the fourth: in a four frame transition a block
+    // goes hundreds of pixels while a 180° shutter is open, more than the samples a frame takes, so they land over a
+    // pixel apart.
+    let (column, black) = column_frames(1920, 8, 1120);
+    let mut e = filmcraft_project::find_effect("block_motion").unwrap().instance();
+    e.params.get_mut("motion_blur").unwrap().value = ParamValue::Float(50.0);
+    e.params.get_mut("direction").unwrap().value = ParamValue::Choice(1);
+    let mut longest = 0;
+    for step in 1..16 {
+        let p = step as f32 / 16.0;
+        let (length, darkest, mean) = smear(&apply_timed(&e, &column, &black, p, 1.0, Some(4.0)), 4);
+        longest = longest.max(length);
+        if length > 200 {
+            assert!(darkest > mean * 0.1, "at {p}: gaps inside a smear of {length} px: darkest {darkest}, mean {mean}");
+        }
+    }
+    assert!(longest > 400, "the column never went far in one shutter: {longest} px at most");
+}
+
+#[test]
+fn a_short_motion_camera_turning_further_than_its_samples_is_one_smear() {
+    // A line from the middle of A to its right side, turning 360° in a two frame transition: around progress 0.55 a
+    // 180° shutter turns it 83°, 360 px of arc 250 px out, more than the samples a frame takes.
+    let (w, h) = (960usize, 540usize);
+    let spoke = paint(w, h, |x, y| if x >= 480.0 && y.floor() as usize == 270 { [1.0; 4] } else { [0.0, 0.0, 0.0, 1.0] });
+    let black = paint(w, h, |_, _| [0.0, 0.0, 0.0, 1.0]);
+    let mut e = filmcraft_project::find_effect("motion_camera").unwrap().instance();
+    e.params.get_mut("motion_blur").unwrap().value = ParamValue::Float(50.0);
+    e.params.get_mut("zoom").unwrap().value = ParamValue::Float(0.0);
+    e.params.get_mut("rotation").unwrap().value = ParamValue::Float(360.0);
+    let out = apply_timed(&e, &spoke, &black, 0.55, 1.0, Some(2.0));
+    // along the circle 250 px out, a quarter of a pixel a step
+    let tau = std::f32::consts::TAU;
+    let steps = (tau * 250.0 * 4.0) as usize;
+    let arc: Vec<f32> = (0..steps)
+        .map(|i| {
+            let a = i as f32 / steps as f32 * tau;
+            out.sample_bilinear_clamped(480.0 + 250.0 * a.cos(), 270.0 + 250.0 * a.sin())[0]
+        })
+        .collect();
+    let lit: Vec<usize> = (0..steps).filter(|&i| arc[i] > 1e-4).collect();
+    let (first, last) = (lit[0], lit[lit.len() - 1]);
+    assert!(last - first > 4 * 200, "the smear is {} px of arc", (last - first) / 4);
+    // the shutter fades A out as it turns, so each place is weighed against its own few pixels around it
+    for i in first + 16..=last - 16 {
+        let near = arc[i - 16..=i + 16].iter().copied().fold(0.0, f32::max);
+        assert!(arc[i] > near * 0.5, "a gap {} px into the smear: {} beside {near}", (i - first) / 4, arc[i]);
+    }
 }

@@ -349,6 +349,11 @@ pub fn grow(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
 ///
 /// `placed` gives where the picture is at a time and how opaque. Each sample is warped straight from the one source
 /// picture: nothing is copied only to be replaced, and a sample that stays in place is the source itself.
+///
+/// Where the samples are capped ([`crate::transitions::MAX_BLUR_SAMPLES`]) they can land over a pixel apart: then
+/// each batch is spread over the way the picture goes from one sample to the next at the batch's time
+/// ([`crate::transitions::smear`]), so a fast move is one smear and a fine pattern averages out. Each batch on its own:
+/// a move that lasts far less than the shutter (a flash, a jump at a held keyframe) spreads only the batch around it.
 fn motion_blurred(img: &mut Image, n: usize, placed: impl Fn(&Image, f64) -> (Affine, f32) + Sync) {
     /// Pictures alive at once.
     const BATCH: usize = 8;
@@ -361,23 +366,49 @@ fn motion_blurred(img: &mut Image, n: usize, placed: impl Fn(&Image, f64) -> (Af
         }
         return;
     }
+    let at = |i: usize| i as f64 / (n - 1) as f64 - 0.5;
+    let capped = n >= crate::transitions::MAX_BLUR_SAMPLES;
     let mut sum = vec![0.0f32; img.px.len()];
     {
         let src = &*img;
+        let add = |sum: &mut [f32], px: &[f32], opacity: f32| {
+            if dimmed(opacity) {
+                sum.par_iter_mut().zip(px.par_iter()).for_each(|(s, v)| *s += *v * opacity);
+            } else {
+                sum.par_iter_mut().zip(px.par_iter()).for_each(|(s, v)| *s += *v);
+            }
+        };
+        // the batch's sum spread over the move from one sample to the next around its middle time, `None` where the
+        // picture cannot be placed back
+        let spread = |batch: &Image, mid: f64| {
+            let half = 0.5 / (n - 1) as f64;
+            let [open, close] = [mid - half, mid + half].map(|k| placed(src, k.clamp(-0.5, 0.5)).0);
+            let step = close.then_apply(&open.inverse()?);
+            Some(crate::transitions::smear(batch, |x, y| {
+                let p = Vec2::new(f64::from(x), f64::from(y));
+                let gap = step.apply(p) - p;
+                (gap.x as f32, gap.y as f32)
+            }))
+        };
         for first in (0..n).step_by(BATCH) {
-            let parts: Vec<(Option<Image>, f32)> = (first..(first + BATCH).min(n))
+            let last = (first + BATCH).min(n) - 1;
+            let parts: Vec<(Option<Image>, f32)> = (first..=last)
                 .into_par_iter()
                 .map(|i| {
-                    let (m, opacity) = placed(src, i as f64 / (n - 1) as f64 - 0.5);
+                    let (m, opacity) = placed(src, at(i));
                     ((!m.is_identity()).then(|| src.transformed(src.w, src.h, &m)), opacity)
                 })
                 .collect();
-            for (part, opacity) in &parts {
-                let px = &part.as_ref().unwrap_or(src).px;
-                if dimmed(*opacity) {
-                    sum.par_iter_mut().zip(px.par_iter()).for_each(|(s, v)| *s += *v * *opacity);
-                } else {
-                    sum.par_iter_mut().zip(px.par_iter()).for_each(|(s, v)| *s += *v);
+            if capped {
+                let mut batch = Image::new(src.w, src.h);
+                for (part, opacity) in &parts {
+                    add(&mut batch.px, &part.as_ref().unwrap_or(src).px, *opacity);
+                }
+                let spread = spread(&batch, (at(first) + at(last)) / 2.0).unwrap_or(batch);
+                add(&mut sum, &spread.px, 1.0);
+            } else {
+                for (part, opacity) in &parts {
+                    add(&mut sum, &part.as_ref().unwrap_or(src).px, *opacity);
                 }
             }
         }

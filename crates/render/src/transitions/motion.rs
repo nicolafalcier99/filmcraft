@@ -4,8 +4,8 @@ use std::f32::consts::{FRAC_PI_2, PI};
 
 use super::cards::{Card, V3, eye, focal_for};
 use super::{
-    Tx, bell, ease_in, ease_in_out, ease_out, hash, line_blur, mid_mix, mix, over, paint, peak_travel, push_shutter, sample_times, samples_for, scale4,
-    shutter, shutter_along, smoothstep, temporal, zoom_blur,
+    Tx, bell, ease_in, ease_in_out, ease_out, hash, line_blur, mid_mix, mix, over, paint, peak_travel, push_gap, push_shutter, sample_times, samples_for,
+    scale4, shutter, shutter_along, smear, smoothstep, temporal, zoom_blur,
 };
 use crate::image::Image;
 
@@ -296,13 +296,20 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
     let far = focal_for(w, h, 0.0);
     Some(match id {
         // ---------------- Slide ----------------
-        "push" => scene_sampled(t, far, push_shutter(t.e, t.p, t.frames, w, h), |q| {
-            let e = ease_in_out(q);
-            vec![
-                Layer::new(Card::flat().translate([dx * travel * e, dy * travel * e, 0.0]), t.a),
-                Layer::new(Card::flat().translate([dx * travel * (e - 1.0), dy * travel * (e - 1.0), 0.0]), t.b),
-            ]
-        }),
+        "push" => {
+            let img = scene_sampled(t, far, push_shutter(t.e, t.p, t.frames, w, h), |q| {
+                let e = ease_in_out(q);
+                vec![
+                    Layer::new(Card::flat().translate([dx * travel * e, dy * travel * e, 0.0]), t.a),
+                    Layer::new(Card::flat().translate([dx * travel * (e - 1.0), dy * travel * (e - 1.0), 0.0]), t.b),
+                ]
+            });
+            // the whole frame moves as one, so the gap between two samples is the same everywhere
+            match push_gap(t.e, t.p, t.frames, w, h) {
+                Some(gap) => smear(&img, |_, _| (dx * gap, dy * gap)),
+                None => img,
+            }
+        }
         "slide" => scene(t, far, shutter(t, 0.12), |q| {
             let e = ease_in_out(q);
             vec![Layer::new(Card::flat(), t.a), Layer::new(Card::flat().translate([dx * travel * (e - 1.0), dy * travel * (e - 1.0), 0.0]), t.b)]
@@ -431,9 +438,10 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
                 }
             }
             let cell_len = g.len_al / g.cells as f32;
-            paint(t.w, t.h, |x, y| {
+            let lane_of = |across: f32| (across / g.len_ac * g.lanes as f32).floor().clamp(0.0, g.lanes as f32 - 1.0) as usize;
+            let img = paint(t.w, t.h, |x, y| {
                 let (along, across) = if g.horiz { (x, y) } else { (y, x) };
-                let lane = (across / g.len_ac * g.lanes as f32).floor().clamp(0.0, g.lanes as f32 - 1.0) as usize;
+                let lane = lane_of(across);
                 let at = |sample: usize| {
                     let mut col = [0.0f32; 4];
                     let mut got_a = false;
@@ -469,6 +477,31 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
                     }
                 }
                 scale4(acc, 1.0 / times.len() as f32)
+            });
+            if times.len() < super::MAX_BLUR_SAMPLES {
+                return Some(img);
+            }
+            // Capped samples can land over a pixel apart: where a block's streak lies, the picture is spread over the
+            // most the block goes from one sample to the next (the largest of the streaks there), as Push does.
+            // Each block of A, in lane order: where its streak starts and ends along the direction, and that step.
+            // B's block follows its A one a frame side behind.
+            let streaks: Vec<(f32, f32, f32)> = (0..g.lanes)
+                .flat_map(|lane| (0..g.cells).map(move |ci| (lane, ci)))
+                .map(|(lane, ci)| {
+                    let e = |sample: usize| eased[(sample * g.lanes + lane) * g.cells + ci];
+                    let (lo, hi) =
+                        (0..times.len()).map(|s| g.sgn * g.len_al * e(s)).fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), o| (lo.min(o), hi.max(o)));
+                    let step = (1..times.len()).map(|s| (e(s) - e(s - 1)).abs()).fold(0.0, f32::max) * g.len_al;
+                    (ci as f32 * cell_len + lo, (ci + 1) as f32 * cell_len + hi, step)
+                })
+                .collect();
+            smear(&img, |x, y| {
+                let (along, across) = if g.horiz { (x, y) } else { (y, x) };
+                let lane = &streaks[lane_of(across) * g.cells..][..g.cells];
+                let behind = g.sgn * g.len_al;
+                let on = |&&(lo, hi, _): &&(f32, f32, f32)| (lo..=hi).contains(&along) || (lo - behind..=hi - behind).contains(&along);
+                let gap = lane.iter().filter(on).map(|s| s.2).fold(0.0, f32::max);
+                if g.horiz { (gap, 0.0) } else { (0.0, gap) }
             })
         }
         "flip_motion" | "spin_3d" => {
@@ -748,8 +781,9 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
             let (sh, n) = motion_camera_blur(t);
             if n > 1 {
                 // a real shutter: the push and the turn as they are at each sample, and no blur of its own
-                let cameras: Vec<_> = sample_times(p, sh, n).into_iter().map(|q| (motion_camera_at(zoom, rot, q).map(turned), mid_mix(q))).collect();
-                paint(t.w, t.h, |x, y| {
+                let times = sample_times(p, sh, n);
+                let cameras: Vec<_> = times.iter().map(|&q| (motion_camera_at(zoom, rot, q).map(turned), mid_mix(q))).collect();
+                let img = paint(t.w, t.h, |x, y| {
                     let mut acc = [0.0; 4];
                     for &([a, b], k) in &cameras {
                         let a = if k < 1.0 { pushed(t.a, a, x, y, 0.0, 1) } else { [0.0; 4] };
@@ -760,6 +794,28 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
                         }
                     }
                     scale4(acc, 1.0 / cameras.len() as f32)
+                });
+                if times.len() < super::MAX_BLUR_SAMPLES {
+                    return Some(img);
+                }
+                // Capped samples can land over a pixel apart: the picture is spread over the largest step a shown
+                // picture takes from one sample to the next, a push by `grow` and a turn by `turn` about the middle,
+                // which moves a point further the further out it is. Both pictures take that step, as Push does.
+                let (grow, turn) = times
+                    .windows(2)
+                    .flat_map(|q| {
+                        let [from, to] = [q[0], q[1]].map(|q| (motion_camera_at(zoom, rot, q), mid_mix(q)));
+                        let shown = [from.1 < 1.0 || to.1 < 1.0, from.1 > 0.0 || to.1 > 0.0];
+                        (0..2).filter(move |&i| shown[i]).map(move |i| (to.0[i].0 / from.0[i].0, to.0[i].1 - from.0[i].1))
+                    })
+                    .fold((1.0f32, 0.0f32), |best, (k, r)| {
+                        let far = |(k, r): (f32, f32)| (k * r.cos() - 1.0).hypot(k * r.sin());
+                        if far((k, r)) > far(best) { (k, r) } else { best }
+                    });
+                let (s, c) = turn.sin_cos();
+                smear(&img, |x, y| {
+                    let (dx, dy) = (x - w / 2.0, y - h / 2.0);
+                    (grow * (c * dx - s * dy) - dx, grow * (s * dx + c * dy) - dy)
                 })
             } else {
                 let k = mid_mix(p);
