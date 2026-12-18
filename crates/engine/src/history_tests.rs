@@ -244,23 +244,63 @@ fn a_command_that_changes_nothing_adds_no_undo_step() {
     assert_eq!(*s.project, *project, "Redo brings the edit back");
 }
 
-/// Reset Effect and Toggle Effect with an index past the clip's effects are refused with an error
-/// that names the index, and leave the project and its history as they were.
+/// The labels of the undo and redo steps, oldest first.
+fn labels(s: &Session) -> (Vec<String>, Vec<String>) {
+    (s.history.undo.iter().map(|h| h.0.clone()).collect(), s.history.redo.iter().map(|h| h.0.clone()).collect())
+}
+
+/// Reset Effect and Toggle Effect refuse an `index` that is past the clip's effects or is not a
+/// whole number of 0 or more (`-1`, `0.5`, `"bad"`, beyond 64 bits) with a parameter error, instead of
+/// editing the first effect: the project and both undo and redo stay as they were, and Redo still
+/// replays the steps it held. The first and the last effect are still edited.
 #[test]
-fn an_effect_index_past_the_end_is_an_error_and_adds_no_step() {
+fn an_effect_index_the_clip_does_not_have_is_refused_and_keeps_redo() {
     let mut s = Session::default();
     s.execute("file.openDemoProject", json!({})).unwrap();
-    s.execute("file.newBin", json!({"name": "A"})).unwrap();
     let (clip, _) = first_clip_motion(&s);
+    s.execute("effects.setParam", json!({"clip": clip, "effect": "motion", "param": "scale", "value": 73})).unwrap();
+    for name in ["A", "B"] {
+        s.execute("file.newBin", json!({"name": name})).unwrap();
+    }
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
     let n = s.active_sequence().unwrap().video_tracks[0].items[0].effects.len();
-    let labels = undo_labels(&s);
-    let project = s.project.clone();
+    assert!(n > 0, "the demo clip has effects");
+    let (before, project) = (labels(&s), s.project.clone());
+    assert_eq!(before.1.len(), 2, "two steps wait for Redo");
+
     for cmd in ["effects.reset", "effects.toggleEnabled"] {
-        for index in [n, n + 90] {
-            let e = s.execute(cmd, json!({"clip": clip, "index": index})).unwrap_err().to_string();
-            assert!(e.contains(&index.to_string()), "{cmd} {index}: {e}");
-            assert_eq!(undo_labels(&s), labels, "{cmd} {index}");
+        for index in [json!(n), json!(n + 90), json!(-1), json!(0.5), json!("bad"), json!(true), json!(1e20)] {
+            match s.execute(cmd, json!({"clip": clip, "index": index})) {
+                Err(crate::EngineError::BadParams { msg, .. }) => {
+                    if let Some(i) = index.as_u64() {
+                        assert!(msg.contains(&format!("no effect {i}")), "{cmd} {index}: {msg}");
+                    }
+                }
+                other => panic!("{cmd} {index}: expected BadParams, got {other:?}"),
+            }
+            assert_eq!(labels(&s), before, "{cmd} {index}");
             assert_eq!(*s.project, *project, "{cmd} {index}");
+        }
+    }
+    s.execute("edit.redo", json!({})).unwrap();
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(s.history.redo.len(), 0, "Redo replayed both pending steps");
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(*s.project, *project);
+
+    for cmd in ["effects.reset", "effects.toggleEnabled"] {
+        for index in [0, n - 1] {
+            let (undo, project) = (s.history.undo.len(), s.project.clone());
+            s.execute(cmd, json!({"clip": clip, "index": index})).unwrap_or_else(|e| panic!("{cmd} {index}: {e}"));
+            // a reset of an effect already at its defaults changes nothing, so it adds no step
+            let changed = *s.project != *project;
+            assert_eq!(s.history.undo.len(), undo + usize::from(changed), "{cmd} {index} adds a step when it edits");
+            // the first effect is Motion, whose scale was set to 73 above, so its reset edits it too
+            if cmd == "effects.toggleEnabled" || index == 0 {
+                assert!(changed, "{cmd} {index} edits the effect");
+            }
         }
     }
 }
