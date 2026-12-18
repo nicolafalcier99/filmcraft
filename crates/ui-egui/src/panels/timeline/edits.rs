@@ -540,11 +540,17 @@ fn switch_track(app: &mut FilmcraftApp, track: craft::timeline::TrackId, switch:
     let same_kind: Vec<&filmcraft_project::Track> = seq.all_tracks().filter(|t| Some(t.kind) == kind).collect();
     let mute = matches!(switch, TrackSwitch::Muted);
     let at = app.session.playhead();
-    // the tracks whose Mute is heard from their automation: there the header shows that, and a click keys it
-    let keyed: Vec<u64> = same_kind.iter().filter(|t| mute && mixer::mute_follows_automation(t)).map(|t| t.id.0).collect();
-    // the command and its parameters for everything this click changes
-    let set = |id: u64, value: bool| {
-        if keyed.contains(&id) { ("mixer.setValue", mixer::mute_key(TrackId(id), value, at)) } else { (command, json!({"track": id, key: value})) }
+    // A Mute click in an automation pass on a track whose mode writes records like the Track Mixer's M, and on a track
+    // whose Mute is heard from its automation it keys Mute there (the header shows that): its own Mute would not be heard.
+    let recording = app.session.mixrec.active();
+    // what a Mute click asking for off and for on runs on each track where it is not the plain switch, worked out here
+    // so that nothing below holds the sequence while the app changes
+    let mute_routes: Vec<(u64, [Option<Vec<(&'static str, Value)>>; 2])> =
+        if mute { same_kind.iter().map(|t| (t.id.0, [false, true].map(|muted| mixer::mute_commands(recording, t, muted, at)))).collect() } else { Vec::new() };
+    // the commands and their parameters for everything this click changes, for each track
+    let set = |id: u64, value: bool| -> Vec<(&str, Value)> {
+        let keyed = mute_routes.iter().find(|(track, _)| *track == id).and_then(|(_, routes)| routes[usize::from(value)].clone());
+        keyed.unwrap_or_else(|| vec![(command, json!({"track": id, key: value}))])
     };
     let index = |id: u64| same_kind.iter().position(|t| t.id.0 == id);
     // the tracks from the one the last Cmd-click set to this one, and the value that click gave them
@@ -556,15 +562,15 @@ fn switch_track(app: &mut FilmcraftApp, track: craft::timeline::TrackId, switch:
     };
     let changes: Vec<(&str, Value)> = match (reach, switch) {
         (Reach::Range, _) => match range {
-            Some((between, given)) => same_kind[between].iter().map(|t| set(t.id.0, given)).collect(),
+            Some((between, given)) => same_kind[between].iter().flat_map(|t| set(t.id.0, given)).collect(),
             None => {
                 app.switch_anchor = Some((track.0, switch, value));
-                vec![set(track.0, value)]
+                set(track.0, value)
             }
         },
         // A source goes to one track only, so a source patch is never set on all of them.
-        (Reach::One, _) | (Reach::Every, TrackSwitch::SourcePatch) => vec![set(track.0, value)],
-        (Reach::Every, _) => same_kind.iter().map(|t| set(t.id.0, value)).collect(),
+        (Reach::One, _) | (Reach::Every, TrackSwitch::SourcePatch) => set(track.0, value),
+        (Reach::Every, _) => same_kind.iter().flat_map(|t| set(t.id.0, value)).collect(),
         // Not the click's value: on a mute that would mute the track that was clicked.
         (Reach::Only, TrackSwitch::Enabled | TrackSwitch::Muted) => {
             let tracks = same_kind.iter().map(|t| {
@@ -575,14 +581,14 @@ fn switch_track(app: &mut FilmcraftApp, track: craft::timeline::TrackId, switch:
             let now: Vec<Shown> = tracks.chain(submixes).collect();
             let then = show_only(app, key, &now, track.0, !mute);
             let changed = now.iter().zip(&then).flat_map(|(was, is)| {
-                let value = is.value.filter(|_| was.value != is.value).map(|value| set(is.track, value));
+                let value = is.value.filter(|_| was.value != is.value).into_iter().flat_map(|value| set(is.track, value));
                 // the mixer's command, as a submix is no track of the Timeline
-                value.into_iter().chain((was.solo != is.solo).then(|| ("mixer.setStrip", json!({"strip": is.track, "solo": is.solo}))))
+                value.chain((was.solo != is.solo).then(|| ("mixer.setStrip", json!({"strip": is.track, "solo": is.solo}))))
             });
             changed.collect()
         }
         // this track takes the value and every other track of its kind the opposite
-        (Reach::Only, _) => same_kind.iter().map(|t| set(t.id.0, if t.id.0 == track.0 { value } else { !value })).collect(),
+        (Reach::Only, _) => same_kind.iter().flat_map(|t| set(t.id.0, if t.id.0 == track.0 { value } else { !value })).collect(),
     };
     let grouped = app.session.edit_group("Track Settings", |session| {
         for (command, params) in changes {
