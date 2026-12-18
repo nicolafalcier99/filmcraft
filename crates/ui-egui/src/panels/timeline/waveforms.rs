@@ -168,7 +168,7 @@ impl PeakCache {
         let dur = src.info().duration;
         let wake = ctx.map(Repaint::of);
         // the offline slate's silence is not the file's sound
-        let request = if src.is_offline_slate() { None } else { app.session.peak_request(item, stream) };
+        let request = if src.is_offline_slate() { None } else { app.session.peak_request(item, stream, &src) };
         let (reuse, services) = (!self.anew.contains(&item), app.session.services.clone());
         queue.submit(key, Priority::VISIBLE, move |_| {
             let _wake = wake;
@@ -724,6 +724,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("voice.wav");
         std::fs::write(&path, b"a recording").unwrap();
+        let reader = filmcraft_engine::Services::reader(&filmcraft_engine::FsServices, &path.to_string_lossy()).unwrap().unwrap();
         let request = filmcraft_engine::peak_cache::Request {
             cache: dir.path().join("Media Cache"),
             path: path.to_string_lossy().into_owned(),
@@ -731,6 +732,7 @@ mod tests {
                 let meta = std::fs::metadata(&path).unwrap();
                 filmcraft_project::FileStamp::new(meta.len(), meta.modified().unwrap())
             },
+            identity: filmcraft_engine::relink::identity_of_reader(&*reader).unwrap(),
             stream: 0,
             duration: 48,
         };
