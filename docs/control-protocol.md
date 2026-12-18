@@ -221,7 +221,13 @@ sound), `delta` (the slip after clamping at the media's ends), `offsetFrames`, `
 (each slipped clip's new `sourceIn` / `sourceOut`). Linked partners are clamped together, as
 `timeline.slip` does them. When the clip or a linked partner is picture, both commands slip by whole
 sequence frames: `delta` goes to the nearest frame, and a slip held back by a media end stops on the
-last whole frame before it; sound alone slips by the exact `delta`.
+last whole frame before it; sound alone slips by the exact `delta`. `timeline.roll` and
+`timeline.slide` move a picture by whole frames the same way (toward zero), its linked sound with
+it; a roll of sound alone keeps its `delta`. Their `deltaFrames` counts the frames from the frame
+the picture's edge stands on, so `-1` always reaches the frame before it, also at a rate whose
+frames are not whole ticks; a slide lands the picture's other edge as many frames on, the
+neighbouring cuts and its linked sound's with it. A slip counts its frames the same way from the
+picture's source In.
 
 **Replace With Clip**: `clip.replaceFromSource`, `clip.replaceFromSourceMatchFrame` and
 `clip.replaceFromBin {clips?, item?, keepSourceIn?}` swap the media of the clips and return
