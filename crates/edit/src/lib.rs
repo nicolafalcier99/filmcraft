@@ -1413,11 +1413,23 @@ pub fn rate_stretch_items(seq: &mut Sequence, clips: &[ClipId], edge: Edge, delt
     let is_picture = |c: &ClipId| seq.find_item(*c).and_then(|(t, _)| seq.track(t)).is_some_and(|t| t.kind != TrackKind::Audio);
     let picture = clips.iter().any(is_picture);
     let lead_id = clips.iter().copied().find(is_picture).or_else(|| clips.first().copied()).ok_or(EditError::Nothing)?;
-    // a picture's edges stand on frames: the stretch moves them by whole frames, toward zero so it stays inside the limits
+    // a picture's edges stand on frames: the stretch moves them by whole frames, toward zero so it stays inside the
+    // limits, onto the frame boundaries `tick_of` gives (also at a rate whose frame is no whole number of ticks). The
+    // lead's edge, and the edge of every other picture that moves with it (the same media and length), are checked.
     let frame = seq.settings.frame_rate.frame_duration();
-    let grid = (picture && frame > Tick::ZERO).then_some(frame);
     let lead = stretch_member(seq, lead_id)?;
-    let d = fit_stretch(seq, clips, lead, edge, on_grid(d, grid), grid, ctx)?;
+    let mut edges = Vec::new();
+    if picture && frame > Tick::ZERO {
+        for c in std::iter::once(lead_id).chain(clips.iter().copied().filter(|c| *c != lead_id && is_picture(c))) {
+            let m = stretch_member(seq, c)?;
+            let (_, it) = seq.find_item(c).ok_or(EditError::NoItem(c))?;
+            if m.src == lead.src && m.dur == lead.dur {
+                edges.push(if edge == Edge::In { it.start } else { it.end() });
+            }
+        }
+    }
+    let rate = seq.settings.frame_rate;
+    let d = fit_stretch(seq, clips, lead, edge, frames_toward_zero(rate, &edges, d), (rate, &edges), ctx)?;
     if d == Tick::ZERO {
         return Ok(lead.src.0 as f64 / lead.dur.0 as f64);
     }
@@ -1557,9 +1569,31 @@ fn stretch_to(edge: Edge, dur: Tick, len: Tick) -> Tick {
     }
 }
 
-/// `d` moved toward zero onto the frame `grid`, when there is one.
-fn on_grid(d: Tick, grid: Option<Tick>) -> Tick {
-    grid.map_or(d, |f| Tick(d.0 / f.0 * f.0))
+/// `d` cut toward zero so that the picture edges in `edges`, moved by it, land on frame boundaries
+/// of `rate` (the boundaries `tick_of` gives). At a rate whose frame is no whole number of ticks,
+/// one whole-frame delta can put one edge on a boundary and another a tick before one, so every
+/// edge already on a boundary is checked, and the first of them (else the first edge) is the one
+/// moved to a boundary. `d` as it is with no edges; zero when no such delta lies between.
+fn frames_toward_zero(rate: FrameRate, edges: &[Tick], d: Tick) -> Tick {
+    let on_grid = |t: Tick| rate.snap(t) == t;
+    let Some(&at) = edges.iter().find(|e| on_grid(**e)).or(edges.first()) else {
+        return d;
+    };
+    let to = Tick(at.0.saturating_add(d.0));
+    let down = rate.snap(to);
+    let mut on = if d.0 >= 0 || down == to { down } else { rate.tick_of(rate.frame_at(to).saturating_add(1)) };
+    loop {
+        let moved = Tick(on.0.saturating_sub(at.0));
+        if moved.0.signum() != d.0.signum() || moved == Tick::ZERO {
+            return Tick::ZERO;
+        }
+        if edges.iter().filter(|e| on_grid(**e)).all(|e| on_grid(Tick(e.0.saturating_add(moved.0)))) {
+            return moved;
+        }
+        // one frame nearer the edge: each step nears it, so the loop ends at the edge at the latest
+        let f = rate.frame_at(on);
+        on = rate.tick_of(if d.0 > 0 { f.saturating_sub(1) } else { f.saturating_add(1) });
+    }
 }
 
 /// The length member `m` takes at the lead's new speed (the lead `lead_len` long): its own media at that speed,
@@ -1576,7 +1610,7 @@ fn partner_len(lead: StretchMember, lead_len: Tick, m: StretchMember, edge: Edge
 /// The delta of a rate stretch led by `lead`, as close to `d` as every member allows: a member longer than the
 /// lead grows (or shrinks) by more than the lead, and its neighbour or the one-frame minimum can stop the lead
 /// earlier. Zero when nothing fits.
-fn fit_stretch(seq: &Sequence, clips: &[ClipId], lead: StretchMember, edge: Edge, d: Tick, grid: Option<Tick>, ctx: &EditCtx) -> Result<Tick> {
+fn fit_stretch(seq: &Sequence, clips: &[ClipId], lead: StretchMember, edge: Edge, d: Tick, grid: (FrameRate, &[Tick]), ctx: &EditCtx) -> Result<Tick> {
     let mut d = d;
     for _ in 0..clips.len() + 2 {
         if d == Tick::ZERO {
@@ -1592,7 +1626,7 @@ fn fit_stretch(seq: &Sequence, clips: &[ClipId], lead: StretchMember, edge: Edge
         if !limited {
             return Ok(d);
         }
-        d = on_grid(d, grid);
+        d = frames_toward_zero(grid.0, grid.1, d);
     }
     Ok(Tick::ZERO)
 }

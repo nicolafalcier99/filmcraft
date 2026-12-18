@@ -7,9 +7,14 @@ use filmcraft_time::Tick;
 use serde_json::json;
 
 fn linked_pair() -> (Session, ClipId, ClipId) {
+    linked_pair_at(json!({"name": "Linked trim", "video": 1, "audio": 1}))
+}
+
+/// [`linked_pair`] in a sequence made with `settings`.
+fn linked_pair_at(settings: serde_json::Value) -> (Session, ClipId, ClipId) {
     let mut s = Session::default();
     s.execute("file.openDemoProject", json!({})).unwrap();
-    s.execute("file.newSequence", json!({"name": "Linked trim", "video": 1, "audio": 1})).unwrap();
+    s.execute("file.newSequence", settings).unwrap();
     let item = s.project.items.values().find(|i| i.has_video() && i.has_audio() && i.as_media().is_some()).unwrap().id;
     s.execute("timeline.place", json!({"item": item.0, "frame": 0, "duration": s.sequence_rate().tick_of(48).0})).unwrap();
     let q = s.active_sequence().unwrap();
@@ -134,6 +139,69 @@ fn a_linked_trim_keeps_the_picture_on_frames() {
             s.execute("timeline.trim", json!({"clip": video.0, "edge": edge, "mode": mode, "delta": delta.0})).unwrap();
             assert!(on_frame(&s, video), "{mode} {edge} to the limit: the picture stays on frames: {:?}", state(&s, video));
             assert_eq!(offset(&s), before, "{mode} {edge} to the limit: the sound keeps its offset from the picture");
+        }
+    }
+}
+
+/// A linked rate stretch by part of a frame (a tick delta from a script, from the picture or from its sound) moves the
+/// picture's edge by whole frames, and the sound's edge by the same amount, also at a rate whose frame is no whole
+/// number of ticks (13 fps), where a stretch of whole frames lands on a frame too (from review of
+/// storytold/filmcraft#6706).
+#[test]
+fn a_linked_rate_stretch_between_two_frames_keeps_the_picture_on_frames() {
+    // each case: (stretched from the sound, a stretch of whole frames)
+    let cases = [(false, false), (true, false), (false, true)];
+    for fps in [23.976, 13.0] {
+        for edge in ["in", "out"] {
+            for (from_sound, whole) in cases {
+                let (mut s, video, sound) = linked_pair_at(json!({"name": "Linked trim", "video": 1, "audio": 1, "fps": fps}));
+                let rate = s.sequence_rate();
+                // the In edge shortens the pair (it starts the sequence), the Out edge lengthens it
+                let delta = if whole { rate.tick_of(13) } else { rate.tick_of(10) + Tick(rate.frame_duration().0 / 3) };
+                let (v0, a0) = (state(&s, video), state(&s, sound));
+                let clip = if from_sound { sound } else { video };
+                s.execute("timeline.rateStretch", json!({"clip": clip.0, "edge": edge, "delta": delta.0})).unwrap();
+                let from = if from_sound { "sound" } else { "picture" };
+                let what = format!("{fps} fps, {edge} edge from the {from}, whole frames {whole}");
+                let (v, a) = (state(&s, video), state(&s, sound));
+                assert_ne!(v.1, v0.1, "{what}: the picture is stretched");
+                assert_eq!((rate.snap(v.0), rate.snap(v.0 + v.1)), (v.0, v.0 + v.1), "{what}: the picture stays on frames");
+                let moved = |x: (Tick, Tick, Tick), y: (Tick, Tick, Tick)| (x.0 - y.0, (x.0 + x.1) - (y.0 + y.1));
+                assert_eq!(moved(a, a0), moved(v, v0), "{what}: the sound moves with the picture");
+            }
+        }
+    }
+}
+
+/// Two pictures linked to each other with the same media and length, one starting later, take one delta in a rate
+/// stretch; at a rate whose frame is no whole number of ticks (13 fps) a delta that puts one picture's edge on a frame
+/// can put the other's a tick before one, so the stretch stops where both pictures' edges are on frames (from review of
+/// storytold/filmcraft#6706).
+#[test]
+fn a_rate_stretch_of_two_linked_pictures_keeps_both_on_frames() {
+    for (first, second) in [(0, 7), (7, 0)] {
+        let mut s = Session::default();
+        s.execute("file.openDemoProject", json!({})).unwrap();
+        s.execute("file.newSequence", json!({"name": "Two pictures", "video": 2, "audio": 1, "fps": 13.0})).unwrap();
+        let rate = s.sequence_rate();
+        let item = s.project.items.values().find(|i| i.has_video() && !i.has_audio() && i.as_media().is_some()).unwrap().id;
+        let place = |s: &mut Session, track: &str, frame: i64| {
+            s.execute("timeline.place", json!({"item": item.0, "track": track, "frame": frame, "duration": rate.tick_of(48).0})).unwrap()["clips"][0]
+                .as_u64()
+                .map(ClipId)
+                .unwrap()
+        };
+        let (a, b) = (place(&mut s, "V1", first), place(&mut s, "V2", second));
+        s.execute("clip.link", json!({"clips": [a.0, b.0]})).unwrap();
+        let delta = rate.tick_of(10) + Tick(rate.frame_duration().0 / 3);
+        let (a0, b0) = (state(&s, a), state(&s, b));
+        s.execute("timeline.rateStretch", json!({"clip": a.0, "edge": "out", "delta": delta.0})).unwrap();
+        let what = format!("starts at frames {first} and {second}");
+        let (a1, b1) = (state(&s, a), state(&s, b));
+        assert!(a1.1 > a0.1 && a1.1 - a0.1 <= delta, "{what}: the pictures are stretched, by no more than asked");
+        assert_eq!(b1.1 - b0.1, a1.1 - a0.1, "{what}: both pictures take one delta");
+        for (x, name) in [(a1, "first"), (b1, "second")] {
+            assert_eq!(rate.snap(x.0 + x.1), x.0 + x.1, "{what}: the {name} picture ends on a frame");
         }
     }
 }
