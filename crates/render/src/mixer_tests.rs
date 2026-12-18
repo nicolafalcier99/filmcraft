@@ -1258,6 +1258,49 @@ fn a_ducker_keeps_listening_while_its_strip_is_muted() {
     assert_eq!(back[0][..], never_muted[at(2.5)..at(3.5)], "and from there on as if it was never muted");
 }
 
+/// With the voice muted too, the Ducking listens to nothing, which is silence, so it still lets go while its strip is
+/// muted: the music comes back at full level, not with the dip it had when it was muted.
+#[test]
+fn a_ducker_lets_go_while_its_strip_and_its_voice_are_both_muted() {
+    let full = full_level();
+    let mut r = duck_rig(1_680_000);
+    assert!(r.mix(0, at(2.5))[0][at(2.4)] < 0.6 * full, "the premise: ducked under the voice");
+    // both muted in the middle of the phrase, for 7 s of requests that follow on from each other
+    r.track(0).muted = true;
+    r.track(1).muted = true;
+    assert!(r.mix(at(2.5) as i64, at(3.5))[0].iter().all(|&s| s == 0.0), "the premise: the muted music is not heard");
+    r.mix(at(6.0) as i64, at(3.5));
+    // only the music back on, 6.5 s after the voice was last heard: long past hold and release. Up to the end of the
+    // rig's 10 s clip, which is as long as a stale dip would take to let go (Release, 500 ms).
+    r.track(1).muted = false;
+    let back = r.mix(at(9.5) as i64, at(0.5));
+    assert_eq!(back[0][0], full, "full level right when it is back on");
+    assert!(back[0].iter().all(|&s| s == full), "and no dip lets go after it");
+}
+
+/// The voice track's Mute automation, when the track reads it, decides when the voice is heard and so when it ducks:
+/// Mute keyed on over the phrase keeps the music up (as the static Mute does), Mute keyed off ducks it even with the
+/// track's Mute switch on.
+#[test]
+fn ducking_follows_the_mute_automation_of_the_voice_track() {
+    let full = full_level();
+    let low = left(&duck_rig(1_750_000), 3.0)[at(2.5)];
+    assert!(low < 0.6 * full, "the premise: ducked under the voice");
+    for (base, switch, keyed, ducks) in [(1_760_000, false, 1.0, false), (1_770_000, true, 0.0, true)] {
+        let mut r = duck_rig(base);
+        let t = r.track(0);
+        t.muted = switch;
+        t.mixer.mode = AutomationMode::Read;
+        t.lane_mut(LANE_MUTE).unwrap().keyframes = vec![kf(0, keyed), kf(at(4.0) as i64, keyed)];
+        let under = left(&r, 3.0)[at(2.5)];
+        if ducks {
+            assert_eq!(under, low, "Mute keyed off: the voice is heard, so it ducks");
+        } else {
+            assert_eq!(under, full, "Mute keyed on: the voice is not heard, so it does not duck");
+        }
+    }
+}
+
 #[test]
 fn two_voice_tracks_both_duck() {
     let full = full_level();
@@ -1355,7 +1398,7 @@ fn wild_stored_values_play_like_the_clamped_ones() {
     };
     assert_eq!(read("12,15"), vec![TrackId(12), TrackId(15)]);
     assert_eq!(read("12,,x,-3,1.5,12, 7 ,99999999999999999999999,15"), vec![TrackId(12), TrackId(15)], "only whole numbers, no doubles");
-    let long = format!("{}7", "1,".repeat(127)); // 255 characters, then an id cut in two by the limit
-    assert_eq!(read(&format!("{long}77")), vec![TrackId(1)], "an id cut by the 256 character limit is dropped, not read as a shorter one");
+    let long = format!("{}7", "1,".repeat(167)); // 335 characters, then an id cut in two by the limit
+    assert_eq!(read(&format!("{long}77")), vec![TrackId(1)], "an id cut by the 335 character limit is dropped, not read as a shorter one");
     assert_eq!(read(&"é".repeat(400)), Vec::<TrackId>::new(), "text of many bytes per character is cut safely");
 }

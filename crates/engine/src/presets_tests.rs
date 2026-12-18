@@ -784,3 +784,29 @@ fn applying_a_preset_with_repeated_layer_uids_is_refused() {
     assert!(err.contains("repeats a layer UID"), "{err}");
     assert_eq!(item(&s, b).effects.iter().find(|e| e.effect == "tint").unwrap().layer.as_ref().map(|l| l.uid), Some(3), "a refused preset changed the clip");
 }
+
+/// Ducking works on a track only: a preset that carries it (an imported file can) applies the rest to an audio clip and
+/// leaves Ducking off; one with nothing else is refused, as `effects.apply` refuses Ducking on a clip.
+#[test]
+fn a_preset_leaves_ducking_off_a_clip() {
+    let (mut s, _) = demo();
+    let clip = s.active_sequence().unwrap().audio_tracks[0].items[0].id;
+    for (name, ids) in [("duck and eq", &["ducking", "parametric_eq"][..]), ("duck only", &["ducking"][..])] {
+        s.presets.user.push(crate::presets::EffectPreset {
+            name: name.into(),
+            description: String::new(),
+            keyframes: KeyframeMode::Scale,
+            source_duration: secs(10.0),
+            source_size: (1920, 1080),
+            effects: ids.iter().map(|id| filmcraft_project::find_effect(id).unwrap().instance()).collect(),
+            builtin: false,
+        });
+    }
+    s.execute("presets.apply", json!({"preset": "duck and eq", "clips": [clip.0]})).unwrap();
+    let it = item(&s, clip);
+    assert!(it.effects.iter().any(|e| e.effect == "parametric_eq"), "the rest of the preset applies");
+    assert!(it.effects.iter().all(|e| e.effect != "ducking"), "Ducking stays off the clip");
+    let before = s.project.clone();
+    assert!(s.execute("presets.apply", json!({"preset": "duck only", "clips": [clip.0]})).is_err(), "nothing of the preset fits a clip");
+    assert_eq!(*s.project, *before, "nothing changed");
+}
