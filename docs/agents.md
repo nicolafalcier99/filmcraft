@@ -250,7 +250,14 @@ progress and stop it:
   `versionNumber`. `true` puts the next free version ending before the extension (`G08.mov` becomes
   `G08_r2.mov`): one more than the highest version of that name in the output folder, where the
   plain name counts as version 1, and never a name that is taken (a file, a queued export, or an
-  export this session started). A number from 1 to 9999 is used as it is; on a file that is there
+  export this session started), for every file the export writes: the file, its caption file
+  (`captionSidecar`) and the channel files of an OP-Atom MXF. A queued export with an automatic
+  number fails and leaves the file as it is when one of its files was made while it waited; on
+  disk it also makes its own file only where none is, so one made as the export opens it is kept
+  too. That holds until the export has made its file; a retry after that writes its files again,
+  over whatever is there by then. In the browser only the check before the export starts is made.
+  A retried versioned export whose file another queued export holds since is refused, not renamed
+  (the new name would lose its version ending). A number from 1 to 9999 is used as it is; on a file that is there
   the result's `warnings` say `replaces the existing file <name>`. A name that already ends in a
   version ending (`_r2`, `-v3`) keeps one ending: its number is replaced. The result names the
   final `path` and its `versionNumber`; `export.resolve` answers both without writing or taking
