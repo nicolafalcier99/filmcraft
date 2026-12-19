@@ -23,6 +23,7 @@ pub mod craft_link_replace;
 pub mod craft_link_settings;
 pub mod demo;
 pub mod doc_path;
+pub mod effect_order;
 pub mod essential_sound;
 pub mod export_tools;
 mod export_version;
@@ -1859,6 +1860,8 @@ mod clip_ops_tests;
 mod color_tests;
 #[cfg(test)]
 mod craft_link_tests;
+#[cfg(test)]
+mod effect_order_tests;
 #[cfg(test)]
 mod essential_sound_tests;
 #[cfg(test)]

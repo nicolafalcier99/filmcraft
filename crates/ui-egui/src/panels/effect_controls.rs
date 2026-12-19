@@ -16,6 +16,7 @@ use crate::state::KeyframeRef;
 pub(crate) mod graphs;
 pub(crate) mod keys;
 mod properties;
+mod reorder;
 pub(crate) use properties::properties_panel;
 pub(crate) mod rows;
 pub(crate) mod values;
@@ -451,6 +452,7 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
             for ((clip, item, _), build) in clips.iter().zip(&builds) {
                 rows::handle_events(app, ui, *clip, item, &output, build);
             }
+            reorder::drag_effects(app, ui, clips, &builds, &output.items.shown, list);
             // Alt held for the drag: Premiere copies the keys instead of moving them. The
             // framework previews the drop as a move; the commit keeps the originals and the
             // copies become the selection. The Copy cursor names the drop while it runs.

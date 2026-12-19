@@ -1,0 +1,142 @@
+//! The order of a clip's effects (`effects.reorder`): a standard effect moves up or down among the clip's other
+//! standard effects, and the picture is drawn in the new order. Motion, Opacity, Volume and the other fixed effects
+//! keep their places (the renderer applies them after the standard ones whatever their place), and graphic layers keep
+//! theirs: Arrange (`graphics.arrangeLayer`) orders those.
+
+use filmcraft_project::EffectInstance;
+use serde_json::{Value, json};
+
+use crate::commands::{CommandSpec, NamedKeys, bad, clip_p, has_seq, u64_p, unlocked_effect_targets};
+use crate::{EffectSel, EngineError, Result, Session};
+
+const CMD: &str = "effects.reorder";
+
+/// Whether `e` moves in the stack: an effect added to the clip, not a fixed one or a graphic layer.
+pub fn movable(e: &EffectInstance) -> bool {
+    e.def().is_some_and(|d| !d.intrinsic) && !filmcraft_project::graphic::is_layer(e)
+}
+
+/// The effects of `effects` after effect `from` takes the place of effect `to`: the movable effects are put in their
+/// new order into the places the movable effects held, so every other effect stays where it was. `None` when either
+/// is not a movable effect, or when they are the same one.
+pub fn reordered(effects: &[EffectInstance], from: usize, to: usize) -> Option<Vec<EffectInstance>> {
+    let places: Vec<usize> = (0..effects.len()).filter(|i| movable(&effects[*i])).collect();
+    let at = places.iter().position(|i| *i == from)?;
+    let goes = places.iter().position(|i| *i == to)?;
+    if at == goes {
+        return None;
+    }
+    let mut order: Vec<EffectInstance> = places.iter().map(|i| effects[*i].clone()).collect();
+    let moved = order.remove(at);
+    order.insert(goes, moved);
+    let mut out = effects.to_vec();
+    for (place, effect) in places.into_iter().zip(order) {
+        out[place] = effect;
+    }
+    Some(out)
+}
+
+/// `effects.reorder`: effect `from` of `clip` takes the place of effect `to` (indices in the clip's effects), the effects
+/// between them shifting by one, in one undo step. Both must be standard effects; the selected effect stays selected.
+fn reorder(s: &mut Session, p: &Value) -> Result<Value> {
+    let clip = clip_p(p, "clip").ok_or_else(|| bad(CMD, "need `clip`"))?;
+    let index = |k: &str| u64_p(p, k).and_then(|i| usize::try_from(i).ok()).ok_or_else(|| bad(CMD, format!("need `{k}`")));
+    let (from, to) = (index("from")?, index("to")?);
+    unlocked_effect_targets(s, &[clip])?;
+    let effects = s.active_sequence().ok_or(EngineError::NoSequence)?.find_item(clip).ok_or_else(|| bad(CMD, "no such clip"))?.1.effects.clone();
+    let n = effects.len();
+    if from >= n || to >= n {
+        return Err(bad(CMD, format!("clip {} has no effect at index {} (it has {n})", clip.0, from.max(to))));
+    }
+    if !movable(&effects[from]) || !movable(&effects[to]) {
+        return Err(bad(CMD, "fixed effects and graphic layers keep their places; move an effect among the clip's other effects"));
+    }
+    let next = reordered(&effects, from, to).ok_or_else(|| bad(CMD, "the effect is there already"))?;
+    // the selected effect of this clip, found again in the new order
+    let selected = s.state.selected_effect.clone().filter(|sel| sel.clip == clip).and_then(|sel| sel.index(&effects));
+    let follows = selected.and_then(|i| {
+        let place = if i == from { to } else { new_place(&effects, from, to, i)? };
+        EffectSel::of(clip, &next, place)
+    });
+    let shown = next.clone();
+    s.edit_sequence("Move Effect", |q, _, _| {
+        let (_, it) = q.find_item_mut(clip).ok_or(filmcraft_edit::EditError::NoItem(clip))?;
+        it.effects = shown;
+        Ok(())
+    })?;
+    if selected.is_some() {
+        s.state.selected_effect = follows;
+    }
+    Ok(json!({"clip": clip.0, "index": to, "effect": next[to].effect}))
+}
+
+/// Where effect `i` (not the moved one) is once effect `from` has taken the place of effect `to`.
+fn new_place(effects: &[EffectInstance], from: usize, to: usize, i: usize) -> Option<usize> {
+    if !movable(&effects[i]) {
+        return Some(i);
+    }
+    let places: Vec<usize> = (0..effects.len()).filter(|k| movable(&effects[*k])).collect();
+    let (at, goes, me) = (places.iter().position(|k| *k == from)?, places.iter().position(|k| *k == to)?, places.iter().position(|k| *k == i)?);
+    let shifted = if at < goes && me > at && me <= goes {
+        me - 1
+    } else if goes < at && me >= goes && me < at {
+        me + 1
+    } else {
+        me
+    };
+    places.get(shifted).copied()
+}
+
+/// Whether effect `index` of `clip` can move one place up (`-1`) or down (`1`), and the effect whose place it takes.
+pub fn neighbour(effects: &[EffectInstance], index: usize, step: isize) -> Option<usize> {
+    if !effects.get(index).is_some_and(movable) {
+        return None;
+    }
+    let places: Vec<usize> = (0..effects.len()).filter(|i| movable(&effects[*i])).collect();
+    let at = places.iter().position(|i| *i == index)?;
+    places.get(at.checked_add_signed(step)?).copied()
+}
+
+pub(crate) fn commands() -> Vec<CommandSpec> {
+    vec![CommandSpec {
+        id: CMD,
+        label: "Move Effect",
+        menu: &[],
+        shortcut: None,
+        params: r#"{"clip":id,"from":index,"to":index} (indices in the clip's effects: the effect at `from` takes the place of the one at `to`; only standard effects move, fixed effects and graphic layers keep their places)"#,
+        enabled: has_seq,
+        run: reorder,
+        journal: true,
+        named: NamedKeys::NONE,
+    }]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn effect(id: &str) -> EffectInstance {
+        filmcraft_project::find_effect(id).unwrap().instance()
+    }
+
+    fn ids(effects: &[EffectInstance]) -> Vec<&str> {
+        effects.iter().map(|e| e.effect.as_str()).collect()
+    }
+
+    /// The standard effects change places around a fixed effect that sits among them, which stays where it was.
+    #[test]
+    fn a_fixed_effect_among_the_standard_ones_keeps_its_place() {
+        let effects = [effect("crop"), effect("motion"), effect("gaussian_blur"), effect("tint")];
+        assert_eq!(ids(&reordered(&effects, 3, 0).unwrap()), ["tint", "motion", "crop", "gaussian_blur"]);
+        assert_eq!(ids(&reordered(&effects, 0, 3).unwrap()), ["gaussian_blur", "motion", "tint", "crop"]);
+        assert!(reordered(&effects, 1, 0).is_none() && reordered(&effects, 0, 1).is_none() && reordered(&effects, 2, 2).is_none());
+        assert_eq!(neighbour(&effects, 2, -1), Some(0), "Move Up skips the fixed effect");
+        assert_eq!(neighbour(&effects, 0, -1), None, "the first one has no place above it");
+        assert_eq!(neighbour(&effects, 1, 1), None, "a fixed effect does not move");
+        let next = reordered(&effects, 3, 0).unwrap();
+        for (i, e) in effects.iter().enumerate().take(3) {
+            let at = new_place(&effects, 3, 0, i).unwrap();
+            assert_eq!(next[at].effect, e.effect, "effect {i} is found again where it went");
+        }
+    }
+}
