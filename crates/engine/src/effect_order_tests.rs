@@ -1,0 +1,124 @@
+//! `effects.reorder`: an effect of a clip moves up or down among the clip's standard effects, so the picture is drawn
+//! in the new order. Motion, Opacity and the other fixed effects keep their places (the renderer draws them after the
+//! standard ones anyway), and so do graphic layers, which Arrange orders.
+
+use super::*;
+use filmcraft_media::{DemoScene, Generator, generators::GeneratorSource};
+use filmcraft_project::{ClipId, Label, TrackItem};
+use filmcraft_time::{FrameRate, TICKS_PER_SECOND};
+use serde_json::json;
+use std::sync::Arc;
+
+fn demo() -> Session {
+    let mut s = Session::default();
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    s
+}
+
+fn first_clip(s: &Session) -> TrackItem {
+    s.active_sequence().unwrap().video_tracks[0].items[0].clone()
+}
+
+fn ids(s: &Session, clip: ClipId) -> Vec<String> {
+    s.active_sequence().unwrap().find_item(clip).unwrap().1.effects.iter().map(|e| e.effect.clone()).collect()
+}
+
+fn index_of(s: &Session, clip: ClipId, effect: &str) -> u64 {
+    ids(s, clip).iter().position(|e| e == effect).unwrap() as u64
+}
+
+fn frame_at(s: &Session, t: Tick) -> filmcraft_render::Image {
+    let provider = s.media.full_res_provider(s.project.clone(), s.services.clone());
+    let opts = filmcraft_render::RenderOptions { scale: 0.25, ..Default::default() };
+    filmcraft_render::render_sequence(&s.project, s.state.active_sequence.unwrap(), t, opts, &provider)
+}
+
+/// A clip with Levels that lift its blacks and then Invert: the lifted picture is inverted, and with Invert first the
+/// inverted picture is lifted, which is another picture. Moving Invert above Levels changes the picture, in one undo
+/// step that gives the same picture back; the fixed effects stay where they were, and the moved effect keeps its
+/// settings and keyframes.
+/// A small sequence with one drawn clip on V1, so its frames have a picture to change.
+fn drawn_clip() -> Session {
+    let mut s = Session::default();
+    s.execute("file.newSequence", json!({"width": 128, "height": 72, "fps": 24})).unwrap();
+    let source = GeneratorSource::new(Generator::Demo(DemoScene::Aurora), 128, 72, FrameRate::FPS_24, Tick(5 * TICKS_PER_SECOND));
+    let item = crate::demo::add_generator(Arc::make_mut(&mut s.project), &s.media, source, "Drawn clip", Label::Iris, None);
+    s.execute("timeline.place", json!({"item": item.0, "track": "V1"})).unwrap();
+    s
+}
+
+#[test]
+fn moving_an_effect_up_draws_it_first_in_one_undo_step() {
+    let mut s = drawn_clip();
+    let clip = first_clip(&s);
+    let c = clip.id;
+    s.execute("effects.apply", json!({"clips": [c.0], "effect": "levels"})).unwrap();
+    s.execute("effects.apply", json!({"clips": [c.0], "effect": "invert"})).unwrap();
+    s.execute("effects.setParam", json!({"clip": c.0, "effect": "levels", "param": "out_black", "value": 64.0})).unwrap();
+    let at = clip.start + Tick(TICKS_PER_SECOND / 2);
+    s.execute("effects.addKeyframe", json!({"clip": c.0, "effect": "invert", "param": "blend", "time": at.0, "value": 10.0})).unwrap();
+    let before_ids = ids(&s, c);
+    let fixed: Vec<(usize, String)> =
+        before_ids.iter().enumerate().filter(|(_, e)| filmcraft_project::find_effect(e).is_some_and(|d| d.intrinsic)).map(|(i, e)| (i, e.clone())).collect();
+    assert!(!fixed.is_empty(), "premise: the clip has fixed effects");
+    let moved_before = s.active_sequence().unwrap().find_item(c).unwrap().1.effect("invert").unwrap().clone();
+    let before = frame_at(&s, at);
+    assert!(before.px.chunks(4).any(|p| p[..3] != before.px[..3]), "premise: the frame has a picture, not one flat colour");
+    let steps = s.history.undo.len();
+
+    let (from, to) = (index_of(&s, c, "invert"), index_of(&s, c, "levels"));
+    let moved = s.execute("effects.reorder", json!({"clip": c.0, "from": from, "to": to})).unwrap();
+    assert_eq!(moved["index"].as_u64(), Some(to), "{moved}");
+    assert!(index_of(&s, c, "invert") < index_of(&s, c, "levels"), "Invert is above Levels now: {:?}", ids(&s, c));
+    let after_ids = ids(&s, c);
+    for (i, e) in &fixed {
+        assert_eq!(&after_ids[*i], e, "a fixed effect keeps its place");
+    }
+    let moved_after = s.active_sequence().unwrap().find_item(c).unwrap().1.effect("invert").unwrap().clone();
+    assert_eq!(moved_after, moved_before, "the moved effect keeps its settings and keyframes");
+    assert_eq!(s.history.undo.len(), steps + 1, "one undo step");
+    let after = frame_at(&s, at);
+    assert_ne!(after.px, before.px, "the picture is drawn in the new order");
+
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(ids(&s, c), before_ids, "Undo puts the order back");
+    assert_eq!(frame_at(&s, at).px, before.px, "and the picture");
+}
+
+/// The selected effect stays selected where it moves to, also between two effects of the same kind.
+#[test]
+fn the_selected_effect_follows_its_move() {
+    let mut s = demo();
+    let c = first_clip(&s).id;
+    for effect in ["gaussian_blur", "crop", "gaussian_blur"] {
+        s.execute("effects.apply", json!({"clips": [c.0], "effect": effect})).unwrap();
+    }
+    s.execute("effects.setParam", json!({"clip": c.0, "effect": "gaussian_blur", "param": "blurriness", "value": 7.0})).unwrap();
+    let first_blur = index_of(&s, c, "gaussian_blur");
+    s.execute("effects.select", json!({"clip": c.0, "effect": first_blur})).unwrap();
+    let last = ids(&s, c).len() as u64 - 1;
+    s.execute("effects.reorder", json!({"clip": c.0, "from": first_blur, "to": last})).unwrap();
+    let effects = s.active_sequence().unwrap().find_item(c).unwrap().1.effects.clone();
+    let selected = s.state.selected_effect.as_ref().and_then(|sel| sel.index(&effects)).expect("still selected");
+    assert_eq!(selected as u64, last, "the selection moved with the effect");
+    assert_eq!(effects[selected].param("blurriness").unwrap().value.as_f64(), Some(7.0), "it is the blur that was moved");
+}
+
+/// A fixed effect does not move, a standard effect does not move into the fixed effects' places, a move to where the
+/// effect is already leaves no undo step, and an index past the end is refused: none of them changes the project.
+#[test]
+fn moves_that_would_break_the_fixed_effects_or_do_nothing_are_refused() {
+    let mut s = demo();
+    let c = first_clip(&s).id;
+    s.execute("effects.apply", json!({"clips": [c.0], "effect": "crop"})).unwrap();
+    s.execute("effects.apply", json!({"clips": [c.0], "effect": "gaussian_blur"})).unwrap();
+    let (motion, crop, blur) = (index_of(&s, c, "motion"), index_of(&s, c, "crop"), index_of(&s, c, "gaussian_blur"));
+    let before = std::sync::Arc::clone(&s.project);
+    let steps = s.history.undo.len();
+    for (from, to) in [(motion, crop), (crop, motion), (crop, crop), (crop, 99), (99, crop)] {
+        assert!(s.execute("effects.reorder", json!({"clip": c.0, "from": from, "to": to})).is_err(), "{from} -> {to} is refused");
+    }
+    assert!(std::sync::Arc::ptr_eq(&before, &s.project) && s.history.undo.len() == steps, "nothing changed");
+    s.execute("effects.reorder", json!({"clip": c.0, "from": crop, "to": blur})).unwrap();
+    assert!(index_of(&s, c, "crop") > index_of(&s, c, "gaussian_blur"), "a move down works");
+}

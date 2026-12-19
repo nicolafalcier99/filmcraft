@@ -182,6 +182,10 @@ pub(crate) fn effect_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipI
     let mut clear = false;
     let mut reset = false;
     let mut apply_preset: Option<String> = None;
+    // Move Up and Move Down: the place among the clip's other effects it takes, shown only where there is one
+    let above = filmcraft_engine::effect_order::neighbour(&it.effects, *idx, -1);
+    let below = filmcraft_engine::effect_order::neighbour(&it.effects, *idx, 1);
+    let mut moved_to: Option<usize> = None;
     let fx_id = effect.effect.clone();
     let presets: Vec<String> = app.session.presets.all().into_iter().filter(|p| p.effects.iter().any(|x| x.effect == fx_id)).map(|p| p.name).collect();
     Menu::context(crate::i18n::t(def.name).to_owned(), &out.items.response).show(ui, |ui, _| {
@@ -200,6 +204,16 @@ pub(crate) fn effect_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipI
             }
         });
         reset = MenuItem::new(tl!("Reset Effect")).automation_key(format!("effectControls.effect.{}.resetEffect", effect.effect)).show(ui).ran;
+        if above.is_some() || below.is_some() {
+            ui.separator();
+        }
+        for (to, label, key) in [(above, tl!("Move Up"), "moveUp"), (below, tl!("Move Down"), "moveDown")] {
+            if let Some(to) = to
+                && MenuItem::new(label).automation_key(format!("effectControls.effect.{fx_id}.{key}")).show(ui).ran
+            {
+                moved_to = Some(to);
+            }
+        }
         if !def.intrinsic {
             ui.separator();
             clear = MenuItem::new(tl!("Clear")).show(ui).ran;
@@ -217,6 +231,11 @@ pub(crate) fn effect_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipI
         app.ui.status = err.to_string();
     }
     if clear && let Err(err) = app.session.execute("effects.remove", json!({"clip": clip.0, "index": idx})) {
+        app.ui.status = err.to_string();
+    }
+    if let Some(to) = moved_to
+        && let Err(err) = app.session.execute("effects.reorder", json!({"clip": clip.0, "from": idx, "to": to}))
+    {
         app.ui.status = err.to_string();
     }
 }
