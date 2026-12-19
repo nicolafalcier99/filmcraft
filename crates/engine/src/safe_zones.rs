@@ -11,7 +11,6 @@
 
 pub mod layout;
 
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -78,7 +77,12 @@ impl SafeZones {
         if std::fs::symlink_metadata(&root).is_ok() {
             return;
         }
-        if let Err(e) = std::fs::create_dir_all(&root).and_then(|()| std::fs::write(root.join(GUIDE_FILE), GUIDE)) {
+        // `create_new`: a file or link already at the guide's place is left as it is, never written through
+        let write_guide = || {
+            use std::io::Write;
+            std::fs::OpenOptions::new().write(true).create_new(true).open(root.join(GUIDE_FILE))?.write_all(GUIDE.as_bytes())
+        };
+        if let Err(e) = std::fs::create_dir_all(&root).and_then(|()| write_guide()) {
             log::warn!("{}: {e}", root.display());
         }
     }
@@ -184,15 +188,19 @@ fn scan(root: &Path) -> (Vec<Found>, bool, Option<String>) {
         Ok(entries) => entries,
         Err(e) => return (Vec::new(), false, Some(format!("The {FOLDER} folder cannot be read ({}).", e.kind()))),
     };
-    let mut names: Vec<String> = entries
+    // the name as shown, and the name as the folder holds it: a name that is not valid UTF-8 is still opened as itself
+    let mut names: Vec<(String, std::ffi::OsString)> = entries
         .flatten()
-        .map(|e| e.file_name().to_string_lossy().into_owned())
-        .filter(|n| !n.starts_with('.') && n.to_lowercase().ends_with(".json"))
+        .map(|e| {
+            let file = e.file_name();
+            (file.to_string_lossy().into_owned(), file)
+        })
+        .filter(|(n, _)| !n.starts_with('.') && n.to_lowercase().ends_with(".json"))
         .collect();
-    names.sort_by_key(|n| n.to_lowercase());
+    names.sort_by_key(|(n, _)| n.to_lowercase());
     let truncated = names.len() > MAX_FILES;
     names.truncate(MAX_FILES);
-    (names.into_iter().map(|name| (name.clone(), read_file(&root.join(&name)))).collect(), truncated, None)
+    (names.into_iter().map(|(name, file)| (name, read_file(&root.join(file)))).collect(), truncated, None)
 }
 
 fn read_file(path: &Path) -> std::result::Result<Layout, String> {
@@ -203,11 +211,13 @@ fn read_file(path: &Path) -> std::result::Result<Layout, String> {
     if !meta.is_file() {
         return Err("this is not a plain file".into());
     }
-    // read one byte past the limit: a file that grew since it was measured is still refused
-    let mut bytes = Vec::new();
-    std::fs::File::open(path)
-        .and_then(|f| f.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes))
-        .map_err(|e| format!("the file cannot be read ({})", e.kind()))?;
+    // opened without blocking and checked again on the handle: a FIFO swapped in after the check
+    // above is refused, not waited on
+    let bytes = filmcraft_media::reader::read_regular_file_bounded(path, MAX_FILE_BYTES).map_err(|e| match e.kind() {
+        std::io::ErrorKind::InvalidInput => "this is not a plain file".to_string(),
+        std::io::ErrorKind::InvalidData => format!("the file is larger than {} KB", MAX_FILE_BYTES / 1024),
+        kind => format!("the file cannot be read ({kind})"),
+    })?;
     Layout::parse(&bytes)
 }
 

@@ -659,3 +659,19 @@ fn a_large_round_corner_is_drawn_as_large_as_its_file_says() {
     }
     let _ = std::fs::remove_dir_all(&data);
 }
+
+/// Source draws an adjustment layer (and a graphic) on a 1920 × 1080 canvas whatever the item's own size, so a layout
+/// is checked against that picture: a 9:16 layout is not stretched over a wide picture because the item is 1080 × 1920.
+#[test]
+fn a_source_item_drawn_on_the_wide_canvas_is_checked_as_a_wide_picture() {
+    let mut d = Driver::vertical();
+    let layer = d.exec("file.newAdjustmentLayer", json!({}))["item"].as_u64().expect("an adjustment layer");
+    let own = d.app().session.project.source_size(filmcraft_project::ItemId(layer));
+    assert_eq!(own, Some((1080, 1920)), "premise: the layer takes the vertical sequence's size");
+    d.exec("source.open", json!({"item": layer}));
+    d.frames(3);
+    let r = d.view("view.safeZone", json!({"monitor": "source", "enabled": true}));
+    assert_eq!((&r["safeZone"], &r["fits"]), (&json!(true), &json!(false)), "{r}");
+    let note = r["note"].as_str().expect("a note");
+    assert!(note.contains("1920 × 1080"), "the note names the picture the canvas draws: {note}");
+}
