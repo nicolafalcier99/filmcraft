@@ -737,14 +737,46 @@ fn snap_to_frame(m: Tick, target: &TrackItem, rate: FrameRate) -> Tick {
     let speed = target.speed.abs().max(1e-6);
     let offset = if target.reverse { target.source_out() - m - Tick(1) } else { m - target.source_in };
     let t = target.start + Tick((offset.0 as f64 / speed).round() as i64);
-    target.moving_source_time_at(rate.snap_nearest(t))
+    let mut snapped = rate.snap_nearest(t);
+    // a key inside the clip's media stays on one of its frames: the nearest boundary can be the clip's end, and so can
+    // a reversed offset rounded at another speed. Judged on the media time, before that rounding.
+    if (target.source_in..target.source_out()).contains(&m) {
+        snapped = snapped.clamp(target.start, rate.snap(target.end() - Tick(1)).max(target.start));
+    }
+    target.moving_source_time_at(snapped)
 }
 
-/// Where a preset keyframe at `rel` lands on `target`: re-timed per the preset's mode, and a
-/// *Scale* time (a proportion of the clip, so usually between frames) moved to the nearest frame.
-fn place_keyframe(rel: Tick, p: &EffectPreset, target: &TrackItem, rate: FrameRate) -> Tick {
+/// Where a preset keyframe at `rel` lands on `target`, and whether that is exactly the held time: re-timed per the
+/// preset's mode, and a *Scale* time (a proportion of the clip, so usually between frames) moved to the nearest frame.
+/// A clip that holds its filters evaluates effects only at the held time, so a key exactly there stays there.
+fn place_keyframe(rel: Tick, p: &EffectPreset, target: &TrackItem, rate: FrameRate) -> (Tick, bool) {
     let m = retime(rel, p.keyframes, p.source_duration, target);
-    if p.keyframes == KeyframeMode::Scale { snap_to_frame(m, target, rate) } else { m }
+    let held = target.hold_filters && target.frame_hold == Some(m);
+    (if p.keyframes == KeyframeMode::Scale && !held { snap_to_frame(m, target, rate) } else { m }, held)
+}
+
+/// Places preset keyframes on `target` ([`place_keyframe`]) and sorts them by time. Keys that land on one time keep
+/// the later one, so the value the preset reaches from there on survives (Scale onto a much shorter clip can put
+/// several keys on one frame), except over a key exactly at the held time of a clip holding its filters: that time is
+/// the only one evaluated, and a later key only snapped onto it would change the value the preset has there.
+fn place_keyframes(keys: &mut Vec<Keyframe>, p: &EffectPreset, target: &TrackItem, rate: FrameRate) {
+    let mut placed: Vec<(Keyframe, bool)> = keys
+        .drain(..)
+        .map(|mut k| {
+            let (time, held) = place_keyframe(k.time, p, target, rate);
+            k.time = time;
+            (k, held)
+        })
+        .collect();
+    placed.sort_by_key(|(k, _)| k.time);
+    placed.dedup_by(|later, kept| {
+        let same = later.0.time == kept.0.time;
+        if same && (later.1 || !kept.1) {
+            std::mem::swap(later, kept);
+        }
+        same
+    });
+    keys.extend(placed.into_iter().map(|(k, _)| k));
 }
 
 /// Scale geometric parameter values to fit target sequence dimensions.
@@ -774,11 +806,7 @@ pub fn instantiate(p: &EffectPreset, target: &TrackItem, size: (u32, u32), rate:
             .map(|d| d.params.iter().filter(|q| matches!(q.kind, filmcraft_project::ParamKind::Point)).map(|q| q.id.to_string()).collect())
             .unwrap_or_default();
         for (id, prm) in e.params.iter_mut() {
-            for k in &mut prm.keyframes {
-                k.time = place_keyframe(k.time, p, target, rate);
-            }
-            prm.keyframes.sort_by_key(|k| k.time);
-            prm.keyframes.dedup_by_key(|k| k.time);
+            place_keyframes(&mut prm.keyframes, p, target, rate);
             if geometric && point_ids.contains(id) {
                 scale_value(&mut prm.value, sx, sy);
                 for k in &mut prm.keyframes {
@@ -788,11 +816,7 @@ pub fn instantiate(p: &EffectPreset, target: &TrackItem, size: (u32, u32), rate:
         }
         for m in &mut e.masks {
             for prm in m.params_mut() {
-                for k in &mut prm.keyframes {
-                    k.time = place_keyframe(k.time, p, target, rate);
-                }
-                prm.keyframes.sort_by_key(|k| k.time);
-                prm.keyframes.dedup_by_key(|k| k.time);
+                place_keyframes(&mut prm.keyframes, p, target, rate);
                 if geometric {
                     scale_value(&mut prm.value, sx, sy);
                     for k in &mut prm.keyframes {
