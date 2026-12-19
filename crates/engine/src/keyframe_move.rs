@@ -457,4 +457,28 @@ mod tests {
         let scale_undone = undone_it.effect("motion").unwrap().param("scale").unwrap().keyframes.clone();
         assert_eq!(scale_undone, scale_before);
     }
+
+    /// Paste Attributes brings the copied clip's keyframe timing as it is: an audio key between two frames lands the same
+    /// distance from the other clip's start, to the sample (Maintain Timing, the dialog's default).
+    #[test]
+    fn paste_attributes_keeps_an_audio_keys_time_between_frames() {
+        let mut s = Session::default();
+        s.execute("file.openDemoProject", json!({})).unwrap();
+        let q = s.active_sequence().unwrap();
+        let rate = q.settings.frame_rate;
+        let samples = filmcraft_time::FrameRate::new(i64::from(q.settings.sample_rate), 1);
+        let audio: Vec<_> = q.audio_tracks.iter().flat_map(|t| &t.items).map(|it| (it.id, it.start, it.source_in, it.duration)).collect();
+        let from = audio[0];
+        let to = *audio.iter().find(|a| a.0 != from.0 && a.3 > rate.tick_of(20)).expect("another audio clip");
+        let offset = rate.tick_of(10) + samples.tick_of(300);
+        assert!(rate.snap_nearest(from.1 + offset) != from.1 + offset, "premise: between two frames");
+        s.execute("effects.addKeyframe", json!({"clip":from.0.0,"effect":"volume","param":"level","time":(from.1 + offset).0,"value":-6.0})).unwrap();
+        s.execute("timeline.select", json!({"clips":[from.0.0],"linked":false})).unwrap();
+        s.execute("edit.copy", json!({})).unwrap();
+        s.execute("timeline.select", json!({"clips":[to.0.0],"linked":false})).unwrap();
+        s.execute("edit.pasteAttributes", json!({"volume":true,"scaleTimes":false,"clips":[to.0.0]})).unwrap();
+        let it = s.active_sequence().unwrap().find_item(to.0).unwrap().1;
+        let keys: Vec<Tick> = it.effect("volume").unwrap().param("level").unwrap().keyframes.iter().map(|k| k.time - to.2).collect();
+        assert_eq!(keys, vec![offset], "the key kept its distance from the clip's start");
+    }
 }

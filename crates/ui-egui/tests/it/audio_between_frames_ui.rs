@@ -315,3 +315,44 @@ fn effect_controls_drags_audio_keys_between_frames_and_video_keys_on_frames() {
         }
     }
 }
+
+/// A double-click on the empty value graph of an audio clip adds a key on an audio sample between two frames while the
+/// switch is on, and on a frame while it is off.
+#[test]
+fn a_double_click_on_the_value_graph_adds_a_key_that_follows_the_switch() {
+    let mut d = Driver::demo();
+    d.ok("ui.panel.show", json!({"panel": "EffectControls"}));
+    let (music, _, _) = d.clips();
+    let at = d.music_frame(10);
+    d.exec("effects.addKeyframe", json!({"clip": music, "effect": "volume", "param": "level", "time": at.0}));
+    d.exec("timeline.select", json!({"clips": [music], "linked": false}));
+    d.frames(3);
+    let graphs = "effectControls.volume.level.graphs";
+    reveal_in_effect_controls(&mut d, graphs, |d, id| d.element_rect(id).unwrap_or_else(|| panic!("no element {id}")));
+    d.ok("ui.click", json!({"id": graphs}));
+    d.frames(3);
+    let elements = d.ok("ui.elements", json!({"prefix": "effectControls.level.graph"}));
+    let plot = elements
+        .as_array()
+        .expect("elements")
+        .iter()
+        .find(|e| e["id"] == "effectControls.level.graph")
+        .unwrap_or_else(|| panic!("no graph: {elements}"))["rect"]
+        .clone();
+    let [x, y, w, h] = [0, 1, 2, 3].map(|i| plot[i].as_f64().expect("rect"));
+    for (switch, across) in [(false, 0.3), (true, 0.6)] {
+        d.exec(COMMAND, json!({"on": switch}));
+        // long enough that the last double-click is over: its second click is not a third one
+        d.frames(60);
+        let before = d.music_keys();
+        d.ok("ui.click", json!({"x": x + w * across, "y": y + h * 0.3, "count": 2}));
+        d.frames(3);
+        let added: Vec<Tick> = d.music_keys().into_iter().filter(|k| !before.contains(k)).collect();
+        assert_eq!(added.len(), 1, "switch {switch}: a double-click adds one key: {before:?} → {added:?}");
+        if switch {
+            assert_eq!(d.on_grids(added[0]), (false, true), "with the switch on the key is between two frames: {added:?}");
+        } else {
+            assert!(d.on_grids(added[0]).0, "with the switch off the key is on a frame: {added:?}");
+        }
+    }
+}

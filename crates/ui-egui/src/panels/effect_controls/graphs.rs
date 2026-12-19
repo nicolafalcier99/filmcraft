@@ -237,7 +237,8 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, cell: Cell, at: Pa
 }
 
 /// A double-click on the value graph's empty plot adds a keyframe there, or sets the one at that frame: on a frame
-/// inside the clip, so the keyframe navigator reaches it. A point is one keyframe: the curve nearer the pointer takes
+/// inside the clip, so the keyframe navigator reaches it, or on an audio sample for an audio clip while Edit Audio
+/// Between Frames is on. A point is one keyframe: the curve nearer the pointer takes
 /// the pointer's value, the other coordinate keeps the value sampled at that time.
 fn insert_on_double_click(
     app: &mut FilmcraftApp,
@@ -267,7 +268,7 @@ fn insert_on_double_click(
     if curves.iter().flat_map(|c| &c.keys).any(|k| (egui::pos2(axis.x_of(k.time, plot.left()), y_of(k.value)) - pos).length() <= reach) {
         return;
     }
-    let rate = app.session.sequence_rate();
+    let rate = crate::panels::timeline::key_grid(app, &[clip]).unwrap_or_else(|| app.session.sequence_rate());
     let mut timeline = rate.snap_nearest(axis.tick_at(pos.x, plot.left())).max(it.start);
     if timeline >= it.end() {
         timeline = rate.snap((it.end() - Tick(1)).max(it.start));
