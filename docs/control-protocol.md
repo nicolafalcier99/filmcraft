@@ -175,10 +175,19 @@ and an entry without a `clip`, `track` or `time` is refused by its index. With L
 partners of a listed clip that are not listed themselves move by the same time offset and stay on
 their own tracks, so picture and sound stay in sync. Like a listed clip, a partner overwrites
 what is at its destination (or inserts, with `insert`). A partner on a locked track stays where it
-is, and so does one whose position would not change (the listed clip only changed track). `moved`
+is, and so does one whose position would not change (the listed clip only changed track). A clip
+that lands on a video track goes to the frame nearest its `time`, and the clips linked to it in the
+same call move by the same amount, so picture and sound stay in sync; sound on its own keeps the
+exact `time`, between two frames included, and a clip that only changes track keeps its time. When
+one link holds several pictures, each picture goes to its own nearest frame, and every other clip
+of the link moves with its own picture, the one Link would pair it with: a picture of the link from
+the same media that overlaps it, else one that overlaps it (a clip whose own picture is not in the
+call keeps its `time`); a clip that overlaps no picture of the link moves with the first picture of
+the call in that link. `moved`
 lists every clip that moved, partners included. No clip is moved before the sequence
 start: if one would be, all clips of the call land later by the same amount (their spacing is
-kept). A `time` beyond the representable range is an "invalid parameters" error. The timeline
+kept; when a picture moves, by whole frames counted from each picture's own frame, the clips
+that move with it (above) going with it, so at a rate whose frames are not whole ticks the spacing can differ by a tick). A `time` beyond the representable range is an "invalid parameters" error. The timeline
 panel's drag passes `linked: false`, because it already lists exactly the clips it moves. With
 `copy: true` (Option-drag in the timeline) the clips stay where they are and copies land at the
 destinations instead (linked partners are copied too, unless `linked: false`); the result lists
@@ -212,7 +221,13 @@ sound), `delta` (the slip after clamping at the media's ends), `offsetFrames`, `
 (each slipped clip's new `sourceIn` / `sourceOut`). Linked partners are clamped together, as
 `timeline.slip` does them. When the clip or a linked partner is picture, both commands slip by whole
 sequence frames: `delta` goes to the nearest frame, and a slip held back by a media end stops on the
-last whole frame before it; sound alone slips by the exact `delta`.
+last whole frame before it; sound alone slips by the exact `delta`. `timeline.roll` and
+`timeline.slide` move a picture by whole frames the same way (toward zero), its linked sound with
+it; a roll of sound alone keeps its `delta`. Their `deltaFrames` counts the frames from the frame
+the picture's edge stands on, so `-1` always reaches the frame before it, also at a rate whose
+frames are not whole ticks; a slide lands the picture's other edge as many frames on, the
+neighbouring cuts and its linked sound's with it. A slip counts its frames the same way from the
+picture's source In.
 
 **Replace With Clip**: `clip.replaceFromSource`, `clip.replaceFromSourceMatchFrame` and
 `clip.replaceFromBin {clips?, item?, keepSourceIn?}` swap the media of the clips and return

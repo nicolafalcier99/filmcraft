@@ -1249,10 +1249,34 @@ pub fn slide_items(seq: &mut Sequence, clips: &[ClipId], delta: Tick, ctx: &mut 
     // A picture in the group stands on frames: a delta asked between two frames, or a partner's limit between two
     // frames (sound trimmed apart with Alt), stops the whole group on the frame inside it, so the picture and the
     // neighbours' cuts stay on the grid.
-    let frame = seq.settings.frame_rate.frame_duration();
-    let picture = clips.iter().any(|c| seq.find_item(*c).and_then(|(t, _)| seq.track(t)).is_some_and(|t| t.kind != TrackKind::Audio));
-    if picture && frame > Tick::ZERO {
-        d = Tick(d.0 / frame.0 * frame.0);
+    if let Some(at) = picture_start(seq, clips) {
+        let rate = seq.settings.frame_rate;
+        d = whole_frames_from(rate, at, d);
+        // the limits above are in ticks from the picture's start: at a rate whose frames are not whole ticks, an edge
+        // that lands as many frames on can need a tick past one, and then the group stops a frame sooner, as many
+        // times as it takes (a slide whose frames are whole ticks needs no tick, so it ends within that many frames)
+        loop {
+            if d == Tick::ZERO {
+                return Ok(d);
+            }
+            // a clip whose limit does not shrink with the delta (an Out already past its media) would move by another
+            // amount: then nothing moves, so the group keeps its sync
+            for c in clips {
+                if slide(&mut seq.clone(), *c, d, ctx)? != d {
+                    return Ok(Tick::ZERO);
+                }
+            }
+            let mut work = seq.clone();
+            if slide_on_frames(&mut work, clips, at, d, ctx)? {
+                *seq = work;
+                return Ok(d);
+            }
+            let sooner = whole_frames_from(rate, at, d - Tick(d.0.signum()));
+            if sooner.abs() >= d.abs() {
+                return Ok(Tick::ZERO);
+            }
+            d = sooner;
+        }
     }
     if d != Tick::ZERO {
         for c in clips {
@@ -1260,6 +1284,85 @@ pub fn slide_items(seq: &mut Sequence, clips: &[ClipId], delta: Tick, ctx: &mut 
         }
     }
     Ok(d)
+}
+
+/// Slides `clips` by `d`, whole frames from the picture's start `at`, then lands every picture edge that stood on a
+/// frame (and every edge of the group on the same tick, linked sound) as many frames on. At a rate whose frames are
+/// not whole ticks one delta in ticks can end a picture a tick off a frame: that edge's cut then moves the tick on.
+/// False when a clip or an edge cannot move that far.
+fn slide_on_frames(seq: &mut Sequence, clips: &[ClipId], at: Tick, d: Tick, ctx: &mut EditCtx) -> Result<bool> {
+    let rate = seq.settings.frame_rate;
+    let edges: Vec<(ClipId, Tick, Tick, bool)> = clips
+        .iter()
+        .filter_map(|c| seq.find_item(*c).map(|(t, it)| (*c, it.start, it.end(), seq.track(t).is_some_and(|t| t.kind != TrackKind::Audio))))
+        .collect();
+    let on_frames: Vec<Tick> = edges.iter().filter(|e| e.3).flat_map(|e| [e.1, e.2]).filter(|&e| rate.snap(e) == e).collect();
+    for c in clips {
+        if slide(seq, *c, d, ctx)? != d {
+            return Ok(false);
+        }
+    }
+    // a picture start between two frames moves by frame lengths: its edges were not on the grid
+    if rate.snap(at) != at {
+        return Ok(true);
+    }
+    let frames = rate.frame_at(Tick(at.0.saturating_add(d.0))).saturating_sub(rate.frame_at(at));
+    for (c, start, end, _) in edges {
+        for (edge, was) in [(Edge::In, start), (Edge::Out, end)] {
+            if on_frames.contains(&was) && !land_edge(seq, c, edge, rate.tick_of(rate.frame_at(was).saturating_add(frames)), ctx)? {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
+/// Moves `edge` of `clip` to `to`: the cut with the clip next to it rolls, an edge with no clip next to it trims into
+/// the gap. False when it cannot get there.
+fn land_edge(seq: &mut Sequence, clip: ClipId, edge: Edge, to: Tick, ctx: &mut EditCtx) -> Result<bool> {
+    let (tid, it) = seq.find_item(clip).ok_or(EditError::NoItem(clip))?;
+    let now = if edge == Edge::In { it.start } else { it.end() };
+    let r = to - now;
+    if r == Tick::ZERO {
+        return Ok(true);
+    }
+    let tr = seq.track(tid).ok_or(EditError::NoTrack(tid))?;
+    let touching = tr.items.iter().find(|n| n.id != clip && if edge == Edge::In { n.end() == now } else { n.start == now }).map(|n| n.id);
+    let moved = match (edge, touching) {
+        (Edge::In, Some(prev)) => roll(seq, prev, clip, r, ctx)?,
+        (Edge::Out, Some(next)) => roll(seq, clip, next, r, ctx)?,
+        (_, None) => trim(seq, clip, edge, TrimMode::Regular, r, ctx)?,
+    };
+    Ok(moved == r)
+}
+
+/// Where the first clip of `clips` that is not sound starts: the edge a slide of the group counts its frames from.
+pub fn picture_start(seq: &Sequence, clips: &[ClipId]) -> Option<Tick> {
+    clips.iter().find_map(|c| seq.find_item(*c).filter(|(t, _)| seq.track(*t).is_some_and(|t| t.kind != TrackKind::Audio)).map(|(_, it)| it.start))
+}
+
+/// A request of `frames` frames as a delta for an edge at `at`: from an edge that stands on a frame, the way to the
+/// frame that many frames away. At a rate whose frames are not whole ticks, `rate.tick_of(frames)` can be a tick short
+/// of that way, and [`whole_frames_from`] would then cut it to one frame less (to none for one frame back). From an
+/// edge between two frames, or with no edge, `frames` frame lengths.
+pub fn frames_from(rate: FrameRate, at: Option<Tick>, frames: i64) -> Tick {
+    match at.filter(|&a| rate.snap(a) == a) {
+        Some(a) => Tick(rate.tick_of(rate.frame_at(a).saturating_add(frames)).0.saturating_sub(a.0)),
+        None => rate.tick_of(frames),
+    }
+}
+
+/// `delta` cut toward zero to whole frames of `rate`, counted from `at`: an edge at `at` that stands on a frame lands on
+/// a frame, also at a rate whose frames are not whole ticks (there a frame length rounded to ticks, added to a frame,
+/// can end a tick off the next one). An edge between two frames moves by whole frame lengths.
+pub fn whole_frames_from(rate: FrameRate, at: Tick, delta: Tick) -> Tick {
+    if rate.snap(at) == at {
+        let to = at.0.saturating_add(delta.0);
+        // the frame furthest from `at` inside the delta: at or before `to` going later, at or after it going earlier
+        let f = if delta.0 >= 0 { rate.frame_at(Tick(to)) } else { rate.frame_at(Tick(to.saturating_sub(1))).saturating_add(1) };
+        return Tick(rate.tick_of(f).0.saturating_sub(at.0));
+    }
+    if delta.0 < 0 { -rate.snap(Tick(delta.0.saturating_neg())) } else { rate.snap(delta) }
 }
 
 /// How far `clip` can rate-stretch on `edge` without overlapping a neighbour or going shorter than
@@ -1310,11 +1413,23 @@ pub fn rate_stretch_items(seq: &mut Sequence, clips: &[ClipId], edge: Edge, delt
     let is_picture = |c: &ClipId| seq.find_item(*c).and_then(|(t, _)| seq.track(t)).is_some_and(|t| t.kind != TrackKind::Audio);
     let picture = clips.iter().any(is_picture);
     let lead_id = clips.iter().copied().find(is_picture).or_else(|| clips.first().copied()).ok_or(EditError::Nothing)?;
-    // a picture's edges stand on frames: the stretch moves them by whole frames, toward zero so it stays inside the limits
+    // a picture's edges stand on frames: the stretch moves them by whole frames, toward zero so it stays inside the
+    // limits, onto the frame boundaries `tick_of` gives (also at a rate whose frame is no whole number of ticks). The
+    // lead's edge, and the edge of every other picture that moves with it (the same media and length), are checked.
     let frame = seq.settings.frame_rate.frame_duration();
-    let grid = (picture && frame > Tick::ZERO).then_some(frame);
     let lead = stretch_member(seq, lead_id)?;
-    let d = fit_stretch(seq, clips, lead, edge, on_grid(d, grid), grid, ctx)?;
+    let mut edges = Vec::new();
+    if picture && frame > Tick::ZERO {
+        for c in std::iter::once(lead_id).chain(clips.iter().copied().filter(|c| *c != lead_id && is_picture(c))) {
+            let m = stretch_member(seq, c)?;
+            let (_, it) = seq.find_item(c).ok_or(EditError::NoItem(c))?;
+            if m.src == lead.src && m.dur == lead.dur {
+                edges.push(if edge == Edge::In { it.start } else { it.end() });
+            }
+        }
+    }
+    let rate = seq.settings.frame_rate;
+    let d = fit_stretch(seq, clips, lead, edge, frames_toward_zero(rate, &edges, d), (rate, &edges), ctx)?;
     if d == Tick::ZERO {
         return Ok(lead.src.0 as f64 / lead.dur.0 as f64);
     }
@@ -1454,9 +1569,31 @@ fn stretch_to(edge: Edge, dur: Tick, len: Tick) -> Tick {
     }
 }
 
-/// `d` moved toward zero onto the frame `grid`, when there is one.
-fn on_grid(d: Tick, grid: Option<Tick>) -> Tick {
-    grid.map_or(d, |f| Tick(d.0 / f.0 * f.0))
+/// `d` cut toward zero so that the picture edges in `edges`, moved by it, land on frame boundaries
+/// of `rate` (the boundaries `tick_of` gives). At a rate whose frame is no whole number of ticks,
+/// one whole-frame delta can put one edge on a boundary and another a tick before one, so every
+/// edge already on a boundary is checked, and the first of them (else the first edge) is the one
+/// moved to a boundary. `d` as it is with no edges; zero when no such delta lies between.
+fn frames_toward_zero(rate: FrameRate, edges: &[Tick], d: Tick) -> Tick {
+    let on_grid = |t: Tick| rate.snap(t) == t;
+    let Some(&at) = edges.iter().find(|e| on_grid(**e)).or(edges.first()) else {
+        return d;
+    };
+    let to = Tick(at.0.saturating_add(d.0));
+    let down = rate.snap(to);
+    let mut on = if d.0 >= 0 || down == to { down } else { rate.tick_of(rate.frame_at(to).saturating_add(1)) };
+    loop {
+        let moved = Tick(on.0.saturating_sub(at.0));
+        if moved.0.signum() != d.0.signum() || moved == Tick::ZERO {
+            return Tick::ZERO;
+        }
+        if edges.iter().filter(|e| on_grid(**e)).all(|e| on_grid(Tick(e.0.saturating_add(moved.0)))) {
+            return moved;
+        }
+        // one frame nearer the edge: each step nears it, so the loop ends at the edge at the latest
+        let f = rate.frame_at(on);
+        on = rate.tick_of(if d.0 > 0 { f.saturating_sub(1) } else { f.saturating_add(1) });
+    }
 }
 
 /// The length member `m` takes at the lead's new speed (the lead `lead_len` long): its own media at that speed,
@@ -1473,7 +1610,7 @@ fn partner_len(lead: StretchMember, lead_len: Tick, m: StretchMember, edge: Edge
 /// The delta of a rate stretch led by `lead`, as close to `d` as every member allows: a member longer than the
 /// lead grows (or shrinks) by more than the lead, and its neighbour or the one-frame minimum can stop the lead
 /// earlier. Zero when nothing fits.
-fn fit_stretch(seq: &Sequence, clips: &[ClipId], lead: StretchMember, edge: Edge, d: Tick, grid: Option<Tick>, ctx: &EditCtx) -> Result<Tick> {
+fn fit_stretch(seq: &Sequence, clips: &[ClipId], lead: StretchMember, edge: Edge, d: Tick, grid: (FrameRate, &[Tick]), ctx: &EditCtx) -> Result<Tick> {
     let mut d = d;
     for _ in 0..clips.len() + 2 {
         if d == Tick::ZERO {
@@ -1489,7 +1626,7 @@ fn fit_stretch(seq: &Sequence, clips: &[ClipId], lead: StretchMember, edge: Edge
         if !limited {
             return Ok(d);
         }
-        d = on_grid(d, grid);
+        d = frames_toward_zero(grid.0, grid.1, d);
     }
     Ok(Tick::ZERO)
 }
