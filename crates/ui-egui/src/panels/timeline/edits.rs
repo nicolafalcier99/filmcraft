@@ -716,13 +716,17 @@ fn line(app: &mut FilmcraftApp, owner: LineOwner, event: &EditEvent<ValueLineEdi
         && let ValueLineEdit::MoveKey { from: shown, .. } | ValueLineEdit::DeleteKey { at: shown, .. } = edit
     {
         let Some((_, it)) = app.session.active_sequence().and_then(|seq| seq.find_item(ClipId(clip.0))) else { return };
-        let grabbed = event.id().and_then(|id| app.line_grabs.get(&id)).and_then(|(_, keys)| keys.first().copied());
-        let Some((now, _)) = grabbed.or_else(|| crate::panels::timeline_volume::keys_at(it, &[*shown]).first().copied()) else { return };
+        let grab = event.id().and_then(|id| app.line_grabs.get(&id));
+        let grabbed = grab.and_then(|(_, keys)| keys.first().copied());
+        let Some((now, level)) = grabbed.or_else(|| crate::panels::timeline_volume::keys_at(it, &[*shown]).first().copied()) else { return };
         let base = json!({"clip": clip.0, "effect": "volume", "param": "level", "mediaTime": now.0});
         let (command, params, moved) = match edit {
             ValueLineEdit::MoveKey { to, position, .. } => {
+                // a key moved in time only (Shift) keeps its level exactly: the line's position is a rounded copy of it
+                let value = if grab.is_some_and(|(from, _)| *from == db(*position)) { level } else { db(*position) };
                 let to = it.moving_source_time_at(*to);
-                ("effects.moveKeyframe", with(base, json!({"to": to.0, "value": db(*position)})), Some((to, db(*position))))
+                // the grab keeps the key's level from the drag's start
+                ("effects.moveKeyframe", with(base, json!({"to": to.0, "value": value})), Some((to, level)))
             }
             _ => ("effects.deleteKeyframe", base, None),
         };
@@ -769,15 +773,19 @@ fn line(app: &mut FilmcraftApp, owner: LineOwner, event: &EditEvent<ValueLineEdi
                 }
                 // a keyframe: from where the last update left it
                 ValueLineEdit::MoveKey { from, to, position, .. } => {
-                    let now = grabbed.and_then(|(_, keys)| keys.first().map(|k| k.0)).unwrap_or(*from);
-                    let level = value(*position);
+                    let first = grabbed.as_ref().and_then(|(_, keys)| keys.first().copied());
+                    let now = first.map_or(*from, |k| k.0);
+                    // a key moved in time only (Shift) keeps its level exactly: the line's position is a rounded copy of it
+                    let kept = first.filter(|_| grabbed.as_ref().is_some_and(|(at, _)| *at == value(*position))).map(|k| k.1);
+                    let level = kept.unwrap_or_else(|| value(*position));
                     let params = with(base, json!({"time": now.0, "newTime": to.0, "value": level}));
                     match crate::value_edit::run(app, event, "mixer.moveKeyframe", params, &gesture(key)) {
                         Ok(moved) => {
                             if let (Some(id), Some(time)) = (event.id(), moved["time"].as_i64())
                                 && let Some((_, keys)) = app.line_grabs.get_mut(&id)
                             {
-                                *keys = vec![(Tick(time), level)];
+                                // the key's level from the drag's start stays in the grab
+                                *keys = vec![(Tick(time), first.map_or(level, |k| k.1))];
                             }
                         }
                         Err(error) => app.ui.status = error,

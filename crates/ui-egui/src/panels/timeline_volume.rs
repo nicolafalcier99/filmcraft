@@ -105,16 +105,29 @@ pub(crate) struct VolumesDrag {
     limits: (f64, f64),
 }
 
+/// The selected audio clips a Shift drag on the Volume line of `clip` moves together: each selected clip with a Volume on
+/// an unlocked track, when `clip` is one of them and not the only one. `None` when the drag is that line's alone.
+fn moved_together(session: &filmcraft_engine::Session, clip: ClipId) -> Option<Vec<&TrackItem>> {
+    let selection = &session.state.selection;
+    let seq = session.active_sequence().filter(|_| selection.contains(&clip))?;
+    let items: Vec<&TrackItem> =
+        seq.audio_tracks.iter().filter(|t| !t.locked).flat_map(|t| &t.items).filter(|it| selection.contains(&it.id) && level(it).is_some()).collect();
+    (items.len() > 1).then_some(items)
+}
+
 impl VolumesDrag {
+    /// Whether Shift on the Volume line of `clip` is this drag's, moving several clips' levels: the Timeline then leaves
+    /// Shift on the line's keys to it instead of keeping a dragged key to one axis.
+    pub(crate) fn takes_shift(session: &filmcraft_engine::Session, clip: ClipId) -> bool {
+        moved_together(session, clip).is_some()
+    }
+
     /// The drag that starts on the line of `clip` at `from` dB; `None` when no other selected clip has a Volume to move
     /// with it, so the drag is that line's alone.
     pub(crate) fn begin(session: &filmcraft_engine::Session, id: GestureId, clip: ClipId, from: f64) -> Option<Self> {
-        let selection = &session.state.selection;
-        let seq = session.active_sequence().filter(|_| selection.contains(&clip))?;
-        let items = || seq.audio_tracks.iter().filter(|t| !t.locked).flat_map(|t| &t.items).filter(|it| selection.contains(&it.id) && level(it).is_some());
-        items().nth(1)?;
-        let levels: Vec<(ClipId, Level)> =
-            items().flat_map(|it| levels_at(it, session.playhead(), seq.settings.frame_rate).into_iter().map(|l| (it.id, l))).collect();
+        let items = moved_together(session, clip)?;
+        let rate = session.sequence_rate();
+        let levels: Vec<(ClipId, Level)> = items.iter().flat_map(|it| levels_at(it, session.playhead(), rate).into_iter().map(|l| (it.id, l))).collect();
         let (floor, top) = (*FADER_RANGE.start(), *FADER_RANGE.end());
         let each = || levels.iter().map(|(_, (_, level))| *level);
         let down = each().filter(|l| *l > floor).map(|l| floor - l).fold(floor - top, f64::max);

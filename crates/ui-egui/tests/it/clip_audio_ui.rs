@@ -341,6 +341,28 @@ fn a_shift_drag_moves_the_keyframes_at_the_playhead() {
     assert_eq!(times(&after), times(&before));
 }
 
+/// With Shift held a volume keyframe of a clip dragged on its own moves in time only or in level only, whichever way the
+/// pointer went further, so it lands precisely; without Shift a diagonal drag moves it both ways. With several audio
+/// clips selected Shift keeps its own meaning there and moves all their levels (`a_shift_drag_moves_the_keyframes_at_the_playhead`).
+#[test]
+fn a_shift_drag_moves_a_volume_keyframe_in_time_or_in_level_only() {
+    let (mut d, clips) = Driver::three_clips();
+    d.exec("timeline.select", json!({"clips": [clips[0]]}));
+    d.keys(clips[0], &[(1.0, -3.0), (3.0, -6.0)]);
+    let key = |d: &Driver| d.level(clips[0]).1[0];
+    for (shift, by, in_time, in_level) in [(false, (40.0, 10.0), true, true), (true, (40.0, 10.0), true, false), (true, (10.0, 40.0), false, true)] {
+        let before = key(&d);
+        let at = centre(d.rect(&format!("timeline.clip.{}.volume.kf.0", clips[0])));
+        d.ok("ui.drag", json!({"from": {"x": at.0, "y": at.1}, "to": {"x": at.0 + by.0, "y": at.1 + by.1}, "steps": 6, "modifiers": {"shift": shift}}));
+        d.frames(3);
+        let after = key(&d);
+        assert_eq!(after.0 != before.0, in_time, "Shift {shift}, by {by:?}: moved in time: {before:?} to {after:?}");
+        assert_eq!(after.1 != before.1, in_level, "Shift {shift}, by {by:?}: moved in level: {before:?} to {after:?}");
+        d.exec("edit.undo", json!({}));
+        assert_eq!(key(&d), before, "one undo step");
+    }
+}
+
 /// The waveform of an imported file is kept in the media cache, so the next start shows it without reading the sound.
 #[test]
 fn a_waveform_is_kept_in_the_media_cache() {

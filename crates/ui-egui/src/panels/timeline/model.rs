@@ -467,7 +467,10 @@ impl ct::TimelineModel for SequenceModel<'_> {
     fn clip_line(&self, clip: ct::ClipId) -> Option<ct::ValueLineInfo<'_>> {
         // Settings › Timeline says how far out the keyframes stay
         let cover = self.app.session.prefs.timeline.keyframe_cover();
-        self.storage.clip_lines.get(&clip.0).map(|line| line.info().keys_hide_past(cover))
+        // Shift on the keys of one of several selected audio clips moves all their levels; on the others it keeps a
+        // dragged key to time or level
+        let shift_free = !crate::panels::timeline_volume::VolumesDrag::takes_shift(&self.app.session, filmcraft_project::ClipId(clip.0));
+        self.storage.clip_lines.get(&clip.0).map(|line| line.info().keys_hide_past(cover).shift_locks_axis(shift_free))
     }
 
     fn track_line(&self, track: ct::TrackId) -> Option<ct::ValueLineInfo<'_>> {
