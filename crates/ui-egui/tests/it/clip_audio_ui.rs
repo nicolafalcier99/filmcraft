@@ -356,18 +356,28 @@ fn a_shift_drag_moves_the_keyframes_at_the_playhead() {
     d.exec("edit.undo", json!({}));
     assert_eq!(keys(&d), before, "one undo step");
 
-    // a keyframe grabbed with Shift moves the others too, and only up and down
+    // a keyframe grabbed with Shift moves alone, even with several clips selected: Shift keeps it to time or level
+    let key = centre(d.rect(&format!("timeline.clip.{}.volume.kf.1", clips[1])));
+    d.ok("ui.drag", json!({"from": {"x": key.0, "y": key.1}, "to": {"x": key.0 + 10.0, "y": key.1 + 40.0}, "steps": 6, "modifiers": {"shift": true}}));
+    d.frames(3);
+    let after = keys(&d);
+    assert!(after[1][1].1 < before[1][1].1 - 1.0, "{before:?} to {after:?}");
+    assert_eq!((&after[0], &after[2]), (&before[0], &before[2]), "the other clips stay");
+    assert_eq!(times(&after), times(&before), "the drag went further up and down than along");
+    d.exec("edit.undo", json!({}));
+
     let key = centre(d.rect(&format!("timeline.clip.{}.volume.kf.1", clips[1])));
     d.ok("ui.drag", json!({"from": {"x": key.0, "y": key.1}, "to": {"x": key.0 + 40.0, "y": key.1 + 10.0}, "steps": 6, "modifiers": {"shift": true}}));
     d.frames(3);
     let after = keys(&d);
-    assert!(after[1][1].1 < before[1][1].1 - 1.0 && after[0][1].1 < before[0][1].1 - 1.0, "{before:?} to {after:?}");
-    assert_eq!(times(&after), times(&before));
+    assert!(after[1][1].0 > before[1][1].0, "{before:?} to {after:?}");
+    assert_eq!(after[1][1].1, before[1][1].1, "a drag further along than up and down keeps the level");
+    assert_eq!((&after[0], &after[2]), (&before[0], &before[2]), "the other clips stay");
 }
 
 /// With Shift held a volume keyframe of a clip dragged on its own moves in time only or in level only, whichever way the
-/// pointer went further, so it lands precisely; without Shift a diagonal drag moves it both ways. With several audio
-/// clips selected Shift keeps its own meaning there and moves all their levels (`a_shift_drag_moves_the_keyframes_at_the_playhead`).
+/// pointer went further, so it lands precisely; without Shift a diagonal drag moves it both ways. The same with several
+/// audio clips selected (`a_shift_drag_moves_the_keyframes_at_the_playhead`): only a drag of the line moves them all.
 #[test]
 fn a_shift_drag_moves_a_volume_keyframe_in_time_or_in_level_only() {
     let (mut d, clips) = Driver::three_clips();

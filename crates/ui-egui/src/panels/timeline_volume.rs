@@ -116,12 +116,6 @@ fn moved_together(session: &filmcraft_engine::Session, clip: ClipId) -> Option<V
 }
 
 impl VolumesDrag {
-    /// Whether Shift on the Volume line of `clip` is this drag's, moving several clips' levels: the Timeline then leaves
-    /// Shift on the line's keys to it instead of keeping a dragged key to one axis.
-    pub(crate) fn takes_shift(session: &filmcraft_engine::Session, clip: ClipId) -> bool {
-        moved_together(session, clip).is_some()
-    }
-
     /// The drag that starts on the line of `clip` at `from` dB; `None` when no other selected clip has a Volume to move
     /// with it, so the drag is that line's alone.
     pub(crate) fn begin(session: &filmcraft_engine::Session, id: GestureId, clip: ClipId, from: f64) -> Option<Self> {
