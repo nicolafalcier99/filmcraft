@@ -1484,8 +1484,8 @@ pub fn rate_stretch_group(seq: &mut Sequence, clips: &[ClipId], lead: ClipId, ed
         return Ok(lead_speed);
     }
     let picture = items.iter().any(|m| seq.track(m.1).is_some_and(|t| t.kind != TrackKind::Audio));
-    let frame = seq.settings.frame_rate.frame_duration();
-    let grid = (picture && frame > Tick::ZERO).then_some(frame);
+    let rate = seq.settings.frame_rate;
+    let grid = picture && rate.frame_duration() > Tick::ZERO;
     let anchor = match edge {
         Edge::Out => items.iter().map(|m| m.2).min().unwrap_or(lead_start),
         Edge::In => items.iter().map(|m| m.3).max().unwrap_or(lead_end),
@@ -1518,7 +1518,8 @@ pub fn rate_stretch_group(seq: &mut Sequence, clips: &[ClipId], lead: ClipId, ed
         }
         let at = i128::from(anchor.0) + i128::from((t - anchor).0) * i128::from(span.0) / i128::from(reach.0);
         let at = i64::try_from(at).unwrap_or(if at < 0 { i64::MIN } else { i64::MAX });
-        Tick(grid.map_or(at, |f| at.saturating_add(f.0 / 2).div_euclid(f.0).saturating_mul(f.0)))
+        // the frame boundaries `tick_of` gives, also at a rate whose frame is no whole number of ticks
+        if grid { rate.snap_nearest(Tick(at)) } else { Tick(at) }
     };
     let min_duration = ctx.min_duration;
     let plan = |d: Tick| -> Option<Vec<(ClipId, Tick, Tick)>> {
@@ -1539,10 +1540,23 @@ pub fn rate_stretch_group(seq: &mut Sequence, clips: &[ClipId], lead: ClipId, ed
     // where a shorter one does not (a short clip rounds to no frame at one length and to a frame at the next): every
     // whole frame is tried, from `delta` (or the furthest the neighbours allow) back. Without a picture nothing rounds,
     // and a halving search finds it.
-    let step = grid.unwrap_or(Tick(1));
-    let want = delta.0 / step.0;
-    let toward = |k: i64| Tick(k.saturating_mul(want.signum()).saturating_mul(step.0));
-    let found = if grid.is_some() {
+    // With a picture the dragged edge moves by whole frames, from boundary to boundary, toward zero so it stays inside
+    // the request; `want` counts them. Without one it counts ticks.
+    let edge_at = match edge {
+        Edge::Out => lead_end,
+        Edge::In => lead_start,
+    };
+    let want = if grid {
+        let moved = frames_toward_zero(rate, &[edge_at], delta);
+        if moved == Tick::ZERO { 0 } else { rate.frame_at(rate.snap_nearest(edge_at + moved)) - rate.frame_at(rate.snap_nearest(edge_at)) }
+    } else {
+        delta.0
+    };
+    let toward = |k: i64| {
+        let k = k.saturating_mul(want.signum());
+        if grid { rate.tick_of(rate.frame_at(rate.snap_nearest(edge_at)).saturating_add(k)) - edge_at } else { Tick(k) }
+    };
+    let found = if grid {
         // Every time of the block moves the way the dragged edge does, and rounding to frames keeps that order, so the
         // limits ahead of the move (the block keeps a length, no clip reaches the next clip it does not hold) hold up to
         // some stretch and not past it. A halving search finds that stretch first: the request's size alone does not

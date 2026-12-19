@@ -1828,3 +1828,34 @@ fn a_blocked_group_rate_stretch_does_not_try_every_frame_of_the_request() {
     let (short, long) = (tries(100), tries(800));
     assert!(long < 2 * short, "8x the request: {short} tries, then {long}");
 }
+
+/// At a rate whose frame is no whole number of ticks (13, 23, 29 fps) a group stretch still starts and ends every
+/// picture on a frame boundary, and the dragged edge moves by whole frames.
+#[test]
+fn a_group_rate_stretch_lands_on_frames_at_a_rate_with_no_whole_tick_frame() {
+    for fps in [13, 23, 29] {
+        let rate = FrameRate::new(fps, 1);
+        let mut fx = Fx::new();
+        fx.seq.settings.frame_rate = rate;
+        let v1 = fx.v(0);
+        let a = fx.put(v1, 0, 48, 0);
+        let b = fx.put(v1, 48, 48, 0);
+        for (clip, from, to) in [(a, 0, 1001), (b, 1001, 2003)] {
+            let (_, it) = fx.seq.find_item_mut(clip).unwrap();
+            it.start = rate.tick_of(from);
+            it.duration = rate.tick_of(to) - it.start;
+        }
+        let mut n = fx.next;
+        let delta = rate.tick_of(2003 + 500) - rate.tick_of(2003);
+        rate_stretch_group(&mut fx.seq, &[a, b], b, Edge::Out, delta, &mut Fx::ctx(&mut n)).unwrap();
+        for clip in [a, b] {
+            let it = fx.seq.find_item(clip).unwrap().1;
+            for t in [it.start, it.end()] {
+                assert_eq!(rate.snap(t), t, "{fps} fps: {t:?} is on a frame boundary");
+            }
+        }
+        let end = fx.seq.find_item(b).unwrap().1.end();
+        assert_eq!(rate.frame_at(end), 2503, "{fps} fps: the dragged edge moved by the whole frames of the delta");
+        fx.seq.check().unwrap();
+    }
+}
