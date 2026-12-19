@@ -307,7 +307,7 @@ pub(crate) fn handle_events(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: Cli
                     RowEvent::Previous | RowEvent::Next => {
                         let nav = p.map(|p| super::key_nav(app, it, p));
                         let at = nav.and_then(|nav| if matches!(event, RowEvent::Previous) { nav.previous } else { nav.next });
-                        at.map(|at| ("playhead.set", json!({"time": super::timeline_time_of(it, at).0})))
+                        at.map(|at| ("playhead.set", json!({"time": at.0})))
                     }
                     // a key between frames is on the playhead's frame but not at its time: delete it by its own time
                     RowEvent::ToggleKey => match p.and_then(|p| super::key_nav(app, it, p).here).filter(|&k| k != mt) {
