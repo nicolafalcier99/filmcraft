@@ -975,8 +975,18 @@ mod tests {
     /// there too, not moved along with the dragged edge.
     #[test]
     fn a_remix_preview_leaves_the_clips_fades_where_the_release_leaves_them() {
-        let (mut app, seq) = demo();
-        let music = music(&seq);
+        // 32 s of generated 120 BPM music on A1, so the release finds the beats it remixes on
+        const SR: u32 = 48_000;
+        let (m, _) = filmcraft_audio_dsp::remix::test_music(SR, 120.0, 16, 5);
+        let mut s = filmcraft_engine::Session::default();
+        s.execute("file.newSequence", serde_json::json!({"name": "remix", "audio": 2, "video": 1})).unwrap();
+        let inter: Vec<f32> = (0..m[0].len()).flat_map(|i| [m[0][i], m[1][i]]).collect();
+        let bytes: Arc<[u8]> = filmcraft_engine::previews::write_wav_f32(&inter, SR).into();
+        let item = filmcraft_engine::commands::import_bytes(&mut s, "/music.wav", bytes, None).unwrap();
+        let placed = s.execute("timeline.place", serde_json::json!({"item": item.0, "audioTrack": "A1", "seconds": 0.0})).unwrap();
+        let clip = ClipId(placed["clips"][0].as_u64().unwrap());
+        let mut app = FilmcraftApp::new(s, &egui::Context::default());
+        let music = app.session.active_sequence().unwrap().find_item(clip).unwrap().1.clone();
         let applied = app.session.execute("sequence.applyAudioTransition", serde_json::json!({"clip": music.id.0, "edge": "out", "frames": 12})).unwrap();
         let id = TransitionId(applied["transition"].as_u64().unwrap());
         let fade = |app: &FilmcraftApp| {
