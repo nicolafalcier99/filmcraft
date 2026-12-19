@@ -348,10 +348,35 @@ pub(super) fn paste_attributes(s: &mut Session, p: &Value) -> Result<Value> {
 /// `effects.copy`: the effect selected in Effect Controls, or the one named, becomes what Paste pastes.
 pub(super) fn copy_effect(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "effects.copy";
+    let (clip, index) = picked_effect(s, CMD, p)?;
+    let id = put_effect_on_clipboard(s, CMD, clip, index)?;
+    Ok(json!({"effect": id}))
+}
+
+/// `effects.cut`: the effect `effects.copy` would copy is copied and taken off its clip, in one undo step; the clip
+/// stays in the Timeline. Motion and the other fixed effects cannot be taken off a clip (Remove Effect refuses them),
+/// so Cut copies one and leaves it, with no undo step, and says so with `"removed": false`. A clip on a locked track is
+/// refused before anything is copied.
+pub(super) fn cut_effect(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "effects.cut";
+    let (clip, index) = picked_effect(s, CMD, p)?;
+    crate::commands::unlocked_effect_targets(s, &[clip])?;
+    let fixed =
+        s.active_sequence().and_then(|q| q.find_item(clip)).and_then(|(_, it)| it.effects.get(index).and_then(|e| e.def())).is_some_and(|def| def.intrinsic);
+    let id = put_effect_on_clipboard(s, CMD, clip, index)?;
+    if !fixed {
+        crate::commands::remove_effect(s, clip, index, "Cut Effect")?;
+    }
+    Ok(json!({"effect": id, "removed": !fixed}))
+}
+
+/// The clip and index of the effect `cmd` takes: the one `p` names (`clip` and `effect`, an index or an effect id), or
+/// the one selected in Effect Controls.
+fn picked_effect(s: &Session, cmd: &str, p: &Value) -> Result<(ClipId, usize)> {
     let q = s.active_sequence().ok_or(EngineError::NoSequence)?;
     let picked = match p.get("clip").and_then(Value::as_u64).map(ClipId) {
         Some(clip) => {
-            let (_, it) = q.find_item(clip).ok_or_else(|| bad(CMD, "no such clip"))?;
+            let (_, it) = q.find_item(clip).ok_or_else(|| bad(cmd, "no such clip"))?;
             let index = match p.get("effect") {
                 Some(Value::Number(n)) => n.as_u64().and_then(|i| usize::try_from(i).ok()).filter(|i| *i < it.effects.len()),
                 Some(Value::String(id)) => it.effects.iter().position(|e| &e.effect == id),
@@ -361,10 +386,16 @@ pub(super) fn copy_effect(s: &mut Session, p: &Value) -> Result<Value> {
         }
         None => s.state.selected_effect.as_ref().and_then(|sel| Some((sel.clip, sel.index(&q.find_item(sel.clip)?.1.effects)?))),
     };
-    let (clip, index) = picked.ok_or_else(|| bad(CMD, "select an effect in Effect Controls first, or give `clip` and `effect`"))?;
-    let (track, it) = q.find_item(clip).ok_or_else(|| bad(CMD, "no such clip"))?;
+    picked.ok_or_else(|| bad(cmd, "select an effect in Effect Controls first, or give `clip` and `effect`"))
+}
+
+/// Puts effect `index` of `clip` on the clipboard, in place of the clips, captions or effect copied before; returns
+/// its id.
+fn put_effect_on_clipboard(s: &mut Session, cmd: &str, clip: ClipId, index: usize) -> Result<String> {
+    let q = s.active_sequence().ok_or(EngineError::NoSequence)?;
+    let (track, it) = q.find_item(clip).ok_or_else(|| bad(cmd, "no such clip"))?;
     let kind = q.track(track).map(|t| t.kind).unwrap_or_default();
-    let effect = it.effects.get(index).cloned().ok_or_else(|| bad(CMD, "no such effect on clip"))?;
+    let effect = it.effects.get(index).cloned().ok_or_else(|| bad(cmd, "no such effect on clip"))?;
     let id = effect.effect.clone();
     let copy = crate::EffectCopy { kind, from: it.clone(), effect };
     let st = &mut s.state;
@@ -375,7 +406,7 @@ pub(super) fn copy_effect(s: &mut Session, p: &Value) -> Result<Value> {
     st.attribute_choice = None;
     st.clipboard_copies += 1;
     st.effect_clipboard = Some(std::sync::Arc::new(copy));
-    Ok(json!({"effect": id}))
+    Ok(id)
 }
 
 /// Paste with a copied effect: it goes over the same effect of every selected clip of its kind (the effect selected in

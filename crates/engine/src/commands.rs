@@ -1153,6 +1153,40 @@ fn slid_clips(q: &filmcraft_project::Sequence, clips: &[ClipId]) -> Result<Vec<C
     Ok(unlocked)
 }
 
+/// Takes effect `idx` off clip `c` in one undo step named `label` (Remove Effect, Cut Effect). A fixed effect, an index
+/// past the end and a locked track are refused with no undo step; the selected effect keeps its selection where it
+/// moves to, and the removed one is no longer selected.
+pub(crate) fn remove_effect(s: &mut Session, c: ClipId, idx: usize, label: &str) -> Result<()> {
+    unlocked_effect_targets(s, &[c])?;
+    // the selected effect: where it is, and its selection once the effect at `idx` is gone
+    let effects = s.active_sequence().and_then(|q| q.find_item(c)).map(|(_, it)| it.effects.clone()).unwrap_or_default();
+    let sel = s.state.selected_effect.clone().filter(|e| e.clip == c).and_then(|e| e.index(&effects));
+    let after = sel.filter(|i| *i != idx).and_then(|i| {
+        let mut rest = effects;
+        if idx < rest.len() {
+            rest.remove(idx);
+        }
+        crate::EffectSel::of(c, &rest, if i > idx { i - 1 } else { i })
+    });
+    s.edit_sequence(label, |q, _, _| {
+        let (_, it) = q.find_item_mut(c).ok_or(filmcraft_edit::EditError::NoItem(c))?;
+        if it.effects.get(idx).and_then(|e| e.def()).is_some_and(|d| d.intrinsic) {
+            return Err(EngineError::Other("intrinsic effects cannot be removed".into()));
+        }
+        // an index past the end removes nothing: refuse before the edit commits an empty undo step
+        if idx >= it.effects.len() {
+            let n = it.effects.len();
+            return Err(bad("effects.remove", format!("clip {} has no effect at index {idx} (it has {n})", c.0)));
+        }
+        it.effects.remove(idx);
+        Ok(())
+    })?;
+    if sel.is_some() {
+        s.state.selected_effect = after;
+    }
+    Ok(())
+}
+
 /// The clips of `clips` an effect command may change: all but those on a locked track (a clip the
 /// sequence does not hold stays, so the command answers it with its own error). With only locked
 /// clips the command is refused, as `timeline.trim` refuses a locked clip, so a locked track keeps
@@ -4229,33 +4263,7 @@ fn build() -> Vec<CommandSpec> {
         cmd!("effects.remove", "Remove Effect", [], None, r#"{"clip":id,"index":n}"#, has_seq, |s, p| {
             let c = clip_p(p, "clip").ok_or_else(|| bad("effects.remove", "need `clip`"))?;
             let idx = u64_p(p, "index").ok_or_else(|| bad("effects.remove", "need `index`"))? as usize;
-            unlocked_effect_targets(s, &[c])?;
-            // the selected effect: where it is, and its selection once the effect at `idx` is gone
-            let effects = s.active_sequence().and_then(|q| q.find_item(c)).map(|(_, it)| it.effects.clone()).unwrap_or_default();
-            let sel = s.state.selected_effect.clone().filter(|e| e.clip == c).and_then(|e| e.index(&effects));
-            let after = sel.filter(|i| *i != idx).and_then(|i| {
-                let mut rest = effects;
-                if idx < rest.len() {
-                    rest.remove(idx);
-                }
-                crate::EffectSel::of(c, &rest, if i > idx { i - 1 } else { i })
-            });
-            s.edit_sequence("Remove Effect", |q, _, _| {
-                let (_, it) = q.find_item_mut(c).ok_or(filmcraft_edit::EditError::NoItem(c))?;
-                if it.effects.get(idx).and_then(|e| e.def()).is_some_and(|d| d.intrinsic) {
-                    return Err(EngineError::Other("intrinsic effects cannot be removed".into()));
-                }
-                // an index past the end removes nothing: refuse before the edit commits an empty undo step
-                if idx >= it.effects.len() {
-                    let n = it.effects.len();
-                    return Err(bad("effects.remove", format!("clip {} has no effect at index {idx} (it has {n})", c.0)));
-                }
-                it.effects.remove(idx);
-                Ok(())
-            })?;
-            if sel.is_some() {
-                s.state.selected_effect = after;
-            }
+            remove_effect(s, c, idx, "Remove Effect")?;
             Ok(Value::Null)
         }),
         CommandSpec {

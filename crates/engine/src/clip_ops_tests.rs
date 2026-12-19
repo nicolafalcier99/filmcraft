@@ -2078,6 +2078,63 @@ fn a_copied_effect_is_added_to_a_clip_without_it() {
     assert_eq!(clip(&s, b.id.0).effects.iter().filter(|e| e.effect == "gaussian_blur").count(), 1, "pasted over it, not beside it");
 }
 
+/// `effects.cut` copies the selected effect and takes it off its clip in one undo step, leaving the clip in place;
+/// Paste then puts it on another clip. Motion and the other fixed effects cannot be taken off a clip (as with Remove
+/// Effect), so Cut copies one and leaves it, with no undo step, and says so.
+#[test]
+fn a_cut_effect_leaves_its_clip_in_one_step_and_a_fixed_one_is_only_copied() {
+    let mut s = demo();
+    let (a, b) = (v1(&s)[0].id.0, v1(&s)[2].id.0);
+    let blurs = |s: &Session, id: u64| clip(s, id).effects.iter().filter(|e| e.effect == "gaussian_blur").count();
+    s.execute("effects.apply", json!({"clips": [a], "effect": "gaussian_blur"})).unwrap();
+    s.execute("effects.setParam", json!({"clip": a, "effect": "gaussian_blur", "param": "blurriness", "value": 25.0})).unwrap();
+    s.execute("effects.select", json!({"clip": a, "effect": "gaussian_blur"})).unwrap();
+    let (clips, steps) = (clip_count(&s), s.history.undo.len());
+    let cut = s.execute("effects.cut", json!({})).unwrap();
+    assert_eq!((cut["effect"].as_str(), cut["removed"].as_bool()), (Some("gaussian_blur"), Some(true)), "{cut}");
+    assert_eq!(blurs(&s, a), 0, "the blur is off its clip");
+    assert_eq!(clip_count(&s), clips, "no clip is cut");
+    assert_eq!(s.history.undo.len(), steps + 1, "one undo step");
+    assert!(s.state.selected_effect.is_none(), "the effect that is gone is not selected");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(blurs(&s, a), 1, "Undo brings it back");
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(blurs(&s, a), 0);
+    select(&mut s, &[b]);
+    s.execute("edit.paste", json!({})).unwrap();
+    assert_eq!(blurs(&s, b), 1, "Paste puts the cut effect on the selected clip");
+    assert_eq!(f64_param(&clip(&s, b), "gaussian_blur", "blurriness"), 25.0, "with its settings");
+
+    s.execute("effects.setParam", json!({"clip": a, "effect": "motion", "param": "rotation", "value": 30.0})).unwrap();
+    s.execute("effects.select", json!({"clip": a, "effect": "motion"})).unwrap();
+    let steps = s.history.undo.len();
+    let cut = s.execute("effects.cut", json!({})).unwrap();
+    assert_eq!((cut["effect"].as_str(), cut["removed"].as_bool()), (Some("motion"), Some(false)), "{cut}");
+    assert_eq!(f64_param(&clip(&s, a), "motion", "rotation"), 30.0, "Motion stays on its clip as it was");
+    assert_eq!(s.history.undo.len(), steps, "nothing changed, so no undo step");
+    select(&mut s, &[b]);
+    s.execute("edit.paste", json!({})).unwrap();
+    assert_eq!(f64_param(&clip(&s, b), "motion", "rotation"), 30.0, "the copied Motion's values are pasted");
+    assert_eq!(clip(&s, b).effects.iter().filter(|e| e.effect == "motion").count(), 1, "not a second Motion");
+}
+
+/// Cut of an effect on a locked track is refused before anything is copied: what was on the clipboard stays.
+#[test]
+fn a_cut_effect_on_a_locked_track_is_refused_and_copies_nothing() {
+    let mut s = demo();
+    let a = v1(&s)[0].id.0;
+    s.execute("effects.apply", json!({"clips": [a], "effect": "gaussian_blur"})).unwrap();
+    select(&mut s, &[a]);
+    s.execute("edit.copy", json!({})).unwrap();
+    let held = s.state.clipboard.len();
+    let seq = s.state.active_sequence.unwrap();
+    std::sync::Arc::make_mut(&mut s.project).sequence_mut(seq).unwrap().video_tracks[0].locked = true;
+    s.execute("effects.select", json!({"clip": a, "effect": "gaussian_blur"})).unwrap();
+    assert!(s.execute("effects.cut", json!({})).is_err(), "a locked clip keeps its effects");
+    assert_eq!(clip(&s, a).effects.iter().filter(|e| e.effect == "gaussian_blur").count(), 1);
+    assert!(s.state.effect_clipboard.is_none() && s.state.clipboard.len() == held, "the clipboard is as it was");
+}
+
 #[test]
 fn paste_keeps_video_on_frames_when_the_earliest_copied_clip_is_between_frames_audio() {
     for cmd in ["edit.copy", "edit.cut"] {

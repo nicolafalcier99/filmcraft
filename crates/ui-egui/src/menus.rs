@@ -540,7 +540,7 @@ pub(crate) fn state_of(app: &FilmcraftApp, id: &str) -> (bool, Option<bool>) {
         // The Script panel copies its selected rows as a section and pastes text or a section (`route`); the engine's
         // clipboard says nothing about either.
         "edit.copy" if app.ui.focused == PanelKind::Script => app.ui.script.selected_lines.is_some(),
-        "edit.copy" if app.ui.focused == PanelKind::EffectControls && shown_effect_is_selected(app) => true,
+        "edit.copy" | "edit.cut" if app.ui.focused == PanelKind::EffectControls && shown_effect_is_selected(app) => true,
         // ⌘C in the Project panel with sequences selected copies them as Craft Link files
         "edit.copy" if crate::craft_link_copy::bin_copy_applies(app) => true,
         "edit.paste" if app.ui.focused == PanelKind::Script => true,
@@ -798,20 +798,17 @@ fn route_command(
     if !app.engine_call && app.ui.focused == PanelKind::Script && crate::panels::script::history_enabled(app, id).is_some() {
         return crate::panels::script::execute(app, id, params);
     }
-    // Copy with an effect selected in Effect Controls, the panel that has the keyboard, copies that effect and not its
-    // clip: Paste then goes over the same effect of the clip picked next. A focused text field took its Copy above.
-    // An effect selected on a clip the panel no longer shows is not what the keys mean: they copy the clip.
+    // Copy and Cut with an effect selected in Effect Controls, the panel that has the keyboard, copy or cut that effect
+    // and not its clip: Paste then goes over the same effect of the clip picked next. A focused text field took its
+    // Copy and Cut above. An effect selected on a clip the panel no longer shows is not what the keys mean: they copy
+    // or cut the clip.
     if !app.engine_call
         && app.ui.focused == PanelKind::EffectControls
-        && id == "edit.copy"
+        && matches!(id, "edit.copy" | "edit.cut")
         && params.as_object().is_none_or(|map| map.is_empty())
         && shown_effect_is_selected(app)
     {
-        let copied = app.session.execute("effects.copy", json!({})).map_err(|e| e.to_string());
-        if copied.is_ok() {
-            put_effect_name_on_system_clipboard(app, ctx);
-        }
-        return copied;
+        return copy_or_cut_effect(app, ctx, id == "edit.cut");
     }
     if app.ui.focused == PanelKind::Script && params.as_object().is_none_or(|map| map.is_empty()) && matches!(id, "edit.copy" | "edit.paste") {
         // An open row or label editor pastes its own text (its Copy is the text field's, above): the menu's click and
@@ -1519,6 +1516,24 @@ fn shown_effect_is_selected(app: &FilmcraftApp) -> bool {
 /// The copied effect's name goes to the system clipboard as text, as the names of copied clips do: Paste in the
 /// Timeline places files or an image another app copied only when they are newer than our copy, so without it a
 /// screenshot taken before the effect was copied would be pasted in the effect's place.
+/// Copies, or with `cut` cuts, the effect selected in Effect Controls, puts its name on the system clipboard and says in
+/// the status bar when a fixed effect was only copied.
+fn copy_or_cut_effect(app: &mut FilmcraftApp, ctx: &egui::Context, cut: bool) -> Result<Value, String> {
+    let command = if cut { "effects.cut" } else { "effects.copy" };
+    let done = app.session.execute(command, json!({})).map_err(|e| e.to_string());
+    match &done {
+        Ok(reply) => {
+            put_effect_name_on_system_clipboard(app, ctx);
+            // Motion and the other fixed effects stay on their clip: say so, or the Cut looks like it failed
+            if reply["removed"] == json!(false) {
+                app.ui.status = tl!("A fixed effect stays on its clip: it was copied, not cut.").into();
+            }
+        }
+        Err(e) => app.ui.status = e.clone(),
+    }
+    done
+}
+
 fn put_effect_name_on_system_clipboard(app: &FilmcraftApp, ctx: &egui::Context) {
     let Some(copy) = app.session.state.effect_clipboard.as_ref() else { return };
     let name = copy.effect.def().map_or(copy.effect.effect.as_str(), |def| crate::i18n::t(def.name)).to_owned();
