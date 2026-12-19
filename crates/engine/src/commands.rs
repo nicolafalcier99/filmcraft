@@ -1227,6 +1227,10 @@ pub fn rate_stretch_group_preview(s: &Session, clips: &[ClipId], lead: ClipId, e
     let mut ctx = edit::EditCtx { next_id: &mut next, media_duration: &durations, media_start: &starts, min_duration };
     let clips = if linked { with_links(s, clips) } else { clips.to_vec() };
     edit::rate_stretch_group(&mut q, &clips, lead, edge, delta, &mut ctx)?;
+    // as `Session::edit` does on the release: a transition whose two clips no longer meet goes
+    for t in q.all_tracks_mut() {
+        edit::remove_orphan_transitions(t);
+    }
     Ok(q)
 }
 
@@ -1826,7 +1830,15 @@ fn place_one(s: &mut Session, p: &Value) -> Result<Value> {
     let rate = s.sequence_rate();
     let end = rate.snap_nearest(Tick(at.0.saturating_add(dur.0)));
     let at = rate.snap_nearest(at);
-    let end = sound_end_inside_media(v.is_none(), rate, (at, end), dur, full - sin);
+    // `sin` is in the media's time; a subclip's length is its own, so its media ends at the
+    // subclip's end (or the media's, when the subclip was cut past it)
+    let media_end = match &pi.kind {
+        ItemKind::Subclip { parent, range, .. } => s.project.item(*parent).map_or(range.end(), |m| range.end().min(full_duration(s, m))),
+        _ => full,
+    };
+    // a sound alone: no picture is placed, because none was asked for or the item has none (a
+    // video track named or targeted places nothing for a sound)
+    let end = sound_end_inside_media(v.is_none() || !has_video, rate, (at, end), dur, media_end - sin);
     let dur = end - at;
     let ids = place_item(
         s,
@@ -2145,7 +2157,12 @@ fn edit_at_source(s: &mut Session, insert: bool) -> Result<Value> {
     // without them both are the ordinary range at `at`
     let (vr, ar) = crate::sequence_tools::split_source_ranges(s, item, range)?;
     let base = vr.start.min(ar.start);
-    let at = source_edit_start(s, mark_in, mark_out, vr, ar);
+    // the ranges the edit places: a channel with no stream or no patched destination places nothing,
+    // and a sequence that edits in as its clips places the picture's range on both
+    let (has_video, has_audio) = s.project.source_streams(item);
+    let as_clips = s.state.sequences_as_clips && s.project.item(item).and_then(|i| i.as_sequence()).is_some_and(|q| q.multicam.is_none());
+    let placed = [(has_video && tg.video_dest.is_some()).then_some(vr), (has_audio && tg.audio_dest.is_some()).then_some(if as_clips { vr } else { ar })];
+    let at = source_edit_start(s, mark_in, mark_out, base, &placed);
     let (vat, aat) = (at + (vr.start - base), at + (ar.start - base));
     let ids =
         place_item(s, ItemPlacement { item, range: vr, at: vat, vdest: tg.video_dest, adest: tg.audio_dest, insert, label, audio_split: Some((ar, aat)) })?;
@@ -2159,17 +2176,18 @@ fn edit_at_source(s: &mut Session, insert: bool) -> Result<Value> {
 
 /// Where a source edit starts in the active sequence (three-point editing): the sequence In wins
 /// over the playhead, and a sequence Out alone back-times the edit, so the channel that reaches
-/// furthest ends at the end of the Out frame. A back-timed edit starts no earlier than the sequence.
-fn source_edit_start(s: &Session, mark_in: Option<Tick>, mark_out: Option<Tick>, vr: TimeRange, ar: TimeRange) -> Tick {
+/// furthest of the `placed` source ranges ends at the end of the Out frame. `base` is the source
+/// time placed at the edit's start (the earlier split In). A back-timed edit starts no earlier than
+/// the sequence.
+fn source_edit_start(s: &Session, mark_in: Option<Tick>, mark_out: Option<Tick>, base: Tick, placed: &[Option<TimeRange>]) -> Tick {
     let rate = s.sequence_rate();
     match (mark_in, marked_end(mark_out, rate)) {
         (Some(i), _) => i,
         (None, Some(end)) => {
-            let base = vr.start.min(ar.start);
             // how far past the edit's start a channel ends: its split offset, and its length as a
             // clip gets it (whole sequence frames, at least one)
-            let reach = |r: TimeRange| r.start - base + rate.snap_nearest(r.duration).max(rate.frame_duration());
-            (end - reach(vr).max(reach(ar))).max(Tick::ZERO)
+            let reach = |r: &TimeRange| r.start - base + rate.snap_nearest(r.duration).max(rate.frame_duration());
+            (end - placed.iter().flatten().map(reach).max().unwrap_or(Tick::ZERO)).max(Tick::ZERO)
         }
         (None, None) => s.playhead(),
     }

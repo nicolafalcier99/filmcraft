@@ -1,6 +1,6 @@
 //! The live gesture preview the model reads.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use craft::behavior::EditEvent;
@@ -32,6 +32,8 @@ struct ClipGesture {
     items: HashMap<ClipId, TrackItem>,
     spans: HashMap<ClipId, (Tick, Tick, Option<TrackId>)>,
     transitions: HashMap<TransitionId, (Tick, Tick, TrackId)>,
+    /// The transitions the release drops, because the gesture moves their two clips apart.
+    removed: HashSet<TransitionId>,
     /// The move copies: the carried transitions stay at home and their copies show as ghosts where they land.
     copy: bool,
     deltas: Vec<(ClipId, Tick)>,
@@ -39,6 +41,8 @@ struct ClipGesture {
     tip: Option<String>,
     /// The clips of a move past the outer row, each as it would stand on the track it adds: kind, start, duration.
     new_tracks: Vec<(ClipId, TrackKind, Tick, Tick)>,
+    /// A running Rate Stretch: its last update, the dragged clip, and whether it shows the selection as a block.
+    stretch: Option<(ClipEdit, ClipId, bool)>,
 }
 
 /// Where the release of an edge drag leaves `trn`, a transition between two clips: on their cut and within the two
@@ -235,7 +239,7 @@ impl Preview {
 
     /// The preview after folding this frame's `edits` into it: an `Update` sets the preview of its
     /// gesture, a `Commit`, `Cancel` or one-step `Set` ends it. A pass without gesture edits
-    /// leaves it as it was. The caller assigns `app.tl.preview = app.tl.preview.next(app, &edits)`.
+    /// leaves it as it was, except that a running Rate Stretch follows Shift. The caller assigns `app.tl.preview = app.tl.preview.next(app, &edits)`.
     pub(crate) fn next(&self, app: &FilmcraftApp, edits: &[TimelineEdit]) -> Preview {
         let mut next = self.clone();
         for edit in edits {
@@ -254,7 +258,21 @@ impl Preview {
                 _ => {}
             }
         }
+        // Shift pressed or let go with the pointer still brings no `Update`: the Rate Stretch shows the block, or the
+        // clip alone, as the release will stretch it
+        let updated = edits.iter().any(|edit| matches!(edit, TimelineEdit::Clip(EditEvent::Update { .. })));
+        if !updated
+            && let Some((edit, clip, block)) = next.clip.stretch.clone()
+            && stretch_group(app, clip).is_some() != block
+        {
+            next.clip = ClipGesture::of(app, &edit);
+        }
         next
+    }
+
+    /// Whether a running Rate Stretch shows the selection as a block: `None` when none runs.
+    pub(crate) fn stretch_block(&self) -> Option<bool> {
+        self.clip.stretch.as_ref().map(|(_, _, block)| *block)
     }
 
     /// The clips of a running move past the outer row: each with the kind of track it adds, its start and duration.
@@ -280,6 +298,11 @@ impl Preview {
     /// Where the running move carries a transition: start, end and track.
     pub(crate) fn transition(&self, id: TransitionId) -> Option<(Tick, Tick, TrackId)> {
         self.clip.transitions.get(&id).copied()
+    }
+
+    /// Whether the running gesture's release drops transition `id`, so it is not drawn.
+    pub(crate) fn removes(&self, id: TransitionId) -> bool {
+        self.clip.removed.contains(&id)
     }
 
     /// Whether the running move copies, so a carried transition stays at home and its copy lands where
@@ -388,8 +411,8 @@ impl ClipGesture {
                     g.spans.insert(*clip, (e.start, e.duration, None));
                     g.items.insert(*clip, e);
                 }
+                // the remix's commit changes only the clip's length and leaves its fades where they are
                 g.deltas.push((*clip, *delta));
-                g.follow_edges(seq, Beside::Stays);
             }
             ClipEdit::Trim { clip, edge, kind: TrimKind::Stretch, delta, linked } if stretch_group(app, app_clip(*clip)).is_some() => {
                 let clip = app_clip(*clip);
@@ -403,12 +426,14 @@ impl ClipGesture {
                             g.spans.insert(c, (it.start, it.duration, None));
                         }
                     }
+                    g.transitions_as_released(seq, &after);
                 }
                 g.deltas.push((clip, *delta));
-                g.follow_edges(seq, Beside::Stays);
+                g.stretch = Some((edit.clone(), clip, true));
             }
             ClipEdit::Trim { clip, edge, kind: TrimKind::Stretch, delta, linked } => {
                 let clip = &app_clip(*clip);
+                g.stretch = Some((edit.clone(), *clip, false));
                 // a rate stretch keeps the same media in a new length: that one squeezes
                 for c in Self::partners(app, *clip, *linked) {
                     if let Some((_, it)) = seq.find_item(c) {
@@ -514,6 +539,26 @@ impl ClipGesture {
         filmcraft_edit::move_edge(&mut e, edge, delta, true);
         self.spans.insert(e.id, (e.start, e.duration, None));
         self.items.insert(e.id, e);
+    }
+
+    /// The transitions as the release leaves `seq` when it gives `after`: those on the moved cuts go with them, and one
+    /// whose two clips the edit pulls apart is dropped by the release, so it is not drawn.
+    fn transitions_as_released(&mut self, seq: &Sequence, after: &Sequence) {
+        let mut kept = HashSet::new();
+        for tr in after.all_tracks() {
+            for trn in &tr.transitions {
+                kept.insert(trn.id);
+                let was = seq.track(tr.id).and_then(|old| old.transitions.iter().find(|x| x.id == trn.id));
+                if was.is_none_or(|was| was.range() != trn.range()) {
+                    self.transitions.insert(trn.id, (trn.start, trn.end(), tr.id));
+                }
+            }
+        }
+        for trn in seq.all_tracks().flat_map(|t| &t.transitions) {
+            if !kept.contains(&trn.id) {
+                self.removed.insert(trn.id);
+            }
+        }
     }
 
     /// The transitions on the edges this drag moves, drawn where the release leaves them (Nick: a transition follows
@@ -819,6 +864,74 @@ mod tests {
         assert!(p.item(left.id).is_none() && p.span(left.id).is_some());
     }
 
+    /// Shift let go, or pressed, while the pointer stands still brings no new `Update`: the Rate Stretch preview still
+    /// follows the key, as the release reads it, instead of showing a block the release no longer stretches.
+    #[test]
+    fn a_rate_stretch_preview_follows_shift_without_a_pointer_move() {
+        let (mut app, seq) = demo();
+        let (left, right) = seq.video_tracks.iter().find_map(|t| t.items.windows(2).find(|w| w[0].end() == w[1].start).map(|w| (w[0].id, w[1].id))).unwrap();
+        app.session.execute("timeline.select", serde_json::json!({"clips": [left.0, right.0]})).unwrap();
+        app.shift_held = true;
+        let delta = Tick(-TICKS_PER_SECOND / 2);
+        let p = update(&app, ClipEdit::Trim { clip: fw_clip(left), edge: ClipEdge::Out, kind: TrimKind::Stretch, delta, linked: false });
+        assert!(p.span(right).is_some(), "fixture: with Shift the block carries the second clip");
+        app.shift_held = false;
+        let p = p.next(&app, &[]);
+        assert_eq!(p.span(right), None, "Shift let go: the dragged clip stretches alone");
+        assert!(p.span(left).is_some() && p.is_running(), "the drag still runs");
+        app.shift_held = true;
+        let p = p.next(&app, &[]);
+        assert!(p.span(right).is_some(), "Shift again: the block");
+    }
+
+    /// Rate Stretch with Shift on a selection of two touching clips: the cut between them moves, and the preview draws
+    /// the transition on it where the release puts it, not where it was.
+    #[test]
+    fn a_group_rate_stretch_draws_the_transition_on_the_moved_cut() {
+        let (mut app, seq) = demo();
+        let (left, right) = seq.video_tracks.iter().find_map(|t| t.items.windows(2).find(|w| w[0].end() == w[1].start).map(|w| (w[0].id, w[1].id))).unwrap();
+        let applied = app.session.execute("sequence.applyVideoTransition", serde_json::json!({"clip": left.0, "edge": "out", "frames": 6})).unwrap();
+        let id = TransitionId(applied["transition"].as_u64().unwrap());
+        app.session.execute("timeline.select", serde_json::json!({"clips": [left.0, right.0]})).unwrap();
+        app.shift_held = true;
+        let delta = Tick(-TICKS_PER_SECOND / 2);
+        let p = update(&app, ClipEdit::Trim { clip: fw_clip(left), edge: ClipEdge::Out, kind: TrimKind::Stretch, delta, linked: false });
+        let group = stretch_group(&app, left).unwrap();
+        let after = filmcraft_engine::commands::rate_stretch_group_preview(&app.session, &group, left, filmcraft_edit::Edge::Out, delta, false).unwrap();
+        let (track, moved) = after.all_tracks().find_map(|t| t.transitions.iter().find(|x| x.id == id).map(|x| (t.id, x.range()))).unwrap();
+        let was = app.session.active_sequence().unwrap().all_tracks().find_map(|t| t.transitions.iter().find(|x| x.id == id).map(|x| x.range())).unwrap();
+        assert_ne!(moved, was, "fixture: the cut moves");
+        assert_eq!(p.transition(id), Some((moved.start, moved.end(), track)), "the transition is drawn on the moved cut");
+    }
+
+    /// Rate Stretch with Shift that shortens a block pulls its last clip away from the unselected clip it touched: the
+    /// release drops the transition on that cut, and the preview stops drawing it before the release.
+    #[test]
+    fn a_group_rate_stretch_that_opens_a_cut_drops_its_transition_in_the_preview_as_on_release() {
+        let (mut app, seq) = demo();
+        let (a, b, c) = seq
+            .video_tracks
+            .iter()
+            .find_map(|t| t.items.windows(3).find(|w| w[0].end() == w[1].start && w[1].end() == w[2].start).map(|w| (w[0].id, w[1].id, w[2].id)))
+            .unwrap();
+        let applied = app.session.execute("sequence.applyVideoTransition", serde_json::json!({"clip": b.0, "edge": "out", "frames": 6})).unwrap();
+        let id = TransitionId(applied["transition"].as_u64().unwrap());
+        app.session.execute("timeline.select", serde_json::json!({"clips": [a.0, b.0]})).unwrap();
+        app.shift_held = true;
+        let delta = Tick(-TICKS_PER_SECOND / 2);
+        let p = update(&app, ClipEdit::Trim { clip: fw_clip(a), edge: ClipEdge::Out, kind: TrimKind::Stretch, delta, linked: false });
+        assert!(
+            p.span(b).is_some_and(|(start, duration, _)| start + duration < seq.find_item(c).unwrap().1.start),
+            "fixture: the block pulls away from the next clip"
+        );
+        app.session
+            .execute("timeline.rateStretch", serde_json::json!({"clip": a.0, "edge": "out", "delta": delta.0, "linked": false, "clips": [a.0, b.0]}))
+            .unwrap();
+        let kept = app.session.active_sequence().unwrap().all_tracks().any(|t| t.transitions.iter().any(|x| x.id == id));
+        assert!(!kept, "fixture: the release drops the transition on the opened cut");
+        assert!(p.removes(id) && p.transition(id).is_none(), "the preview no longer draws the transition the release drops");
+    }
+
     #[test]
     fn a_slip_draws_the_clip_and_its_partners_from_the_slipped_media_in_place() {
         let (app, seq) = demo();
@@ -856,6 +969,38 @@ mod tests {
         assert_eq!((item.start, item.source_in), (music.start, music.source_in), "the waveform stays anchored at its start");
         assert_eq!(item.duration, span, "the item spans exactly the previewed body, so no media is squeezed");
         assert_same_media(&music, item);
+    }
+
+    /// A remix's release changes only the clip's length and leaves its fades where they are, so its preview draws them
+    /// there too, not moved along with the dragged edge.
+    #[test]
+    fn a_remix_preview_leaves_the_clips_fades_where_the_release_leaves_them() {
+        // 32 s of generated 120 BPM music on A1, so the release finds the beats it remixes on
+        const SR: u32 = 48_000;
+        let (m, _) = filmcraft_audio_dsp::remix::test_music(SR, 120.0, 16, 5);
+        let mut s = filmcraft_engine::Session::default();
+        s.execute("file.newSequence", serde_json::json!({"name": "remix", "audio": 2, "video": 1})).unwrap();
+        let inter: Vec<f32> = (0..m[0].len()).flat_map(|i| [m[0][i], m[1][i]]).collect();
+        let bytes: Arc<[u8]> = filmcraft_engine::previews::write_wav_f32(&inter, SR).into();
+        let item = filmcraft_engine::commands::import_bytes(&mut s, "/music.wav", bytes, None).unwrap();
+        let placed = s.execute("timeline.place", serde_json::json!({"item": item.0, "audioTrack": "A1", "seconds": 0.0})).unwrap();
+        let clip = ClipId(placed["clips"][0].as_u64().unwrap());
+        let mut app = FilmcraftApp::new(s, &egui::Context::default());
+        let music = app.session.active_sequence().unwrap().find_item(clip).unwrap().1.clone();
+        let applied = app.session.execute("sequence.applyAudioTransition", serde_json::json!({"clip": music.id.0, "edge": "out", "frames": 12})).unwrap();
+        let id = TransitionId(applied["transition"].as_u64().unwrap());
+        let fade = |app: &FilmcraftApp| {
+            let seq = app.session.active_sequence().unwrap();
+            seq.all_tracks().find_map(|t| t.transitions.iter().find(|x| x.id == id).map(|x| (x.range(), x.from, x.to))).unwrap()
+        };
+        let (was, from, to) = fade(&app);
+        assert_eq!((from, to), (Some(music.id), None), "fixture: a fade out of the music");
+        let delta = Tick(-8 * TICKS_PER_SECOND);
+        let p = update(&app, ClipEdit::Trim { clip: fw_clip(music.id), edge: ClipEdge::Out, kind: TrimKind::Remix, delta, linked: false });
+        assert!(p.span(music.id).is_some(), "fixture: the remix drag runs");
+        app.session.execute("clip.remix", serde_json::json!({"clip": music.id.0, "duration": (music.duration + delta).0})).unwrap();
+        assert_eq!(fade(&app).0, was, "fixture: the release leaves the fade where it was");
+        assert_eq!(p.transition(id), None, "the preview leaves the fade where the release leaves it");
     }
 
     /// A track's line reads its own lane: the volume lane in dB, as a clip's volume line does, and the pan lane its

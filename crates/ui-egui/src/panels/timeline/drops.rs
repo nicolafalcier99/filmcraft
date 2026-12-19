@@ -140,11 +140,13 @@ pub(crate) fn move_bands(ghosts: &[(ClipId, TrackKind, Tick, Tick)]) -> Vec<Drop
 
 /// The duration the item takes as a drop, and the source range placement counts lanes over: the
 /// Source monitor's dragged range, else the range `timeline.place` takes of the item (its In to
-/// Out marks, where it has them).
+/// Out marks, where it has them). The duration goes on the sequence's frame grid, at least one
+/// frame, as placement puts the clip.
 fn spans(app: &FilmcraftApp, seq: &Sequence, item: ItemId, source: Option<SourceDrag>) -> (Tick, TimeRange) {
-    let still = app.session.prefs.timeline.still_duration(seq.settings.frame_rate);
+    let rate = seq.settings.frame_rate;
+    let still = app.session.prefs.timeline.still_duration(rate);
     let range = source.map(|s| s.range).or_else(|| app.session.placed_range(item).filter(|r| r.duration.0 > 0)).unwrap_or(TimeRange::new(Tick::ZERO, still));
-    (range.duration, range)
+    (rate.snap_nearest(range.duration).max(rate.frame_duration()), range)
 }
 
 fn item_preview(app: &FilmcraftApp, seq: &Sequence, spot: &Spot, item: ItemId, source: Option<SourceDrag>) -> Option<DropPreview> {
@@ -160,17 +162,32 @@ fn item_preview(app: &FilmcraftApp, seq: &Sequence, spot: &Spot, item: ItemId, s
 /// bands of the others end in the item's place in the drag (`dropPreview.A1.2`).
 fn items_preview(app: &FilmcraftApp, seq: &Sequence, spot: &Spot, items: &[ItemId]) -> Option<DropPreview> {
     let dest = destination(app, seq, spot, *items.first()?, None)?;
+    let rate = seq.settings.frame_rate;
     let mut all = Vec::new();
-    let mut at = spot.at;
+    let mut cursor = spot.at;
     for (n, item) in items.iter().enumerate() {
-        let (dur, range) = spans(app, seq, *item, None);
+        let (_, range) = spans(app, seq, *item, None);
         let lanes = app.session.placement_lanes(*item, range, true, true);
-        for band in bands(seq, &dest, lanes, TimeRange::new(at, dur), spot.cmd && n == 0, n) {
-            all.push(band);
-        }
-        at = Tick(at.0.saturating_add(dur.0));
+        // `timeline.place` snaps each clip's start and end (from the unrounded length) to the frame grid, at least a
+        // frame apart (an unnested sequence's clips go in as long as they are), and the next item starts where the
+        // previous clip ended
+        let start = rate.snap_nearest(cursor);
+        let end = match unnested_length(app, *item, range) {
+            Some(length) => start + length,
+            None => rate.snap_nearest(Tick(cursor.0.saturating_add(range.duration.0))).max(start + rate.frame_duration()),
+        };
+        cursor = end;
+        all.extend(bands(seq, &dest, lanes, TimeRange::new(start, end - start), spot.cmd && n == 0, n));
     }
     (!all.is_empty()).then_some(DropPreview::Bands(all))
+}
+
+/// With the nest toggle off a sequence goes in as its picture and sound clips, not as one clip: the length from the
+/// start of `range` to where the last of them ends, as captions past them are left out. `None` for any other item.
+fn unnested_length(app: &FilmcraftApp, item: ItemId, range: TimeRange) -> Option<Tick> {
+    let q = app.session.project.item(item)?.as_sequence().filter(|q| q.multicam.is_none() && app.session.state.sequences_as_clips)?;
+    let media = q.video_tracks.iter().chain(&q.audio_tracks).map(|t| t.end()).max().unwrap_or(Tick::ZERO);
+    Some(Tick(media.min(range.end()).0.saturating_sub(range.start.0).max(0)))
 }
 
 /// The video track under the drop, for a template.
@@ -573,6 +590,31 @@ fn sequence_from(app: &mut FilmcraftApp, items: &[ItemId]) {
         let params = json!({"item": item.0, "time": end(app).0, "insert": false});
         if let Err(e) = app.session.execute("timeline.place", params) {
             fail(app, e);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Review on storytold/filmcraft#6616: a Source monitor drag previews the length its drop places, on the sequence's
+    /// frame grid and at least one frame long, also for a range under half a sequence frame or between two frames.
+    #[test]
+    fn a_source_drag_previews_the_length_its_drop_places() {
+        for tenths in [3, 26] {
+            let mut s = filmcraft_engine::Session::default();
+            s.execute("file.newSequence", json!({"name": "Drop", "width": 1280, "height": 720, "fps": 10})).unwrap();
+            let item = ItemId(s.execute("file.newBarsAndTone", json!({"seconds": 5.0})).unwrap()["item"].as_u64().unwrap());
+            let frame = s.sequence_rate().frame_duration();
+            let range = TimeRange::new(Tick::ZERO, Tick(frame.0 * tenths / 10));
+            let mut app = FilmcraftApp::new(s, &egui::Context::default());
+            let seq = app.session.active_sequence().unwrap().clone();
+            let (previewed, _) = spans(&app, &seq, item, Some(SourceDrag { item, range, video: true, audio: false }));
+            let params = json!({"item": item.0, "track": "V1", "time": 0, "sourceIn": 0, "duration": range.duration.0, "video": true, "audio": false});
+            let placed = ClipId(app.session.execute("timeline.place", params).unwrap()["clips"][0].as_u64().unwrap());
+            let placed = app.session.active_sequence().unwrap().find_item(placed).unwrap().1.duration;
+            assert_eq!(previewed, placed, "{tenths} tenths of a frame: the preview is as long as the clip the drop places");
         }
     }
 }
