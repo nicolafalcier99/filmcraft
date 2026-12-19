@@ -593,3 +593,28 @@ fn sequence_from(app: &mut FilmcraftApp, items: &[ItemId]) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Review on storytold/filmcraft#6616: a Source monitor drag previews the length its drop places, on the sequence's
+    /// frame grid and at least one frame long, also for a range under half a sequence frame or between two frames.
+    #[test]
+    fn a_source_drag_previews_the_length_its_drop_places() {
+        for tenths in [3, 26] {
+            let mut s = filmcraft_engine::Session::default();
+            s.execute("file.newSequence", json!({"name": "Drop", "width": 1280, "height": 720, "fps": 10})).unwrap();
+            let item = ItemId(s.execute("file.newBarsAndTone", json!({"seconds": 5.0})).unwrap()["item"].as_u64().unwrap());
+            let frame = s.sequence_rate().frame_duration();
+            let range = TimeRange::new(Tick::ZERO, Tick(frame.0 * tenths / 10));
+            let mut app = FilmcraftApp::new(s, &egui::Context::default());
+            let seq = app.session.active_sequence().unwrap().clone();
+            let (previewed, _) = spans(&app, &seq, item, Some(SourceDrag { item, range, video: true, audio: false }));
+            let params = json!({"item": item.0, "track": "V1", "time": 0, "sourceIn": 0, "duration": range.duration.0, "video": true, "audio": false});
+            let placed = ClipId(app.session.execute("timeline.place", params).unwrap()["clips"][0].as_u64().unwrap());
+            let placed = app.session.active_sequence().unwrap().find_item(placed).unwrap().1.duration;
+            assert_eq!(previewed, placed, "{tenths} tenths of a frame: the preview is as long as the clip the drop places");
+        }
+    }
+}
