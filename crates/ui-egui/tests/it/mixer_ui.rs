@@ -555,6 +555,31 @@ fn mute_buttons_agree_under_mute_automation() {
         assert_eq!(d.undo_len(), undo + 1, "one undo step for the click on {id}");
         assert_eq!((shown(&mut d, mixer), shown(&mut d, header)), (after, after), "after a click on {id} both M buttons show what is heard");
     }
+    // while playback runs an automation pass (Read writes nothing), a click still keys Mute and it stays
+    d.exec("mixer.recordStart", json!({"time": sec(2.0)}));
+    for id in [mixer, header] {
+        let before = heard_muted(&mut d);
+        let [x, y, w, h] = d.expect_rect(id);
+        d.ok("ui.click", json!({"x": x + w / 2.0, "y": y + h * 0.3}));
+        d.frames(4);
+        assert_ne!(heard_muted(&mut d), before, "during a pass, a click on {id} changes whether A1 is heard");
+    }
+    let during = heard_muted(&mut d);
+    d.exec("mixer.recordStop", json!({}));
+    d.frames(2);
+    assert_eq!(heard_muted(&mut d), during, "the clicks made during the pass are kept");
+    // in a Latch pass the Track Mixer's M records and holds; the header's M then records over that hold, as a second
+    // click on the mixer's M would
+    d.exec("mixer.setStrip", json!({"strip": "A1", "mode": "Latch"}));
+    d.exec("mixer.recordStart", json!({"time": sec(2.0)}));
+    for id in [mixer, header, mixer] {
+        let before = heard_muted(&mut d);
+        let [x, y, w, h] = d.expect_rect(id);
+        d.ok("ui.click", json!({"x": x + w / 2.0, "y": y + h * 0.3}));
+        d.frames(4);
+        assert_ne!(heard_muted(&mut d), before, "in a Latch pass, a click on {id} changes whether A1 is heard");
+    }
+    d.exec("mixer.recordStop", json!({}));
 }
 
 /// Cmd-click on the Track Mixer's M or S of one strip and then of another sets both and the strips between, as the

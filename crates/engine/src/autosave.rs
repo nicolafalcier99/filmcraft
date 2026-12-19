@@ -539,6 +539,7 @@ impl Preferences {
         self.trim.large_trim_offset = self.trim.large_trim_offset.clamp(1, 1000);
         self.labels.sanitize_labels();
         self.guides.safe_zone.clamp();
+        self.level_speech.user_presets = crate::level_speech::usable_presets(&self.level_speech.user_presets);
         self.appearance.sync_color_theme();
         self.version = settings::PREFS_VERSION;
     }
@@ -547,6 +548,17 @@ impl Preferences {
     pub fn from_value(mut v: Value) -> Self {
         settings::migrate(&mut v);
         settings::sanitize(&mut v, &Self::default().to_value());
+        // a Level Speech section or preset of a hand-edited file that is not one is dropped, not the whole file
+        if let Some(map) = v.as_object_mut()
+            && map.get("levelSpeech").is_some_and(|section| !section.is_object())
+        {
+            map.remove("levelSpeech");
+        }
+        if let Some(list) = v.pointer_mut("/levelSpeech/userPresets") {
+            let kept: Vec<Value> =
+                list.as_array().into_iter().flatten().filter(|x| serde_json::from_value::<LevelSpeechPreset>((*x).clone()).is_ok()).cloned().collect();
+            *list = Value::Array(kept);
+        }
         let mut p: Preferences = serde_json::from_value(v).unwrap_or_else(|e| {
             log::warn!("parse preferences failed: schema mismatch ({:?}), using defaults", e.classify());
             Preferences::default()

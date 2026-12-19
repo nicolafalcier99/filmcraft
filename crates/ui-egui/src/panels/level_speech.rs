@@ -1,6 +1,7 @@
 //! Level Speech… (Clip ▸ Audio Options): a hosted form around `clip.levelSpeech`. It opens with a
 //! dry run of the selected clips, lists what each clip would get (or why it is left alone), measures
-//! again when a value changes, and OK runs the command for exactly the clips it opened for.
+//! again when a value or the project changes, closes when another sequence or project is opened, and OK runs the
+//! command for exactly the clips it opened for.
 //!
 //! Above its values the dialog has a presets row: the built-in targets and the presets the user saved, which
 //! `clip.levelSpeech.presets`, `.savePreset` and `.deletePreset` list and store in the preferences. A pick sets the
@@ -56,6 +57,9 @@ struct Plan {
     changed: usize,
     /// The fields hold a strength the list is not of yet: it is made once the value rests.
     measuring: bool,
+    /// The rows of the dry run the list was made from, as the command answered them: OK gives them to the run that
+    /// writes (`expect`), which writes nothing when its own rows are other ones.
+    listed: Value,
 }
 
 /// How long (seconds) a new strength rests before the list is made for it: the clips are listened to again with their
@@ -68,7 +72,7 @@ impl Plan {
         let params = json!({"clips": clips, "target": values.target, "strength": values.strength, "replaceKeyframes": values.replace, "dryRun": true});
         match app.session.execute(CMD, params) {
             Ok(listed) => Self::from_result(app, &listed),
-            Err(error) => Self { rows: Vec::new(), summary: error.to_string(), reading: String::new(), changed: 0, measuring: false },
+            Err(error) => Self { rows: Vec::new(), summary: error.to_string(), reading: String::new(), changed: 0, measuring: false, listed: Value::Null },
         }
     }
 
@@ -132,7 +136,7 @@ impl Plan {
             Some("mono") => tl!("Mono sequence: each clip is read as one channel.").to_string(),
             _ => tl!("Stereo sequence: each clip is read as the stereo mix plays it.").to_string(),
         };
-        Self { rows, summary, reading, changed, measuring: false }
+        Self { rows, summary, reading, changed, measuring: false, listed: listed["clips"].clone() }
     }
 }
 
@@ -176,8 +180,15 @@ struct LevelSpeechForm {
     clips: Vec<u64>,
     /// The document those clips are of: another project opened meanwhile closes the dialog.
     epoch: u64,
+    /// The sequence those clips are in: another sequence opened meanwhile (by automation) closes the dialog too.
+    sequence: Option<filmcraft_engine::project::ItemId>,
     /// The values the list was made from.
     made_from: Values,
+    /// The project the list was made of: an edit made while the dialog is open (by automation) makes the list again,
+    /// so OK never writes for clips that changed since the list was made.
+    made_of: std::sync::Weak<filmcraft_engine::project::Project>,
+    /// Whether the list was made with proxies on: a clip with a proxy then plays (and is read) from it.
+    made_with_proxies: bool,
     /// A strength that waits to be measured, and the time it was first seen.
     waiting: Option<(f64, f64)>,
     plan: Arc<Mutex<Plan>>,
@@ -190,6 +201,15 @@ impl LevelSpeechForm {
             strength: fields.number("strength").unwrap_or(self.made_from.strength),
             replace: fields.bool("replaceKeyframes").unwrap_or(self.made_from.replace),
         }
+    }
+
+    /// Show `plan`, made just now from `values`.
+    fn show(&mut self, app: &FilmcraftApp, values: Values, plan: Plan) {
+        *self.plan.lock().unwrap_or_else(PoisonError::into_inner) = plan;
+        self.made_from = values;
+        self.made_of = Arc::downgrade(&app.session.project);
+        self.made_with_proxies = app.session.media.use_proxies();
+        self.waiting = None;
     }
 }
 
@@ -205,13 +225,12 @@ fn store_preset(app: &mut FilmcraftApp, event: NamedPresetEvent<String>, values:
             let listed = app.session.execute(PRESETS_CMD, json!({})).map_err(|error| error.to_string())?;
             let old = listed["presets"].as_array().into_iter().flatten().find(|preset| preset["name"] == key.as_str()).cloned();
             let old = old.ok_or_else(|| tlf!("No preset \"{name}\"", name = key))?;
+            // one write: a full list is renamed too, and a refused write leaves both names as they were
             run(
                 app,
                 SAVE_PRESET_CMD,
-                json!({"name": text, "target": old["target"], "strength": old["strength"], "replaceKeyframes": old["replaceKeyframes"]}),
-            )?;
-            // the same name in another spelling was replaced by the save
-            if text.trim().to_lowercase() == key.to_lowercase() { Ok(()) } else { run(app, DELETE_PRESET_CMD, json!({"name": key})) }
+                json!({"name": text, "replaces": key, "target": old["target"], "strength": old["strength"], "replaceKeyframes": old["replaceKeyframes"]}),
+            )
         }
         NamedPresetEvent::Delete(name) => run(app, DELETE_PRESET_CMD, json!({"name": name})),
         _ => Ok(()),
@@ -220,7 +239,7 @@ fn store_preset(app: &mut FilmcraftApp, event: NamedPresetEvent<String>, values:
 
 impl FormOwner for LevelSpeechForm {
     fn each_pass(&mut self, app: &mut FilmcraftApp, ctx: &egui::Context, form: &mut HostedParamDialog) -> ActionDone {
-        if app.session.document_epoch != self.epoch {
+        if app.session.document_epoch != self.epoch || app.session.state.active_sequence != self.sequence {
             return ActionDone::Close;
         }
         let values = self.values(form.fields());
@@ -234,7 +253,10 @@ impl FormOwner for LevelSpeechForm {
             let (rows, presets, built_in) = preset_lists(app);
             form.set_presets(rows, presets, built_in);
         }
-        if values == self.made_from {
+        let same_input = std::ptr::eq(self.made_of.as_ptr(), Arc::as_ptr(&app.session.project))
+            && self.made_of.strong_count() > 0
+            && self.made_with_proxies == app.session.media.use_proxies();
+        if values == self.made_from && same_input {
             // back at the values the list is of
             self.waiting = None;
             self.plan.lock().unwrap_or_else(PoisonError::into_inner).measuring = false;
@@ -256,15 +278,21 @@ impl FormOwner for LevelSpeechForm {
                 return ActionDone::Stay;
             }
         }
-        *self.plan.lock().unwrap_or_else(PoisonError::into_inner) = Plan::make(app, &self.clips, values);
-        self.made_from = values;
-        self.waiting = None;
+        let plan = Plan::make(app, &self.clips, values);
+        self.show(app, values, plan);
         ActionDone::Stay
     }
 
     fn accept(&mut self, app: &mut FilmcraftApp, ctx: &egui::Context, result: &ParamResult) -> Accepted {
         let v = self.values(&result.fields);
-        let params = json!({"clips": self.clips, "target": v.target, "strength": v.strength, "replaceKeyframes": v.replace});
+        // the list can be of audio that no longer plays with nothing in the project changed (a proxy that could not be
+        // opened opens now, a file changed on disk): the run is given the rows the list shows and writes only those, in
+        // the same call that measures, else it is refused, and the dialog lists again and waits
+        let listed = self.plan.lock().unwrap_or_else(PoisonError::into_inner).listed.clone();
+        let mut params = json!({"clips": self.clips, "target": v.target, "strength": v.strength, "replaceKeyframes": v.replace});
+        if !listed.is_null() {
+            params["expect"] = listed.clone();
+        }
         match app.session.execute(CMD, params) {
             Ok(done) => {
                 let n = done["changed"].as_u64().unwrap_or_default();
@@ -274,7 +302,14 @@ impl FormOwner for LevelSpeechForm {
                 result.remember(ctx);
                 Accepted::Close
             }
-            Err(error) => Accepted::Refused(error.to_string()),
+            Err(error) => {
+                let now = Plan::make(app, &self.clips, v);
+                if now.listed.is_null() || now.listed == listed {
+                    return Accepted::Refused(error.to_string());
+                }
+                self.show(app, v, now);
+                Accepted::Refused(tl!("The clips sound different now. Check the new list, then press OK again.").to_string())
+            }
         }
     }
 }
@@ -313,6 +348,15 @@ pub(crate) fn open(app: &mut FilmcraftApp, ctx: &egui::Context) -> Result<Value,
     });
     let (rows, values, built_in) = preset_lists(app);
     form.set_presets(rows, values, built_in);
-    let owner = LevelSpeechForm { clips, epoch: app.session.document_epoch, made_from, waiting: None, plan };
+    let owner = LevelSpeechForm {
+        clips,
+        epoch: app.session.document_epoch,
+        sequence: app.session.state.active_sequence,
+        made_from,
+        made_of: Arc::downgrade(&app.session.project),
+        made_with_proxies: app.session.media.use_proxies(),
+        waiting: None,
+        plan,
+    };
     command_forms::open(app, ctx, form, Box::new(owner))
 }

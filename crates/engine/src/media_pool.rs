@@ -69,6 +69,8 @@ struct CachedSource {
     key: String,
     source: SharedSource,
     reopened_for: Option<RawSettings>,
+    /// What this source reads (the stamp and identity of the file it holds open), where the pool opened it itself.
+    read: Option<FileRecord>,
 }
 
 /// A file as the host gives it to read: a random-access reader over the open file, or its bytes
@@ -378,7 +380,7 @@ impl MediaPool {
 
     /// Cache a source for an item under its [`media_key`].
     pub fn insert_keyed(&self, item: ItemId, key: String, src: SharedSource) {
-        self.replace(item, Some(CachedSource { key, source: src, reopened_for: None }), OfflineChange::Keep);
+        self.replace(item, Some(CachedSource { key, source: src, reopened_for: None, read: None }), OfflineChange::Keep);
     }
 
     /// Cache a source opened from `path` for an item.
@@ -392,8 +394,9 @@ impl MediaPool {
     }
 
     /// How often what the pool reads for `item` was changed from outside an open: a file read again after it changed
-    /// on disk, a relink, proxies switched. Anything kept of the item's source (a waveform) is that of another source
-    /// once this has moved. `item` is the media item itself, not a subclip of it.
+    /// on disk, a relink. Anything kept of the item's source (a waveform) is that of another source once this has
+    /// moved. Switching proxies on or off does not move it ([`Self::use_proxies`] says which is read). `item` is the
+    /// media item itself, not a subclip of it.
     pub fn source_generation(&self, item: ItemId) -> u64 {
         self.sources.read().unwrap_or_else(PoisonError::into_inner).generation(item)
     }
@@ -441,7 +444,7 @@ impl MediaPool {
 
     fn cache_file(&self, item: ItemId, path: &str, src: SharedSource, reopened_for: Option<RawSettings>) {
         let source = self.unsupported_as_slate(item, path, src);
-        self.replace(item, Some(CachedSource { key: format!("file:{path}"), source, reopened_for }), OfflineChange::Clear);
+        self.replace(item, Some(CachedSource { key: format!("file:{path}"), source, reopened_for, read: None }), OfflineChange::Clear);
     }
 
     /// Change what the pool holds for `item` from outside an open: its cached source (`None`
@@ -812,6 +815,7 @@ impl MediaPool {
                 };
                 (sources.generation(item), reopened_file)
             };
+            let mut opened = None;
             let (src, offline): (SharedSource, OfflineChange) = match &m.media {
                 MediaRef::Generator(g) => {
                     let v = m.info.video.as_ref();
@@ -830,7 +834,12 @@ impl MediaPool {
                     // back (an undo's `let_go` moves the generation, and the file the brought-
                     // back media opens is cached next) caches nothing over that newer source and
                     // simply serves its slate.
-                    self.commit_slate(item, seen, CachedSource { key, source: slate.clone(), reopened_for: None }, OfflineChange::Set(made_offline));
+                    self.commit_slate(
+                        item,
+                        seen,
+                        CachedSource { key, source: slate.clone(), reopened_for: None, read: None },
+                        OfflineChange::Set(made_offline),
+                    );
                     return Some(slate);
                 }
                 // Develop the refreshed or relinked file on first use. A numbered sequence still
@@ -844,7 +853,10 @@ impl MediaPool {
                     (developed, OfflineChange::Clear)
                 }
                 MediaRef::File { path } => match self.follow_media(path).and_then(|file| self.open_media_file(m, &file, &it.name, services)) {
-                    Ok(s) => (self.unsupported_as_slate(item, path, with_item_raw_settings(s, m, path)), OfflineChange::Clear),
+                    Ok((s, read)) => {
+                        opened = read;
+                        (self.unsupported_as_slate(item, path, with_item_raw_settings(s, m, path)), OfflineChange::Clear)
+                    }
                     Err(_) if filmcraft_media::pending::is_set() => {
                         // the host is still fetching the file's bytes: show the slate for now, retry later
                         return Some(Arc::new(SlateSource::new(m.info.clone(), &file_name(path), OfflineReason::Missing)));
@@ -859,22 +871,38 @@ impl MediaPool {
                     }
                 },
             };
-            if self.commit(item, seen, CachedSource { key: key.clone(), source: src.clone(), reopened_for: None }, offline) {
+            if self.commit(item, seen, CachedSource { key: key.clone(), source: src.clone(), reopened_for: None, read: opened }, offline) {
                 return Some(src);
             }
         }
     }
 
-    /// Open `file`, the file of media `m` (named `name`), as the pool reads it.
-    fn open_media_file(&self, m: &MediaClip, file: &str, name: &str, services: &dyn Services) -> Result<SharedSource, MediaError> {
+    /// Open `file`, the file of media `m` (named `name`), as the pool reads it, with the record of the file opened
+    /// ([`Input::record`]; none for an image sequence, which reads many). Its identity is read from the open file, so
+    /// another file put at the path later, even one of the same size and time, is never taken for it.
+    fn open_media_file(&self, m: &MediaClip, file: &str, name: &str, services: &dyn Services) -> Result<(SharedSource, Option<FileRecord>), MediaError> {
         if m.info.kind == filmcraft_media::MediaKind::ImageSequence {
             // The stored native rate is the effective playback rate chosen at import.
             // A sequence reference without a video description still uses embedded timing.
             let rate = m.info.video.as_ref().map_or(ImageSequenceRate::MetadataOr(Default::default()), |video| ImageSequenceRate::Override(video.frame_rate));
-            open_image_sequence_with_rate(file, services, rate, name)
-        } else {
-            self.open_file(file, services)
+            return Ok((open_image_sequence_with_rate(file, services, rate, name)?, None));
         }
+        let input = Input::open(file, services)?;
+        let src = self.open_input(file, input.clone())?;
+        // bytes still on their way (the web) leave the identity unknown, and the open, which has its source, not deferred
+        let deferred = filmcraft_media::pending::is_set();
+        let record = input.record(Identify::IfReadable)?;
+        if !deferred {
+            let _ = filmcraft_media::pending::take();
+        }
+        Ok((src, Some(record)))
+    }
+
+    /// The record of the file that `source`, the pool's source of `item`, reads: what it plays, whatever is at the path
+    /// by now. `None` once the pool holds another source of the item, `Some(None)` for a source it did not open itself.
+    pub(crate) fn opened_read(&self, item: ItemId, source: &SharedSource) -> Option<Option<FileRecord>> {
+        let sources = self.sources.read().unwrap_or_else(PoisonError::into_inner);
+        sources.cached.get(&item).filter(|cached| Arc::ptr_eq(&cached.source, source)).map(|cached| cached.read.clone())
     }
 
     /// [`Self::open_media_file`], and what the opened source reads ([`Input::record`]): the file
@@ -891,7 +919,7 @@ impl MediaPool {
     ) -> Result<(SharedSource, FileRecord), MediaError> {
         if m.info.kind == filmcraft_media::MediaKind::ImageSequence {
             let record = read_record(file, services, identify)?;
-            return Ok((self.open_media_file(m, file, name, services)?, record));
+            return Ok((self.open_media_file(m, file, name, services)?.0, record));
         }
         self.open_file_recorded(file, services, identify)
     }
