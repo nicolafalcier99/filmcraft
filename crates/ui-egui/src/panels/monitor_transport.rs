@@ -21,7 +21,7 @@ fn entries(which: Which) -> Vec<(B, &'static str)> {
         (B::GoToIn, if source { "src.goIn" } else { "markers.goToIn" }),
     ];
     if source {
-        let clear = B::custom("markers.clearInOut", IconId::new("eraser"), tl!("Clear In and Out"));
+        let clear = B::custom("markers.clearInOut", IconId::new("mark_clear"), tl!("Clear In and Out"));
         items.insert(3, (clear, "markers.clearInOut"));
     }
     if !source {
