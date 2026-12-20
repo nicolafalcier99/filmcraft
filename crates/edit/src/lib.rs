@@ -85,6 +85,9 @@ pub enum TrimMode {
     Ripple,
     /// A regular trim that goes past the clip beside it, which gives up what the edge covers (Option held).
     Overwrite,
+    /// The clip keeps its start and no other clip moves: the In edge takes media away at the head and the clip's end
+    /// moves instead, so the gap opens after it. The Out edge is a regular trim.
+    InPlace,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -811,6 +814,8 @@ pub fn clamp_trim(seq: &Sequence, clip: ClipId, edge: Edge, mode: TrimMode, delt
                 TrimMode::Regular => it.start - prev_end,
                 TrimMode::Overwrite => it.start,
                 TrimMode::Ripple => Tick::MAX,
+                // the end grows instead, up to the next clip
+                TrimMode::InPlace => next_start - it.end(),
             };
             let lo = (-room).max(-max_ext);
             let hi = it.duration - ctx.min_duration;
@@ -824,7 +829,7 @@ pub fn clamp_trim(seq: &Sequence, clip: ClipId, edge: Edge, mode: TrimMode, delt
         }
         Edge::Out => {
             let lo = -(it.duration - ctx.min_duration);
-            let mut hi = if mode == TrimMode::Regular { next_start - it.end() } else { Tick::MAX };
+            let mut hi = if matches!(mode, TrimMode::Regular | TrimMode::InPlace) { next_start - it.end() } else { Tick::MAX };
             if it.reverse && it.frame_hold.is_none() {
                 // a reversed clip's Out edge consumes media before source_in
                 hi = hi.min(Tick((head(ctx, it).0 as f64 / speed).floor() as i64));
@@ -947,7 +952,7 @@ pub fn trim(seq: &mut Sequence, clip: ClipId, edge: Edge, mode: TrimMode, delta:
     let mut work = seq.clone();
     {
         let (_, it) = work.find_item_mut(clip).ok_or(EditError::NoItem(clip))?;
-        move_edge(it, edge, d, mode != TrimMode::Ripple);
+        move_edge(it, edge, d, matches!(mode, TrimMode::Regular | TrimMode::Overwrite));
     }
     if mode == TrimMode::Ripple {
         let (at, shift) = match edge {

@@ -594,6 +594,41 @@ fn held_regular_in_trim_stops_at_previous_clip() {
     fx.seq.check().unwrap();
 }
 
+/// "Trim, stay in place": the clip keeps its start and no other clip moves, whichever end is dragged.
+#[test]
+fn an_in_place_trim_keeps_the_start_and_the_clips_around() {
+    let mut fx = Fx::new();
+    let v = fx.v(0);
+    fx.put(v, 0, 10, 0);
+    let b = fx.put(v, 10, 20, 100);
+    fx.put(v, 40, 10, 0);
+    let mut n = fx.next;
+    // the left end dragged right: the beginning goes, the gap opens after the clip
+    let d = trim(&mut fx.seq, b, Edge::In, TrimMode::InPlace, f(5), &mut Fx::ctx(&mut n)).unwrap();
+    assert_eq!(d, f(5));
+    assert_eq!(fx.spans(v), vec![(0, 10), (10, 15), (40, 10)]);
+    assert_eq!(fx.seq.find_item(b).unwrap().1.source_in, f(105));
+    // dragged left as far as it goes: the clip grows up to the next one, never over it
+    trim(&mut fx.seq, b, Edge::In, TrimMode::InPlace, f(-100), &mut Fx::ctx(&mut n)).unwrap();
+    assert_eq!(fx.spans(v), vec![(0, 10), (10, 30), (40, 10)]);
+    assert_eq!(fx.seq.find_item(b).unwrap().1.source_in, f(90));
+    // the right end is a plain trim
+    trim(&mut fx.seq, b, Edge::Out, TrimMode::InPlace, f(-10), &mut Fx::ctx(&mut n)).unwrap();
+    assert_eq!(fx.spans(v), vec![(0, 10), (10, 20), (40, 10)]);
+}
+
+/// An in-place trim cannot take media from before the file starts.
+#[test]
+fn an_in_place_trim_stops_at_the_start_of_the_media() {
+    let mut fx = Fx::new();
+    let v = fx.v(0);
+    let c = fx.put(v, 10, 20, 3);
+    let mut n = fx.next;
+    let d = trim(&mut fx.seq, c, Edge::In, TrimMode::InPlace, f(-100), &mut Fx::ctx(&mut n)).unwrap();
+    assert_eq!(d, f(-3));
+    assert_eq!(fx.spans(v), vec![(10, 23)]);
+}
+
 #[test]
 fn ripple_trim_shifts_following() {
     let mut fx = Fx::new();
