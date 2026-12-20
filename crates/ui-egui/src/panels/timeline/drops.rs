@@ -85,6 +85,18 @@ fn destination(app: &FilmcraftApp, seq: &Sequence, spot: &Spot, item: ItemId, so
     (has && carries(kind)).then_some(Dest::New(kind))
 }
 
+/// `source` as the keys held now make it, so a drag can change streams after it has started and show the change as it
+/// goes: Option takes the sound alone, Control the picture alone, and with neither (or both) the drag is what it
+/// started as. A stream the media lacks is not asked for. Command is not read here: it makes the drop insert.
+fn held_streams(app: &FilmcraftApp, source: SourceDrag, mods: craft::keymap::Mods) -> SourceDrag {
+    let (has_video, has_audio) = app.session.project.source_streams(source.item);
+    match (mods.alt, mods.ctrl) {
+        (true, false) if has_audio => SourceDrag { video: false, audio: true, ..source },
+        (false, true) if has_video => SourceDrag { video: true, audio: false, ..source },
+        _ => source,
+    }
+}
+
 /// The `(video, audio)` destination track ids of a drop on the row `index` of `kind`: the other kind
 /// goes on the track of the same number, else the first.
 fn pair(seq: &Sequence, kind: TrackKind, index: usize, id: u64) -> (Value, Value) {
@@ -285,7 +297,7 @@ pub(crate) fn rule(app: &FilmcraftApp) -> impl Fn(&DropHover<'_, DragPayload>) -
         let spot = Spot::of_hover(hover);
         match hover.payload {
             DragPayload::Item(items) => items_preview(app, seq, &spot, items),
-            DragPayload::Source(source) => item_preview(app, seq, &spot, source.item, Some(*source)),
+            DragPayload::Source(source) => item_preview(app, seq, &spot, source.item, Some(held_streams(app, *source, hover.mods))),
             DragPayload::Template(_) => template_preview(app, seq, &spot),
             DragPayload::Effect(effect) => effect_preview(app, seq, &spot, effect),
             DragPayload::Files(paths) if !paths.is_empty() => Some(files_placeholder(seq, &spot, paths.len())),
@@ -325,7 +337,7 @@ pub(crate) fn apply(app: &mut FilmcraftApp, ctx: &egui::Context, drop: &Timeline
     if let Some(payload) = drop.payload.downcast_ref::<DragPayload>() {
         match payload {
             DragPayload::Item(items) => place_items(app, ctx, &spot, items, None),
-            DragPayload::Source(source) => place_items(app, ctx, &spot, &[source.item], Some(*source)),
+            DragPayload::Source(source) => place_items(app, ctx, &spot, &[source.item], Some(held_streams(app, *source, drop.mods))),
             DragPayload::Template(template) => apply_template(app, &spot, template),
             DragPayload::Effect(effect) => apply_effect(app, &spot, effect),
             DragPayload::Files(paths) => place_browser_files(app, ctx, &spot, paths),
@@ -616,5 +628,34 @@ mod tests {
             let placed = app.session.active_sequence().unwrap().find_item(placed).unwrap().1.duration;
             assert_eq!(previewed, placed, "{tenths} tenths of a frame: the preview is as long as the clip the drop places");
         }
+    }
+
+    /// A Source monitor drag takes its streams from the keys held now, as the pointer moves and at the release: Option
+    /// drags the sound alone, Control the picture alone, and with neither the drag is what it started as. A stream the
+    /// media lacks is not asked for.
+    #[test]
+    fn a_source_drag_takes_its_streams_from_the_held_keys() {
+        use craft::keymap::Mods;
+        let mut s = filmcraft_engine::Session::default();
+        s.execute("file.newSequence", json!({"name": "Drop", "width": 1280, "height": 720, "fps": 10})).unwrap();
+        let item = ItemId(s.execute("file.newBarsAndTone", json!({"seconds": 5.0})).unwrap()["item"].as_u64().unwrap());
+        assert_eq!(s.project.source_streams(item), (true, true), "setup: the item has picture and sound");
+        let app = FilmcraftApp::new(s, &egui::Context::default());
+        let range = TimeRange::new(Tick::ZERO, Tick(100));
+        let drag = |video, audio| SourceDrag { item, range, video, audio };
+        let streams = |source: SourceDrag, mods| {
+            let held = held_streams(&app, source, mods);
+            (held.video, held.audio)
+        };
+        let alt = Mods { alt: true, ..Mods::NONE };
+        let ctrl = Mods { ctrl: true, ..Mods::NONE };
+        assert_eq!(streams(drag(true, true), Mods::NONE), (true, true), "no key: as started");
+        assert_eq!(streams(drag(true, true), alt), (false, true), "Option: sound alone");
+        assert_eq!(streams(drag(true, true), ctrl), (true, false), "Control: picture alone");
+        assert_eq!(streams(drag(true, true), Mods { alt: true, ctrl: true, ..Mods::NONE }), (true, true), "both keys cancel");
+        assert_eq!(streams(drag(false, true), ctrl), (true, false), "a drag started as sound alone turns to picture alone");
+        assert_eq!(streams(drag(true, false), alt), (false, true), "and the other way round");
+        assert_eq!(streams(drag(false, true), Mods::NONE), (false, true), "letting go brings back what the drag started as");
+        assert_eq!(held_streams(&app, drag(true, true), alt).range, range, "the range is the drag's own");
     }
 }

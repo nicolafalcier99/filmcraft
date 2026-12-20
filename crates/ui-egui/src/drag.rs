@@ -52,13 +52,10 @@ impl DragPayload {
             },
             DragPayload::Source(source) => {
                 let name = app.session.project.item(source.item).map(|item| item.name.as_str()).unwrap_or(tl!("Source"));
-                let mode = match (source.video, source.audio) {
-                    (true, true) => tl!("video + audio"),
-                    (true, false) => tl!("video"),
-                    _ => tl!("audio"),
-                };
+                // No word for the streams: Option and Control change them while the drag runs, and the Timeline's
+                // bands show the ones that would land
                 let secs = format!("{:.2}", source.range.duration.seconds());
-                tlf!("{name} · {mode} · {secs} s", name, mode, secs).to_string()
+                tlf!("{name} · {secs} s", name, secs).to_string()
             }
             DragPayload::Template(id) => filmcraft_engine::graphic_templates::library(&app.session)
                 .into_iter()
