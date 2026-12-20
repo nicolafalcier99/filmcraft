@@ -1055,6 +1055,7 @@ pub(crate) struct MissingWatch {
 }
 
 fn search(app: &mut FilmcraftApp, params: Value) -> Update {
+    let by_name = params["match"]["fileName"] != json!(false);
     match app.session.execute("media.search", params) {
         Ok(v) => {
             let candidates: Vec<Candidate> = v["results"][0]["candidates"]
@@ -1077,7 +1078,13 @@ fn search(app: &mut FilmcraftApp, params: Value) -> Update {
                 })
                 .unwrap_or_default();
             let selected = candidates.iter().position(|c| c.ok);
-            let message = if candidates.is_empty() { tl!("Nothing found with that name.").into() } else { String::new() };
+            let message = if !candidates.is_empty() {
+                String::new()
+            } else if by_name {
+                tl!("Nothing found with that name.").into()
+            } else {
+                tl!("Nothing found that matches.").into()
+            };
             Update { found: Some((candidates, selected)), message: Some(message), ..Update::default() }
         }
         Err(e) => Update { message: Some(e.to_string()), ..Update::default() },

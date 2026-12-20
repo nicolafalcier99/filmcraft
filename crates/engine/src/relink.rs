@@ -751,6 +751,26 @@ pub fn index_folder(root: &Path, limit: usize) -> BTreeMap<String, Vec<PathBuf>>
     out
 }
 
+/// How many files a search that allows any name opens at most, per item.
+const ANY_NAME_LIMIT: usize = 500;
+
+/// The files of `index` worth opening when the name need not match: media files, narrowed by what is known without
+/// opening them (the extension, and the size the fingerprint check needs).
+fn any_name_hits<'a>(s: &Session, item: ItemId, index: &'a BTreeMap<String, Vec<PathBuf>>, extension: &str, o: &MatchOptions) -> Result<Vec<&'a PathBuf>> {
+    let size = s.project.item(item).and_then(|i| i.as_media()).and_then(|m| m.identity).filter(|_| o.clip_id).map(|i| i.size);
+    let hits: Vec<&PathBuf> = index
+        .iter()
+        .filter(|(name, _)| !o.extension || split_ext(name).1.eq_ignore_ascii_case(extension))
+        .flat_map(|(_, paths)| paths)
+        .filter(|f| filmcraft_media::is_importable(f))
+        .filter(|f| size.is_none_or(|size| std::fs::metadata(f).is_ok_and(|m| m.len() == size)))
+        .collect();
+    if hits.len() > ANY_NAME_LIMIT {
+        return Err(bad("media.search", format!("{} files to check without the file name; choose a smaller folder", hits.len())));
+    }
+    Ok(hits)
+}
+
 /// `media.search {folder, item?, exactName?}`: candidate files for one missing item (or all).
 pub fn search(s: &Session, p: &Value) -> Result<Value> {
     let folder = str_p(p, "folder").ok_or_else(|| bad("media.search", "need `folder`"))?;
@@ -767,17 +787,23 @@ pub fn search(s: &Session, p: &Value) -> Result<Value> {
         let fname = file_name(&path).to_ascii_lowercase();
         let stem = split_ext(&fname).0.to_string();
         let mut cands: Vec<Candidate> = Vec::new();
-        for (name, paths) in &index {
-            let hit = if exact { *name == fname } else { split_ext(name).0 == stem || name.contains(&stem) };
-            if !hit {
-                continue;
-            }
-            for f in paths {
-                if let Ok(mut c) = check_candidate(s, id, &f.to_string_lossy(), &o) {
-                    // results are listed, not played: holding every candidate's decoder (and a
-                    // decoded still for each alias of one image) kept them all in memory;
-                    // relinking reopens the chosen file
-                    c.source = None;
+        let hits: Vec<&PathBuf> = if o.file_name {
+            index
+                .iter()
+                .filter(|(name, _)| if exact { **name == fname } else { split_ext(name).0 == stem || name.contains(&stem) })
+                .flat_map(|(_, paths)| paths)
+                .collect()
+        } else {
+            any_name_hits(s, id, &index, split_ext(&fname).1, &o)?
+        };
+        for f in hits {
+            if let Ok(mut c) = check_candidate(s, id, &f.to_string_lossy(), &o) {
+                // results are listed, not played: holding every candidate's decoder (and a
+                // decoded still for each alias of one image) kept them all in memory;
+                // relinking reopens the chosen file
+                c.source = None;
+                // with any name allowed, the files that fail a check are the rest of the folder, not candidates
+                if o.file_name || c.ok {
                     cands.push(c);
                 }
             }

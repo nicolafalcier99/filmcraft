@@ -131,6 +131,32 @@ fn auto_relink_by_prefix_and_by_folder_search() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// Renamed files are found by the folder search once File Name is unticked: it looks at every media file, not only at
+/// those that still have the old name, and offers the ones that pass the other checks.
+#[test]
+fn folder_search_finds_a_renamed_file_when_the_name_need_not_match() {
+    let root = tmp_dir("relink-renamed");
+    let (path, items) = saved_project(&root);
+    let media = root.join("Media");
+    std::fs::rename(media.join("a.mov"), media.join("take one.mov")).unwrap();
+    std::fs::remove_file(media.join("b.mov")).unwrap();
+    make_movie(&media.join("longer.mov"), DemoScene::Aurora, W, H, 30);
+    std::fs::copy(media.join("take one.mov"), media.join("take one.mp4")).unwrap();
+    let mut s = open(&path);
+    let mut found = |extra: serde_json::Value| -> Vec<String> {
+        let mut params = json!({"folder": root.to_string_lossy(), "item": items[0].0});
+        params["match"] = extra;
+        let r = s.execute("media.search", params).unwrap();
+        r["results"][0]["candidates"].as_array().unwrap().iter().map(|c| c["path"].as_str().unwrap().rsplit('/').next().unwrap().to_string()).collect()
+    };
+    assert!(found(serde_json::Value::Null).is_empty(), "while the name has to match there is nothing to offer");
+    let only = json!({"fileName": false, "extension": true, "duration": true, "clipId": false, "mediaStart": false, "metadata": false});
+    assert_eq!(found(only), ["take one.mov"]);
+    // with the fingerprint check left on as well
+    assert_eq!(found(json!({"fileName": false})), ["take one.mov"]);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 // An EDL line with no `* SOURCE FILE:` names its file by clip name only. Imported away from the
 // file, the clip is missing like any file that isn't found: the folder search and Relink Others
 // find it, and opening the project asks for it. It was made offline, which all three skip.
