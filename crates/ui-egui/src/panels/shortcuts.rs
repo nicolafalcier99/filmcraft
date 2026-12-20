@@ -86,7 +86,9 @@ fn options() -> Options {
 /// Opens the dialog (Edit ▸ Keyboard Shortcuts…) over copies of the session's keymap and sets.
 pub(crate) fn open(app: &mut FilmcraftApp, ctx: &egui::Context) -> Result<Value, String> {
     let (keymap, profiles, builtins) = app.session.shortcuts.editing_copy();
-    let dialog = HostedShortcuts::new(keymap).sets(profiles, builtins).options(options()).automation_key("shortcuts");
+    let mut options = options();
+    options.mouse = Some(super::shortcuts_mouse::options(app));
+    let dialog = HostedShortcuts::new(keymap).sets(profiles, builtins).options(options).automation_key("shortcuts");
     super::dialogs::host(ctx).with(|host| {
         host.open(dialog);
     });
@@ -98,7 +100,12 @@ pub(crate) fn poll(app: &mut FilmcraftApp, ctx: &egui::Context) {
     tell_dropped(app, ctx);
     let host = super::dialogs::host(ctx);
     match host.with(|host| host.take::<HostedShortcuts>()) {
-        Some(DialogResult::Ok(answer)) => return app.session.shortcuts.accept(answer.keymap, answer.profiles),
+        Some(DialogResult::Ok(answer)) => {
+            if let Some(mouse) = &answer.mouse {
+                super::shortcuts_mouse::accept(app, mouse);
+            }
+            return app.session.shortcuts.accept(answer.keymap, answer.profiles);
+        }
         Some(_) => return app.session.shortcuts.end_preview(),
         None => {}
     }
