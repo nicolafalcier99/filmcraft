@@ -191,6 +191,8 @@ pub fn install_headless_framed(ctx: &Context, system: Arc<dyn WindowSystem>, ser
 pub fn before_input(ctx: &Context, app: &mut FilmcraftApp) {
     let host = Host::try_of_ctx(ctx);
     let system = system_appearance(ctx);
+    // The number pad's keys are bound apart from the number row.
+    craft::ui::runtime::keys::set_separate_numpad(ctx, true);
     embed::before_input(ctx, |output| {
         app.fired.extend(output.fired);
         // Paste and Paste Insert stay disabled while FilmCraft's own clipboard is empty, as the menu shows them, but
