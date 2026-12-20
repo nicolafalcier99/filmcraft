@@ -857,6 +857,28 @@ fn offline_all_is_saved_and_reopening_does_not_ask_again() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+// Choosing Offline for a file in the Link Media window, one file at a time, is saved with the project as Offline All
+// is: reopening does not ask for that file again, and a file placed on the timeline while offline does not bring the
+// question back.
+#[test]
+fn offline_chosen_file_by_file_is_saved_and_reopening_does_not_ask_again() {
+    let root = tmp_dir("relink-offline-each");
+    let (path, items) = saved_project(&root);
+    std::fs::remove_dir_all(root.join("Media")).unwrap();
+    let mut s = open(&path);
+    assert!(s.offline.prompt, "setup: missing media asks");
+    for item in &items {
+        s.execute("media.makeOffline", json!({"items": [item.0]})).unwrap();
+    }
+    s.execute("timeline.place", json!({"item": items[0].0, "track": "V1", "time": 0})).unwrap();
+    s.execute("file.save", json!({})).unwrap();
+
+    let s = open(&path);
+    assert!(!s.offline.prompt, "reopening after Offline on each file must not show Link Media again");
+    assert_eq!(s.offline.missing.len(), 2, "File ▸ Link Media… still lists them");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// The first video clip of the active sequence: (its media item, its source in-point).
 fn first_clip(s: &Session) -> (ItemId, filmcraft_time::Tick) {
     let seq = s.project.sequence(s.state.active_sequence.unwrap()).unwrap();
