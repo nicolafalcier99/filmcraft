@@ -52,3 +52,14 @@ fn a_tool_over_the_keys_shows_its_own_gestures_and_keeps_a_yes_or_no_job() {
     d.press("shortcuts.ok");
     assert!(d.app().session.prefs.mouse.razor_all_tracks.cmd);
 }
+
+#[test]
+fn picking_a_tool_or_a_key_leaves_show_naming_an_area() {
+    let mut d = Driver::demo();
+    d.open_shortcuts();
+    for id in ["shortcuts.mouse.tool.tool.razor", "shortcuts.key.M"] {
+        d.press(id);
+        let shown = d.ok("ui.elements", json!({"prefix": "shortcuts.context"}));
+        assert_eq!(shown[0]["value"], json!("Application"), "after {id}");
+    }
+}
