@@ -447,6 +447,28 @@ impl ClipGesture {
                 g.deltas.push((*clip, *delta));
                 g.follow_edges(seq, Beside::Stays);
             }
+            // Option on the edge: the clip goes over the one beside it, which the drag shows giving way
+            ClipEdit::Trim { clip, edge, kind: TrimKind::Trim, delta, linked: false } => {
+                let clip = &app_clip(*clip);
+                let Ok((delta, over)) = filmcraft_engine::commands::overwrite_trim_preview(&app.session, *clip, engine_edge(*edge), *delta, false) else {
+                    return g;
+                };
+                for was in seq.all_tracks().flat_map(|t| &t.items) {
+                    match over.find_item(was.id) {
+                        Some((_, it)) if (was.start, was.duration, was.source_in) != (it.start, it.duration, it.source_in) => {
+                            g.spans.insert(it.id, (it.start, it.duration, None));
+                            g.items.insert(it.id, it.clone());
+                        }
+                        Some(_) => {}
+                        // covered whole: it takes no room while the drag holds
+                        None => {
+                            g.spans.insert(was.id, (was.start, Tick::ZERO, None));
+                        }
+                    }
+                }
+                g.deltas.push((*clip, delta));
+                g.follow_edges(seq, Beside::Stays);
+            }
             ClipEdit::Trim { clip, edge, kind, delta, linked } => {
                 let clip = &app_clip(*clip);
                 // a trim stops where the engine's trim does, as the commit: at a neighbour, at the media's end, and on a

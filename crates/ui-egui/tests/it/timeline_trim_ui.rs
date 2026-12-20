@@ -735,3 +735,27 @@ fn a_trim_dragged_into_the_neighbour_is_shown_where_the_release_lands() {
     assert_eq!(d.span(dunes).0 - s0, shown.0, "the release lands where the drag showed the edge");
     assert!(d.span(dunes).0 >= d.span(city).1, "the edge stops at the neighbour");
 }
+
+/// With Option (Alt) held a longer edge goes over the clip beside it: the drag shows that clip giving way, the release
+/// leaves it shorter under the new edge, and one Undo puts both back.
+#[test]
+fn an_option_drag_of_an_edge_goes_over_the_clip_beside_it() {
+    let mut d = Driver::demo_snap_off();
+    let (city, dunes) = (d.v1_clip(CITY), d.v1_clip(DUNES));
+    let (c0, n0) = (d.span(city), d.span(dunes));
+    assert_eq!(c0.1, n0.0, "premise: the two clips share a cut");
+    let (cut, _, y) = d.edges(dunes);
+    let to = json!({"x": cut - 40.0, "y": y});
+    d.ok("ui.drag", json!({"from": {"x": cut + 3.0, "y": y}, "to": to, "steps": 20, "modifiers": {"alt": true}, "hold": true}));
+    d.frames(2);
+    let (left, right) = (d.key_rect(&format!("timeline.clip.{city}")), d.key_rect(&format!("timeline.clip.{dunes}")));
+    assert!(right[0] < cut - 20.0, "the dragged edge is shown past the cut: {right:?}, cut {cut}");
+    assert!((left[0] + left[2] - right[0]).abs() < 1.5, "and the clip beside it gives way: {left:?} {right:?}");
+    d.ok("ui.release", json!({"x": to["x"], "y": to["y"]}));
+    d.frames(3);
+    let (c1, n1) = (d.span(city), d.span(dunes));
+    assert!(n1.0 < n0.0 && n1.1 == n0.1, "longer at the start, its end kept: {n0:?} {n1:?}");
+    assert_eq!((c1.0, c1.1), (c0.0, n1.0), "the clip beside it ends where the new edge is");
+    d.exec("edit.undo", json!({}));
+    assert_eq!((d.span(city), d.span(dunes)), (c0, n0), "one undo step");
+}

@@ -1175,6 +1175,27 @@ pub fn trim_delta_linked(s: &Session, clip: ClipId, edge: Edge, mode: TrimMode, 
     edit::ripple_trim_group(&mut q.clone(), &group, edge, d, &mut ctx).map_err(EngineError::from)
 }
 
+/// The sequence as `timeline.trim` with `overwrite` leaves it, without editing anything, and the delta it applies: the
+/// Timeline's Option drag of an edge shows the clips beside giving way, as on release.
+pub fn overwrite_trim_preview(s: &Session, clip: ClipId, edge: Edge, delta: Tick, linked: bool) -> Result<(Tick, filmcraft_project::Sequence)> {
+    let mut q = s.active_sequence().ok_or(EngineError::NoSequence)?.clone();
+    let durations = |id: ItemId| crate::media_duration(&s.project, &s.media, id);
+    let starts = |id: ItemId| crate::media_start(&s.project, id);
+    let mut next = s.project.next_id;
+    let min_duration = q.settings.frame_rate.frame_duration();
+    let mut ctx = edit::EditCtx { next_id: &mut next, media_duration: &durations, media_start: &starts, min_duration };
+    let clips = if linked { with_links(s, &[clip]) } else { vec![clip] };
+    let d = clamp_trim_linked(&q, &clips, edge, TrimMode::Overwrite, delta, &ctx)?;
+    for c in &clips {
+        match edit::trim(&mut q, *c, edge, TrimMode::Overwrite, d, &mut ctx) {
+            Err(edit::EditError::Locked) => continue,
+            Err(e) => return Err(e.into()),
+            Ok(_) => {}
+        }
+    }
+    Ok((d, q))
+}
+
 /// The clips a ripple trim of `clip` and its partners `clips` moves as one edit: `clip` first, those on locked tracks
 /// left out. With none left the ripple is refused.
 fn ripple_group(q: &filmcraft_project::Sequence, clip: ClipId, clips: &[ClipId]) -> Result<Vec<ClipId>> {
@@ -3996,12 +4017,17 @@ fn build() -> Vec<CommandSpec> {
             "Trim Edit",
             [],
             None,
-            r#"{"clip":id,"edge":"in|out","mode":"regular|ripple","delta":ticks|"deltaFrames":i64,"linked":bool?}"#,
+            r#"{"clip":id,"edge":"in|out","mode":"regular|ripple","delta":ticks|"deltaFrames":i64,"linked":bool?,"overwrite":bool?}"#,
             has_seq,
             |s, p| {
                 let c = clip_p(p, "clip").ok_or_else(|| bad("timeline.trim", "need `clip`"))?;
                 let edge = if str_p(p, "edge") == Some("in") { Edge::In } else { Edge::Out };
-                let mode = if str_p(p, "mode") == Some("ripple") { TrimMode::Ripple } else { TrimMode::Regular };
+                // a regular trim asked to overwrite goes over the clip beside it (Option held on the edge)
+                let mode = match (str_p(p, "mode"), p.get("overwrite").and_then(Value::as_bool)) {
+                    (Some("ripple"), _) => TrimMode::Ripple,
+                    (_, Some(true)) => TrimMode::Overwrite,
+                    _ => TrimMode::Regular,
+                };
                 let d = p
                     .get("delta")
                     .and_then(Value::as_i64)

@@ -415,6 +415,23 @@ fn an_option_click_on_the_volume_line_adds_a_keyframe() {
     assert!(d.level(clips[0]).1.is_empty(), "one undo step");
 }
 
+/// Option on the edge of an audio clip trims it, also at the height of its volume line: no keyframe is added there, and
+/// the clip goes over the one after it.
+#[test]
+fn an_option_drag_of_an_audio_edge_trims_over_the_next_clip_and_adds_no_keyframe() {
+    let (mut d, clips) = Driver::three_clips();
+    d.exec("timeline.select", json!({"clips": []}));
+    let (body, line) = (d.rect(&format!("timeline.clip.{}", clips[0])), d.rect(&format!("timeline.clip.{}.volume", clips[0])));
+    let next = d.item(clips[2]).start;
+    let (edge, y) = (body[0] + body[2], centre(line).1);
+    d.ok("ui.drag", json!({"from": {"x": edge - 2.0, "y": y}, "to": {"x": edge + 7.0 * 60.0, "y": y}, "steps": 20, "modifiers": {"alt": true}}));
+    d.frames(3);
+    assert!(d.level(clips[0]).1.is_empty(), "no keyframe");
+    let (first, second) = (d.item(clips[0]), d.item(clips[2]));
+    assert!(first.end() > next, "the edge went past where the next clip began: {:?}", first.end());
+    assert_eq!(second.start, first.end(), "which now begins where the trimmed clip ends");
+}
+
 /// The waveform of an imported file is kept in the media cache, so the next start shows it without reading the sound.
 #[test]
 fn a_waveform_is_kept_in_the_media_cache() {

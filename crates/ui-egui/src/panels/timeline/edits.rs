@@ -258,7 +258,12 @@ fn clip(app: &mut FilmcraftApp, event: &EditEvent<ClipEdit>) {
             }
             let edge = edge_name(*edge);
             match kind {
-                TrimKind::Trim => exec(app, "timeline.trim", json!({"clip": clip.0, "edge": edge, "mode": "regular", "delta": delta.0, "linked": linked})),
+                // Option held on the edge (`linked` false): only this side of a link, and over the clip beside it
+                TrimKind::Trim => exec(
+                    app,
+                    "timeline.trim",
+                    json!({"clip": clip.0, "edge": edge, "mode": "regular", "delta": delta.0, "linked": linked, "overwrite": !linked}),
+                ),
                 TrimKind::Ripple => exec(app, "timeline.trim", json!({"clip": clip.0, "edge": edge, "mode": "ripple", "delta": delta.0, "linked": linked})),
                 TrimKind::Stretch => {
                     // Shift on a selection: every selected clip by the dragged clip's factor, as a block
