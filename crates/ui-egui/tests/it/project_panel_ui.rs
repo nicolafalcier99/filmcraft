@@ -514,6 +514,39 @@ fn select_all_in_the_search_box_selects_its_text() {
     assert_eq!(search(&d), "stool");
 }
 
+/// A file of an open bin held and let go on its own row, or on the row next to it, stays in the bin, also with the list
+/// sorted by a column; dragged to the empty space under the rows it leaves.
+#[test]
+fn a_file_let_go_inside_its_bin_stays_there() {
+    let mut d = project_driver();
+    d.exec("project.view.set", json!({"view": "list"}));
+    let (bin, items) = d.footage();
+    d.frames(2);
+    twirl(&mut d, bin);
+    d.wait_for(&format!("project.item.{}", items[0]));
+    d.click(&header_key("Name"));
+    d.frames(3);
+    assert!(!d.app().session.prefs.project_panel.view.sort.column.is_empty(), "premise: the list is sorted");
+    let home = |d: &mut Driver, item: u64| d.app().session.project.root.parent_of(ItemId(item)).map(|b| b.0);
+    let top = d.app().session.project.root.id.0;
+    let mut rows: Vec<([f32; 4], u64)> = items.iter().map(|i| (d.rect(&format!("project.item.{i}")), *i)).collect();
+    rows.sort_by(|a, b| a.0[1].total_cmp(&b.0[1]));
+    let (row, held) = rows[0];
+    let next = rows[1].0;
+    let from = (row[0] + 80.0, row[1] + row[3] / 2.0);
+    let drag = |d: &mut Driver, to: (f32, f32)| {
+        d.ok("ui.drag", json!({"from": {"x": from.0, "y": from.1}, "to": {"x": to.0, "y": to.1}, "steps": 12}));
+        d.frames(3);
+    };
+    for (to, place) in [((from.0 + 30.0, from.1 + 4.0), "its own row"), ((next[0] + 80.0, next[1] + next[3] / 2.0), "the next row")] {
+        drag(&mut d, to);
+        assert_eq!(home(&mut d, held), Some(bin), "let go on {place}");
+    }
+    let last = rows.last().unwrap().0;
+    drag(&mut d, (from.0, last[1] + last[3] * 4.0));
+    assert_eq!(home(&mut d, held), Some(top), "dragged out under the rows");
+}
+
 #[test]
 fn a_dragged_bin_nests_in_another_and_back_out() {
     // #456: a bin stayed wherever it was created; dragging it onto another bin did nothing
