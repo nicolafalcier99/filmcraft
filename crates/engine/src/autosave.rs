@@ -183,6 +183,8 @@ pub struct Preferences {
     pub media_analysis: settings::MediaAnalysisPrefs,
     pub media_cache: settings::MediaCachePrefs,
     pub memory: settings::MemoryPrefs,
+    /// Keyboard and Mouse Shortcuts: what the held keys and the side buttons do.
+    pub mouse: settings::MousePrefs,
     pub playback: PlaybackPrefs,
     pub plugins: settings::PluginPrefs,
     pub timeline: settings::TimelinePrefs,
@@ -223,6 +225,7 @@ impl Default for Preferences {
             media_analysis: Default::default(),
             media_cache: Default::default(),
             memory: Default::default(),
+            mouse: Default::default(),
             playback: Default::default(),
             plugins: Default::default(),
             timeline: Default::default(),
@@ -551,6 +554,12 @@ impl Preferences {
     pub fn from_value(mut v: Value) -> Self {
         settings::migrate(&mut v);
         settings::sanitize(&mut v, &Self::default().to_value());
+        // a mouse section that cannot be read goes back to its defaults, not the whole file
+        if let Some(map) = v.as_object_mut()
+            && map.get("mouse").is_some_and(|section| serde_json::from_value::<settings::MousePrefs>(section.clone()).is_err())
+        {
+            map.remove("mouse");
+        }
         // a Level Speech section or preset of a hand-edited file that is not one is dropped, not the whole file
         if let Some(map) = v.as_object_mut()
             && map.get("levelSpeech").is_some_and(|section| !section.is_object())
