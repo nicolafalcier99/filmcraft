@@ -4058,7 +4058,7 @@ fn build() -> Vec<CommandSpec> {
             "Trim Edit",
             [],
             None,
-            r#"{"clip":id,"edge":"in|out","mode":"regular|ripple","delta":ticks|"deltaFrames":i64,"linked":bool?,"overwrite":bool?,"clips":[id]?}"#,
+            r#"{"clip":id,"edge":"in|out","mode":"regular|ripple|inPlace","delta":ticks|"deltaFrames":i64,"linked":bool?,"overwrite":bool?,"clips":[id]?}"#,
             has_seq,
             |s, p| {
                 let c = clip_p(p, "clip").ok_or_else(|| bad("timeline.trim", "need `clip`"))?;
@@ -4066,6 +4066,7 @@ fn build() -> Vec<CommandSpec> {
                 // a regular trim asked to overwrite goes over the clip beside it (Option held on the edge)
                 let mode = match (str_p(p, "mode"), p.get("overwrite").and_then(Value::as_bool)) {
                     (Some("ripple"), _) => TrimMode::Ripple,
+                    (Some("inPlace"), _) => TrimMode::InPlace,
                     (_, Some(true)) => TrimMode::Overwrite,
                     _ => TrimMode::Regular,
                 };
@@ -4077,7 +4078,7 @@ fn build() -> Vec<CommandSpec> {
                     .unwrap_or_default();
                 // `clips` names a set trimmed together (a selection), its linked partners already in it or left out on purpose
                 let mut clips = match p.get("clips").and_then(Value::as_array) {
-                    Some(set) if mode == TrimMode::Overwrite => set.iter().filter_map(Value::as_u64).map(ClipId).collect(),
+                    Some(set) if matches!(mode, TrimMode::Overwrite | TrimMode::InPlace) => set.iter().filter_map(Value::as_u64).map(ClipId).collect(),
                     _ => with_links_p(s, p, c),
                 };
                 if !clips.contains(&c) {

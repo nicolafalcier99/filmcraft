@@ -533,3 +533,27 @@ fn ripple_trim_delta_refuses_what_the_release_refuses() {
     let r = s.execute("timeline.trim", json!({"clip": first.0, "edge": "out", "mode": "ripple", "delta": longer.0})).unwrap();
     assert_eq!(r["delta"], json!(shown.0), "the preview and the ripple agree");
 }
+
+/// "Trim, stay in place" through the command: the linked sound goes along, one undo step, and nothing else moves.
+#[test]
+fn an_in_place_trim_takes_the_linked_sound_and_moves_no_other_clip() {
+    let (mut s, clips) = linked_cut();
+    let rate = s.sequence_rate();
+    let (video, audio) = clips[0];
+    let (next_video, next_audio) = clips[1];
+    let before = s.project.clone();
+    let undo = s.history.undo.len();
+    s.execute("timeline.trim", json!({"clip": video.0, "edge": "in", "mode": "inPlace", "deltaFrames": 6})).unwrap();
+    let q = s.active_sequence().unwrap();
+    for clip in [video, audio] {
+        let it = q.find_item(clip).unwrap().1;
+        assert_eq!((it.start, it.end()), (Tick::ZERO, rate.tick_of(42)));
+        assert_eq!(it.source_in, rate.tick_of(54));
+    }
+    for clip in [next_video, next_audio] {
+        assert_eq!(q.find_item(clip).unwrap().1.start, rate.tick_of(48));
+    }
+    assert_eq!(s.history.undo.len(), undo + 1);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(*s.project, *before);
+}
