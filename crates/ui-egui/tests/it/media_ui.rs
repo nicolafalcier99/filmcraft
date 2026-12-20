@@ -389,6 +389,36 @@ fn link_media_finds_a_renamed_file_with_file_name_unticked() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// Every tick box of Link Media says what it does when the pointer rests on it.
+#[test]
+fn link_media_tick_boxes_explain_themselves_on_hover() {
+    let root = tmp_dir("link-hints");
+    let path = moved_project(&root);
+    let mut s = Session::default();
+    s.execute("file.open", json!({"path": path})).unwrap();
+    let mut d = Driver::new(s);
+    d.frames(6);
+    for id in [
+        "match.fileName",
+        "match.extension",
+        "match.clipId",
+        "match.duration",
+        "match.mediaStart",
+        "match.metadata",
+        "alignTimecode",
+        "relinkOthers",
+        "exactName",
+    ] {
+        let key = format!("linkMedia.{id}");
+        let said = d
+            .harness
+            .query_all(egui_kittest::kittest::By::new().predicate(|n| n.author_id() == Some(key.as_str())))
+            .find_map(|n| n.accesskit_node().description().map(|t| t.to_string()));
+        assert!(said.as_ref().is_some_and(|t| t.len() > 20), "{key} has no explanation: {said:?}");
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// Whether Link Media is open.
 fn link_media_open(d: &mut Driver) -> bool {
     d.ok("ui.inspect", json!({}))["dialogs"].as_array().is_some_and(|items| items.iter().any(|item| item["key"] == "linkMedia"))
