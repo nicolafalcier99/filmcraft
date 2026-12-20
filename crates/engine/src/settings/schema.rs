@@ -316,6 +316,7 @@ pub(super) static CATEGORIES: &[Category] = &[
             f("audio.largeVolumeAdjustment", "Large Volume Adjustment", float(0.0, 96.0, 0, "dB"), true),
             b("audio.sumToMonoInSource", "Sum multichannel outputs to mono in Source Monitor", false),
             b("audio.scrubAudio", "Play audio while scrubbing in Source and Program Monitors", false),
+            b("audio.timeUnitsInSource", "Show Audio Time Units in the Source Monitor", true),
             b("audio.maintainPitchShuttling", "Maintain pitch while shuttling", false),
             b("audio.muteInputDuringRecording", "Mute input during timeline recording", false),
             b("audio.generateWaveformsOnImport", "Generate waveforms automatically during import", false),
@@ -595,6 +596,7 @@ pub(super) static CATEGORIES: &[Category] = &[
             f("timeline.stillImageDuration", "Still Image Default Duration", Kind::Duration { unit_key: "timeline.stillImageUnit" }, true),
             f("timeline.autoScroll", "Timeline Playback Auto-Scrolling", Kind::Choice(AUTO_SCROLL), true),
             f("timeline.mouseScrolling", "Timeline Mouse Scrolling", Kind::Choice(MOUSE_SCROLL), true),
+            b("timeline.showEffectControls", "Show Effect Controls When a Clip Is Clicked", true),
             f("timeline.hideKeyframes", "Hide Keyframes When Zoomed Out", Kind::Choice(HIDE_KEYFRAMES), true),
             Row::Group(
                 "Default Audio Tracks",

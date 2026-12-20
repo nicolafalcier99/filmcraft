@@ -459,6 +459,8 @@ pub struct AudioPrefs {
     pub mixdown_type: String,
     pub sum_to_mono_in_source: bool,
     pub scrub_audio: bool,
+    /// The Source monitor counts in audio samples, so In and Out can be set between frames.
+    pub time_units_in_source: bool,
     pub maintain_pitch_shuttling: bool,
     pub mute_input_during_recording: bool,
     pub generate_waveforms_on_import: bool,
@@ -487,6 +489,7 @@ impl Default for AudioPrefs {
             mixdown_type: "frontRear".into(),
             sum_to_mono_in_source: true,
             scrub_audio: false,
+            time_units_in_source: false,
             maintain_pitch_shuttling: true,
             mute_input_during_recording: false,
             generate_waveforms_on_import: true,

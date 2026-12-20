@@ -92,6 +92,7 @@ mod settings_ui;
 mod shared_docking_ui;
 mod slip_monitor_ui;
 mod source_drag_ui;
+mod source_monitor_ui;
 mod source_playback_ui;
 mod space_key_ui;
 mod speech_model_ui;

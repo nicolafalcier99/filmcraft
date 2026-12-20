@@ -391,6 +391,8 @@ pub struct FilmcraftApp {
     /// Whether the current or the previous frame's first pass had input events: a key focus move in a
     /// later pass, or in the frame after an access click, came from that input.
     pub(crate) dock_frame_input: bool,
+    /// A clip was just clicked in the Timeline: the dock may bring Effect Controls forward.
+    pub(crate) clip_picked: bool,
     /// Whether the previous frame's first pass had input events.
     pub(crate) dock_last_frame_input: bool,
     /// What the log is told about playhead drags and idle redrawing (`drag_watch`).

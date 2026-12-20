@@ -262,6 +262,23 @@ impl FilmcraftApp {
         self.dock_focus = focus;
     }
 
+    /// A clip clicked in the Timeline brings Effect Controls out from behind the Source monitor, where the two share
+    /// a tab group (Settings ▸ Timeline). The focus stays where it is.
+    fn raise_effect_controls(&mut self) {
+        let dock = &self.ui.dock;
+        let behind_source = dock.is_visible(PanelKind::Source)
+            && !dock.is_visible(PanelKind::EffectControls)
+            && tab_group(dock, PanelKind::EffectControls).is_some_and(|group| group.contains(&PanelKind::Source));
+        if !behind_source || !self.session.prefs.timeline.show_effect_controls {
+            return;
+        }
+        let focus = self.dock_focus;
+        if let Err(error) = self.apply_dock(Action::activate(PanelKind::EffectControls)) {
+            log::warn!("could not bring Effect Controls to the front: {error}");
+        }
+        self.dock_focus = focus;
+    }
+
     fn apply_dock_all(&mut self, actions: Vec<Action<PanelKind>>) -> Result<(), String> {
         let mut layout = self.ui.dock.clone();
         let mut relocating = false;
@@ -497,6 +514,9 @@ impl FilmcraftApp {
             self.raise_program_for_timeline();
         }
         crate::sequence_tabs::apply(self, &ctx, seq_events);
+        if std::mem::take(&mut self.clip_picked) {
+            self.raise_effect_controls();
+        }
     }
 
     /// The Timeline's tabs stand for its open sequences: a close from the dock area (Close Panel,

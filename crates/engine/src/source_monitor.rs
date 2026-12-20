@@ -163,7 +163,10 @@ pub(crate) fn route(s: &mut Session, id: &str, p: &Value) -> Result<Option<Value
             let time = if id.ends_with("In") {
                 view.mark_in.unwrap_or(view.start)
             } else {
-                view.mark_out.unwrap_or(Tick(view.end.0.saturating_sub(view.rate.frame_duration().0)).max(view.start))
+                let last = Tick(view.end.0.saturating_sub(view.rate.frame_duration().0)).max(view.start);
+                // in Audio Time Units, Out is the line the range ends on
+                let to_line = crate::clip_ops::source_sample_grid(s, item).map_or(Tick::ZERO, |_| view.rate.frame_duration());
+                view.mark_out.map_or(last, |out| out + to_line)
             };
             s.execute("source.setPlayhead", json!({"time":time.0}))?;
         }
@@ -289,6 +292,35 @@ mod tests {
         s.execute("source.open", json!({"item":5})).unwrap();
         s
     }
+    /// Audio time units: the playhead and the marks land on samples, and Out is the line at the playhead.
+    #[test]
+    fn audio_time_units_mark_in_and_out_between_frames() {
+        let mut s = fixture();
+        let view = crate::clip_ops::source_view(&s, s.state.source_item.unwrap()).unwrap();
+        let grid = |s: &mut Session, time: Tick| Tick(s.execute("source.setPlayhead", json!({"time":time.0})).unwrap()["time"].as_i64().unwrap());
+        // a third of a frame past frame 24, on a sample of its 48 kHz sound
+        let sample = FrameRate::new(48_000, 1);
+        let at = sample.snap(view.rate.tick_of(24) + Tick(view.rate.frame_duration().0 / 3));
+        assert_ne!(grid(&mut s, at), at, "frames by default");
+        s.execute("prefs.set", json!({"key":"audio.timeUnitsInSource","value":true})).unwrap();
+        assert_eq!(grid(&mut s, at), at);
+        s.execute("markers.markIn", json!({"target":"source"})).unwrap();
+        let end = sample.snap(view.rate.tick_of(48) + Tick(view.rate.frame_duration().0 / 2));
+        grid(&mut s, end);
+        s.execute("markers.markOut", json!({"target":"source"})).unwrap();
+        let item = s.state.source_item.unwrap();
+        let range = s.placed_range(item).unwrap();
+        assert_eq!((range.start, range.end()), (at, end));
+        // Go to Out stands where Out was marked
+        grid(&mut s, at);
+        s.execute("markers.goToOut", json!({"target":"source"})).unwrap();
+        assert_eq!(s.state.source_playhead, end);
+        // an In after the Out clears the Out, also when it is less than a frame after it
+        grid(&mut s, end + sample.tick_of(10));
+        s.execute("markers.markIn", json!({"target":"source"})).unwrap();
+        assert_eq!(crate::clip_ops::source_view(&s, item).unwrap().mark_out, None);
+    }
+
     #[test]
     fn ranges_snap_and_clamp_without_crossing_or_changing_move_duration() {
         for rate in FrameRate::COMMON {

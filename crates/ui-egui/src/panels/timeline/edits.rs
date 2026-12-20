@@ -339,6 +339,7 @@ fn set_selection(app: &mut FilmcraftApp, ids: Vec<u64>, unlinked: bool) {
 }
 
 fn select(app: &mut FilmcraftApp, change: &SelectionChange<craft::timeline::ClipId>, unlinked: bool) {
+    app.clip_picked = !matches!(change, SelectionChange::Clear);
     match change {
         SelectionChange::Set(ids) => set_selection(app, ids.iter().map(|c| c.0).collect(), unlinked),
         SelectionChange::Toggle(id) => {

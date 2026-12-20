@@ -102,6 +102,7 @@ pub(crate) fn strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, ctx
         .fit_origin(ctx.origin)
         .follow(follow, playing, ctx.time)
         .bar_keys(format!("{prefix}.zoomBar"), format!("{prefix}.zoomBar.track"))
+        .modifier_zooms(which == Which::Source)
         .show(ui, |ui, _| {
             Stack::new().fill_width().gap(Gap::Section).show(ui, |ui, _| {
                 let strip = MarkerStrip::new(tl!("Markers"), &shown).automation_key(prefix);
@@ -239,7 +240,14 @@ pub(crate) fn waveform(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, 
         (drag, preview)
     });
     // The strip's origin, so the room its fit leaves before the origin stays and the wave lines up under the strip.
-    let output = TimelineView::new(tl!("Time"), Bind::bound(&mut view), ctx.format, ctx.end).plain().fit_origin(ctx.origin).show(ui, |ui, _| {
+    let mut fitted = monitor_view::view(app, which).time_zoom.is_none();
+    let width = ui.available_width().max(1.0);
+    let timeline = TimelineView::new(tl!("Time"), Bind::bound(&mut view), ctx.format, ctx.end)
+        .plain()
+        .fitted(Bind::bound(&mut fitted))
+        .modifier_zooms(which == Which::Source)
+        .fit_origin(ctx.origin);
+    let output = timeline.show(ui, |ui, _| {
         let mut wave = WaveformStrip::new(tl!("Waveform"), data)
             // like the ruler, the strip takes the Out mark and adds its frame itself
             .in_out((ctx.mark_in, ctx.mark_out))
@@ -250,6 +258,8 @@ pub(crate) fn waveform(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, 
         }
         wave.show(ui)
     });
+    // the wave and the ruler under it show one range: a zoom or scroll made here holds
+    save_view(app, which, ctx, width, view, fitted);
     if let Some(output) = output.inner {
         if output.response.drag_started() && which == Which::Source {
             app.stop_source();
@@ -349,7 +359,8 @@ fn range_event(
                         params["in"] = json!(draft.preview.start.0);
                     }
                     if edge != RangeEdge::In {
-                        params["out"] = json!(draft.preview.end().0.saturating_sub(ctx.rate.frame_duration().0).max(view.start.0));
+                        // the stored Out counts a frame of the clip, also while the strip counts samples
+                        params["out"] = json!(draft.preview.end().0.saturating_sub(view.rate.frame_duration().0).max(view.start.0));
                     }
                     if let Err(error) = app.session.execute("project.setMarks", params) {
                         app.ui.status = error.to_string();

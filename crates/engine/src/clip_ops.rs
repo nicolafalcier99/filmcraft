@@ -65,7 +65,7 @@ mod subclip;
 mod video_options;
 
 use audio_options::{breakout_to_mono, extract_audio};
-pub use common::{SourceView, source_view};
+pub use common::{SourceView, source_sample_grid, source_view};
 pub(crate) use common::{collapse_history, collect_ids};
 pub use edit_menu::is_attribute_effect;
 pub(crate) use edit_menu::paste_effect;

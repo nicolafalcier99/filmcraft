@@ -58,6 +58,21 @@ impl SourceView {
     }
 }
 
+/// The audio samples the Source monitor counts in for `item`: with Audio Time Units on (Settings ▸ Audio) and sound to
+/// count. `None` leaves it on the item's frames.
+pub fn source_sample_grid(s: &Session, item: ItemId) -> Option<FrameRate> {
+    if !s.prefs.audio.time_units_in_source {
+        return None;
+    }
+    let media = source_view(s, item)?.media;
+    let rate = match &s.project.item(media)?.kind {
+        ItemKind::Media(m) => m.info.audio_streams.first()?.sample_rate,
+        ItemKind::Sequence(q) => q.settings.sample_rate,
+        _ => return None,
+    };
+    (rate > 0).then(|| FrameRate::new(i64::from(rate), 1))
+}
+
 /// The Source monitor view of `item` (see [`SourceView`]).
 pub fn source_view(s: &Session, item: ItemId) -> Option<SourceView> {
     let pi = s.project.item(item)?;

@@ -58,6 +58,17 @@ fn view_row(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, key: &str, 
     }
 }
 
+/// The Source monitor's switch for counting in audio samples.
+fn audio_time_units_row(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
+    let on = app.session.prefs.audio.time_units_in_source;
+    let row = MenuItem::new(tl!("Show Audio Time Units").to_string()).check(on).automation_key("source.settings.audioTimeUnits");
+    if row.show(ui).ran
+        && let Err(error) = app.session.execute("prefs.set", serde_json::json!({"key":"audio.timeUnitsInSource","value":!on}))
+    {
+        app.ui.status = error.to_string();
+    }
+}
+
 /// A row of the settings menu that runs an action: it has no check mark, so a screen reader does not read it as
 /// a check box that is off.
 fn action_row(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, (key, label, keep_open): (&str, &str, bool), command: &str, params: serde_json::Value) {
@@ -117,6 +128,7 @@ fn settings(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which) {
             view_row(app, ui, which, "display.multicam", tl!("Multi-Camera"), view.multicam, false);
             view_row(app, ui, which, "display.comparison", tl!("Comparison View"), view.display_mode() == Some(crate::state::DisplayMode::Comparison), false);
         } else {
+            audio_time_units_row(app, ui);
             view_row(
                 app,
                 ui,

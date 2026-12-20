@@ -128,6 +128,7 @@ impl FilmcraftApp {
             dock_raise_pass: None,
             dock_key_focus: None,
             dock_frame_input: false,
+            clip_picked: false,
             dock_last_frame_input: false,
             watch: Default::default(),
             control_input_only: false,

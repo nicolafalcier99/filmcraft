@@ -20,6 +20,10 @@ fn entries(which: Which) -> Vec<(B, &'static str)> {
         (B::MarkOut, if source { "src.markOut" } else { "markers.markOut" }),
         (B::GoToIn, if source { "src.goIn" } else { "markers.goToIn" }),
     ];
+    if source {
+        let clear = B::custom("markers.clearInOut", IconId::new("eraser"), tl!("Clear In and Out"));
+        items.insert(3, (clear, "markers.clearInOut"));
+    }
     if !source {
         items.push((B::custom("playhead.prevEdit", IconId::new("previous_edit"), tl!("Go to Previous Edit Point")), "playhead.prevEdit"));
     }
@@ -106,6 +110,7 @@ fn invoke(app: &mut FilmcraftApp, ctx: &egui::Context, which: Which, command: &s
     let result = match command {
         "src.markIn" => app.session.execute("markers.markIn", json!({"target":"source"})).map_err(|e| e.to_string()),
         "src.markOut" => app.session.execute("markers.markOut", json!({"target":"source"})).map_err(|e| e.to_string()),
+        "markers.clearInOut" => app.session.execute("markers.clearInOut", json!({"target":"source"})).map_err(|e| e.to_string()),
         "src.goIn" | "src.goOut" | "src.stepBack" | "src.stepFwd" => source_nav(app, command).map_err(|e| e.to_string()),
         "exportFrame" => crate::menus::invoke(app, ctx, "file.exportFrame", json!({"monitor":monitor})),
         _ => crate::menus::invoke(app, ctx, command, json!({"monitor":monitor})),
@@ -122,7 +127,11 @@ fn source_nav(app: &mut FilmcraftApp, command: &str) -> Result<serde_json::Value
     let current = app.session.state.source_playhead;
     let time = match command {
         "src.goIn" => view.mark_in.unwrap_or(view.start),
-        "src.goOut" => view.mark_out.unwrap_or(view.end - rate.frame_duration()),
+        "src.goOut" => {
+            // in Audio Time Units, Out is the line the range ends on
+            let to_line = filmcraft_engine::clip_ops::source_sample_grid(&app.session, item).map_or(Tick::ZERO, |_| rate.frame_duration());
+            view.mark_out.map_or(view.end - rate.frame_duration(), |out| out + to_line)
+        }
         _ if rate.frame_duration() == Tick::ZERO => current,
         "src.stepBack" => rate.tick_of(rate.frame_at(current).saturating_sub(1)),
         _ => rate.tick_of(rate.frame_at(current).saturating_add(1)),

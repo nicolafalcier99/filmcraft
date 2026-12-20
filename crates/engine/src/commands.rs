@@ -3955,7 +3955,9 @@ fn build() -> Vec<CommandSpec> {
                 .unwrap_or_default();
             // the Source monitor's span: a subclip that restricts trims keeps the playhead inside it
             let (lo, hi) = view.map(|v| (v.start, v.end)).unwrap_or((Tick::ZERO, Tick::MAX));
-            s.state.source_playhead = rate.snap(t.clamp(lo, (hi - rate.frame_duration()).max(lo))).max(lo);
+            // audio samples with Audio Time Units on, else frames
+            let grid = crate::clip_ops::source_sample_grid(s, item).unwrap_or(rate);
+            s.state.source_playhead = grid.snap(t.clamp(lo, (hi - grid.frame_duration()).max(lo))).max(lo);
             Ok(json!({"time": s.state.source_playhead.0}))
         }),
         query!("source.inspect", "Inspect Source Monitor", "{}", |s, _| {
@@ -5268,16 +5270,22 @@ fn mark(s: &mut Session, p: &Value, is_in: bool) -> Result<Value> {
         // as on the Program side below: an In past the Out clears the Out (the range runs to the
         // end of the clip), an Out before the In clears the In (it runs from the start); one
         // `project.setMarks`, so one undo step
-        let (mark_in, mark_out) = crate::clip_ops::source_view(s, item).map(|v| (v.mark_in, v.mark_out)).unwrap_or_default();
+        let view = crate::clip_ops::source_view(s, item);
+        let frame = view.as_ref().map(|v| v.rate.frame_duration()).unwrap_or_default();
+        let (mark_in, mark_out) = view.map(|v| (v.mark_in, v.mark_out)).unwrap_or_default();
+        // A stored Out is the start of the last frame in the range. In Audio Time Units the range ends where Out is
+        // marked, so it is stored one frame before that.
+        let samples = crate::clip_ops::source_sample_grid(s, item).is_some();
+        let back = if samples { frame } else { Tick::ZERO };
         let mut marks = json!({"item": item.0});
         if is_in {
             marks["in"] = json!(t.0);
-            if mark_out.is_some_and(|o| o < t) {
+            if mark_out.is_some_and(|o| if samples { o + frame <= t } else { o < t }) {
                 marks["out"] = Value::Null;
             }
         } else {
-            marks["out"] = json!(t.0);
-            if mark_in.is_some_and(|i| i > t) {
+            marks["out"] = json!((t - back).0);
+            if mark_in.is_some_and(|i| if samples { i >= t } else { i > t }) {
                 marks["in"] = Value::Null;
             }
         }

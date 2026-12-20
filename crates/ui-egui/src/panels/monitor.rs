@@ -251,6 +251,7 @@ fn picture_canvas(app: &mut FilmcraftApp, ui: &mut egui::Ui, picture: PicturePas
     let targets = SnapTargets::new().with_document(&options, doc, guides.iter().map(|g| (g.along, g.position)), None);
     let mut navigation = NavigationOptions::default();
     navigation.wheel = WheelScheme::Zoom;
+    navigation.modifier_wheel_zooms = which == Which::Source;
     let mut zero = Point::ZERO;
     let rulers = (mv.show_rulers && !reference && !cinema).then(|| {
         // The monitors' rulers count from the frame's corner, as production's did: no zero point to drag.
@@ -678,6 +679,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, which: Which)
                 empty_monitor(ui, rect, tl!("(no clips)"));
                 return;
             };
+            show_whole(app, item);
             let Some(pi) = app.session.project.item(item) else { return };
             let Some(view) = filmcraft_engine::clip_ops::source_view(&app.session, item) else { return };
             // a subclip shows its parent media's frames
@@ -695,13 +697,20 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, which: Which)
     let time_display = app.session.active_sequence().map(|q| q.settings.display).unwrap_or_default();
     // Display implicit full-clip marks without writing them into the project on open.
     let draft = range_draft(app, which);
+    // In Audio Time Units the Source strip counts samples: it draws an Out mark's last sample where the stored Out
+    // counts its last frame
+    let samples =
+        app.session.state.source_item.filter(|_| which == Which::Source).and_then(|item| filmcraft_engine::clip_ops::source_sample_grid(&app.session, item));
+    let strip_rate = samples.unwrap_or(rate);
+    let mark_out = mark_out.map(|m| if which == Which::Source { m + rate.frame_duration() - strip_rate.frame_duration() } else { m });
+    let time_display = if samples.is_some() { TimeDisplay::AudioSamples } else { time_display };
     let (mark_in, mark_out) = if which == Which::Source {
         (
             Some(draft.map(|r| r.start).unwrap_or(mark_in.unwrap_or(origin))),
             Some(
                 draft
-                    .map(|r| Tick(r.end().0.saturating_sub(rate.frame_duration().0)))
-                    .unwrap_or_else(|| mark_out.unwrap_or_else(|| (duration - rate.frame_duration()).max(origin))),
+                    .map(|r| Tick(r.end().0.saturating_sub(strip_rate.frame_duration().0)))
+                    .unwrap_or_else(|| mark_out.unwrap_or_else(|| (duration - strip_rate.frame_duration()).max(origin))),
             ),
         )
     } else {
@@ -710,15 +719,11 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, which: Which)
             mark_out.map(|m| draft.map(|r| Tick(r.end().0.saturating_sub(rate.frame_duration().0))).unwrap_or(m)),
         )
     };
-    let strip = crate::panels::monitor_time::StripCtx {
-        origin,
-        end: duration,
-        time,
-        rate,
-        format: craft::timeline::TimeFormat::timecode(rate).drop_frame(drop_frame).display(time_display),
-        mark_in,
-        mark_out,
-    };
+    let mut format = craft::timeline::TimeFormat::timecode(strip_rate).drop_frame(drop_frame).display(time_display);
+    if let Some(samples) = samples {
+        format.sample_rate = craft::timeline::SampleRate::new(samples.num.max(0) as u32);
+    }
+    let strip = crate::panels::monitor_time::StripCtx { origin, end: duration, time, rate: strip_rate, format, mark_in, mark_out };
     let data = PictureContent { which, target, frame_size, rate, time, duration, drop_frame, time_display, name: &name, strip, cinema };
     if cinema {
         picture_content(app, ui, rect, &data);
@@ -746,6 +751,17 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, which: Which)
                 picture_content(&mut app.borrow_mut(), ui, area, &data);
             });
     }
+}
+
+/// The zoom and pan of the Source monitor belong to the clip on show: another clip opens whole, fitted in the picture
+/// and along its time strip.
+fn show_whole(app: &mut FilmcraftApp, item: filmcraft_project::ItemId) {
+    if runtime(app, Which::Source).shown == Some(item) {
+        return;
+    }
+    runtime_mut(app, Which::Source).shown = Some(item);
+    let view = monitor_view::view_mut(app, Which::Source);
+    (view.time_zoom, view.zoom, view.pan) = (None, None, [0.0, 0.0]);
 }
 
 #[derive(Clone, Copy)]
