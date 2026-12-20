@@ -321,6 +321,29 @@ mod tests {
         assert_eq!(crate::clip_ops::source_view(&s, item).unwrap().mark_out, None);
     }
 
+    /// A source with sound and no picture has no frames to count in: its playhead and marks land on samples without
+    /// the Show Audio Time Units switch, which stays the choice for a source that has a picture.
+    #[test]
+    fn a_sound_only_source_counts_in_samples_without_the_switch() {
+        let mut s = fixture();
+        assert!(!s.prefs.audio.time_units_in_source, "setup: the switch is off");
+        s.execute("source.open", json!({"item":11})).unwrap();
+        let item = s.state.source_item.unwrap();
+        assert!(!s.project.item(item).unwrap().has_video() && s.project.item(item).unwrap().has_audio(), "setup: item 11 is sound only");
+        let view = crate::clip_ops::source_view(&s, item).unwrap();
+        let grid = crate::clip_ops::source_sample_grid(&s, item).expect("a sound-only source counts in samples");
+        // a third of a frame past frame 24, on a sample
+        let at = grid.snap(view.rate.tick_of(24) + Tick(view.rate.frame_duration().0 / 3));
+        assert_ne!(view.rate.snap(at), at, "setup: the place is between two frames");
+        let put = |s: &mut Session, time: Tick| Tick(s.execute("source.setPlayhead", json!({"time":time.0})).unwrap()["time"].as_i64().unwrap());
+        assert_eq!(put(&mut s, at), at, "the playhead stands on the sample");
+        s.execute("markers.markIn", json!({"target":"source"})).unwrap();
+        assert_eq!(s.placed_range(item).unwrap().start, at, "In is marked on the sample");
+        // the picture's source keeps its frames until the switch is on
+        s.execute("source.open", json!({"item":5})).unwrap();
+        assert!(crate::clip_ops::source_sample_grid(&s, s.state.source_item.unwrap()).is_none());
+    }
+
     #[test]
     fn ranges_snap_and_clamp_without_crossing_or_changing_move_duration() {
         for rate in FrameRate::COMMON {

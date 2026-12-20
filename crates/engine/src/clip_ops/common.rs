@@ -59,12 +59,13 @@ impl SourceView {
 }
 
 /// The audio samples the Source monitor counts in for `item`: with Audio Time Units on (Settings ▸ Audio) and sound to
-/// count. `None` leaves it on the item's frames.
+/// count, and always for a source that is sound only, which has no picture to count frames of. `None` leaves it on the
+/// item's frames.
 pub fn source_sample_grid(s: &Session, item: ItemId) -> Option<FrameRate> {
-    if !s.prefs.audio.time_units_in_source {
+    let media = source_view(s, item)?.media;
+    if !s.prefs.audio.time_units_in_source && s.project.item(media)?.has_video() {
         return None;
     }
-    let media = source_view(s, item)?.media;
     let rate = match &s.project.item(media)?.kind {
         ItemKind::Media(m) => m.info.audio_streams.first()?.sample_rate,
         ItemKind::Sequence(q) => q.settings.sample_rate,
