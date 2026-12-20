@@ -1,0 +1,80 @@
+//! The mouse's Back and Forward buttons: through the folders of the panel they are over.
+
+use egui::PointerButton::{self, Extra1, Extra2};
+use serde_json::json;
+
+use crate::support::{Drive, Launch, current_crumb, driver};
+
+driver!(Driver);
+
+impl Driver {
+    /// A press and release of `button` over the middle of the element `over`.
+    fn side(&mut self, over: &str, button: PointerButton) {
+        let [x, y, w, h] = self.element(over).unwrap_or_else(|| panic!("no {over}"));
+        let pos = egui::pos2(x + w / 2.0, y + h / 2.0);
+        self.harness.input_mut().events.push(egui::Event::PointerMoved(pos));
+        self.frames(2);
+        for pressed in [true, false] {
+            self.harness.input_mut().events.push(egui::Event::PointerButton { pos, button, pressed, modifiers: Default::default() });
+            self.frames(2);
+        }
+        self.frames(3);
+    }
+
+    fn crumb(&mut self) -> String {
+        current_crumb(&self.harness, "project.breadcrumb").unwrap_or_default()
+    }
+
+    fn open(&mut self, bin: u64) {
+        self.ok("ui.menu.invoke", json!({"id": "projectPanel.openBin", "params": {"bin": bin, "how": "inPlace"}}));
+        self.frames(3);
+    }
+}
+
+#[test]
+fn back_and_forward_walk_the_folders_opened_in_the_project_panel() {
+    let mut d = Driver::demo();
+    d.ok("ui.panel.show", json!({"panel": "Project"}));
+    let outer = d.exec("file.newBin", json!({"name": "Outer"}))["bin"].as_u64().unwrap();
+    let inner = d.exec("file.newBin", json!({"name": "Inner", "parent": outer}))["bin"].as_u64().unwrap();
+    d.frames(2);
+    let top = d.crumb();
+    d.open(outer);
+    d.open(inner);
+    assert_eq!(d.crumb(), "Inner");
+
+    d.side("panel.Project", Extra1);
+    assert_eq!(d.crumb(), "Outer");
+    d.side("panel.Project", Extra1);
+    assert_eq!(d.crumb(), top);
+    // nothing earlier: the button does nothing
+    d.side("panel.Project", Extra1);
+    assert_eq!(d.crumb(), top);
+    d.side("panel.Project", Extra2);
+    assert_eq!(d.crumb(), "Outer");
+    d.side("panel.Project", Extra2);
+    assert_eq!(d.crumb(), "Inner");
+    d.side("panel.Project", Extra2);
+    assert_eq!(d.crumb(), "Inner");
+}
+
+#[test]
+fn back_and_forward_walk_the_media_browsers_folders_only_over_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let sub = dir.path().join("Selects");
+    std::fs::create_dir(&sub).unwrap();
+    let mut d = Driver::demo();
+    d.ok("ui.panel.show", json!({"panel": "MediaBrowser"}));
+    d.exec("mediaBrowser.navigate", json!({"path": dir.path()}));
+    d.exec("mediaBrowser.navigate", json!({"path": sub}));
+    d.frames(3);
+    let at = |d: &mut Driver| std::path::PathBuf::from(filmcraft_engine::media_browser::current_dir(&d.app().session));
+
+    // over the Timeline the buttons do nothing
+    d.side("panel.Timeline", Extra1);
+    assert_eq!(at(&mut d), sub);
+    d.side("panel.MediaBrowser", Extra1);
+    assert_eq!(at(&mut d), dir.path());
+    d.side("panel.MediaBrowser", Extra2);
+    assert_eq!(at(&mut d), sub);
+}

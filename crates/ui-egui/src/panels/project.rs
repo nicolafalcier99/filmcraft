@@ -42,6 +42,7 @@ use filmcraft_engine::project_panel::{self as pp, FontSize, ViewMode};
 use filmcraft_project::{BinId, ItemId};
 use serde_json::{Value, json};
 
+use crate::panels::folder_walk::{self, History};
 use crate::FilmcraftApp;
 use crate::dock::{LayoutExt as _, PanelKind};
 use crate::drag::DragPayload;
@@ -136,6 +137,9 @@ pub struct ProjectPanelUi {
     /// Where Back returns the Project panel: the bin it showed (`None`: its top) before an import of files the project
     /// held already opened the bin that holds them ([`show_held`]). Back shows only while this is set.
     pub back_to: Option<Option<u64>>,
+    /// The folders each panel showed, for the mouse's Back and Forward (the Project panel under 0, bin panels under
+    /// their number plus 1).
+    walked: BTreeMap<u32, History>,
     /// The panels' selection with its lead and anchor; its keys follow the engine's item
     /// selection and `selected_bin`.
     selection: Selection<ProjectKey>,
@@ -344,6 +348,23 @@ pub(crate) fn navigate(app: &mut FilmcraftApp, panel: Panel, bin: Option<u64>) {
         state.search.clear();
     }
     app.ui.project_panel.selected_bin = None;
+}
+
+/// Keeps `panel`'s history of folders and, on the mouse's Back or Forward over it, shows the one before or after.
+fn walk_folders(app: &mut FilmcraftApp, ui: &egui::Ui, panel: Panel) {
+    let key = match panel {
+        Panel::Main => 0,
+        Panel::Bin(n) => n.saturating_add(1),
+    };
+    let shown = shown_bin_of(app, panel).0;
+    let history = app.ui.project_panel.walked.entry(key).or_default();
+    history.see(&app.session.project_instance, shown);
+    let Some(walk) = folder_walk::pressed(ui) else { return };
+    let root = &app.session.project.root;
+    if let Some(bin) = history.walk(walk, |bin| bin == root.id.0 || root.find_bin(BinId(bin)).is_some()) {
+        navigate(app, panel, Some(bin));
+        ui.ctx().request_repaint();
+    }
 }
 
 /// How a Settings ▸ General ▸ Bins choice opens a bin.
@@ -826,6 +847,7 @@ fn tab_strip(app: &mut FilmcraftApp, ui: &mut egui::Ui) -> Panel {
 /// One panel's bin: its header, view and footer.
 fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, panel: Panel) {
     let ctx = ui.ctx().clone();
+    walk_folders(app, ui, panel);
     if let Panel::Bin(n) = panel
         && bin_panel_gone(app, n)
     {

@@ -83,6 +83,7 @@ mod rate_stretch_group_ui;
 mod remix_ui;
 mod safe_zones_ui;
 mod script_ui;
+mod side_buttons_ui;
 mod scripted;
 mod scrub_stop_ui;
 mod scrub_stream_ui;

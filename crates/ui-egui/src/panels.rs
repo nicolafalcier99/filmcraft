@@ -20,6 +20,7 @@ pub mod events;
 pub mod export_mode;
 pub mod eyedropper;
 pub mod frame_export;
+mod folder_walk;
 pub mod graphics;
 pub mod graphics_templates;
 pub mod home;
