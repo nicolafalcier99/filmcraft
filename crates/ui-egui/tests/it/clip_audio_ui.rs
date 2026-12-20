@@ -415,6 +415,28 @@ fn an_option_click_on_the_volume_line_adds_a_keyframe() {
     assert!(d.level(clips[0]).1.is_empty(), "one undo step");
 }
 
+/// Holding Option over the volume line shows the pointer the Pen tool shows for adding a keyframe, in place of the up
+/// and down arrows that drag the level; letting go brings the arrows back.
+#[test]
+fn option_over_the_volume_line_shows_the_adding_pointer() {
+    let (mut d, clips) = Driver::three_clips();
+    d.exec("timeline.select", json!({"clips": [clips[0]]}));
+    let line = d.rect(&format!("timeline.clip.{}.volume", clips[0]));
+    let at = egui::pos2((line[0] + line[2] * 0.5) as f32, (line[1] + line[3] * 0.5) as f32);
+    let cursor = |d: &Driver| d.harness.output().platform_output.cursor_icon;
+    let hover = |d: &mut Driver, alt: bool| {
+        d.harness.input_mut().events.push(egui::Event::ModifiersChanged(egui::Modifiers { alt, ..egui::Modifiers::NONE }));
+        d.harness.input_mut().events.push(egui::Event::PointerMoved(at));
+        d.frames(3);
+    };
+    hover(&mut d, false);
+    assert_eq!(cursor(&d), egui::CursorIcon::ResizeVertical, "the line drags its level up and down");
+    hover(&mut d, true);
+    assert_eq!(cursor(&d), egui::CursorIcon::Crosshair, "Option adds a key: the Pen tool's pointer");
+    hover(&mut d, false);
+    assert_eq!(cursor(&d), egui::CursorIcon::ResizeVertical, "without Option the arrows are back");
+}
+
 /// Option on the edge of an audio clip trims it, also at the height of its volume line: no keyframe is added there, and
 /// the clip goes over the one after it.
 #[test]
