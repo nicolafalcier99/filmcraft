@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use egui::PointerButton;
+use filmcraft_engine::settings::MousePrefs;
 
 /// The most folders a panel remembers in each direction.
 const REMEMBERED: usize = 64;
@@ -14,15 +15,16 @@ pub(crate) enum Walk {
     Forward,
 }
 
-/// Which of the two buttons was pressed this pass with the pointer over `ui`'s room, if either.
-pub(crate) fn pressed(ui: &egui::Ui) -> Option<Walk> {
+/// Which of the two buttons was pressed this pass with the pointer over `ui`'s room, if either. A button the user gave a
+/// command (`mouse`) walks nothing.
+pub(crate) fn pressed(ui: &egui::Ui, mouse: &MousePrefs) -> Option<Walk> {
     if !ui.rect_contains_pointer(ui.max_rect()) {
         return None;
     }
     ui.input(|i| {
-        if i.pointer.button_pressed(PointerButton::Extra1) {
+        if mouse.back.is_empty() && i.pointer.button_pressed(PointerButton::Extra1) {
             Some(Walk::Back)
-        } else if i.pointer.button_pressed(PointerButton::Extra2) {
+        } else if mouse.forward.is_empty() && i.pointer.button_pressed(PointerButton::Extra2) {
             Some(Walk::Forward)
         } else {
             None

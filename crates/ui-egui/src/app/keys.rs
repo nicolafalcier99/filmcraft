@@ -28,7 +28,30 @@ impl FilmcraftApp {
         for fired in std::mem::take(&mut self.fired) {
             self.run_fired(ctx, fired);
         }
+        self.run_side_buttons(ctx);
         crate::panels::multicam::after_input(self, ctx);
+    }
+
+    /// Runs the command the user gave the mouse's Back or Forward button, wherever the pointer is; a button without
+    /// one walks folders in the panels that show them (`panels::folder_walk`). A dialog that is up gets the press.
+    fn run_side_buttons(&mut self, ctx: &egui::Context) {
+        let pressed = ctx.input(|i| (i.pointer.button_pressed(egui::PointerButton::Extra1), i.pointer.button_pressed(egui::PointerButton::Extra2)));
+        if pressed == (false, false) || self.dialog.is_some() || crate::panels::dialogs::host(ctx).with(|host| host.shows_modal()) {
+            return;
+        }
+        let mouse = &self.session.prefs.mouse;
+        let given = [(pressed.0, mouse.back.clone()), (pressed.1, mouse.forward.clone())];
+        for (_, command) in given.into_iter().filter(|(pressed, command)| *pressed && !command.is_empty()) {
+            // the framework's two edit commands go by the app's names, as for a key
+            let id = match command.as_str() {
+                "edit.delete" => "edit.clear",
+                "edit.select_all" => "edit.selectAll",
+                other => other,
+            };
+            if let Err(e) = menus::invoke(self, ctx, id, json!({})) {
+                self.ui.status = e;
+            }
+        }
     }
 
     /// Runs one fired command through the route chain, after the rules of its source.

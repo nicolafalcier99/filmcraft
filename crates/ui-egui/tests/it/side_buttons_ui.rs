@@ -1,6 +1,7 @@
 //! The mouse's Back and Forward buttons: through the folders of the panel they are over.
 
 use egui::PointerButton::{self, Extra1, Extra2};
+use filmcraft_ui_egui::state::Tool;
 use serde_json::json;
 
 use crate::support::{Drive, Launch, current_crumb, driver};
@@ -77,4 +78,29 @@ fn back_and_forward_walk_the_media_browsers_folders_only_over_it() {
     assert_eq!(at(&mut d), dir.path());
     d.side("panel.MediaBrowser", Extra2);
     assert_eq!(at(&mut d), sub);
+}
+
+#[test]
+fn a_side_button_with_a_command_runs_it_instead_of_walking() {
+    let mut d = Driver::demo();
+    d.ok("ui.panel.show", json!({"panel": "Project"}));
+    let bin = d.exec("file.newBin", json!({"name": "Selects"}))["bin"].as_u64().unwrap();
+    d.frames(2);
+    d.open(bin);
+    d.exec("prefs.set", json!({"key": "mouse.back", "value": "tool.razor"}));
+    assert_ne!(d.app().ui.tool, Tool::Razor);
+
+    d.side("panel.Project", Extra1);
+    assert_eq!(d.app().ui.tool, Tool::Razor);
+    assert_eq!(d.crumb(), "Selects", "the button's command takes the place of walking back");
+    // the other button keeps walking
+    d.exec("prefs.set", json!({"key": "mouse.back", "value": ""}));
+    d.side("panel.Project", Extra1);
+    d.side("panel.Project", Extra2);
+    assert_eq!(d.crumb(), "Selects");
+    // and a command runs over any panel
+    d.exec("tool.selection", json!({}));
+    d.exec("prefs.set", json!({"key": "mouse.forward", "value": "tool.razor"}));
+    d.side("panel.Timeline", Extra2);
+    assert_eq!(d.app().ui.tool, Tool::Razor);
 }

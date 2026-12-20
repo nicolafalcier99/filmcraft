@@ -359,7 +359,7 @@ fn walk_folders(app: &mut FilmcraftApp, ui: &egui::Ui, panel: Panel) {
     let shown = shown_bin_of(app, panel).0;
     let history = app.ui.project_panel.walked.entry(key).or_default();
     history.see(&app.session.project_instance, shown);
-    let Some(walk) = folder_walk::pressed(ui) else { return };
+    let Some(walk) = folder_walk::pressed(ui, &app.session.prefs.mouse) else { return };
     let root = &app.session.project.root;
     if let Some(bin) = history.walk(walk, |bin| bin == root.id.0 || root.find_bin(BinId(bin)).is_some()) {
         navigate(app, panel, Some(bin));

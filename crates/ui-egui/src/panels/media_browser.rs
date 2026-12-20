@@ -215,7 +215,7 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
 
     let ctx = ui.ctx().clone();
     // The mouse's Back and Forward buttons over the panel.
-    if let Some(walk) = crate::panels::folder_walk::pressed(ui) {
+    if let Some(walk) = crate::panels::folder_walk::pressed(ui, &app.session.prefs.mouse) {
         let (key, any) = match walk {
             crate::panels::folder_walk::Walk::Back => ("back", !app.session.browser.back.is_empty()),
             crate::panels::folder_walk::Walk::Forward => ("forward", !app.session.browser.forward.is_empty()),
