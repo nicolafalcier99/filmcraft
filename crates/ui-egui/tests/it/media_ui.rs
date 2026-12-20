@@ -360,9 +360,9 @@ fn link_media_dialog_relinks_moved_media() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// A renamed file: with File Name unticked, Search offers it and Link brings the clip back.
+/// Renamed files: with File Name unticked, Search offers the selected clip's file and Link brings back every clip.
 #[test]
-fn link_media_finds_a_renamed_file_with_file_name_unticked() {
+fn link_media_finds_renamed_files_with_file_name_unticked() {
     let root = tmp_dir("link-renamed");
     let path = moved_project(&root);
     let media = root.join("Moved").join("Media");
@@ -385,7 +385,7 @@ fn link_media_finds_a_renamed_file_with_file_name_unticked() {
     d.frames(4);
     let st = d.exec("media.status", json!({}));
     let online = st.as_array().unwrap().iter().filter(|m| m["status"] == "online").count();
-    assert_eq!(online, 1, "{st}");
+    assert_eq!(online, 2, "the other renamed file is linked with it: {st}");
     let _ = std::fs::remove_dir_all(&root);
 }
 

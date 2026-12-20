@@ -663,7 +663,7 @@ impl LinkMedia {
             .hint("mediaStart", tl!("The file must start at the same timecode."))
             .hint("metadata", tl!("Picture size, frame rate and number of audio channels must be the same."))
             .hint("alignTimecode", tl!("If the new file starts at another timecode, your clips keep showing the same timecode."))
-            .hint("relinkOthers", tl!("After one file is linked, also links the others that moved with it. A renamed file needs its own search."))
+            .hint("relinkOthers", tl!("After one file is linked, also links the others that moved with it. With File Name unticked, renamed ones too, when a file's size shows it is theirs."))
             .hint("exactName", tl!("Only files with exactly the old name are searched. Unticked, names that contain it are listed too. Does nothing while File Name is unticked."))
             .search_line(RelinkSearchLine::Single)
             .rows_shown(LINK_ROWS)
@@ -688,6 +688,8 @@ impl LinkMedia {
             },
             "alignTimecode": on("alignTimecode"),
             "relinkOthers": options.relink_others,
+            // where the other renamed files are looked for on Link
+            "folder": self.dialog.folder().trim(),
         })
     }
 

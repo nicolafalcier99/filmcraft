@@ -157,6 +157,57 @@ fn folder_search_finds_a_renamed_file_when_the_name_need_not_match() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// Linking one renamed file finds the other renamed ones beside it, where there is only one file each can be.
+#[test]
+fn relinking_one_renamed_file_finds_the_other_renamed_ones() {
+    let root = tmp_dir("relink-renamed-others");
+    let (path, items) = saved_project(&root);
+    let media = root.join("Media");
+    std::fs::rename(media.join("a.mov"), media.join("one.mov")).unwrap();
+    std::fs::rename(media.join("b.mov"), media.join("two.mov")).unwrap();
+    let link = |matching: serde_json::Value| -> usize {
+        let mut s = open(&path);
+        let params = json!({"item": items[0].0, "path": media.join("one.mov").to_string_lossy(), "match": matching});
+        let r = s.execute("media.relink", params).unwrap();
+        r["relinked"].as_array().unwrap().len()
+    };
+    assert_eq!(link(json!({"fileName": false})), 2, "the fingerprint tells which file is which");
+    let by_length = json!({"fileName": false, "clipId": false, "metadata": false});
+    assert_eq!(link(by_length.clone()), 2, "the file of the original's size");
+    std::fs::remove_file(media.join("two.mov")).unwrap();
+    make_movie(&media.join("three.mov"), DemoScene::OceanSunset, W, H, 12);
+    assert_eq!(link(by_length), 1, "a file that is only as long may be anything: it is left to the user");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A folder with many folders and files in it: a renamed file keeps its size, so it is found without opening the rest,
+/// however many there are. The other renamed files are looked for in the whole folder that was searched.
+#[test]
+fn a_renamed_file_is_found_among_many_files_in_nested_folders() {
+    let root = tmp_dir("relink-nested");
+    let (path, items) = saved_project(&root);
+    let media = root.join("Media");
+    for n in 0..600 {
+        let dir = root.join("Library").join(format!("{}", n % 12));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(format!("other {n}.mov")), b"not this one").unwrap();
+    }
+    let (deep, side) = (root.join("Library").join("3").join("deep"), root.join("Library").join("7"));
+    std::fs::create_dir_all(&deep).unwrap();
+    std::fs::rename(media.join("a.mov"), deep.join("one.mov")).unwrap();
+    std::fs::rename(media.join("b.mov"), side.join("two.mov")).unwrap();
+    let mut s = open(&path);
+    let by_length = json!({"fileName": false, "clipId": false, "metadata": false});
+    let library = root.join("Library").to_string_lossy().into_owned();
+    let r = s.execute("media.search", json!({"folder": library, "item": items[0].0, "match": by_length})).unwrap();
+    let found = r["results"][0]["candidates"].as_array().unwrap();
+    assert!(found.iter().any(|c| c["path"].as_str().unwrap().ends_with("one.mov")), "{r}");
+    let params = json!({"item": items[0].0, "path": deep.join("one.mov").to_string_lossy(), "folder": library, "match": {"fileName": false}});
+    let r = s.execute("media.relink", params).unwrap();
+    assert_eq!(r["relinked"].as_array().unwrap().len(), 2, "{r}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 // An EDL line with no `* SOURCE FILE:` names its file by clip name only. Imported away from the
 // file, the clip is missing like any file that isn't found: the folder search and Relink Others
 // find it, and opening the project asks for it. It was made offline, which all three skip.
