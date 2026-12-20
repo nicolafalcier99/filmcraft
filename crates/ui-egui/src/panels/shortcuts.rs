@@ -6,7 +6,10 @@
 
 use craft::host::{PickRequest, Picked};
 use craft::keymap::{Platform, Trigger};
-use craft::menu::shortcuts::{CapNames, ConflictMode, DialogFit, Format, HostedShortcuts, KeyboardPlace, Layout, Options, Outcome};
+use craft::keymap::CommandDef;
+use craft::menu::shortcuts::{
+    CapNames, ConflictMode, DialogFit, Format, HostedShortcuts, KeySections, KeyboardPlace, Layout, Options, Outcome,
+};
 use craft::ui::dialog::DialogResult;
 use craft::ui::notices::{NoticeCenter, NoticeEnd, PostedNotice};
 use filmcraft_engine::shortcuts::DroppedKey;
@@ -15,6 +18,42 @@ use serde_json::Value;
 use crate::FilmcraftApp;
 use crate::i18n::{I18N, lang};
 
+/// The section a command's keys are coloured by, as an index into [`key_sections`]. Ids begin with their area.
+fn section_of(command: &CommandDef) -> usize {
+    match command.command.id.split('.').next().unwrap_or_default() {
+        "tool" | "tools" => 0,
+        "playback" | "playhead" | "transport" | "shuttle" => 1,
+        "markers" => 2,
+        "timeline" | "sequence" | "history" | "mixer" => 4,
+        "trim" => 5,
+        "graphics" | "captions" | "text" | "textToSpeech" => 6,
+        "view" | "window" | "help" | "panel" | "workspace" => 7,
+        "file" | "project" | "export" | "mediaBrowser" | "mediaCache" | "events" | "home" | "app" | "jobs" | "media" => 8,
+        head if head.starts_with("script") => 1,
+        // Everything else works on clips.
+        _ => 3,
+    }
+}
+
+/// The keyboard's sections and their key colours, each dark enough for white text.
+fn key_sections() -> KeySections {
+    let rgb = egui::Color32::from_rgb;
+    KeySections::new(
+        vec![
+            (tl!("Tools").to_owned(), rgb(39, 165, 103)),
+            (tl!("Playback").to_owned(), rgb(224, 123, 31)),
+            (tl!("Marks").to_owned(), rgb(178, 142, 12)),
+            (tl!("Clips").to_owned(), rgb(138, 87, 201)),
+            (tl!("Timeline & tracks").to_owned(), rgb(107, 125, 42)),
+            (tl!("Trimming").to_owned(), rgb(210, 63, 71)),
+            (tl!("Titles & captions").to_owned(), rgb(207, 79, 149)),
+            (tl!("View & windows").to_owned(), rgb(19, 143, 132)),
+            (tl!("File & project").to_owned(), rgb(140, 106, 72)),
+        ],
+        section_of,
+    )
+}
+
 /// How the dialog looks: nearly the whole window, the drawn keyboard over the table, a taken shortcut moving at once, Show listing Application and each panel as production's
 /// Commands list did, and the shortcut files FilmCraft reads.
 fn options() -> Options {
@@ -22,6 +61,9 @@ fn options() -> Options {
         o.layout = Layout::Table;
         o.scope_areas = true;
         o.keyboard = true;
+        // The whole keyboard, coloured by what a key does; a recorded shortcut is assigned at once.
+        o.key_sections = Some(key_sections());
+        o.record_assigns = true;
         // Production drew its keyboard across the top of the dialog, over the commands.
         o.keyboard_place = KeyboardPlace::Above;
         // Production's dialog took nearly the whole window, so its keys were large enough to name their commands.
