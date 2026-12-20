@@ -1,8 +1,9 @@
 //! The control channel's timeline queries (`ui.timeline.hit`, `ui.timeline.locate`) over the last
 //! shown pass's rows, axis and edge zones, and the runtime's answer to what a press would grab.
 
+use craft::keymap::{Mods, Platform};
 use craft::timeline::ui::clips::{CLIP, CLIP_END, CLIP_START};
-use craft::timeline::ui::edge_trim;
+use craft::timeline::ui::edge_trim_with;
 use craft::timeline::ui::ruler::{SCRUB, WORK_BAR, WORK_END, WORK_START};
 use craft::timeline::ui::transition::{TRANSITION, TRANSITION_CUT, TRANSITION_IN, TRANSITION_OUT};
 use craft::timeline::ui::{LineOwner, line_part_owner};
@@ -22,6 +23,7 @@ fn kind_name(kind: TrimKind) -> Option<&'static str> {
         TrimKind::Roll => Some("roll"),
         TrimKind::Stretch => Some("rateStretch"),
         TrimKind::Remix => Some("remix"),
+        TrimKind::InPlace => Some("inPlace"),
         _ => None,
     }
 }
@@ -121,7 +123,8 @@ pub(crate) fn hit_json(app: &FilmcraftApp, ctx: &egui::Context, pos: Pos2, mods:
         let distance = (pos.x - axis.x_of(at, left)).abs();
         let tool = super::timeline_tool(app.ui.tool);
         let no_modifier = app.session.prefs.trim.selection_tool_roll_ripple;
-        edge_trim(tool, mods.command, mods.shift, no_modifier, distance, has_partner, zones)
+        let keys = super::mouse_keys::gesture_keys(&app.session.prefs.mouse);
+        edge_trim_with(&keys, tool, Mods::from_egui(&mods, Platform::current()), no_modifier, distance, has_partner, zones)
     });
     json!({
         "hit": "clip",

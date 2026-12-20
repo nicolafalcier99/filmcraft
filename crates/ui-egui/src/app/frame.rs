@@ -262,6 +262,7 @@ impl FilmcraftApp {
             return String::new();
         }
         let mac = cfg!(target_os = "macos");
+        let usual = filmcraft_engine::settings::MousePrefs::default();
         match self.ui.tool {
             state::Tool::Selection if mac => {
                 tl!("Click to select, or click in empty space and drag to marquee select. Use Shift, Opt, and Cmd for other options.")
@@ -273,10 +274,15 @@ impl FilmcraftApp {
             state::Tool::Rolling => tl!("Drag an edit point to roll it: the out of one clip and the in of the next move together."),
             state::Tool::RateStretch => tl!("Drag an edge to change the clip's speed so it fills the new duration."),
             state::Tool::Remix => tl!("Drag the edge of a music clip to remix it to the new duration at musically matching beats."),
-            state::Tool::Razor => tl!("Click to split a clip. Shift-click to split all tracks."),
+            // the keys these two name can be changed: say them only while they are the usual ones
+            state::Tool::Razor if self.session.prefs.mouse.razor_all_tracks == usual.razor_all_tracks => {
+                tl!("Click to split a clip. Shift-click to split all tracks.")
+            }
+            state::Tool::Razor => tl!("Click to split a clip."),
             state::Tool::Slip => tl!("Drag a clip to slip its source in/out without moving it."),
             state::Tool::Slide => tl!("Drag a clip to slide it between its neighbours."),
             state::Tool::Hand => tl!("Drag to scroll the timeline."),
+            state::Tool::Zoom if self.session.prefs.mouse.zoom_out != usual.zoom_out => tl!("Click to zoom in."),
             state::Tool::Zoom if mac => tl!("Click to zoom in; Opt-click to zoom out."),
             state::Tool::Zoom => tl!("Click to zoom in; Alt-click to zoom out."),
             _ => "",

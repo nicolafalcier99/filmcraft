@@ -120,7 +120,7 @@ impl FilmcraftApp {
             dock_focus: None,
             dock_layout_moved_until: 0,
             os_pointer: crate::os_file_hover::no_pointer,
-            shift_held: false,
+            stretch_selection_held: false,
             switch_anchor: None,
             missing_watch: Default::default(),
             dock_focus_pass: None,

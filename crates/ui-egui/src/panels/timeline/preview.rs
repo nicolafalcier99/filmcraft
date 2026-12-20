@@ -208,7 +208,7 @@ fn engine_edge(edge: ClipEdge) -> filmcraft_edit::Edge {
 /// clips (more than it and its linked partners). `None` stretches the clip alone.
 pub(crate) fn stretch_group(app: &FilmcraftApp, clip: ClipId) -> Option<Vec<ClipId>> {
     let selection = &app.session.state.selection;
-    if !app.shift_held || !selection.contains(&clip) {
+    if !app.stretch_selection_held || !selection.contains(&clip) {
         return None;
     }
     let own = filmcraft_engine::commands::with_links(&app.session, &[clip]);
@@ -482,6 +482,12 @@ impl ClipGesture {
             ClipEdit::Trim { clip, edge, kind: TrimKind::Trim, delta, linked } if seq.find_item(app_clip(*clip)).is_some() => {
                 g.edge_dragged(app, seq, app_clip(*clip), *edge, *delta, *linked);
             }
+            ClipEdit::Trim { clip, edge, kind: TrimKind::InPlace, delta, linked } if seq.find_item(app_clip(*clip)).is_some() => {
+                let clip = app_clip(*clip);
+                let (clips, _) = edge_drag(app, clip, *edge, Tick::ZERO, *linked);
+                let shown = filmcraft_engine::commands::in_place_trim_preview(&app.session, &clips, clip, engine_edge(*edge), *delta);
+                g.trimmed(seq, clip, &clips, shown);
+            }
             ClipEdit::Trim { clip, edge, kind, delta, linked } => {
                 let clip = &app_clip(*clip);
                 // a trim stops where the engine's trim does, as the commit: at a neighbour, at the media's end, and on a
@@ -567,7 +573,13 @@ impl ClipGesture {
     /// What an edge drag of `clip` shows: every clip of the drag as the release trims it, and those it goes over.
     fn edge_dragged(&mut self, app: &FilmcraftApp, seq: &Sequence, clip: ClipId, edge: ClipEdge, delta: Tick, linked: bool) {
         let (clips, asked) = edge_drag(app, clip, edge, delta, linked);
-        let (delta, over) = match filmcraft_engine::commands::overwrite_trim_preview(&app.session, &clips, clip, engine_edge(edge), asked) {
+        let shown = filmcraft_engine::commands::overwrite_trim_preview(&app.session, &clips, clip, engine_edge(edge), asked);
+        self.trimmed(seq, clip, &clips, shown);
+    }
+
+    /// The sequence a trim of `clips` leaves, drawn over `seq`, and the delta of `clip`; a refused trim shows why.
+    fn trimmed(&mut self, seq: &Sequence, clip: ClipId, clips: &[ClipId], shown: filmcraft_engine::Result<(Tick, Sequence)>) {
+        let (delta, over) = match shown {
             Ok(shown) => shown,
             Err(e) => {
                 self.tip = Some(e.to_string());
@@ -934,15 +946,15 @@ mod tests {
         let (mut app, seq) = demo();
         let (left, right) = seq.video_tracks.iter().find_map(|t| t.items.windows(2).find(|w| w[0].end() == w[1].start).map(|w| (w[0].id, w[1].id))).unwrap();
         app.session.execute("timeline.select", serde_json::json!({"clips": [left.0, right.0]})).unwrap();
-        app.shift_held = true;
+        app.stretch_selection_held = true;
         let delta = Tick(-TICKS_PER_SECOND / 2);
         let p = update(&app, ClipEdit::Trim { clip: fw_clip(left), edge: ClipEdge::Out, kind: TrimKind::Stretch, delta, linked: false });
         assert!(p.span(right).is_some(), "fixture: with Shift the block carries the second clip");
-        app.shift_held = false;
+        app.stretch_selection_held = false;
         let p = p.next(&app, &[]);
         assert_eq!(p.span(right), None, "Shift let go: the dragged clip stretches alone");
         assert!(p.span(left).is_some() && p.is_running(), "the drag still runs");
-        app.shift_held = true;
+        app.stretch_selection_held = true;
         let p = p.next(&app, &[]);
         assert!(p.span(right).is_some(), "Shift again: the block");
     }
@@ -956,7 +968,7 @@ mod tests {
         let applied = app.session.execute("sequence.applyVideoTransition", serde_json::json!({"clip": left.0, "edge": "out", "frames": 6})).unwrap();
         let id = TransitionId(applied["transition"].as_u64().unwrap());
         app.session.execute("timeline.select", serde_json::json!({"clips": [left.0, right.0]})).unwrap();
-        app.shift_held = true;
+        app.stretch_selection_held = true;
         let delta = Tick(-TICKS_PER_SECOND / 2);
         let p = update(&app, ClipEdit::Trim { clip: fw_clip(left), edge: ClipEdge::Out, kind: TrimKind::Stretch, delta, linked: false });
         let group = stretch_group(&app, left).unwrap();
@@ -980,7 +992,7 @@ mod tests {
         let applied = app.session.execute("sequence.applyVideoTransition", serde_json::json!({"clip": b.0, "edge": "out", "frames": 6})).unwrap();
         let id = TransitionId(applied["transition"].as_u64().unwrap());
         app.session.execute("timeline.select", serde_json::json!({"clips": [a.0, b.0]})).unwrap();
-        app.shift_held = true;
+        app.stretch_selection_held = true;
         let delta = Tick(-TICKS_PER_SECOND / 2);
         let p = update(&app, ClipEdit::Trim { clip: fw_clip(a), edge: ClipEdge::Out, kind: TrimKind::Stretch, delta, linked: false });
         assert!(

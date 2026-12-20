@@ -42,11 +42,11 @@ use filmcraft_engine::project_panel::{self as pp, FontSize, ViewMode};
 use filmcraft_project::{BinId, ItemId};
 use serde_json::{Value, json};
 
-use crate::panels::folder_walk::{self, History};
 use crate::FilmcraftApp;
 use crate::dock::{LayoutExt as _, PanelKind};
 use crate::drag::DragPayload;
 use crate::i18n::{I18N, lang};
+use crate::panels::folder_walk::{self, History};
 use crate::panels::project_views::{FilmBins, FilmThumbs};
 
 pub use crate::panels::project_views::{item_icon, media_badge};

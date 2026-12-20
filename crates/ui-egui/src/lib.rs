@@ -367,7 +367,7 @@ pub struct FilmcraftApp {
     pub os_pointer: os_file_hover::ScreenPointer,
     /// Shift is held, as the Timeline pass's input reads it (`edits::apply`): a Rate Stretch drag with it stretches the
     /// whole selection. egui's input, so under `--control-input-only` the window system's keys do not count.
-    pub(crate) shift_held: bool,
+    pub(crate) stretch_selection_held: bool,
     /// The track switch the last Cmd-click set, in a Timeline header or the Track Mixer: the track, the switch and the
     /// value it got. A Cmd-click on the same switch of another track of its kind sets the tracks between to it.
     pub(crate) switch_anchor: Option<(u64, craft::timeline::ui::TrackSwitch, bool)>,

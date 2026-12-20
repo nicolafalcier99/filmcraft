@@ -1222,6 +1222,34 @@ fn over_trim(q: &mut filmcraft_project::Sequence, clips: &[ClipId], lead: ClipId
     Ok(applied)
 }
 
+/// Trims `edge` of each of `clips` by `delta`, a delta every one of them can take; a clip on a locked track stays.
+fn trim_each(q: &mut filmcraft_project::Sequence, clips: &[ClipId], edge: Edge, mode: TrimMode, delta: Tick, ctx: &mut edit::EditCtx) -> Result<()> {
+    for c in clips {
+        match edit::trim(q, *c, edge, mode, delta, ctx) {
+            Err(edit::EditError::Locked) => continue,
+            Err(e) => return Err(e.into()),
+            Ok(_) => {}
+        }
+    }
+    Ok(())
+}
+
+/// The sequence as `timeline.trim` with `mode` `inPlace` leaves it, without editing anything, and the delta applied: the
+/// Timeline's edge drag shows each clip keeping its start, as on release.
+pub fn in_place_trim_preview(s: &Session, clips: &[ClipId], lead: ClipId, edge: Edge, delta: Tick) -> Result<(Tick, filmcraft_project::Sequence)> {
+    let mut q = s.active_sequence().ok_or(EngineError::NoSequence)?.clone();
+    let durations = |id: ItemId| crate::media_duration(&s.project, &s.media, id);
+    let starts = |id: ItemId| crate::media_start(&s.project, id);
+    let mut next = s.project.next_id;
+    let min_duration = q.settings.frame_rate.frame_duration();
+    let mut ctx = edit::EditCtx { next_id: &mut next, media_duration: &durations, media_start: &starts, min_duration };
+    let before = q.find_item(lead).map(|(_, i)| i.range());
+    let d = clamp_trim_linked(&q, clips, edge, TrimMode::InPlace, delta, &ctx)?;
+    trim_each(&mut q, clips, edge, TrimMode::InPlace, d, &mut ctx)?;
+    let after = q.find_item(lead).map(|(_, i)| i.duration);
+    Ok((applied_trim_delta(before, after, edge, d), q))
+}
+
 /// The sequence as `timeline.trim` with `overwrite` leaves it, without editing anything, and the delta of `lead`: the
 /// Timeline's edge drag shows the clips beside giving way, as on release.
 pub fn overwrite_trim_preview(s: &Session, clips: &[ClipId], lead: ClipId, edge: Edge, delta: Tick) -> Result<(Tick, filmcraft_project::Sequence)> {
@@ -4113,13 +4141,7 @@ fn build() -> Vec<CommandSpec> {
                     } else if mode == TrimMode::Overwrite {
                         over_trim(q, &clips, c, edge, d, ctx)?;
                     } else {
-                        for c in &clips {
-                            match edit::trim(q, *c, edge, mode, dd, ctx) {
-                                Err(edit::EditError::Locked) => continue,
-                                Err(e) => return Err(e.into()),
-                                Ok(_) => {}
-                            }
-                        }
+                        trim_each(q, &clips, edge, mode, dd, ctx)?;
                     }
                     let after = q.find_item(c).map(|(_, i)| i.duration);
                     Ok(applied_trim_delta(before, after, edge, dd))

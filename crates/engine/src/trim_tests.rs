@@ -543,8 +543,12 @@ fn an_in_place_trim_takes_the_linked_sound_and_moves_no_other_clip() {
     let (next_video, next_audio) = clips[1];
     let before = s.project.clone();
     let undo = s.history.undo.len();
+    // a drag shows what the release will do
+    let (delta, shown) = crate::commands::in_place_trim_preview(&s, &[video, audio], video, filmcraft_edit::Edge::In, rate.tick_of(6)).unwrap();
+    assert_eq!(delta, rate.tick_of(6));
     s.execute("timeline.trim", json!({"clip": video.0, "edge": "in", "mode": "inPlace", "deltaFrames": 6})).unwrap();
     let q = s.active_sequence().unwrap();
+    assert_eq!(&shown, q);
     for clip in [video, audio] {
         let it = q.find_item(clip).unwrap().1;
         assert_eq!((it.start, it.end()), (Tick::ZERO, rate.tick_of(42)));

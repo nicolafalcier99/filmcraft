@@ -23,7 +23,7 @@ use crate::state::Tool;
 pub(crate) fn apply(app: &mut FilmcraftApp, ctx: &egui::Context, edits: Vec<TimelineEdit>) {
     // a Rate Stretch drag with Shift stretches the selection: read from the pass's input, which the runtime has already
     // cleared of the window system's events when only control input counts
-    app.shift_held = ctx.input(|i| i.modifiers.shift);
+    app.stretch_selection_held = ctx.input(|i| super::mouse_keys::held(app.session.prefs.mouse.stretch_selection, i.modifiers));
     let block = app.tl.preview.stretch_block();
     app.tl.preview = app.tl.preview.next(app, &edits);
     // The lanes drew this pass before their gesture edits arrived: the clips follow the pointer from the framework's own
@@ -269,6 +269,14 @@ fn clip(app: &mut FilmcraftApp, event: &EditEvent<ClipEdit>) {
                     let clips: Vec<u64> = clips.iter().map(|c| c.0).collect();
                     let params =
                         json!({"clip": clip.0, "edge": edge, "mode": "regular", "delta": delta.0, "linked": linked, "overwrite": true, "clips": clips});
+                    exec(app, "timeline.trim", params);
+                }
+                // the clips keep their starts; the selection goes along as it does for a plain trim
+                TrimKind::InPlace => {
+                    let at = if edge == "in" { craft::timeline::ClipEdge::In } else { craft::timeline::ClipEdge::Out };
+                    let (clips, _) = super::preview::edge_drag(app, ClipId(clip.0), at, Tick::ZERO, *linked);
+                    let clips: Vec<u64> = clips.iter().map(|c| c.0).collect();
+                    let params = json!({"clip": clip.0, "edge": edge, "mode": "inPlace", "delta": delta.0, "linked": linked, "clips": clips});
                     exec(app, "timeline.trim", params);
                 }
                 TrimKind::Ripple => exec(app, "timeline.trim", json!({"clip": clip.0, "edge": edge, "mode": "ripple", "delta": delta.0, "linked": linked})),

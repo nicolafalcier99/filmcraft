@@ -60,6 +60,8 @@ pub struct MousePrefs {
     pub razor_all_tracks: HeldKeys<bool>,
     /// Keys with which the Zoom tool zooms out.
     pub zoom_out: HeldKeys<bool>,
+    /// Keys with which a Rate Stretch drag of a selected clip stretches the whole selection as a block.
+    pub stretch_selection: HeldKeys<bool>,
     /// The command of the mouse's Back button; empty walks back through the folders under the pointer.
     pub back: String,
     /// The same for the Forward button.
@@ -74,6 +76,7 @@ impl Default for MousePrefs {
             click: HeldKeys { shift: ClickJob::Toggle, alt: ClickJob::OneSide, cmd: ClickJob::ToggleOneSide },
             razor_all_tracks: HeldKeys { shift: true, alt: false, cmd: false },
             zoom_out: HeldKeys { shift: false, alt: true, cmd: false },
+            stretch_selection: HeldKeys { shift: true, alt: false, cmd: false },
             back: String::new(),
             forward: String::new(),
         }
