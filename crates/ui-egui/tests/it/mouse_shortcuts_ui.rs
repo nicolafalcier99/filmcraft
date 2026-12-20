@@ -3,7 +3,7 @@
 use filmcraft_engine::settings::EndJob;
 use serde_json::{Value, json};
 
-use crate::support::{Drive, Launch, driver};
+use crate::support::{Drive, Launch, builder, demo_session, driver};
 
 driver!(Driver);
 
@@ -61,5 +61,51 @@ fn picking_a_tool_or_a_key_leaves_show_naming_an_area() {
         d.press(id);
         let shown = d.ok("ui.elements", json!({"prefix": "shortcuts.context"}));
         assert_eq!(shown[0]["value"], json!("Application"), "after {id}");
+    }
+}
+
+#[test]
+fn the_command_list_has_room_at_every_window_size() {
+    let sizes = [
+        (1280.0, 800.0),
+        (1366.0, 850.0),
+        (1440.0, 900.0),
+        (1470.0, 920.0),
+        (1512.0, 945.0),
+        (1600.0, 980.0),
+        (1728.0, 1050.0),
+        (1920.0, 1080.0),
+        (2560.0, 1400.0),
+    ];
+    let mut without = Vec::new();
+    for (width, height) in sizes {
+        let mut d = Driver::open(demo_session(), builder().with_size(egui::vec2(width, height)));
+        d.open_shortcuts();
+        d.frames(10);
+        let rows = d.ok("ui.elements", json!({"prefix": "shortcuts.row."}));
+        let shown = rows.as_array().unwrap().len();
+        if shown < 3 {
+            without.push((width, height, shown));
+        }
+    }
+    assert!(without.is_empty(), "sizes showing fewer than three commands: {without:?}");
+}
+
+#[test]
+fn the_tools_split_into_even_rows() {
+    for (width, height) in [(1280.0, 800.0), (1512.0, 945.0), (1728.0, 1050.0), (2560.0, 1400.0)] {
+        let mut d = Driver::open(demo_session(), builder().with_size(egui::vec2(width, height)));
+        d.open_shortcuts();
+        d.frames(10);
+        let tools = d.ok("ui.elements", json!({"prefix": "shortcuts.mouse.tool."}));
+        // how many tools each row holds, by the row's height on screen
+        let mut rows = std::collections::BTreeMap::<i64, usize>::new();
+        for tool in tools.as_array().unwrap() {
+            let top = tool["rect"][1].as_f64().unwrap();
+            *rows.entry(top.round() as i64).or_default() += 1;
+        }
+        let most = rows.values().max().unwrap();
+        let least = rows.values().min().unwrap();
+        assert!(most - least <= 1, "at {width}x{height} the rows hold {:?}", rows.values().collect::<Vec<_>>());
     }
 }
