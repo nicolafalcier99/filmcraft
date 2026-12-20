@@ -980,13 +980,15 @@ pub fn trim(seq: &mut Sequence, clip: ClipId, edge: Edge, mode: TrimMode, delta:
         transitions_follow_cuts(seq, &mut work);
     } else {
         let frame = work.settings.frame_rate.frame_duration();
+        let covered = match edge {
+            Edge::In => TimeRange::new(old_start + d, (-d).max(Tick::ZERO)),
+            Edge::Out => TimeRange::new(old_end, d.max(Tick::ZERO)),
+        };
+        // a shorter clip covers nothing: it leaves the others as a regular trim does
         if mode == TrimMode::Overwrite
+            && !covered.is_empty()
             && let Ok(track) = track_mut(&mut work, tid)
         {
-            let covered = match edge {
-                Edge::In => TimeRange::new(old_start + d, (-d).max(Tick::ZERO)),
-                Edge::Out => TimeRange::new(old_end, d.max(Tick::ZERO)),
-            };
             give_way(track, clip, covered, edge, frame);
             transitions_follow_cuts(seq, &mut work);
         }

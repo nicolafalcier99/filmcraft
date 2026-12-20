@@ -432,6 +432,48 @@ fn an_option_drag_of_an_audio_edge_trims_over_the_next_clip_and_adds_no_keyframe
     assert_eq!(second.start, first.end(), "which now begins where the trimmed clip ends");
 }
 
+/// Dragging an edge of one of several selected clips changes that edge of all of them by the same amount. A selected clip
+/// never grows over another selected one; it stops there and the others go on. A clip that runs out of media stops
+/// them all.
+#[test]
+fn an_edge_drag_changes_every_selected_clip() {
+    let (mut d, clips) = Driver::three_clips();
+    let ends = |d: &Driver| clips.map(|c| d.item(c).end().0);
+    let before = ends(&d);
+    let drag = |d: &mut Driver, by: f64| {
+        let (body, line) = (d.rect(&format!("timeline.clip.{}", clips[1])), d.rect(&format!("timeline.clip.{}.volume", clips[1])));
+        let (edge, y) = (body[0] + body[2], centre(line).1);
+        d.ok("ui.drag", json!({"from": {"x": edge - 2.0, "y": y}, "to": {"x": edge - 2.0 + by, "y": y}, "steps": 12}));
+        d.frames(3);
+    };
+    drag(&mut d, -60.0);
+    let shorter = ends(&d);
+    let delta = shorter[1] - before[1];
+    assert!(delta < 0, "the dragged clip got shorter");
+    assert_eq!(shorter, before.map(|e| e + delta), "and every selected clip with it");
+    d.exec("edit.undo", json!({}));
+    assert_eq!(ends(&d), before, "one undo step");
+
+    d.exec("timeline.select", json!({"clips": clips}));
+    drag(&mut d, 7.0 * 60.0);
+    let longer = ends(&d);
+    let delta = longer[1] - before[1];
+    assert!(delta > ticks(6.0), "longer by the drag: {delta}");
+    assert_eq!(longer[2] - before[2], delta, "the third clip too");
+    assert_eq!(longer[0], d.item(clips[2]).start.0, "the first stops at the selected clip after it");
+    d.exec("edit.undo", json!({}));
+
+    // the second clip starts further into its media, so it runs out first: every clip stops with it
+    let item = d.exec("sequence.inspect", json!({}))["audio"][1]["items"][0]["item"].clone();
+    d.exec("timeline.select", json!({"clips": [clips[1]]}));
+    d.exec("edit.clear", json!({}));
+    d.exec("timeline.place", json!({"item": item, "track": "A2", "time": 0, "sourceIn": ticks(2.0), "duration": ticks(4.0), "video": false}));
+    let second = d.exec("sequence.inspect", json!({}))["audio"][1]["items"][0]["clip"].as_u64().unwrap();
+    let was = (d.item(second).end().0, d.item(clips[2]).end().0);
+    d.exec("timeline.trim", json!({"clip": second, "edge": "out", "delta": ticks(10_000.0), "overwrite": true, "clips": [clips[0], second, clips[2]]}));
+    assert_eq!(d.item(second).end().0 - was.0, d.item(clips[2]).end().0 - was.1, "all stop where one runs out");
+}
+
 /// The waveform of an imported file is kept in the media cache, so the next start shows it without reading the sound.
 #[test]
 fn a_waveform_is_kept_in_the_media_cache() {

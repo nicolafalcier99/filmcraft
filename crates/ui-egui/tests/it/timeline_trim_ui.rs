@@ -708,32 +708,45 @@ fn alt_dragging_an_edge_trims_only_that_side_of_a_link() {
     }
 }
 
-/// A trim dragged into the neighbouring clip shows where the release lands: the edge stops at the neighbour while the
-/// drag is held, as the trim the release applies stops there. The drag used to show the clip over the neighbour and
-/// then change nothing.
+/// A trim dragged into the neighbouring clip sticks at it first, then goes over it, and the drag shows where the release
+/// lands in both cases.
 #[test]
-fn a_trim_dragged_into_the_neighbour_is_shown_where_the_release_lands() {
+fn a_trim_dragged_into_the_neighbour_sticks_then_goes_over_it() {
+    for (past, over) in [(12.0, false), (150.0, true)] {
+        let mut d = Driver::demo_snap_off();
+        let (city, dunes) = (d.v1_clip(CITY), d.v1_clip(DUNES));
+        assert_eq!(d.span(city).1, d.span(dunes).0, "premise: the two clips share a cut");
+        let (cut, _, y) = d.edges(dunes);
+        let (c0, n0) = (d.span(city), d.span(dunes));
+        let to = json!({"x": cut + 3.0 - past, "y": y});
+        d.ok("ui.drag", json!({"from": {"x": cut + 3.0, "y": y}, "to": to, "steps": 30, "hold": true}));
+        d.frames(2);
+        let shown = d.app().tl.preview.delta(ClipId(dunes)).expect("a running trim of the clip");
+        d.ok("ui.release", json!({"x": to["x"], "y": to["y"]}));
+        d.frames(2);
+        assert_eq!(d.span(dunes).0 - n0.0, shown.0, "{past} px: the release lands where the drag showed the edge");
+        assert_eq!(d.span(city).1, d.span(dunes).0, "{past} px: the two clips still meet");
+        assert_eq!(d.span(city).1 < c0.1, over, "{past} px: {:?} -> {:?}", (c0, n0), (d.span(city), d.span(dunes)));
+    }
+}
+
+/// With several linked clips selected, Option on a picture edge changes the pictures of all of them and no sound.
+#[test]
+fn an_option_drag_on_a_selection_changes_only_the_side_grabbed() {
     let mut d = Driver::demo_snap_off();
     let (city, dunes) = (d.v1_clip(CITY), d.v1_clip(DUNES));
-    assert_eq!(d.span(city).1, d.span(dunes).0, "premise: the two clips share a cut");
-    let (cut, _, y) = d.edges(dunes);
-    let s0 = d.span(dunes).0;
-    let (from, to) = (pos2(cut + 3.0, y), pos2(cut - 150.0, y));
-    let push = |d: &mut Driver, e: egui::Event| d.harness.input_mut().events.push(e);
-    push(&mut d, egui::Event::PointerMoved(from));
-    d.frames(1);
-    push(&mut d, egui::Event::PointerButton { pos: from, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() });
-    d.frames(1);
-    for i in 1..=60 {
-        push(&mut d, egui::Event::PointerMoved(from + (to - from) * (i as f32 / 60.0)));
-        d.frames(1);
-    }
-    assert!(d.app().tl.preview.is_running(), "the trim is still running");
-    let shown = d.app().tl.preview.delta(ClipId(dunes)).expect("a running trim of the clip");
-    push(&mut d, egui::Event::PointerButton { pos: to, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() });
+    d.exec("timeline.select", json!({"clips": [city, dunes]}));
     d.frames(2);
-    assert_eq!(d.span(dunes).0 - s0, shown.0, "the release lands where the drag showed the edge");
-    assert!(d.span(dunes).0 >= d.span(city).1, "the edge stops at the neighbour");
+    let sounds: Vec<u64> = d.app().session.state.selection.iter().map(|c| c.0).filter(|c| *c != city && *c != dunes).collect();
+    let audio: Vec<(i64, i64)> = sounds.iter().map(|c| d.span(*c)).collect();
+    let (v0, w0) = (d.span(city), d.span(dunes));
+    let (_, x1, y) = d.edges(dunes);
+    d.ok("ui.drag", json!({"from": {"x": x1 - 3.0, "y": y}, "to": {"x": x1 - 43.0, "y": y}, "steps": 20, "modifiers": {"alt": true}}));
+    d.frames(3);
+    let delta = d.span(dunes).1 - w0.1;
+    assert!(delta < 0, "the dragged picture got shorter");
+    assert_eq!(d.span(city).1 - v0.1, delta, "and the other selected picture by the same");
+    assert_eq!(sounds.iter().map(|c| d.span(*c)).collect::<Vec<_>>(), audio, "no sound changed");
 }
 
 /// With Option (Alt) held a longer edge goes over the clip beside it: the drag shows that clip giving way, the release
