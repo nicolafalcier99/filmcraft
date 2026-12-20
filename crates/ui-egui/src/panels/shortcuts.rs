@@ -5,11 +5,9 @@
 //! back.
 
 use craft::host::{PickRequest, Picked};
-use craft::keymap::{Platform, Trigger};
 use craft::keymap::CommandDef;
-use craft::menu::shortcuts::{
-    CapNames, ConflictMode, DialogFit, Format, HostedShortcuts, KeySections, KeyboardPlace, Layout, Options, Outcome,
-};
+use craft::keymap::{Platform, Trigger};
+use craft::menu::shortcuts::{CapNames, ConflictMode, DialogFit, Format, HostedShortcuts, KeySections, KeyboardPlace, Layout, Options, Outcome};
 use craft::ui::dialog::DialogResult;
 use craft::ui::notices::{NoticeCenter, NoticeEnd, PostedNotice};
 use filmcraft_engine::shortcuts::DroppedKey;
@@ -35,23 +33,27 @@ fn section_of(command: &CommandDef) -> usize {
     }
 }
 
-/// The keyboard's sections and their key colours, each dark enough for white text.
+/// The keyboard's sections, in the order [`section_of`] counts, with their key colours in a dark and a light theme.
 fn key_sections() -> KeySections {
-    let rgb = egui::Color32::from_rgb;
+    let rgb = |hex: u32| {
+        let [_, r, g, b] = hex.to_be_bytes();
+        egui::Color32::from_rgb(r, g, b)
+    };
     KeySections::new(
         vec![
-            (tl!("Tools").to_owned(), rgb(39, 165, 103)),
-            (tl!("Playback").to_owned(), rgb(224, 123, 31)),
-            (tl!("Marks").to_owned(), rgb(178, 142, 12)),
-            (tl!("Clips").to_owned(), rgb(138, 87, 201)),
-            (tl!("Timeline & tracks").to_owned(), rgb(107, 125, 42)),
-            (tl!("Trimming").to_owned(), rgb(210, 63, 71)),
-            (tl!("Titles & captions").to_owned(), rgb(207, 79, 149)),
-            (tl!("View & windows").to_owned(), rgb(19, 143, 132)),
-            (tl!("File & project").to_owned(), rgb(140, 106, 72)),
+            (tl!("Tools").to_owned(), rgb(0x26966B)),
+            (tl!("Playback").to_owned(), rgb(0xC47732)),
+            (tl!("Marks").to_owned(), rgb(0xB2942D)),
+            (tl!("Clips").to_owned(), rgb(0x8B63BD)),
+            (tl!("Timeline & tracks").to_owned(), rgb(0x7D9140)),
+            (tl!("Trimming").to_owned(), rgb(0xC95760)),
+            (tl!("Titles & captions").to_owned(), rgb(0xBD5B91)),
+            (tl!("View & windows").to_owned(), rgb(0x29958D)),
+            (tl!("File & project").to_owned(), rgb(0x6486A8)),
         ],
         section_of,
     )
+    .with_light([0x16865D, 0xD96B16, 0xA98508, 0x8050BD, 0x687F25, 0xCE414B, 0xC04487, 0x07877F, 0x477BA5].map(rgb).to_vec())
 }
 
 /// How the dialog looks: nearly the whole window, the drawn keyboard over the table, a taken shortcut moving at once, Show listing Application and each panel as production's
