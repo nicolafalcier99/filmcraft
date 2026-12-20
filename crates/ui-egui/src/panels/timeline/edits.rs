@@ -124,12 +124,16 @@ fn apply_one(app: &mut FilmcraftApp, ctx: &egui::Context, edit: &TimelineEdit) {
         },
         TimelineEdit::Drop(drop) => super::drops::apply(app, ctx, drop),
         TimelineEdit::Transition(event) => transition(app, event),
-        TimelineEdit::SelectTransitions(change) => match change {
-            SelectionChange::Set(ids) => exec(app, "timeline.select", json!({"transitions": ids})),
-            SelectionChange::Toggle(id) => exec(app, "timeline.select", json!({"transitions": [id], "toggle": true})),
-            SelectionChange::Clear => exec(app, "timeline.select", json!({"transitions": []})),
-            _ => {}
-        },
+        TimelineEdit::SelectTransitions(change) => {
+            // a clicked transition brings its controls forward, as a clicked clip does
+            app.clip_picked = !matches!(change, SelectionChange::Clear);
+            match change {
+                SelectionChange::Set(ids) => exec(app, "timeline.select", json!({"transitions": ids})),
+                SelectionChange::Toggle(id) => exec(app, "timeline.select", json!({"transitions": [id], "toggle": true})),
+                SelectionChange::Clear => exec(app, "timeline.select", json!({"transitions": []})),
+                _ => {}
+            }
+        }
         TimelineEdit::OpenTransition(id) => crate::panels::transition_controls::open_duration(app, ctx, TransitionId(*id)),
         TimelineEdit::EditPoint { point, add, .. } => {
             let kind = match point.kind {

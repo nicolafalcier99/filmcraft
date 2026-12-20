@@ -515,6 +515,16 @@ impl FilmcraftApp {
         }
         crate::sequence_tabs::apply(self, &ctx, seq_events);
         if std::mem::take(&mut self.clip_picked) {
+            // The press left the keyboard on the list of tracks, which moves between its rows with the arrows. After a
+            // click on a clip or a transition the arrows, and every other key, are the app's shortcuts again. A click
+            // beside them keeps the keyboard on its track.
+            if ctx.input(|i| i.pointer.any_down() || i.pointer.any_released()) {
+                ctx.memory_mut(|memory| {
+                    if let Some(id) = memory.focused() {
+                        memory.surrender_focus(id);
+                    }
+                });
+            }
             self.raise_effect_controls();
         }
     }

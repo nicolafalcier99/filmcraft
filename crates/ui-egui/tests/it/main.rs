@@ -114,6 +114,7 @@ mod timeline_switch_pictures_ui;
 mod timeline_tabs_ui;
 mod timeline_track_menu_ui;
 mod timeline_transition_move_ui;
+mod timeline_feel_ui;
 mod timeline_trim_ui;
 mod timeline_work_area_ui;
 mod titlebar_ui;

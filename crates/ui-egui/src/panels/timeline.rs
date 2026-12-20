@@ -207,6 +207,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                     .snap_playhead(prefs.timeline.snap_playhead)
                     .linked_selection(shared.session.state.linked_selection)
                     .no_modifier_trims(prefs.trim.selection_tool_roll_ripple)
+                    .move_short_clips(true)
                     .follow(follow, shared.playback.playing)
                     .header_width(ColumnWidth::Fixed(tv.header_w))
                     .divider(tv.split)
