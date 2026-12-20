@@ -397,23 +397,22 @@ fn a_shift_drag_moves_a_volume_keyframe_in_time_or_in_level_only() {
     }
 }
 
-/// A press held still on the volume line adds a keyframe there, which the same press then drags; a click adds none.
+/// Option and a click on the volume line add a keyframe there; the same click without Option adds none.
 #[test]
-fn a_press_held_on_the_volume_line_adds_a_keyframe() {
+fn an_option_click_on_the_volume_line_adds_a_keyframe() {
     let (mut d, clips) = Driver::three_clips();
     d.exec("timeline.select", json!({"clips": [clips[0]]}));
     let line = d.rect(&format!("timeline.clip.{}.volume", clips[0]));
-    let at = json!({"x": line[0] + line[2] * 0.5, "y": line[1] + line[3] * 0.5});
-    d.ok("ui.click", at.clone());
-    d.frames(3);
-    assert!(d.level(clips[0]).1.is_empty(), "a click adds no keyframe");
-    d.ok("ui.drag", json!({"from": at, "to": at, "steps": 2, "hold": true}));
+    let (x, y) = (line[0] + line[2] * 0.5, line[1] + line[3] * 0.5);
+    d.ok("ui.click", json!({"x": x, "y": y}));
     d.frames(60);
-    let added = d.level(clips[0]).1;
-    assert_eq!(added.len(), 1, "the hold adds one keyframe: {added:?}");
-    d.ok("ui.release", json!({"x": at["x"], "y": at["y"]}));
+    assert!(d.level(clips[0]).1.is_empty(), "a click adds no keyframe");
+    d.ok("ui.click", json!({"x": x, "y": y, "modifiers": {"alt": true}}));
     d.frames(3);
-    assert_eq!(d.level(clips[0]).1, added, "the release changes nothing");
+    let added = d.level(clips[0]).1;
+    assert_eq!(added.len(), 1, "Option adds one keyframe: {added:?}");
+    d.exec("edit.undo", json!({}));
+    assert!(d.level(clips[0]).1.is_empty(), "one undo step");
 }
 
 /// The waveform of an imported file is kept in the media cache, so the next start shows it without reading the sound.
