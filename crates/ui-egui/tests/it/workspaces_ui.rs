@@ -358,6 +358,44 @@ fn a_timeline_pane_dragged_shut_and_wide_headers_come_back() {
     let _ = std::fs::remove_dir_all(&data);
 }
 
+/// Where the user sent the source (the V and A buttons at the left of the tracks) and which tracks are targeted comes
+/// back after a restart, by the tracks' places, since the project does not keep it. A sequence the user has not set up
+/// opens with that setup.
+#[test]
+fn the_source_patching_comes_back_after_a_restart() {
+    let data = data_dir("source-patch");
+    // (video destination, audio destination, targeted video places, targeted audio places) of the open sequence
+    let places = |d: &mut Driver| {
+        let app = d.app();
+        let tg = app.session.targeting();
+        let seq = app.session.active_sequence().unwrap();
+        let at = |tracks: &[filmcraft_project::Track], id: Option<filmcraft_project::TrackId>| id.and_then(|id| tracks.iter().position(|t| t.id == id));
+        let targeted = |tracks: &[filmcraft_project::Track]| -> Vec<usize> { (0..tracks.len()).filter(|i| tg.targeted.contains(&tracks[*i].id)).collect() };
+        (at(&seq.video_tracks, tg.video_dest), at(&seq.audio_tracks, tg.audio_dest), targeted(&seq.video_tracks), targeted(&seq.audio_tracks))
+    };
+    let mut d = Driver::launch(&data);
+    d.frames(2);
+    {
+        let seq = d.app().session.active_sequence().unwrap();
+        assert!(seq.video_tracks.len() >= 2 && seq.audio_tracks.len() >= 2, "premise: the demo has two tracks of each kind");
+    }
+    let default = places(&mut d);
+    d.app().session.execute("timeline.setTargeting", json!({"track": "V2", "sourcePatch": true})).unwrap();
+    d.app().session.execute("timeline.setTargeting", json!({"track": "A1", "sourcePatch": false})).unwrap();
+    d.app().session.execute("timeline.setTargeting", json!({"track": "A2", "targeted": false})).unwrap();
+    let set = places(&mut d);
+    assert_ne!(set, default, "premise: the patching was changed");
+    assert_eq!((set.0, set.1), (Some(1), None));
+    d.frames(3);
+    eframe::App::on_exit(d.app());
+    drop(d);
+
+    let mut d = Driver::launch(&data);
+    d.frames(3);
+    assert_eq!(places(&mut d), set);
+    let _ = std::fs::remove_dir_all(&data);
+}
+
 /// A set-up that changes in every frame (the wheel over the headers, a held key) is not written to its file in every
 /// frame: the first change is written at once, the ones right after it wait, and the last one is written in the end.
 #[test]

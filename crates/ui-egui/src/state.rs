@@ -241,6 +241,9 @@ pub struct TimelineSetup {
     pub centered_waveforms: bool,
     pub boosted_waveforms: bool,
     pub audio_between_frames: bool,
+    /// Where the user sent the source (the V and A buttons) and which tracks they targeted, by the tracks' places: the
+    /// project does not keep it, and the next sequence opens with it. `None` until the user sets it somewhere.
+    pub source_patching: Option<filmcraft_engine::TargetingSetup>,
 }
 
 impl Default for TimelineSetup {
@@ -267,6 +270,7 @@ impl TimelineSetup {
             centered_waveforms: extras.centered_waveforms,
             boosted_waveforms: extras.boosted_waveforms,
             audio_between_frames: extras.audio_between_frames,
+            source_patching: None,
         }
     }
 

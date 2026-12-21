@@ -428,6 +428,20 @@ pub struct Targeting {
     pub audio_dest: Option<TrackId>,
 }
 
+/// The patching and targeting the user set, by the tracks' places in a sequence (`0` is V1 or A1) instead of their ids,
+/// so a frontend can keep it between runs and give it to a sequence of another project: the project file does not
+/// hold it, and a track's id means nothing in another project.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct TargetingSetup {
+    /// The video track the source's picture goes to; `None` = unpatched.
+    pub video_dest: Option<usize>,
+    /// The audio track the source's sound goes to; `None` = unpatched.
+    pub audio_dest: Option<usize>,
+    pub video_targeted: Vec<usize>,
+    pub audio_targeted: Vec<usize>,
+}
+
 /// A gap on one track of the active sequence (see [`EditorState::gap_selection`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GapSelection {
@@ -1742,6 +1756,43 @@ impl Session {
         }
     }
 
+    /// The active sequence's patching and targeting by the tracks' places, or `None` while the user has not set them
+    /// there: a sequence nobody touched has the default, which is not a choice to remember.
+    pub fn targeting_setup(&self) -> Option<TargetingSetup> {
+        let seq = self.active_sequence()?;
+        let tg = self.state.targeting.get(&self.state.active_sequence?)?;
+        let place = |tracks: &[filmcraft_project::Track], id: Option<TrackId>| id.and_then(|id| tracks.iter().position(|t| t.id == id));
+        let targeted = |tracks: &[filmcraft_project::Track]| -> Vec<usize> { (0..tracks.len()).filter(|i| tg.targeted.contains(&tracks[*i].id)).collect() };
+        Some(TargetingSetup {
+            video_dest: place(&seq.video_tracks, tg.video_dest),
+            audio_dest: place(&seq.audio_tracks, tg.audio_dest),
+            video_targeted: targeted(&seq.video_tracks),
+            audio_targeted: targeted(&seq.audio_tracks),
+        })
+    }
+
+    /// Gives the active sequence `setup`, unless the user has already set its patching and targeting: they win. A
+    /// place the sequence has no track at is left out of the targeting, and a patch to one goes to the first track
+    /// of its kind. Nothing in `setup` is trusted (it may come from an edited file). Returns whether it was applied.
+    pub fn apply_targeting_setup(&mut self, setup: &TargetingSetup) -> bool {
+        let Some(id) = self.state.active_sequence else { return false };
+        if self.state.targeting.contains_key(&id) {
+            return false;
+        }
+        let Some(seq) = self.active_sequence() else { return false };
+        let dest = |tracks: &[filmcraft_project::Track], place: Option<usize>| place.and_then(|i| tracks.get(i).or(tracks.first())).map(|t| t.id);
+        let targeted = |tracks: &[filmcraft_project::Track], places: &[usize]| -> Vec<TrackId> {
+            tracks.iter().enumerate().filter(|(i, _)| places.contains(i)).map(|(_, t)| t.id).collect()
+        };
+        let tg = Targeting {
+            targeted: [targeted(&seq.video_tracks, &setup.video_targeted), targeted(&seq.audio_tracks, &setup.audio_targeted)].concat(),
+            video_dest: dest(&seq.video_tracks, setup.video_dest),
+            audio_dest: dest(&seq.audio_tracks, setup.audio_dest),
+        };
+        self.state.targeting.insert(id, tg);
+        true
+    }
+
     /// The media source for an item (creating it on first use).
     pub fn source(&self, item: ItemId) -> Option<filmcraft_media::SharedSource> {
         self.media.source_for(&self.project, item, &*self.services)
@@ -1976,6 +2027,8 @@ mod split_edit_ripple_trim_tests;
 mod still_migration_tests;
 #[cfg(test)]
 mod stored_paths_tests;
+#[cfg(test)]
+mod targeting_setup_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
