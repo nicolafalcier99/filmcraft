@@ -37,6 +37,38 @@ pub(crate) fn apply(app: &mut FilmcraftApp, ctx: &egui::Context, edits: Vec<Time
     for edit in &edits {
         apply_one(app, ctx, edit);
     }
+    volumes_follow_shift(app, ctx);
+}
+
+/// Shift pressed for the first time in a drag of a Volume line: what the line's own drag did so far is taken back, as the
+/// drag now sets every clip's level itself, so the whole gesture is one undo step.
+fn take_over(app: &mut FilmcraftApp, drag: &VolumesDrag) {
+    if let Some(mark) = app.edit_marks.get(&drag.id).cloned() {
+        app.session.revert_to(mark);
+    }
+}
+
+/// Shift pressed or let go in a drag of a Volume line with the pointer standing still brings no update: the levels of
+/// the other selected clips follow the key at once, from where the pointer last was.
+fn volumes_follow_shift(app: &mut FilmcraftApp, ctx: &egui::Context) {
+    let shift = ctx.input(|i| i.modifiers.shift);
+    let Some(drag) = app.volumes_drag.as_mut().filter(|drag| drag.together != shift && (drag.taken || shift)) else { return };
+    let first = !drag.taken;
+    drag.together = shift;
+    drag.taken = true;
+    let drag = drag.clone();
+    if first {
+        take_over(app, &drag);
+    }
+    let drag = &drag;
+    let levels: Vec<Value> =
+        drag.moved_by(drag.at, shift).map(|(clip, time, value)| json!({"clip": clip.0, "mediaTime": time.map(|t| t.0), "value": value})).collect();
+    let key = format!("{:?}", drag.id);
+    let params = json!({"levels": levels, "merge": key, "begin": false});
+    match app.session.execute("effects.setVolumes", params) {
+        Ok(_) => ctx.request_discard("the volumes follow Shift"),
+        Err(error) => app.ui.status = error.to_string(),
+    }
 }
 
 fn apply_one(app: &mut FilmcraftApp, ctx: &egui::Context, edit: &TimelineEdit) {
@@ -662,9 +694,11 @@ fn switch_track(app: &mut FilmcraftApp, track: craft::timeline::TrackId, switch:
     }
 }
 
-/// A drag of a clip's Volume line that began with Shift held (`shift`) on one of several selected audio clips: their
-/// levels move together by the decibels the pointer moved, as one undo step. Whether `event` is of such a drag. A drag
-/// of a keyframe moves that keyframe only, with Shift too (there it keeps the key to time or to level).
+/// A drag of a clip's Volume line on one of several selected audio clips, once Shift has been held (`shift`) at any
+/// moment of it: while Shift is held their levels move together by the decibels the pointer moved, and when it is let
+/// go the others return to the levels they had and the dragged clip goes on alone, all as one undo step. Whether
+/// `event` is of such a drag. Until Shift is pressed the drag is the line's own. A drag of a keyframe moves that
+/// keyframe only, with Shift too (there it keeps the key to time or to level).
 fn volumes(app: &mut FilmcraftApp, owner: LineOwner, event: &EditEvent<ValueLineEdit>, shift: bool) -> bool {
     use craft::behavior::Mixed;
     let db = |position: f32| FADER_SCALE.value_at(&FADER_RANGE, f64::from(position));
@@ -677,18 +711,42 @@ fn volumes(app: &mut FilmcraftApp, owner: LineOwner, event: &EditEvent<ValueLine
     if matches!(event, EditEvent::Begin { .. }) {
         app.volumes_drag = None;
     }
-    if let (LineOwner::Clip(clip), true, EditEvent::Begin { id, before: Mixed::Same(edit @ ValueLineEdit::Level { .. }), .. }) = (owner, shift, event)
+    if let (LineOwner::Clip(clip), EditEvent::Begin { id, before: Mixed::Same(edit @ ValueLineEdit::Level { .. }), .. }) = (owner, event)
         && let Some(from) = position(edit)
     {
         app.volumes_drag = VolumesDrag::begin(&app.session, *id, ClipId(clip.0), db(from));
     }
-    let Some(drag) = app.volumes_drag.as_ref().filter(|drag| event.id() == Some(drag.id)) else { return false };
+    let Some(drag) = app.volumes_drag.as_mut().filter(|drag| event.id() == Some(drag.id)) else { return false };
+    let mut first = false;
+    if let EditEvent::Update { .. } = event {
+        first = shift && !drag.taken;
+        drag.together = shift;
+        drag.taken |= shift;
+        if let EditEvent::Update { value, .. } = event
+            && let Some(to) = position(value)
+        {
+            drag.at = db(to);
+        }
+    }
+    if !drag.taken {
+        // Shift not held yet: the line's own drag, which the others do not join; it ends with the gesture
+        if !matches!(event, EditEvent::Begin { .. } | EditEvent::Update { .. }) {
+            app.volumes_drag = None;
+        }
+        return false;
+    }
+    let drag = drag.clone();
+    if first {
+        take_over(app, &drag);
+    }
     match event {
         EditEvent::Update { value, .. } => {
             let Some(to) = position(value) else { return true };
-            let levels: Vec<Value> =
-                drag.moved(db(to)).map(|(clip, time, value)| json!({"clip": clip.0, "mediaTime": time.map(|t| t.0), "value": value})).collect();
-            // a key of its own for each gesture: the first update starts a new undo step
+            let levels: Vec<Value> = drag
+                .moved_by(db(to), drag.together)
+                .map(|(clip, time, value)| json!({"clip": clip.0, "mediaTime": time.map(|t| t.0), "value": value}))
+                .collect();
+            // the key of the line's own drag, so what it did before Shift and what follows are one undo step
             let key = format!("{:?}", drag.id);
             if let Err(error) = crate::value_edit::run(app, event, "effects.setVolumes", json!({"levels": levels}), &key) {
                 app.ui.status = error;

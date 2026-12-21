@@ -289,6 +289,45 @@ fn a_shift_drag_moves_the_volume_of_every_selected_clip() {
     assert!(alone[0] < before[0] - 1.0 && alone[1..] == before[1..], "{before:?} to {alone:?}");
 }
 
+/// Shift pressed in the middle of a drag of one selected clip's volume line: the other selected clips follow at once, by
+/// the decibels the dragged one has moved, though the pointer stands still; let go again, they go back to the levels they
+/// had and the dragged clip goes on alone. The whole drag is one undo step.
+#[test]
+fn shift_pressed_in_the_middle_of_a_volume_drag_moves_the_other_clips_live() {
+    let (mut d, clips) = Driver::three_clips();
+    d.exec("effects.setParam", json!({"clip": clips[1], "effect": "volume", "param": "level", "value": -9.0}));
+    let levels = |d: &Driver| clips.map(|c| d.level(c).0);
+    let before = levels(&d);
+    let undo = d.harness.state().session.history.undo.len();
+    let (body, line) = (d.rect(&format!("timeline.clip.{}", clips[0])), d.rect(&format!("timeline.clip.{}.volume", clips[0])));
+    let (x, y) = (body[0] + body[2] * 0.75, centre(line).1);
+    d.ok("ui.drag", json!({"from": {"x": x, "y": y}, "to": {"x": x, "y": y + 10.0}, "steps": 6, "hold": true}));
+    d.frames(3);
+    let alone = levels(&d);
+    assert!(alone[0] < before[0] - 1.0, "the dragged clip went down: {before:?} to {alone:?}");
+    assert!(alone[1..] == before[1..], "the others did not: {before:?} to {alone:?}");
+
+    d.harness.input_mut().events.push(egui::Event::ModifiersChanged(egui::Modifiers::SHIFT));
+    d.frames(3);
+    let together = levels(&d);
+    let by = together[0] - before[0];
+    assert!((together[0] - alone[0]).abs() < 1e-6, "the dragged clip did not move with the key: {alone:?} to {together:?}");
+    for (a, b) in together.iter().zip(before) {
+        assert!((a - b - by).abs() < 1e-6, "all by the same, with the pointer standing still: {before:?} to {together:?}");
+    }
+
+    d.harness.input_mut().events.push(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+    d.frames(3);
+    assert_eq!(levels(&d), alone, "Shift let go: the others are back where they were");
+
+    d.ok("ui.release", json!({}));
+    d.frames(3);
+    assert_eq!(levels(&d), alone, "the release keeps what the drag showed");
+    assert_eq!(d.harness.state().session.history.undo.len(), undo + 1, "one undo step for the whole drag");
+    d.exec("edit.undo", json!({}));
+    assert_eq!(levels(&d), before);
+}
+
 /// A clip turned further down than the line shows (by the volume keys, or silence from an imported timeline) is not
 /// pulled up to the line's lowest level by a Shift drag of the others, whichever way they go.
 #[test]

@@ -92,15 +92,26 @@ pub(crate) fn keys_at(it: &TrackItem, at: &[Tick]) -> Vec<(Tick, f64)> {
 /// A level (dB) a Shift drag moves: a keyframe's, named by its media time, or with `None` the one of a clip without any.
 type Level = (Option<Tick>, f64);
 
-/// A Shift drag of the Volume line of one of several selected audio clips: it moves the level of all of them.
+/// A drag of the Volume line of one of several selected audio clips, while Shift is held (it may be pressed or let go
+/// mid-drag): it moves the level of all of them by the same decibels. Without Shift the dragged clip alone moves and
+/// the others stand at the levels they had when the drag began.
 #[derive(Clone, Debug)]
 pub(crate) struct VolumesDrag {
     /// The gesture.
     pub id: GestureId,
+    /// The clip whose line is dragged.
+    pub lead: ClipId,
     /// The level (dB) under the pointer when it began.
     pub from: f64,
     /// The levels it moves, as they were then.
     pub levels: Vec<(ClipId, Level)>,
+    /// The level (dB) under the pointer at the last update.
+    pub at: f64,
+    /// Whether Shift was held at the last update, so the others follow.
+    pub together: bool,
+    /// Whether Shift has been held at any update of the drag: from then on the drag sets every clip's level itself, so
+    /// letting Shift go puts the others back.
+    pub taken: bool,
     /// How far (dB) the levels can go down and up together: to where the first of them reaches an end of the range.
     limits: (f64, f64),
 }
@@ -126,7 +137,13 @@ impl VolumesDrag {
         let each = || levels.iter().map(|(_, (_, level))| *level);
         let down = each().filter(|l| *l > floor).map(|l| floor - l).fold(floor - top, f64::max);
         let up = each().filter(|l| *l < top).map(|l| top - l).fold(top - floor, f64::min);
-        Some(VolumesDrag { id, from, levels, limits: (down, up) })
+        // a dragged clip with one plain level follows the pointer exactly, as its line alone does, so Shift pressed in the
+        // middle of the drag makes the others follow it without the dragged clip jumping by how far off its line it was grabbed
+        let from = match levels.iter().filter(|(c, _)| *c == clip).collect::<Vec<_>>().as_slice() {
+            [(_, (None, level))] => *level,
+            _ => from,
+        };
+        Some(VolumesDrag { id, lead: clip, from, levels, at: from, together: false, taken: false, limits: (down, up) })
     }
 
     /// What the levels change by (dB) with the pointer at `to` dB: the same for all, so it ends where the first of them
@@ -135,17 +152,23 @@ impl VolumesDrag {
         (to - self.from).clamp(self.limits.0, self.limits.1)
     }
 
-    /// Each level with the pointer at `to` dB. A level outside the range from the start (a clip turned further down
-    /// than the line shows) is not pulled into it: it goes no further out, and moves with the others towards it. A level
-    /// past what Volume can hold (an imported timeline can carry -300 dB) comes back to that limit, so the edit is valid.
-    pub(crate) fn moved(&self, to: f64) -> impl Iterator<Item = (ClipId, Option<Tick>, f64)> + '_ {
+    /// Each level with the pointer at `to` dB, and Shift held (`together`) or not. Held, every level moves by the same,
+    /// so it ends where the first of them reaches an end of the range. Not held, the dragged clip alone follows the
+    /// pointer, and every other clip stays at the level it had when the drag began. A level outside the range from the
+    /// start (a clip turned further down than the line shows) is not pulled into it: it goes no further out, and moves
+    /// with the others towards it. A level past what Volume can hold (an imported timeline can carry -300 dB) comes back
+    /// to that limit, so the edit is valid.
+    pub(crate) fn moved_by(&self, to: f64, together: bool) -> impl Iterator<Item = (ClipId, Option<Tick>, f64)> + '_ {
         let (floor, top) = (*FADER_RANGE.start(), *FADER_RANGE.end());
         let (min, max) = match filmcraft_project::find_effect("volume").and_then(|d| d.param("level")).map(|p| &p.kind) {
             Some(ParamKind::Float { min, max, .. }) => (*min, *max),
             _ => (floor, top),
         };
-        let by = self.change(to);
-        self.levels.iter().map(move |(clip, (time, level))| (*clip, *time, (level + by).clamp(floor.min(*level), top.max(*level)).clamp(min, max)))
+        let by = if together { self.change(to) } else { to - self.from };
+        self.levels.iter().map(move |(clip, (time, level))| {
+            let by = if together || *clip == self.lead { by } else { 0.0 };
+            (*clip, *time, (level + by).clamp(floor.min(*level), top.max(*level)).clamp(min, max))
+        })
     }
 }
 
