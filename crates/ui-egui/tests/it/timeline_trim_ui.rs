@@ -258,7 +258,9 @@ fn cursor_hit_test_and_press_agree_at_a_cut() {
         let lower_case = d.ok("ui.timeline.locate", json!({"clip": clip, "edge": edge.to_ascii_lowercase()}));
         assert_eq!(round_trip, lower_case, "locate accepts the edge returned by hit");
         let h = hit(&mut d, x, json!({"command": true}));
-        assert_eq!(h["kind"], "ripple", "Cmd at x {x}: {h}");
+        assert_eq!(h["kind"], "inPlace", "Cmd at x {x}: {h}");
+        let h = hit(&mut d, x, json!({"shift": true}));
+        assert_eq!(h["kind"], "ripple", "Shift at x {x}: {h}");
     }
     let mid = (x0 + cut) / 2.0;
     d.hover(pos2(mid, y));

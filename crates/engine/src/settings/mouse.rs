@@ -71,7 +71,7 @@ pub struct MousePrefs {
 impl Default for MousePrefs {
     fn default() -> Self {
         Self {
-            end: HeldKeys { shift: EndJob::InPlace, alt: EndJob::OneSide, cmd: EndJob::Ripple },
+            end: HeldKeys { shift: EndJob::Ripple, alt: EndJob::OneSide, cmd: EndJob::InPlace },
             body: HeldKeys { shift: BodyJob::TrackOnly, alt: BodyJob::Copy, cmd: BodyJob::Insert },
             click: HeldKeys { shift: ClickJob::Toggle, alt: ClickJob::OneSide, cmd: ClickJob::ToggleOneSide },
             razor_all_tracks: HeldKeys { shift: true, alt: false, cmd: false },

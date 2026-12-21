@@ -33,9 +33,9 @@ fn a_job_picked_for_shift_is_kept_on_ok_and_dropped_on_cancel() {
         assert!(d.says("Drag a clip's end"), "the Selection tool's gestures");
         d.press("shortcuts.mod.Shift");
         d.press("shortcuts.mouse.open.end");
-        d.press("shortcuts.mouse.pick.end.shift.ripple");
+        d.press("shortcuts.mouse.pick.end.shift.inPlace");
         d.press(end);
-        assert_eq!(d.app().session.prefs.mouse.end.shift == EndJob::Ripple, end == "shortcuts.ok", "{end}");
+        assert_eq!(d.app().session.prefs.mouse.end.shift == EndJob::InPlace, end == "shortcuts.ok", "{end}");
     }
 }
 
