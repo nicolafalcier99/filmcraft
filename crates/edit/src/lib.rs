@@ -85,8 +85,10 @@ pub enum TrimMode {
     Ripple,
     /// A regular trim that goes past the clip beside it, which gives up what the edge covers (Option held).
     Overwrite,
-    /// The clip keeps its start and no other clip moves: the In edge takes media away at the head and the clip's end
-    /// moves instead, so the gap opens after it. The Out edge is a regular trim.
+    /// No other clip moves, and the end of the clip that is not dragged stays where it is. The In edge takes media away
+    /// at the head and the clip's end moves instead, so the gap opens after it; the Out edge takes media away at the
+    /// tail and the clip's start moves instead, so the gap opens before it. Dragged outward, the clip grows from the
+    /// other end, up to the clip beside it.
     InPlace,
 }
 
@@ -829,7 +831,12 @@ pub fn clamp_trim(seq: &Sequence, clip: ClipId, edge: Edge, mode: TrimMode, delt
         }
         Edge::Out => {
             let lo = -(it.duration - ctx.min_duration);
-            let mut hi = if matches!(mode, TrimMode::Regular | TrimMode::InPlace) { next_start - it.end() } else { Tick::MAX };
+            let mut hi = match mode {
+                TrimMode::Regular => next_start - it.end(),
+                // the start grows back instead, up to the previous clip
+                TrimMode::InPlace => it.start - prev_end,
+                _ => Tick::MAX,
+            };
             if it.reverse && it.frame_hold.is_none() {
                 // a reversed clip's Out edge consumes media before source_in
                 hi = hi.min(Tick((head(ctx, it).0 as f64 / speed).floor() as i64));
@@ -953,6 +960,10 @@ pub fn trim(seq: &mut Sequence, clip: ClipId, edge: Edge, mode: TrimMode, delta:
     {
         let (_, it) = work.find_item_mut(clip).ok_or(EditError::NoItem(clip))?;
         move_edge(it, edge, d, matches!(mode, TrimMode::Regular | TrimMode::Overwrite));
+        if mode == TrimMode::InPlace && edge == Edge::Out {
+            // the clip's end stays: what the tail gains or loses, the start loses or gains
+            it.start -= d;
+        }
     }
     if mode == TrimMode::Ripple {
         let (at, shift) = match edge {

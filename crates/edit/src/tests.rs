@@ -594,9 +594,10 @@ fn held_regular_in_trim_stops_at_previous_clip() {
     fx.seq.check().unwrap();
 }
 
-/// "Trim, stay in place": the clip keeps its start and no other clip moves, whichever end is dragged.
+/// "Trim, stay in place": no other clip moves, and the end that is not dragged stays where it is: the left end dragged
+/// keeps the clip's start, the right end dragged keeps the clip's end.
 #[test]
-fn an_in_place_trim_keeps_the_start_and_the_clips_around() {
+fn an_in_place_trim_keeps_the_far_end_and_the_clips_around() {
     let mut fx = Fx::new();
     let v = fx.v(0);
     fx.put(v, 0, 10, 0);
@@ -612,9 +613,29 @@ fn an_in_place_trim_keeps_the_start_and_the_clips_around() {
     trim(&mut fx.seq, b, Edge::In, TrimMode::InPlace, f(-100), &mut Fx::ctx(&mut n)).unwrap();
     assert_eq!(fx.spans(v), vec![(0, 10), (10, 30), (40, 10)]);
     assert_eq!(fx.seq.find_item(b).unwrap().1.source_in, f(90));
-    // the right end is a plain trim
-    trim(&mut fx.seq, b, Edge::Out, TrimMode::InPlace, f(-10), &mut Fx::ctx(&mut n)).unwrap();
-    assert_eq!(fx.spans(v), vec![(0, 10), (10, 20), (40, 10)]);
+    // the right end dragged left: the tail goes, the clip's end stays and the gap opens before it
+    let d = trim(&mut fx.seq, b, Edge::Out, TrimMode::InPlace, f(-10), &mut Fx::ctx(&mut n)).unwrap();
+    assert_eq!(d, f(-10));
+    assert_eq!(fx.spans(v), vec![(0, 10), (20, 20), (40, 10)]);
+    assert_eq!(fx.seq.find_item(b).unwrap().1.source_in, f(90), "the media at the clip's start is the same, only its tail is gone");
+    // dragged right as far as it goes: the clip grows backwards up to the clip before it, never over it
+    trim(&mut fx.seq, b, Edge::Out, TrimMode::InPlace, f(100), &mut Fx::ctx(&mut n)).unwrap();
+    assert_eq!(fx.spans(v), vec![(0, 10), (10, 30), (40, 10)]);
+}
+
+/// The right end's in-place trim stops where the media ends, as the left end's stops at its start: the clip's end
+/// stays and its start moves back only as far as the media after its tail goes.
+#[test]
+fn a_right_end_in_place_trim_stops_at_the_end_of_the_media() {
+    let mut fx = Fx::new();
+    let v = fx.v(0);
+    fx.put(v, 0, 10, 0);
+    // 990 frames of media in, 20 on the timeline: ten frames of media are left after its tail
+    let c = fx.put(v, 30, 20, 970);
+    let mut n = fx.next;
+    let d = trim(&mut fx.seq, c, Edge::Out, TrimMode::InPlace, f(100), &mut Fx::ctx(&mut n)).unwrap();
+    assert_eq!(d, f(10));
+    assert_eq!(fx.spans(v), vec![(0, 10), (20, 30)]);
 }
 
 /// An in-place trim cannot take media from before the file starts.
