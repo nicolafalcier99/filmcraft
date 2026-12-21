@@ -251,7 +251,14 @@ fn zoom(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which) {
     zooms.push(Entry::new(ZoomPick::Fit, tl!("Fit")).key("fit"));
     zooms.push(Entry::separator());
     zooms.extend(ZOOMS.iter().enumerate().map(|(i, (key, _))| Entry::new(ZoomPick::Level(i), format!("{key}%")).key(*key)));
-    if let Some(pick) = Select::new(tl!("Select Zoom Level"), Bind::given(current), &zooms).automation_key(format!("{prefix}.zoom")).show(ui).value().copied() {
+    let shown = Select::new(tl!("Select Zoom Level"), Bind::given(current), &zooms).automation_key(format!("{prefix}.zoom")).show(ui);
+    // A click of the mouse wheel on the select sets Fit, whatever the zoom is (Nick, 2026-12-21).
+    let wheel_click =
+        ui.input(|i| i.pointer.button_clicked(egui::PointerButton::Middle) && i.pointer.interact_pos().is_some_and(|at| shown.response.rect.contains(at)));
+    if wheel_click {
+        dispatch(app, ui.ctx(), which, "magnification.fit");
+    }
+    if let Some(pick) = shown.value().copied() {
         match pick {
             ZoomPick::Fit => dispatch(app, ui.ctx(), which, "magnification.fit"),
             ZoomPick::Level(i) => dispatch(app, ui.ctx(), which, &format!("magnification.{}", ZOOMS[i].0)),

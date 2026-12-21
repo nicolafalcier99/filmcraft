@@ -397,3 +397,36 @@ fn zoom_stands_by_the_time_and_resolution_by_the_duration() {
     assert!(zoom[1] >= time[1] + time[3] - 1.0 && res[1] >= time[1] + time[3] - 1.0, "narrow: under the times");
     assert!((centre_y(zoom) - centre_y(res)).abs() < zoom[3] / 2.0 && res[0] > zoom[0], "narrow: together on one line, Zoom first");
 }
+
+/// A click of the mouse wheel on a monitor's Zoom select sets the zoom to Fit (Nick, 2026-12-21), on both monitors;
+/// the ordinary click still opens the list and leaves the zoom as it is.
+#[test]
+fn a_wheel_click_on_the_zoom_select_sets_fit() {
+    let mut d = Driver::demo();
+    let item = d.app().session.project.items.values().find(|i| i.name == "Ocean_Sunset.mp4").map(|i| i.id.0).expect("a video clip in the demo");
+    d.exec("source.open", json!({"item": item}));
+    d.frames(4);
+    for monitor in ["program", "source"] {
+        let fit = d.rect(&format!("{monitor}.picture"));
+        d.ok("ui.menu.invoke", json!({"id": "view.magnification.200", "params": {"monitor": monitor}}));
+        d.frames(3);
+        let zoomed = d.rect(&format!("{monitor}.picture"));
+        assert!(zoomed != fit, "{monitor}: the premise: 200 % changes the picture: {fit:?} → {zoomed:?}");
+
+        d.ok("ui.click", json!({"id": format!("{monitor}.zoom"), "button": "middle"}));
+        d.frames(4);
+        let after = d.rect(&format!("{monitor}.picture"));
+        for k in 0..4 {
+            assert!((after[k] - fit[k]).abs() < 1.0, "{monitor}: the wheel click set Fit: {fit:?} → {after:?}");
+        }
+
+        d.ok("ui.menu.invoke", json!({"id": "view.magnification.200", "params": {"monitor": monitor}}));
+        d.frames(3);
+        d.ok("ui.click", json!({"id": format!("{monitor}.zoom")}));
+        d.frames(3);
+        let kept = d.rect(&format!("{monitor}.picture"));
+        assert!(kept != fit, "{monitor}: an ordinary click leaves the zoom: {kept:?}");
+        d.ok("ui.key", json!({"key": "Escape"}));
+        d.frames(3);
+    }
+}
