@@ -1764,46 +1764,66 @@ fn a_speed_change_keeps_the_picture_on_frames() {
 }
 
 /// Rate Stretch with Shift on a selection: the edge the user drags lands where the pointer put it, `delta` from where it
-/// was, wherever the dragged clip sits in the block. The factor every clip takes is the new distance from the block's
-/// fixed end to that edge over the old one.
+/// was, and every other clip keeps its own fixed end (its start for an Out edge, its end for an In edge) and takes the
+/// dragged clip's factor on its own length.
 #[test]
-fn a_group_rate_stretch_moves_the_dragged_edge_by_the_delta() {
+fn a_group_rate_stretch_moves_the_dragged_edge_by_the_delta_and_the_others_keep_their_place() {
+    let mut fx = Fx::new();
+    let (v1, v2) = (fx.v(0), fx.v(1));
+    let a = fx.put(v1, 0, 48, 0);
+    let b = fx.put(v2, 60, 48, 0);
+    let mut n = fx.next;
+    rate_stretch_group(&mut fx.seq, &[a, b], b, Edge::Out, f(24), &mut Fx::ctx(&mut n)).unwrap();
+    assert_eq!(fx.spans(v2), vec![(60, 72)], "the dragged clip's Out edge goes from 108 to 132");
+    assert_eq!(fx.spans(v1), vec![(0, 72)], "the other clip keeps its start and takes the same factor, 72/48");
+    fx.seq.check().unwrap();
+
+    let mut fx = Fx::new();
+    let (v1, v2) = (fx.v(0), fx.v(1));
+    let a = fx.put(v1, 48, 48, 0);
+    let b = fx.put(v2, 120, 48, 0);
+    let mut n = fx.next;
+    rate_stretch_group(&mut fx.seq, &[a, b], a, Edge::In, f(-24), &mut Fx::ctx(&mut n)).unwrap();
+    assert_eq!(fx.spans(v1), vec![(24, 72)], "the dragged clip's In edge goes from 48 to 24, its end stays");
+    assert_eq!(fx.spans(v2), vec![(96, 72)], "the other clip keeps its end, 168, and is 72/48 as long");
+    fx.seq.check().unwrap();
+}
+
+/// Clips that touch cannot be made longer together: the one before would run into the next, so nothing moves. Made
+/// shorter, each keeps its start and a gap opens between them.
+#[test]
+fn a_group_rate_stretch_of_touching_clips_stops_when_lengthening_and_leaves_a_gap_when_shortening() {
     let mut fx = Fx::new();
     let v1 = fx.v(0);
     let a = fx.put(v1, 0, 48, 0);
     let b = fx.put(v1, 48, 48, 0);
+    let before = fx.seq.clone();
     let mut n = fx.next;
     rate_stretch_group(&mut fx.seq, &[a, b], b, Edge::Out, f(24), &mut Fx::ctx(&mut n)).unwrap();
-    assert_eq!(fx.spans(v1), vec![(0, 60), (60, 60)], "the second clip's Out edge goes from 96 to 120, both by 120/96");
-    fx.seq.check().unwrap();
-
-    let mut fx = Fx::new();
-    let v1 = fx.v(0);
-    let a = fx.put(v1, 48, 48, 0);
-    let b = fx.put(v1, 96, 48, 0);
-    let mut n = fx.next;
-    rate_stretch_group(&mut fx.seq, &[a, b], a, Edge::In, f(-24), &mut Fx::ctx(&mut n)).unwrap();
-    assert_eq!(fx.spans(v1), vec![(24, 60), (84, 60)], "the first clip's In edge goes from 48 to 24, the block keeps its end");
+    assert_eq!(fx.seq, before, "the first clip would run into the second: nothing moves");
+    rate_stretch_group(&mut fx.seq, &[a, b], b, Edge::Out, f(-24), &mut Fx::ctx(&mut n)).unwrap();
+    assert_eq!(fx.spans(v1), vec![(0, 24), (48, 24)], "each keeps its start and is half as long");
     fx.seq.check().unwrap();
 }
 
-/// A selected clip stays on its own side of a clip the selection does not hold: the block stops before it instead of
-/// carrying the selected clip past it.
+/// A selected clip stays on its own side of a clip the selection does not hold: the stretch stops before it instead of
+/// carrying the selected clip past it, and the other clips take the factor that fits.
 #[test]
 fn a_group_rate_stretch_does_not_carry_a_clip_past_one_it_does_not_hold() {
     let mut fx = Fx::new();
-    let v1 = fx.v(0);
+    let (v1, v2) = (fx.v(0), fx.v(1));
     let a = fx.put(v1, 0, 10, 0);
-    let b = fx.put(v1, 20, 10, 0);
-    fx.put(v1, 35, 5, 0);
+    fx.put(v1, 25, 5, 0);
+    let b = fx.put(v2, 20, 10, 0);
     let mut n = fx.next;
     rate_stretch_group(&mut fx.seq, &[a, b], a, Edge::Out, f(20), &mut Fx::ctx(&mut n)).unwrap();
-    assert_eq!(fx.spans(v1), vec![(0, 11), (22, 11), (35, 5)], "B ends at 33, before the unselected clip at 35");
+    assert_eq!(fx.spans(v1), vec![(0, 25), (25, 5)], "A ends at 25, where the clip it does not hold starts");
+    assert_eq!(fx.spans(v2), vec![(20, 25)], "B keeps its start and takes the same factor, 2.5");
     fx.seq.check().unwrap();
 }
 
-/// Edges round to frames, so a longer stretch can fit where a shorter one does not: a one-frame clip of the block
-/// rounds to no frame at one length of the block and to one frame at the next. The stretch is the longest that fits,
+/// Edges round to frames, so a longer stretch can fit where a shorter one does not: a one-frame clip of the group
+/// rounds to no frame at one length of the dragged clip and to one frame at the next. The stretch is the longest that fits,
 /// not the one a halving search lands on.
 #[test]
 fn a_group_rate_stretch_takes_the_longest_stretch_that_fits() {
@@ -1813,7 +1833,7 @@ fn a_group_rate_stretch_takes_the_longest_stretch_that_fits() {
     let short = fx.put(v2, 2, 1, 0);
     let mut n = fx.next;
     rate_stretch_group(&mut fx.seq, &[lead, short], lead, Edge::Out, f(-9), &mut Fx::ctx(&mut n)).unwrap();
-    assert_eq!((fx.spans(v1), fx.spans(v2)), (vec![(0, 2)], vec![(0, 1)]), "eight frames shorter: nine would leave the short clip no frame");
+    assert_eq!((fx.spans(v1), fx.spans(v2)), (vec![(0, 6)], vec![(2, 1)]), "four frames shorter: five would leave the short clip no frame");
 }
 
 /// A sound that starts between two frames before the pictures of the block: the pictures still start and end on frames,
@@ -1872,9 +1892,9 @@ fn a_group_rate_stretch_lands_on_frames_at_a_rate_with_no_whole_tick_frame() {
         let rate = FrameRate::new(fps, 1);
         let mut fx = Fx::new();
         fx.seq.settings.frame_rate = rate;
-        let v1 = fx.v(0);
+        let (v1, v2) = (fx.v(0), fx.v(1));
         let a = fx.put(v1, 0, 48, 0);
-        let b = fx.put(v1, 48, 48, 0);
+        let b = fx.put(v2, 48, 48, 0);
         for (clip, from, to) in [(a, 0, 1001), (b, 1001, 2003)] {
             let (_, it) = fx.seq.find_item_mut(clip).unwrap();
             it.start = rate.tick_of(from);

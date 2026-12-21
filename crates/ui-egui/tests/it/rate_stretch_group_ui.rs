@@ -1,5 +1,5 @@
 //! The Rate Stretch tool with Shift on a selection of several clips: dragging one selected clip's edge stretches every
-//! selected clip as a block, each by the same factor on its own length and speed.
+//! selected clip, each by the same factor on its own length and speed, every clip keeping its own start.
 
 use crate::support::{Drive, Launch, builder, demo_session, driver};
 use filmcraft_project::ClipId;
@@ -50,20 +50,35 @@ fn two_selected() -> (Driver, u64, u64) {
     (d, ids[0], ids[1])
 }
 
-/// Shift-dragging the second clip's Out edge grows both selected clips by the same factor: the first one too, the block
-/// keeps its start, and the two still touch.
+/// The first and third clips of V1 selected with the others lifted out, so the two have a gap between them and room to
+/// grow: (first, second selected).
+fn two_apart() -> (Driver, u64, u64) {
+    let mut d = Driver::open(demo_session(), builder().with_size(egui::vec2(1600.0, 1000.0)));
+    let ids: Vec<u64> = d.app().session.active_sequence().unwrap().video_tracks[0].items.iter().map(|it| it.id.0).collect();
+    let others: Vec<u64> = ids.iter().copied().enumerate().filter(|(n, _)| *n != 0 && *n != 2).map(|(_, id)| id).collect();
+    d.exec("timeline.select", json!({"clips": others}));
+    d.exec("edit.clear", json!({}));
+    d.exec("timeline.select", json!({"clips": [ids[0], ids[2]]}));
+    d.ok("ui.set", json!({"tool": "RateStretch"}));
+    d.frames(3);
+    (d, ids[0], ids[2])
+}
+
+/// Shift-dragging a selected clip's Out edge grows both selected clips by the same factor, each keeping its own start,
+/// so the gap between them stays open and neither is carried to another place.
 #[test]
-fn shift_dragging_an_edge_stretches_every_selected_clip_as_a_block() {
-    let (mut d, first, second) = two_selected();
+fn shift_dragging_an_edge_stretches_every_selected_clip_and_keeps_each_start() {
+    let (mut d, first, second) = two_apart();
     let before = (d.state(first), d.state(second));
     let edge = d.ok("ui.timeline.locate", json!({"clip": second, "edge": "out"}));
     let at = egui::pos2(edge["x"].as_f64().unwrap() as f32 - 1.0, edge["y"].as_f64().unwrap() as f32);
     d.edge_drag(at, 60.0, true);
     let after = (d.state(first), d.state(second));
-    assert_eq!(after.0.0, before.0.0, "the block keeps its start");
+    assert_eq!(after.0.0, before.0.0, "the first clip keeps its start");
+    assert_eq!(after.1.0, before.1.0, "the dragged clip keeps its start");
     assert!(after.1.1 > before.1.1, "the dragged clip got longer: {before:?} then {after:?}");
     assert!(after.0.1 > before.0.1, "the other selected clip got longer too: {before:?} then {after:?}");
-    assert_eq!(after.1.0, after.0.0 + after.0.1, "the clips still touch");
+    assert!(after.0.0 + after.0.1 <= after.1.0, "the gap between them stays open");
     let factor = |b: Tick, a: Tick| a.0 as f64 / b.0 as f64;
     assert!((factor(before.0.1, after.0.1) - factor(before.1.1, after.1.1)).abs() < 0.05, "both by the same factor");
     assert!(after.0.2 < before.0.2 && after.1.2 < before.1.2, "both play slower");

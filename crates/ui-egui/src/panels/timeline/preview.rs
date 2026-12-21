@@ -373,7 +373,7 @@ impl LineGesture {
         LineGesture {
             // only the drag that moves several clips reads so: one left from a drag that never ended (its lane went
             // away under the pointer) says nothing about this one
-            tip: position.and_then(|p| match app.volumes_drag.as_ref().filter(|drag| gesture == Some(drag.id)) {
+            tip: position.and_then(|p| match app.volumes_drag.as_ref().filter(|drag| gesture == Some(drag.id) && drag.together) {
                 Some(drag) => Some(change(drag, p)),
                 None => line_tip(app, owner, p),
             }),
@@ -959,10 +959,10 @@ mod tests {
         assert!(p.span(right).is_some(), "Shift again: the block");
     }
 
-    /// Rate Stretch with Shift on a selection of two touching clips: the cut between them moves, and the preview draws
-    /// the transition on it where the release puts it, not where it was.
+    /// Rate Stretch with Shift that shortens a selection of two touching clips: each keeps its start, so the cut between
+    /// them opens; the release drops the transition on it, and the preview stops drawing it before the release.
     #[test]
-    fn a_group_rate_stretch_draws_the_transition_on_the_moved_cut() {
+    fn a_group_rate_stretch_that_opens_the_cut_between_its_clips_drops_the_transition_in_the_preview() {
         let (mut app, seq) = demo();
         let (left, right) = seq.video_tracks.iter().find_map(|t| t.items.windows(2).find(|w| w[0].end() == w[1].start).map(|w| (w[0].id, w[1].id))).unwrap();
         let applied = app.session.execute("sequence.applyVideoTransition", serde_json::json!({"clip": left.0, "edge": "out", "frames": 6})).unwrap();
@@ -973,10 +973,8 @@ mod tests {
         let p = update(&app, ClipEdit::Trim { clip: fw_clip(left), edge: ClipEdge::Out, kind: TrimKind::Stretch, delta, linked: false });
         let group = stretch_group(&app, left).unwrap();
         let after = filmcraft_engine::commands::rate_stretch_group_preview(&app.session, &group, left, filmcraft_edit::Edge::Out, delta, false).unwrap();
-        let (track, moved) = after.all_tracks().find_map(|t| t.transitions.iter().find(|x| x.id == id).map(|x| (t.id, x.range()))).unwrap();
-        let was = app.session.active_sequence().unwrap().all_tracks().find_map(|t| t.transitions.iter().find(|x| x.id == id).map(|x| x.range())).unwrap();
-        assert_ne!(moved, was, "fixture: the cut moves");
-        assert_eq!(p.transition(id), Some((moved.start, moved.end(), track)), "the transition is drawn on the moved cut");
+        assert!(!after.all_tracks().any(|t| t.transitions.iter().any(|x| x.id == id)), "fixture: the release drops the transition on the opened cut");
+        assert!(p.removes(id) && p.transition(id).is_none(), "the preview no longer draws the transition the release drops");
     }
 
     /// Rate Stretch with Shift that shortens a block pulls its last clip away from the unselected clip it touched: the
