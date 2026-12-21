@@ -109,6 +109,16 @@ fn held_streams(app: &FilmcraftApp, source: SourceDrag, mods: craft::keymap::Mod
     }
 }
 
+/// The streams Option (the sound alone) or Control (the picture alone) ask of dragged Project items, as `(video, audio)`;
+/// `None` with neither or both held, the items go as they are.
+fn held_item_streams(mods: craft::keymap::Mods) -> Option<(bool, bool)> {
+    match (mods.alt, mods.ctrl) {
+        (true, false) => Some((false, true)),
+        (false, true) => Some((true, false)),
+        _ => None,
+    }
+}
+
 /// The `(video, audio)` destination track ids of a drop on the row `index` of `kind`: the other kind
 /// goes on the track of the same number, else the first.
 fn pair(seq: &Sequence, kind: TrackKind, index: usize, id: u64) -> (Value, Value) {
@@ -184,14 +194,18 @@ fn item_preview(app: &FilmcraftApp, seq: &Sequence, spot: &Spot, item: ItemId, s
 /// The preview of several Project items dropped together: the rows of each, one item after the other from the drop
 /// time on, as `timeline.place` lays them. They all go to the rows of the first, whose bands keep their names; the
 /// bands of the others end in the item's place in the drag (`dropPreview.A1.2`).
-fn items_preview(app: &FilmcraftApp, seq: &Sequence, spot: &Spot, items: &[ItemId]) -> Option<DropPreview> {
-    let dest = destination(app, seq, spot, *items.first()?, None)?;
+fn items_preview(app: &FilmcraftApp, seq: &Sequence, spot: &Spot, items: &[ItemId], held: Option<(bool, bool)>) -> Option<DropPreview> {
+    let first = *items.first()?;
+    // the streams the held keys ask of the first item stand for the drop's destination, as a Source drag's do
+    let carried = held.map(|(video, audio)| SourceDrag { item: first, range: spans(app, seq, first, None).1, video, audio });
+    let dest = destination(app, seq, spot, first, carried)?;
+    let (video, audio) = held.unwrap_or((true, true));
     let rate = seq.settings.frame_rate;
     let mut all = Vec::new();
     let mut cursor = spot.at;
     for (n, item) in items.iter().enumerate() {
         let (_, range) = spans(app, seq, *item, None);
-        let lanes = app.session.placement_lanes(*item, range, true, true);
+        let lanes = app.session.placement_lanes(*item, range, video, audio);
         // `timeline.place` snaps each clip's start and end (from the unrounded length) to the frame grid, at least a
         // frame apart (an unnested sequence's clips go in as long as they are), and the next item starts where the
         // previous clip ended
@@ -308,7 +322,7 @@ pub(crate) fn rule(app: &FilmcraftApp) -> impl Fn(&DropHover<'_, DragPayload>) -
         let seq = app.session.active_sequence()?;
         let spot = Spot::of_hover(hover);
         match hover.payload {
-            DragPayload::Item(items) => items_preview(app, seq, &spot, items),
+            DragPayload::Item(items) => items_preview(app, seq, &spot, items, held_item_streams(hover.mods)),
             DragPayload::Source(source) => item_preview(app, seq, &spot, source.item, Some(held_streams(app, *source, hover.mods))),
             DragPayload::Template(_) => template_preview(app, seq, &spot),
             DragPayload::Effect(effect) => effect_preview(app, seq, &spot, effect),
@@ -348,8 +362,8 @@ pub(crate) fn apply(app: &mut FilmcraftApp, ctx: &egui::Context, drop: &Timeline
     let spot = Spot::of_drop(drop);
     if let Some(payload) = drop.payload.downcast_ref::<DragPayload>() {
         match payload {
-            DragPayload::Item(items) => place_items(app, ctx, &spot, items, None),
-            DragPayload::Source(source) => place_items(app, ctx, &spot, &[source.item], Some(held_streams(app, *source, drop.mods))),
+            DragPayload::Item(items) => place_items(app, ctx, &spot, items, None, held_item_streams(drop.mods)),
+            DragPayload::Source(source) => place_items(app, ctx, &spot, &[source.item], Some(held_streams(app, *source, drop.mods)), None),
             DragPayload::Template(template) => apply_template(app, &spot, template),
             DragPayload::Effect(effect) => apply_effect(app, &spot, effect),
             DragPayload::Files(paths) => place_browser_files(app, ctx, &spot, paths),
@@ -365,11 +379,13 @@ fn fail(app: &mut FilmcraftApp, e: impl ToString) {
 }
 
 /// Places the dropped items as one edit: several selected items go back to back.
-fn place_items(app: &mut FilmcraftApp, ctx: &egui::Context, spot: &Spot, items: &[ItemId], source: Option<SourceDrag>) {
+fn place_items(app: &mut FilmcraftApp, ctx: &egui::Context, spot: &Spot, items: &[ItemId], source: Option<SourceDrag>, held: Option<(bool, bool)>) {
     let Some(first) = items.first() else { return };
     let params = {
         let Some(seq) = app.session.active_sequence() else { return };
-        let Some(dest) = destination(app, seq, spot, *first, source) else { return };
+        // the streams the held keys ask of dragged Project items stand for the drop's destination, as a Source drag's do
+        let carried = source.or_else(|| held.map(|(video, audio)| SourceDrag { item: *first, range: spans(app, seq, *first, None).1, video, audio }));
+        let Some(dest) = destination(app, seq, spot, *first, carried) else { return };
         let (video, audio) = match dest {
             Dest::Row { kind, index, id } => pair(seq, kind, index, id),
             // the other stream goes on the track of the same number, or on a new one as well
@@ -386,6 +402,9 @@ fn place_items(app: &mut FilmcraftApp, ctx: &egui::Context, spot: &Spot, items: 
             params["duration"] = json!(source.range.duration.0);
             params["video"] = json!(source.video);
             params["audio"] = json!(source.audio);
+        } else if let Some((video, audio)) = held {
+            params["video"] = json!(video);
+            params["audio"] = json!(audio);
         }
         params
     };

@@ -368,3 +368,33 @@ fn a_marked_part_under_half_a_sequence_frame_previews_the_one_frame_clip_the_dro
     let expected = (placed.0 as f64 / filmcraft_time::TICKS_PER_SECOND as f64 * pps) as f32;
     assert!((previewed - expected).abs() < expected * 0.05, "the preview is as long as the placed clip: {previewed} px, clip {expected} px");
 }
+
+/// A Project item dragged over the picture row with Option held, pressed once the drag is under way, previews and drops
+/// its sound alone; with Control its picture alone; with neither, both.
+#[test]
+fn holding_option_or_control_over_a_dragged_project_item_keeps_one_stream() {
+    for (held, shown, placed) in [
+        (egui::Modifiers::NONE, vec!["timeline.dropPreview.A1", "timeline.dropPreview.V1"], vec!["A1", "V1"]),
+        (egui::Modifiers { alt: true, ..Default::default() }, vec!["timeline.dropPreview.A1"], vec!["A1"]),
+        (egui::Modifiers { ctrl: true, ..Default::default() }, vec!["timeline.dropPreview.V1"], vec!["V1"]),
+    ] {
+        let mut d = Driver::demo();
+        let (item, from) = d.footage_item(true, true).expect("a footage item with picture and sound");
+        let row = d.rect("timeline.track.V1.target");
+        let panel = d.rect("panel.Timeline");
+        let to = egui::pos2(panel.min.x + d.harness.state().ui.timeline.header_w + 60.0, row.center().y);
+        let button = |pos, pressed, modifiers| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers };
+        d.send(egui::Event::PointerMoved(from));
+        d.send(button(from, true, Default::default()));
+        for k in 1..=12 {
+            d.send(egui::Event::PointerMoved(from.lerp(to, k as f32 / 12.0)));
+        }
+        d.send(egui::Event::ModifiersChanged(held));
+        d.frames(2);
+        let now = d.ids("timeline.dropPreview.");
+        assert_eq!(now, shown.iter().map(|s| s.to_string()).collect::<BTreeSet<_>>(), "{held:?}: the preview follows the key with the pointer still");
+        d.send(button(to, false, held));
+        d.frames(4);
+        assert_eq!(d.tracks_holding(item), placed.iter().map(|s| s.to_string()).collect::<BTreeSet<_>>(), "{held:?}: the drop lands the streams previewed");
+    }
+}

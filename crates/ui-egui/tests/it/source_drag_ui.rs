@@ -122,6 +122,40 @@ fn holding_option_or_control_while_dragging_from_the_source_changes_the_streams_
     assert_eq!(drag_holding(option, true), (1, 1), "Option let go before the drop: back to both");
 }
 
+/// How many elements the access tree names `id`.
+fn count(h: &Harness<'static, FilmcraftApp>, id: &str) -> usize {
+    craft::ui::runtime::windows::WindowHost::of(&h.ctx).access_tree_view(egui::ViewportId::ROOT).expect("access tree").find_key(id).len()
+}
+
+/// The blue bands the Timeline shows while a Source drag is over its picture row, as `(picture, sound)` counts, with the
+/// keys in `held` down and the pointer standing still: they follow the keys live, before any release.
+#[test]
+fn the_drop_preview_follows_option_and_control_while_the_pointer_stands_still() {
+    for control in ["source.drag.both", "source.picture"] {
+        let mut h = harness(5);
+        let from = control_rect(&h, control).center();
+        let panel = control_rect(&h, "panel.Timeline");
+        let row = control_rect(&h, "timeline.track.V1.target");
+        let to = egui::pos2(panel.min.x + h.state().ui.timeline.header_w + 60.0, row.center().y);
+        pointer(&mut h, from, Some(true));
+        pointer(&mut h, from + egui::vec2(0.0, 9.0), None);
+        pointer(&mut h, to, None);
+        pointer(&mut h, to + egui::vec2(2.0, 0.0), None);
+        let bands = |h: &Harness<'static, FilmcraftApp>| (count(h, "timeline.dropPreview.V1"), count(h, "timeline.dropPreview.A1"));
+        assert_eq!(bands(&h), (1, 1), "{control}: no key: picture and sound");
+        for (held, want, what) in [
+            (egui::Modifiers { alt: true, ..Default::default() }, (0, 1), "Option: the sound alone"),
+            (egui::Modifiers { ctrl: true, ..Default::default() }, (1, 0), "Control: the picture alone"),
+            (egui::Modifiers::NONE, (1, 1), "keys let go: both again"),
+        ] {
+            h.input_mut().events.push(egui::Event::ModifiersChanged(held));
+            step(&mut h);
+            step(&mut h);
+            assert_eq!(bands(&h), want, "{control}: {what}");
+        }
+    }
+}
+
 #[test]
 fn drag_captures_marked_range_before_later_marker_changes() {
     let mut h = harness(5);
