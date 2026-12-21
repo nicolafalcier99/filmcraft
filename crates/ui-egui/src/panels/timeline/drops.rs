@@ -72,10 +72,22 @@ fn destination(app: &FilmcraftApp, seq: &Sequence, spot: &Spot, item: ItemId, so
     };
     if let Some(id) = spot.track {
         let track = seq.track(TrackId(id.0))?;
-        if !carries(track.kind) {
-            return None;
-        }
         let index = seq.tracks(track.kind).iter().position(|t| t.id == track.id)?;
+        if !carries(track.kind) {
+            // A drag that carries only the other stream (Option or Control changed it while it was over this row, or
+            // its own button asked for it) goes to that stream's track of the same number, so the pointer need not move.
+            let other = match track.kind {
+                TrackKind::Video => TrackKind::Audio,
+                TrackKind::Audio => TrackKind::Video,
+            };
+            if !carries(other) || source.is_none() {
+                return None;
+            }
+            let rows = seq.tracks(other);
+            let paired = rows.get(index).or(rows.first())?;
+            let index = rows.iter().position(|t| t.id == paired.id)?;
+            return Some(Dest::Row { kind: other, index, id: paired.id.0 });
+        }
         return Some(Dest::Row { kind: track.kind, index, id: track.id.0 });
     }
     let kind = kind_of(spot.new_track?)?;

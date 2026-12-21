@@ -83,6 +83,45 @@ fn source_drag_controls_place_each_stream_choice_and_preserve_range() {
     }
 }
 
+/// A drag from the Source monitor with `held` pressed once the drag is under way (as a user does), released over
+/// the picture row with `held` still down: what lands on the timeline as `(video clips, audio clips)`.
+fn drag_holding(held: egui::Modifiers, release_before_drop: bool) -> (usize, usize) {
+    let mut h = harness(5);
+    let from = control_rect(&h, "source.drag.both").center();
+    let panel = control_rect(&h, "panel.Timeline");
+    let row = control_rect(&h, "timeline.track.V1.target");
+    let to = egui::pos2(panel.min.x + h.state().ui.timeline.header_w + 60.0, row.center().y);
+    pointer(&mut h, from, Some(true));
+    pointer(&mut h, from + egui::vec2(0.0, 9.0), None);
+    h.input_mut().events.push(egui::Event::ModifiersChanged(held));
+    step(&mut h);
+    pointer(&mut h, to, None);
+    pointer(&mut h, to + egui::vec2(2.0, 0.0), None);
+    let up = if release_before_drop {
+        h.input_mut().events.push(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+        step(&mut h);
+        egui::Modifiers::NONE
+    } else {
+        held
+    };
+    h.input_mut().events.push(egui::Event::PointerButton { pos: to, button: egui::PointerButton::Primary, pressed: false, modifiers: up });
+    for _ in 0..3 {
+        step(&mut h);
+    }
+    let q = h.state().session.active_sequence().unwrap();
+    (q.video_tracks.iter().map(|t| t.items.len()).sum(), q.audio_tracks.iter().map(|t| t.items.len()).sum())
+}
+
+#[test]
+fn holding_option_or_control_while_dragging_from_the_source_changes_the_streams_dropped() {
+    let option = egui::Modifiers { alt: true, ..Default::default() };
+    let control = egui::Modifiers { ctrl: true, ..Default::default() };
+    assert_eq!(drag_holding(egui::Modifiers::NONE, false), (1, 1), "no key: picture and sound");
+    assert_eq!(drag_holding(option, false), (0, 1), "Option held to the drop: the sound alone");
+    assert_eq!(drag_holding(control, false), (1, 0), "Control held to the drop: the picture alone");
+    assert_eq!(drag_holding(option, true), (1, 1), "Option let go before the drop: back to both");
+}
+
 #[test]
 fn drag_captures_marked_range_before_later_marker_changes() {
     let mut h = harness(5);
