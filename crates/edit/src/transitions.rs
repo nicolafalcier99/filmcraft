@@ -191,13 +191,15 @@ pub fn keep_apart_since(track: &mut Track, before: Option<&Track>, frame: Tick) 
 pub fn fit(track: &Track, tr: &Transition, frame: Tick) -> Transition {
     let mut out = tr.clone();
     let plain = |c: Option<filmcraft_project::ClipId>| c.and_then(|c| track.item(c)).filter(|i| i.multicam.is_none());
-    // the one `add_transition` takes away for `tr`
+    // the one `add_transition` takes away for `tr`: its room counts only when it covered at least a frame of the clip,
+    // as a transition that starts (or ends) on its cut had none there and the two share the clip
     let replaced = track.transitions.iter().find(|x| x.id != tr.id && x.from == tr.from && x.to == tr.to && x.range().overlaps(&tr.range()));
     let (before, after) = neighbours(track, tr);
     let mut end = tr.end();
-    if let (Some(x), Some(_)) = (before, plain(tr.from))
+    if let (Some(x), Some(clip)) = (before, plain(tr.from))
         && let Some(old) = replaced
         && x.end() <= old.start
+        && old.start <= clip.end() - frame
         && x.end() > out.start
     {
         out.start = x.end();
@@ -206,9 +208,10 @@ pub fn fit(track: &Track, tr: &Transition, frame: Tick) -> Transition {
     {
         out.start = clip.start + keep;
     }
-    if let (Some(x), Some(_)) = (after, plain(tr.to))
+    if let (Some(x), Some(clip)) = (after, plain(tr.to))
         && let Some(old) = replaced
         && x.start >= old.end()
+        && old.end() >= clip.start + frame
         && x.start < end
     {
         end = x.start;
