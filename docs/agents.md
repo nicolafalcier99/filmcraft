@@ -460,6 +460,30 @@ Notes:
 - `timeline.move` takes linked partners along while Linked Selection is on: moving a picture
   clip moves its sound by the same offset (pass `"linked": false` to move only the listed clips).
   It returns `{"moved": [ids]}`, every clip that moved.
+- `timeline.trim` stops at the clip beside the edge. With `"overwrite": true` it goes over that clip,
+  as dragging an edge in the Timeline does: the clip gives up what the edge covers, and is removed
+  when it is covered whole or would keep less than a frame. `"clips": [ids]` trims a set by the same
+  amount; no clip of the set grows over another, and linked partners in it move together or stay as
+  they are, except that a clip on a locked track stays while its partners move. A clip that runs out
+  of media stops the whole set, unless it or a linked partner is stopped first by another clip of
+  the set or of `keep`: then the others go on. The set is taken as
+  given, with `clip`: linked partners are not added to it, and `linked` is not read. `"keep": [ids]`
+  names clips that are not trimmed, not even as linked partners or in `clips`, and never gone over:
+  the edge stops where one begins, or for a picture less than a frame before it where that is between
+  two frames. The Timeline sends the selected clips that the drag does not trim.
+  A `clips` or `keep` that is not an array of ids of clips in the active sequence is an error, as is
+  a `keep` with `clip` in it. `keep` is read only when the trim overwrites, and `clips`
+  when it overwrites or trims in place: a ripple or a plain trim ignores both, and only `clip` and
+  its linked partners are trimmed (`"mode": "ripple"` and `"mode": "inPlace"` win over
+  `"overwrite"`). The reply's `delta` is how far the edge of `clip` moved,
+  which can differ from what was asked: less where the edge stops, or more where a clip shorter than
+  a frame grows to one. A trim that shortens moves nothing when one of its clips is already shorter
+  than a frame.
+- `timeline.trim` with `"mode": "inPlace"` moves no other clip, and the edge named stays where it
+  is on the Timeline while the other end of the clip moves instead. `"edge": "in"` takes media away
+  at the head: the clip keeps its start and the gap opens after it. `"edge": "out"` takes it away at
+  the tail: the clip keeps its end and the gap opens before it. Dragged the other way the clip grows
+  from that other end, up to the clip beside it. `"clips": [ids]` trims that set by the same amount.
 - Without a window, `filmcraft-cli run script.jsonl` (lines of `{"id":"…","params":{…}}`) runs the
   same commands headlessly. See §2b for the rest of the CLI.
 

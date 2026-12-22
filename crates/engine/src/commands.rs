@@ -1,6 +1,7 @@
 //! The command registry. Ids follow Premiere's menu structure; every menu item, panel button,
 //! shortcut and timeline gesture maps to exactly one of these.
 
+use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
 use filmcraft_edit as edit;
@@ -102,7 +103,6 @@ pub fn command_specs() -> &'static [CommandSpec] {
 }
 
 pub fn find(id: &str) -> Option<&'static CommandSpec> {
-    use std::collections::HashMap;
     // The input hook and the menu bar ask about every command on every pass.
     // Index only the immutable definitions. Enablement still reads the live session.
     static BY_ID: OnceLock<HashMap<&'static str, &'static CommandSpec>> = OnceLock::new();
@@ -553,6 +553,23 @@ pub(crate) fn target_clips_p(s: &Session, p: &Value, cmd: &str) -> Result<Option
     }
     Ok(Some(ids.into_iter().map(ClipId).collect()))
 }
+
+/// The clips the list parameter `k` of `cmd` names, `None` when it is absent. A list that is present must be readable: a
+/// wrong type (`null` too), an element that is no integer or the id of no clip in the active sequence is an error (bad
+/// parameters of `cmd`), so that a clip the caller named is never left out unsaid. An empty list is allowed.
+fn clip_list_p(s: &Session, p: &Value, k: &str, cmd: &str) -> Result<Option<Vec<ClipId>>> {
+    let Some(list) = p.get(k) else { return Ok(None) };
+    let list = list.as_array().ok_or_else(|| bad(cmd, format!("`{k}` must be an array of clip ids")))?;
+    let ids: Vec<ClipId> =
+        list.iter().map(|v| v.as_u64().map(ClipId).ok_or_else(|| bad(cmd, format!("`{k}` elements must be integer clip ids")))).collect::<Result<_>>()?;
+    let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
+    let there: HashSet<ClipId> = seq.all_tracks().flat_map(|t| &t.items).map(|i| i.id).collect();
+    if let Some(missing) = ids.iter().find(|id| !there.contains(id)) {
+        return Err(bad(cmd, format!("`{k}` names no clip {} in the active sequence", missing.0)));
+    }
+    Ok(Some(ids))
+}
+
 /// The project items a destructive command was explicitly told to act on, as [`target_clips_p`]
 /// reads clips: `Ok(None)` only when neither `item` nor `items` is present (the caller then falls
 /// back to the selection, or to every item it acts on). A key that is present must be readable:
@@ -1142,7 +1159,8 @@ fn with_groups(s: &Session, clips: &[ClipId]) -> Vec<ClipId> {
 }
 
 /// The delta a trim of `clips` (a clip and its linked partners) can apply together: `delta`
-/// clamped by each one's media and neighbours.
+/// clamped by each one's media and neighbours. A clip shorter than a frame would have to grow where the others get
+/// shorter: it has nothing to give, so none of them moves.
 fn clamp_trim_linked(q: &filmcraft_project::Sequence, clips: &[ClipId], edge: Edge, mode: TrimMode, delta: Tick, ctx: &edit::EditCtx) -> Result<Tick> {
     let mut d = delta;
     let mut any = false;
@@ -1152,9 +1170,7 @@ fn clamp_trim_linked(q: &filmcraft_project::Sequence, clips: &[ClipId], edge: Ed
             Err(e) => return Err(e.into()),
             Ok(x) => {
                 any = true;
-                if x.abs() < d.abs() {
-                    d = x;
-                }
+                d = common_delta(d, x);
             }
         }
     }
@@ -1169,6 +1185,17 @@ fn clamp_trim_linked(q: &filmcraft_project::Sequence, clips: &[ClipId], edge: Ed
         d = Tick(d.0 / frame.0 * frame.0);
     }
     Ok(d)
+}
+
+/// The part of `delta` that a clip which can move by `own` allows: never more, and never the other way.
+fn common_delta(delta: Tick, own: Tick) -> Tick {
+    if own.0.signum() == -delta.0.signum() {
+        Tick::ZERO
+    } else if own.abs() < delta.abs() {
+        own
+    } else {
+        delta
+    }
 }
 
 /// How far a trim of `edge` moved the trimmed clip, from its range `before` and its length `after`:
@@ -1209,54 +1236,148 @@ pub fn trim_delta_linked(s: &Session, clip: ClipId, edge: Edge, mode: TrimMode, 
 }
 
 /// Trims `edge` of `clips` as one edit, each going over the clips outside the set that it reaches; returns the delta of
-/// `lead`. All stop where the first of them runs out of media. A clip never grows over another of the set: it and its
-/// linked partners stop where that one begins, and the others go on.
-fn over_trim(q: &mut filmcraft_project::Sequence, clips: &[ClipId], lead: ClipId, edge: Edge, delta: Tick, ctx: &mut edit::EditCtx) -> Result<Tick> {
-    let d = clamp_trim_linked(q, clips, edge, TrimMode::Overwrite, delta, ctx)?;
-    // the room up to the next clip of the set on the same track, per clip
-    let room = |id: ClipId| -> Option<(Tick, Option<u64>, bool)> {
-        let (tid, it) = q.find_item(id)?;
-        let track = q.track(tid)?;
-        let others = track.items.iter().filter(|o| o.id != id && clips.contains(&o.id));
-        let room = match edge {
-            Edge::Out => others.filter(|o| o.start >= it.end()).map(|o| o.start - it.end()).min(),
-            Edge::In => others.filter(|o| o.end() <= it.start).map(|o| it.start - o.end()).min(),
-        };
-        Some((room.unwrap_or(Tick::MAX), it.link, track.kind != TrackKind::Audio))
-    };
-    let rooms: Vec<(ClipId, Tick, Option<u64>, bool)> = clips.iter().filter_map(|c| room(*c).map(|(r, link, picture)| (*c, r, link, picture))).collect();
-    let growing = match edge {
-        Edge::Out => d > Tick::ZERO,
-        Edge::In => d < Tick::ZERO,
-    };
-    let frame = q.settings.frame_rate.frame_duration();
-    let mut applied = d;
-    for (id, own_room, link, picture) in &rooms {
-        // linked partners move together, so they share the tightest room
-        let linked = |o: &&(ClipId, Tick, Option<u64>, bool)| link.is_some() && o.2 == *link;
-        let tightest = rooms.iter().filter(linked).map(|o| o.1).fold(*own_room, Tick::min);
-        let mut own = d;
-        if growing && d.abs() > tightest {
-            own = if d > Tick::ZERO { tightest } else { -tightest };
-            // a picture stays on the frame grid, and its sound with it
-            if (*picture || rooms.iter().filter(linked).any(|o| o.3)) && frame > Tick::ZERO {
-                own = Tick(own.0 / frame.0 * frame.0);
+/// `lead`. A clip never grows over another of the set: it and its linked partners stop where that one begins (a picture
+/// less than a frame before it, where going further would take it off the frames), and the others go on. The clips of
+/// `keep` are not trimmed, and stop an edge in the same way. All stop where the first of them runs out of media, or
+/// reaches the start of the sequence, before it is stopped so.
+fn over_trim(
+    q: &mut filmcraft_project::Sequence,
+    clips: &[ClipId],
+    keep: &[ClipId],
+    lead: ClipId,
+    edge: Edge,
+    delta: Tick,
+    ctx: &edit::EditCtx,
+) -> Result<Tick> {
+    let trimmed: HashSet<ClipId> = clips.iter().copied().collect();
+    let held: HashSet<ClipId> = clips.iter().chain(keep).copied().collect();
+    let mut found = 0;
+    let mut unlocked: HashMap<ClipId, TrimmedClip> = HashMap::new();
+    for track in q.all_tracks() {
+        let on: Vec<(usize, &filmcraft_project::TrackItem)> = track.items.iter().enumerate().filter(|(_, i)| held.contains(&i.id)).collect();
+        for (n, &(at, it)) in on.iter().enumerate().filter(|(_, (_, i))| trimmed.contains(&i.id)) {
+            found += 1;
+            // a locked clip stays where it is, so it takes no part in its partners' room
+            if track.locked {
+                continue;
             }
-        }
-        if *id == lead {
-            applied = own;
-        }
-        match edit::trim(q, *id, edge, TrimMode::Overwrite, own, ctx) {
-            Err(edit::EditError::Locked) => continue,
-            Err(e) => return Err(e.into()),
-            Ok(_) => {}
+            let room = match edge {
+                Edge::Out => on.get(n + 1).map(|(_, o)| o.start - it.end()),
+                Edge::In => n.checked_sub(1).and_then(|p| on.get(p)).map(|(_, o)| it.start - o.end()),
+            };
+            unlocked.insert(it.id, TrimmedClip { id: it.id, track, at, room: room.unwrap_or(Tick::MAX), link: it.link });
         }
     }
+    if found < trimmed.len()
+        && let Some(gone) = clips.iter().find(|c| q.find_item(**c).is_none())
+    {
+        return Err(edit::EditError::NoItem(*gone).into());
+    }
+    if unlocked.is_empty() {
+        return Err(edit::EditError::Locked.into());
+    }
+    let clamp = |c: &TrimmedClip, delta: Tick| edit::clamp_trim_at(c.track, c.at, edge, TrimMode::Overwrite, delta, ctx).unwrap_or_default();
+    // how far a clip has grown that moved by `d`
+    let grown = |d: Tick| if edge == Edge::Out { d } else { -d };
+    let frame = q.settings.frame_rate.frame_duration();
+    // linked partners move together
+    let mut groups: Vec<Vec<&TrimmedClip>> = Vec::new();
+    let mut by_link: HashMap<u64, usize> = HashMap::new();
+    for c in clips.iter().filter_map(|c| unlocked.get(c)) {
+        let group = c.link.map_or(groups.len(), |link| *by_link.entry(link).or_insert(groups.len()));
+        match groups.get_mut(group) {
+            Some(group) => group.push(c),
+            None => groups.push(vec![c]),
+        }
+    }
+    // How far a group can grow: the tightest room of its clips. A picture takes of it what brings its edge to the last
+    // frame there, or whole frames where an edge between two frames gets further so. Its sound goes with it.
+    let reach = |group: &[&TrimmedClip]| {
+        let tightest = group.iter().map(|c| c.room).fold(Tick::MAX, Tick::min);
+        if tightest == Tick::MAX || frame <= Tick::ZERO {
+            return tightest;
+        }
+        let pictures = group.iter().filter(|c| c.track.kind != TrackKind::Audio).filter_map(|c| c.track.items.get(c.at));
+        let on_frame = pictures.map(|it| {
+            // the edge, counted in the direction it grows
+            let from = grown(if edge == Edge::Out { it.end() } else { it.start });
+            let to_frame = Tick((from + tightest).0.div_euclid(frame.0) * frame.0) - from;
+            to_frame.max(Tick(tightest.0 / frame.0 * frame.0))
+        });
+        on_frame.fold(tightest, Tick::min).max(Tick::ZERO)
+    };
+    let groups: Vec<(Vec<&TrimmedClip>, Tick)> = groups.into_iter().map(|group| (reach(&group), group)).map(|(reach, group)| (group, reach)).collect();
+    // how far a trim by `d` takes a group that can grow by `reach`
+    let held = |reach: Tick, d: Tick| grown(grown(d).min(reach));
+    // the media of a clip counts only as far as its group goes: one held before that does not stop the others
+    let mut d = delta;
+    for (group, reach) in &groups {
+        let own = held(*reach, d);
+        let least = group.iter().fold(own, |own, c| common_delta(own, clamp(c, own)));
+        if least != own {
+            d = least;
+        }
+    }
+    d = set_on_frames(d, frame, unlocked.values().map(|c| c.track.kind));
+    // no clip moves alone, also not one shorter than a frame that would grow to one
+    if d == Tick::ZERO {
+        return Ok(d);
+    }
+    let mut applied = d;
+    let mut moves: HashMap<TrackId, Vec<(usize, Tick)>> = HashMap::new();
+    for (group, reach) in &groups {
+        let own = held(*reach, d);
+        // A clip shorter than a frame grows to one frame. That growth must not go over another clip of the set, of this
+        // link or not, nor over one of `keep`, nor move one side of the link further than the other. Nor does a clip that
+        // plays past the end of its media, and is held, get shorter while the others grow. Where one would, the whole link
+        // is left as it is.
+        let moved: Vec<Tick> = group.iter().map(|c| clamp(c, own)).collect();
+        let whole =
+            moved.iter().all(|m| moved.first() == Some(m)) && group.iter().zip(&moved).all(|(c, m)| grown(*m) <= c.room && m.0.signum() != -d.0.signum());
+        for (c, moved) in group.iter().zip(moved) {
+            let moved = if whole { moved } else { Tick::ZERO };
+            // the delta the lead gets, which may differ from the one asked (a clip shorter than a frame grows to one)
+            if c.id == lead {
+                applied = moved;
+            }
+            moves.entry(c.track.id).or_default().push((c.at, moved));
+        }
+    }
+    // Every delta is known: no clip of the set changes what another may do. From the last clip of a track to the first,
+    // so that a clip that goes does not move the places of those still to be trimmed.
+    for track in q.all_tracks_mut() {
+        let Some(mut on) = moves.remove(&track.id) else { continue };
+        on.sort_unstable_by_key(|(at, _)| std::cmp::Reverse(*at));
+        for (at, moved) in on {
+            edit::overwrite_trim_at(track, at, edge, moved, frame);
+        }
+    }
+    q.check().map_err(edit::EditError::Other)?;
     Ok(applied)
+}
+
+/// `delta` of a set of clips on tracks of `kinds`: a picture in the set stands on frames, so the set moves by whole
+/// frames, toward zero to stay inside the limit. Sound alone keeps the time it was given (Edit Audio Between Frames).
+fn set_on_frames(delta: Tick, frame: Tick, mut kinds: impl Iterator<Item = TrackKind>) -> Tick {
+    if frame > Tick::ZERO && kinds.any(|kind| kind != TrackKind::Audio) { Tick(delta.0 / frame.0 * frame.0) } else { delta }
+}
+
+/// A clip of an overwrite trim: its place on its track, and the room up to the next clip there that the trim may not go
+/// over.
+struct TrimmedClip<'a> {
+    id: ClipId,
+    track: &'a filmcraft_project::Track,
+    at: usize,
+    room: Tick,
+    link: Option<u64>,
 }
 
 /// Trims `edge` of each of `clips` by `delta`, a delta every one of them can take; a clip on a locked track stays.
 fn trim_each(q: &mut filmcraft_project::Sequence, clips: &[ClipId], edge: Edge, mode: TrimMode, delta: Tick, ctx: &mut edit::EditCtx) -> Result<()> {
+    // a clip shorter than a frame would grow to one even when asked to move by nothing
+    if delta == Tick::ZERO {
+        return Ok(());
+    }
     for c in clips {
         match edit::trim(q, *c, edge, mode, delta, ctx) {
             Err(edit::EditError::Locked) => continue,
@@ -1279,20 +1400,31 @@ pub fn in_place_trim_preview(s: &Session, clips: &[ClipId], lead: ClipId, edge: 
     let before = q.find_item(lead).map(|(_, i)| i.range());
     let d = clamp_trim_linked(&q, clips, edge, TrimMode::InPlace, delta, &ctx)?;
     trim_each(&mut q, clips, edge, TrimMode::InPlace, d, &mut ctx)?;
+    // an edit drops the transitions of clips it moved apart (`Session::edit`)
+    q.all_tracks_mut().for_each(edit::remove_orphan_transitions);
     let after = q.find_item(lead).map(|(_, i)| i.duration);
     Ok((applied_trim_delta(before, after, edge, d), q))
 }
 
 /// The sequence as `timeline.trim` with `overwrite` leaves it, without editing anything, and the delta of `lead`: the
-/// Timeline's edge drag shows the clips beside giving way, as on release.
-pub fn overwrite_trim_preview(s: &Session, clips: &[ClipId], lead: ClipId, edge: Edge, delta: Tick) -> Result<(Tick, filmcraft_project::Sequence)> {
+/// Timeline's edge drag shows the clips beside giving way, as on release. `keep` names clips that never give way.
+pub fn overwrite_trim_preview(
+    s: &Session,
+    clips: &[ClipId],
+    keep: &[ClipId],
+    lead: ClipId,
+    edge: Edge,
+    delta: Tick,
+) -> Result<(Tick, filmcraft_project::Sequence)> {
     let mut q = s.active_sequence().ok_or(EngineError::NoSequence)?.clone();
     let durations = |id: ItemId| crate::media_duration(&s.project, &s.media, id);
     let starts = |id: ItemId| crate::media_start(&s.project, id);
     let mut next = s.project.next_id;
     let min_duration = q.settings.frame_rate.frame_duration();
-    let mut ctx = edit::EditCtx { next_id: &mut next, media_duration: &durations, media_start: &starts, min_duration };
-    let d = over_trim(&mut q, clips, lead, edge, delta, &mut ctx)?;
+    let ctx = edit::EditCtx { next_id: &mut next, media_duration: &durations, media_start: &starts, min_duration };
+    let d = over_trim(&mut q, clips, keep, lead, edge, delta, &ctx)?;
+    // an edit drops the transitions of clips it moved apart (`Session::edit`), as a shorter clip leaves its cut
+    q.all_tracks_mut().for_each(edit::remove_orphan_transitions);
     Ok((d, q))
 }
 
@@ -4127,12 +4259,12 @@ fn build() -> Vec<CommandSpec> {
             "Trim Edit",
             [],
             None,
-            r#"{"clip":id,"edge":"in|out","mode":"regular|ripple|inPlace","delta":ticks|"deltaFrames":i64,"linked":bool?,"overwrite":bool?,"clips":[id]?}"#,
+            r#"{"clip":id,"edge":"in|out","mode":"regular|ripple|inPlace","delta":ticks|"deltaFrames":i64,"linked":bool?,"overwrite":bool?,"clips":[id]?,"keep":[id]?}"#,
             has_seq,
             |s, p| {
                 let c = clip_p(p, "clip").ok_or_else(|| bad("timeline.trim", "need `clip`"))?;
                 let edge = if str_p(p, "edge") == Some("in") { Edge::In } else { Edge::Out };
-                // a regular trim asked to overwrite goes over the clip beside it (Option held on the edge)
+                // a regular trim asked to overwrite goes over the clip beside it (an edge drag in the Timeline)
                 let mode = match (str_p(p, "mode"), p.get("overwrite").and_then(Value::as_bool)) {
                     (Some("ripple"), _) => TrimMode::Ripple,
                     (Some("inPlace"), _) => TrimMode::InPlace,
@@ -4146,13 +4278,20 @@ fn build() -> Vec<CommandSpec> {
                     .or_else(|| p.get("deltaFrames").and_then(Value::as_i64).map(|f| s.sequence_rate().tick_of(f)))
                     .unwrap_or_default();
                 // `clips` names a set trimmed together (a selection), its linked partners already in it or left out on purpose
-                let mut clips = match p.get("clips").and_then(Value::as_array) {
-                    Some(set) if matches!(mode, TrimMode::Overwrite | TrimMode::InPlace) => set.iter().filter_map(Value::as_u64).map(ClipId).collect(),
-                    _ => with_links_p(s, p, c),
-                };
+                let set = matches!(mode, TrimMode::Overwrite | TrimMode::InPlace);
+                let named = if set { clip_list_p(s, p, "clips", "timeline.trim")? } else { None };
+                let mut clips = named.unwrap_or_else(|| with_links_p(s, p, c));
                 if !clips.contains(&c) {
                     clips.push(c);
                 }
+                // clips an overwrite trim stops at instead of going over them
+                let keep = if mode == TrimMode::Overwrite { clip_list_p(s, p, "keep", "timeline.trim")?.unwrap_or_default() } else { Vec::new() };
+                if keep.contains(&c) {
+                    return Err(bad("timeline.trim", "`keep` names `clip`, the clip to trim"));
+                }
+                // a clip named twice is trimmed once, and one of `keep` not at all
+                let mut seen: HashSet<ClipId> = keep.iter().copied().collect();
+                clips.retain(|id| seen.insert(*id));
                 // a ripple trim's step records the ripple id, whichever command runs it
                 let outer = s.command_origin.clone();
                 if mode == TrimMode::Ripple {
@@ -4180,7 +4319,7 @@ fn build() -> Vec<CommandSpec> {
                             crate::sequence_tools::ripple_markers(&mut q.markers, from, shift);
                         }
                     } else if mode == TrimMode::Overwrite {
-                        over_trim(q, &clips, c, edge, d, ctx)?;
+                        dd = over_trim(q, &clips, &keep, c, edge, d, ctx)?;
                     } else {
                         trim_each(q, &clips, edge, mode, dd, ctx)?;
                     }

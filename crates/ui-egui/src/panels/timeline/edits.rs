@@ -298,17 +298,21 @@ fn clip(app: &mut FilmcraftApp, event: &EditEvent<ClipEdit>) {
                 // the selection goes along, over the clips it reaches; Option (`linked` false) trims one side of a link
                 TrimKind::Trim => {
                     let at = if edge == "in" { craft::timeline::ClipEdge::In } else { craft::timeline::ClipEdge::Out };
-                    let (clips, delta) = super::preview::edge_drag(app, ClipId(clip.0), at, *delta, *linked);
-                    let clips: Vec<u64> = clips.iter().map(|c| c.0).collect();
-                    let params =
-                        json!({"clip": clip.0, "edge": edge, "mode": "regular", "delta": delta.0, "linked": linked, "overwrite": true, "clips": clips});
+                    let (clips, delta) = app.tl.preview.edge_release(app, ClipId(clip.0), at, *delta, *linked);
+                    let ids = |set: &[ClipId]| set.iter().map(|c| c.0).collect::<Vec<u64>>();
+                    let (trimmed, kept) = (ids(&clips.trimmed), ids(&clips.kept));
+                    let mut params =
+                        json!({"clip": clip.0, "edge": edge, "mode": "regular", "delta": delta.0, "linked": linked, "overwrite": true, "clips": trimmed});
+                    if !kept.is_empty() {
+                        params["keep"] = json!(kept);
+                    }
                     exec(app, "timeline.trim", params);
                 }
                 // the clips keep their starts; the selection goes along as it does for a plain trim
                 TrimKind::InPlace => {
                     let at = if edge == "in" { craft::timeline::ClipEdge::In } else { craft::timeline::ClipEdge::Out };
                     let (clips, _) = super::preview::edge_drag(app, ClipId(clip.0), at, Tick::ZERO, *linked);
-                    let clips: Vec<u64> = clips.iter().map(|c| c.0).collect();
+                    let clips: Vec<u64> = clips.trimmed.iter().map(|c| c.0).collect();
                     let params = json!({"clip": clip.0, "edge": edge, "mode": "inPlace", "delta": delta.0, "linked": linked, "clips": clips});
                     exec(app, "timeline.trim", params);
                 }

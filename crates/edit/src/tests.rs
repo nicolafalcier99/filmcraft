@@ -2117,3 +2117,50 @@ fn an_overwrite_trim_goes_over_the_clips_beside_it() {
     assert_eq!(fx.spans(v1), vec![(0, 20), (24, 6)], "shorter: a gap, the others stay where they are");
     fx.seq.check().unwrap();
 }
+
+/// An overwrite that would leave less than a frame of the clip beside it takes that clip whole: a remnant shorter than
+/// a frame could not be trimmed again. Sound, which a trim leaves between frames.
+#[test]
+fn an_overwrite_trim_leaves_no_clip_shorter_than_a_frame() {
+    let mut fx = Fx::new();
+    let a1 = fx.a(0);
+    let a = fx.put(a1, 0, 10, 40);
+    let b = fx.put(a1, 10, 10, 40);
+    let mut n = fx.next;
+    let half = Tick(f(1).0 / 2);
+    let d = trim(&mut fx.seq, b, Edge::In, TrimMode::Overwrite, -(f(10) - half), &mut Fx::ctx(&mut n)).unwrap();
+    assert_eq!(d, -(f(10) - half));
+    assert!(fx.seq.find_item(a).is_none(), "half a frame of the clip before is no clip");
+    let mut n = fx.next;
+    trim(&mut fx.seq, b, Edge::In, TrimMode::Overwrite, -half, &mut Fx::ctx(&mut n)).unwrap();
+    fx.seq.check().unwrap();
+    // the same on the other side
+    let c = fx.put(a1, 20, 10, 40);
+    let mut n = fx.next;
+    let d = trim(&mut fx.seq, b, Edge::Out, TrimMode::Overwrite, f(10) - half, &mut Fx::ctx(&mut n)).unwrap();
+    assert_eq!(d, f(10) - half);
+    assert!(fx.seq.find_item(c).is_none(), "half a frame of the clip after is no clip");
+    fx.seq.check().unwrap();
+}
+
+/// Sound cut between frames can be shorter than a frame. With no media before its start and no room there, its In edge
+/// has nowhere to go: the limits cross, and the trim leaves it as it is instead of panicking.
+#[test]
+fn an_in_trim_of_sound_shorter_than_a_frame_with_no_head_moves_nothing() {
+    for mode in [TrimMode::Regular, TrimMode::Overwrite, TrimMode::Ripple, TrimMode::InPlace] {
+        let mut fx = Fx::new();
+        let a1 = fx.a(0);
+        let a = fx.put(a1, 0, 10, 0);
+        let half = Tick(f(1).0 / 2);
+        fx.seq.find_item_mut(a).unwrap().1.duration = half;
+        let before = fx.seq.clone();
+        for by in [-f(3), f(3)] {
+            let mut n = fx.next;
+            let d = clamp_trim(&fx.seq, a, Edge::In, mode, by, &Fx::ctx(&mut n)).unwrap();
+            assert!(d <= Tick::ZERO, "{mode:?}: it has nothing to give, {d:?}");
+        }
+        let mut n = fx.next;
+        let d = trim(&mut fx.seq, a, Edge::In, mode, f(3), &mut Fx::ctx(&mut n)).unwrap();
+        assert_eq!((d, &fx.seq), (Tick::ZERO, &before), "{mode:?}");
+    }
+}

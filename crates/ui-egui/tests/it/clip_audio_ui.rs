@@ -551,8 +551,8 @@ fn an_option_drag_of_an_audio_edge_trims_over_the_next_clip_and_adds_no_keyframe
 }
 
 /// Dragging an edge of one of several selected clips changes that edge of all of them by the same amount. A selected clip
-/// never grows over another selected one; it stops there and the others go on. A clip that runs out of media stops
-/// them all.
+/// never grows over another selected one; it stops there and the others go on. A clip that runs out of media before
+/// that stops them all.
 #[test]
 fn an_edge_drag_changes_every_selected_clip() {
     let (mut d, clips) = Driver::three_clips();
@@ -588,8 +588,14 @@ fn an_edge_drag_changes_every_selected_clip() {
     d.exec("timeline.place", json!({"item": item, "track": "A2", "time": 0, "sourceIn": ticks(2.0), "duration": ticks(4.0), "video": false}));
     let second = d.exec("sequence.inspect", json!({}))["audio"][1]["items"][0]["clip"].as_u64().unwrap();
     let was = (d.item(second).end().0, d.item(clips[2]).end().0);
-    d.exec("timeline.trim", json!({"clip": second, "edge": "out", "delta": ticks(10_000.0), "overwrite": true, "clips": [clips[0], second, clips[2]]}));
-    assert_eq!(d.item(second).end().0 - was.0, d.item(clips[2]).end().0 - was.1, "all stop where one runs out");
+    let r = d.exec("timeline.trim", json!({"clip": second, "edge": "out", "delta": ticks(10_000.0), "overwrite": true, "clips": [clips[0], second, clips[2]]}));
+    let delta = r["delta"].as_i64().unwrap();
+    assert!(delta > 0, "the clips got longer");
+    assert_eq!((d.item(second).end().0 - was.0, d.item(clips[2]).end().0 - was.1), (delta, delta), "all stop where one runs out");
+    let session = &d.harness.state().session;
+    let trimmed = d.item(second);
+    let media = filmcraft_engine::media_duration(&session.project, &session.media, trimmed.item).unwrap();
+    assert_eq!(trimmed.source_out(), media, "at the end of the media of the second clip");
 }
 
 /// The waveform of an imported file is kept in the media cache, so the next start shows it without reading the sound.
