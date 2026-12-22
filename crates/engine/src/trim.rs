@@ -349,17 +349,25 @@ pub fn to_playhead(s: &mut Session, p: &Value) -> Result<Value> {
     let edge = if before_first { Some(Tick::ZERO) } else { edge };
     let edge = edge.ok_or_else(|| EngineError::Other("no edit point".into()))?;
     // Sound may be edited between frames, pictures may not: when the range cuts or moves a picture
-    // (or caption) track, a sound edge between frames goes to the frame on its far side from the
-    // playhead. No picture edit lies between the two, and the range stays non-empty.
+    // (or caption) track, a sound edge between frames goes to a frame beside it. Under a clip that is
+    // the one on its far side from the playhead: no picture edit lies between the two, and the range
+    // stays non-empty. In a gap it is the one on the playhead's side, or the range would reach into
+    // the sound that ends the gap; with less than a frame left there is nothing to close.
     let rate = seq.settings.frame_rate;
     let moves_picture = seq.video_tracks.iter().any(|t| !t.locked && (tracks.contains(&t.id) || (ripple && t.sync_lock)))
         || (ripple && seq.caption_tracks.iter().any(|c| !c.locked && c.sync_lock));
-    let edge = match (moves_picture, next) {
-        (false, _) => edge,
-        (true, false) => rate.snap(edge),
-        (true, true) if rate.snap(edge) == edge => edge,
-        (true, true) => rate.tick_of(rate.frame_at(edge).saturating_add(1)),
+    let frame_before = rate.snap(edge);
+    let edge = if !moves_picture || frame_before == edge {
+        edge
+    } else if next == in_gap {
+        frame_before
+    } else {
+        rate.tick_of(rate.frame_at(edge).saturating_add(1))
     };
+    let nothing_to_close = || EngineError::Other("no empty space on that side of the playhead to close".into());
+    if in_gap && if next { edge <= ph } else { edge >= ph } {
+        return Err(nothing_to_close());
+    }
     let range = if next { TimeRange::from_bounds(ph, edge) } else { TimeRange::from_bounds(edge, ph) };
     if in_gap {
         let overlaps = |start: Tick, end: Tick| start < range.end() && range.start < end;
@@ -367,7 +375,7 @@ pub fn to_playhead(s: &mut Session, p: &Value) -> Result<Value> {
         let clip_inside = seq.all_tracks().filter(moving).any(|t| t.items.iter().any(|i| overlaps(i.start, i.end())));
         let caption_inside = seq.caption_tracks.iter().filter(|c| !c.locked && c.sync_lock).any(|c| c.captions.iter().any(|i| overlaps(i.start, i.end())));
         if clip_inside || caption_inside {
-            return Err(EngineError::Other("no empty space on that side of the playhead to close".into()));
+            return Err(nothing_to_close());
         }
     }
     let label = match (next, ripple) {

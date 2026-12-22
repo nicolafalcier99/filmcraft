@@ -1432,6 +1432,42 @@ fn trim_without_ripple_still_needs_a_clip_under_the_playhead() {
     assert_eq!(v1(&s)[1].1, b);
 }
 
+/// A gap that borders a sound whose edge lies between frames still closes: up to the nearest frame inside the gap, so
+/// the pictures that move stay on frames and the sound is not cut.
+#[test]
+fn ripple_trim_closes_a_gap_beside_a_sound_that_ends_between_frames() {
+    for (command, next) in [("trim.ripplePrevious", false), ("trim.rippleNext", true)] {
+        let mut sound = demo().active_sequence().unwrap().audio_tracks[0].items[0].clone();
+        let (mut s, a, b) = demo_with_gap();
+        let rate = s.sequence_rate();
+        let fd = rate.frame_duration();
+        let part = Tick(fd.0 / 3);
+        sound.duration = rate.tick_of(3);
+        // the sound reaches a third of a frame into the gap: past the clip before it (Q), or before the clip after it (W)
+        sound.start = if next { b - part } else { a + part - sound.duration };
+        let (id, duration) = (sound.id, sound.duration);
+        let seq = s.state.active_sequence.unwrap();
+        std::sync::Arc::make_mut(&mut s.project).sequence_mut(seq).unwrap().audio_tracks[0].items.push(sound);
+        let before = s.active_sequence().unwrap().clone();
+
+        let ph = if next { b - rate.tick_of(5) } else { a + rate.tick_of(5) };
+        s.execute("playhead.set", json!({"time": ph.0})).unwrap();
+        s.execute(command, json!({})).unwrap_or_else(|e| panic!("{command} in empty space: {e}"));
+        assert_eq!(v1(&s)[1].1, b - rate.tick_of(4), "{command}: the next clip moves by the whole frames of the gap");
+        assert!(s.active_sequence().unwrap().video_tracks.iter().flat_map(|t| &t.items).all(|i| rate.snap(i.start) == i.start), "{command}");
+        let moved = s.active_sequence().unwrap().find_item(id).unwrap().1;
+        assert_eq!(moved.duration, duration, "{command}: the sound is not cut");
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(s.active_sequence().unwrap(), &before, "{command}: one undo step restores it");
+
+        // less than a frame is left between the playhead and the sound: no whole frame to close
+        let ph = if next { b - fd } else { a + fd };
+        s.execute("playhead.set", json!({"time": ph.0})).unwrap();
+        assert!(s.execute(command, json!({})).is_err(), "{command} with less than a frame to close");
+        assert_eq!(s.active_sequence().unwrap(), &before, "{command} changed nothing");
+    }
+}
+
 /// The active sequence's markers named in `names`, as (name, start), in time order.
 fn marker_times(s: &Session, names: &[&str]) -> Vec<(String, Tick)> {
     s.active_sequence().unwrap().markers.iter().filter(|m| names.contains(&m.name.as_str())).map(|m| (m.name.clone(), m.start)).collect()
