@@ -227,9 +227,9 @@ pub struct FilmcraftApp {
     /// Commands the framework fired in the last frame, moved in by `framework::before_input` and
     /// drained once per frame by `handle_shortcuts`.
     pub(crate) fired: Vec<craft::ui::runtime::commands::Fired>,
-    /// The undo mark of each running value gesture, forgotten when it ends.
     /// The drag of a keyframe or a limb in an Effect Controls graph, while it runs.
     pub(crate) graph_drag: Option<crate::panels::effect_controls::graphs::GraphDrag>,
+    /// The undo mark of each running value gesture, forgotten when it ends.
     pub(crate) edit_marks: HashMap<craft::behavior::GestureId, filmcraft_engine::UndoMark>,
     /// Each running drag of a clip's Volume line between two keyframes: the level (dB) under the
     /// pointer when it began, and the media time and level of the two keyframes then.

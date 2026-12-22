@@ -303,7 +303,7 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
     }];
     let mut builds = Vec::new();
     for (clip, item, _) in clips {
-        let mut build = rows::RowsBuild::default();
+        let mut build = rows::RowsBuild { held: ui.input(|i| i.pointer.any_down() || i.pointer.any_released()), ..Default::default() };
         rows::effect_rows(app, &mut build, *clip, item, effect_time_now(item, playhead, rate));
         builds.push(build);
     }
@@ -455,7 +455,7 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
                                     if mask.is_none() && e.effect == "warp_stabilizer" && pd.id == "stabilize" {
                                         stabilize_button(app, ui, *clip, *effect, e);
                                     } else {
-                                        let value = p.value_at(effect_time_now(item, playhead, rate));
+                                        let value = pd.value_at(&p, effect_time_now(item, playhead, rate));
                                         values::show(app, ui, &values::ParamTarget::Effect { clip: *clip, idx: *effect, mask: *mask }, pd, &value);
                                     }
                                 } else if let rows::RowContent::Detail { speed, .. } = content {
@@ -640,6 +640,81 @@ mod graph_drag_tests {
         assert_eq!(old.x, new.x);
         assert_ne!(old.y, new.y);
         assert_eq!(after[1], second);
+    }
+
+    /// The demo with `keys` keyframes on the Scale of its first video clip, half a second apart, and that clip.
+    fn scaled(keys: i64) -> (FilmcraftApp, ClipId, TrackItem) {
+        let mut session = filmcraft_engine::Session::default();
+        session.execute("file.openDemoProject", json!({})).unwrap();
+        let item = session.active_sequence().unwrap().video_tracks[0].items[0].clone();
+        for i in 0..keys {
+            let time = item.start + Tick::from_seconds_f64(0.5 * i as f64);
+            let key = json!({"clip": item.id.0, "effect": "motion", "param": "scale", "time": time.0, "value": 50 + 10 * i, "keyframe": true});
+            session.execute("effects.setParam", key).unwrap();
+        }
+        let item = session.active_sequence().unwrap().find_item(item.id).unwrap().1.clone();
+        (FilmcraftApp::new(session, &egui::Context::default()), item.id, item)
+    }
+
+    /// One pass of a drag of all the Scale keyframes of `item` in the value graph.
+    fn pass(
+        app: &mut FilmcraftApp,
+        item: &TrackItem,
+        event: fn(craft::timeline::ui::GraphKeyMove) -> craft::timeline::ui::DragEvent<craft::timeline::ui::GraphKeyMove>,
+        by: f64,
+    ) {
+        let idx = item.effects.iter().position(|e| e.effect == "motion").unwrap();
+        let e = &item.effects[idx];
+        let at = ParamAt { clip: item.id, it: item, idx, e, mask: None, pd: e.def().unwrap().param("scale").unwrap() };
+        let mut moved = craft::timeline::ui::GraphKeyMove::default();
+        moved.delta_value = by;
+        let keys: Vec<usize> = (0..e.params["scale"].keyframes.len()).collect();
+        graphs::move_values(app, &event(moved), at, &keys, false);
+    }
+
+    /// Many keyframes dragged together are one edit a pass, as one is: whatever goes by the project's revision (the
+    /// picture, the panels) runs once a pass.
+    #[test]
+    fn dragging_many_keyframes_costs_a_pass_what_one_does() {
+        use craft::timeline::ui::DragEvent;
+        let passes = |keys: i64| {
+            let (mut app, clip, item) = scaled(keys);
+            let (undo, start) = (app.session.history.undo.len(), app.session.revision);
+            pass(&mut app, &item, DragEvent::Begin, 0.0);
+            let revisions: Vec<u64> = [1.0, 2.0, 3.0]
+                .into_iter()
+                .map(|by| {
+                    pass(&mut app, &item, DragEvent::Update, by);
+                    app.session.revision - start
+                })
+                .collect();
+            pass(&mut app, &item, DragEvent::Commit, 3.0);
+            assert_eq!(app.session.history.undo.len(), undo + 1, "{keys} keys");
+            let now = &app.session.active_sequence().unwrap().find_item(clip).unwrap().1.effect("motion").unwrap().params["scale"].keyframes;
+            assert!(now.iter().enumerate().all(|(i, k)| k.value == ParamValue::Float(53.0 + 10.0 * i as f64)), "{now:?}");
+            revisions
+        };
+        assert_eq!(passes(6), passes(1));
+    }
+
+    /// Someone else's edit during a drag stays, also when the pointer rests for a pass before it goes on.
+    #[test]
+    fn an_edit_made_during_a_drag_stays() {
+        use craft::timeline::ui::DragEvent;
+        for rests in [false, true] {
+            let (mut app, clip, item) = scaled(2);
+            pass(&mut app, &item, DragEvent::Begin, 0.0);
+            pass(&mut app, &item, DragEvent::Update, 5.0);
+            app.session.execute("effects.setParam", json!({"clip": clip.0, "effect": "opacity", "param": "opacity", "value": 33.0})).unwrap();
+            if rests {
+                pass(&mut app, &item, DragEvent::Update, 5.0);
+            }
+            pass(&mut app, &item, DragEvent::Update, 9.0);
+            pass(&mut app, &item, DragEvent::Commit, 9.0);
+            let now = app.session.active_sequence().unwrap().find_item(clip).unwrap().1.clone();
+            assert_eq!(now.effect("opacity").unwrap().params["opacity"].value, ParamValue::Float(33.0), "rests {rests}");
+            assert_eq!(now.effect("motion").unwrap().params["scale"].keyframes[0].value, ParamValue::Float(59.0));
+        }
     }
 
     /// The setting that blurs new moves judges keys moved together by the clip before and after all of them, not by the

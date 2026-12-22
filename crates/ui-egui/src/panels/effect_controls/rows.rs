@@ -49,6 +49,8 @@ pub(crate) struct RowsBuild {
     pub content: Vec<RowContent>,
     /// The keys of each row's lane.
     pub lanes: Vec<LaneKeys>,
+    /// Whether a pointer button is down, or was let go in this pass: a drag in a graph may run.
+    pub held: bool,
 }
 
 /// Adds the group row of every effect of `it` and the rows of its parameters to `b`.
@@ -129,8 +131,11 @@ pub(crate) fn param_row(app: &mut FilmcraftApp, b: &mut RowsBuild, at: ParamAt<'
     b.content.push(content);
     b.lanes.push(super::keys::lane_keys(clip, it, idx, mask, pd.id, param));
     if opens && open {
+        // A drag in the graph of X or Y gives the two their own keyframes: the speed's row above it goes when the drag
+        // ends, or the graph would jump away under the pointer.
+        let dragged = b.held && app.graph_drag.as_ref().is_some_and(|drag| drag.began_linked(clip, idx));
         let graphs: &[bool] = match axes {
-            true if animated && !param.is_separated() => &[true],
+            true if animated && (dragged || !param.is_separated()) => &[true],
             true => &[],
             false => &[false, true],
         };

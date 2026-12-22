@@ -34,12 +34,8 @@ impl Driver {
     }
 
     fn animate(&mut self, clip: u64, param: &str, values: [Value; 3]) {
-        for (at, value) in [0.6, 1.8, 3.0].into_iter().zip(values) {
-            let time = Tick::from_seconds_f64(at).0;
-            self.exec("effects.setParam", json!({"clip": clip, "effect": "motion", "param": param, "time": time, "value": value, "keyframe": true}));
-        }
-        let time = self.param(clip, param).key_times()[1].0;
-        self.exec("effects.setInterpolation", json!({"clip": clip, "effect": "motion", "param": param, "mediaTime": time, "interpolation": "bezier"}));
+        let keys: Vec<_> = [0.6, 1.8, 3.0].into_iter().zip(values).collect();
+        self.animate_at(clip, param, &keys);
     }
 
     /// Selects the middle keyframe of `param` and scrolls to its `graph`.
@@ -126,6 +122,25 @@ impl Driver {
         self.rect(&id.unwrap_or_else(|| panic!("no {side} handle in {found}"))).center()
     }
 
+    /// Double-clicks in `graph`, `up` of its height above its lower edge, at `x`.
+    fn double_click(&mut self, graph: &str, x: f32, up: f32) {
+        let plot = self.rect(graph);
+        // long enough that no click before it counts
+        self.frames(60);
+        self.ok("ui.click", json!({"x": x, "y": plot.bottom() - plot.height() * up, "count": 2}));
+        self.frames(3);
+    }
+
+    /// Animates `param` with linear keyframes at `keys` (seconds of the timeline, value), the second one Bezier.
+    fn animate_at(&mut self, clip: u64, param: &str, keys: &[(f64, Value)]) {
+        for (at, value) in keys {
+            let time = Tick::from_seconds_f64(*at).0;
+            self.exec("effects.setParam", json!({"clip": clip, "effect": "motion", "param": param, "time": time, "value": value, "keyframe": true}));
+        }
+        let time = self.param(clip, param).key_times()[1].0;
+        self.exec("effects.setInterpolation", json!({"clip": clip, "effect": "motion", "param": param, "mediaTime": time, "interpolation": "bezier"}));
+    }
+
     fn undo_len(&self) -> usize {
         self.harness.state().session.history.undo.len()
     }
@@ -156,15 +171,24 @@ fn a_dragged_limb_changes_the_curve_as_it_moves_in_one_undo_step() {
     let grab = d.handle(clip, "rotation", ROTATION, ".out");
     let last = format!("{ROTATION}.keyframe.{}", d.param(clip, "rotation").key_times()[2].0);
     let still = d.rect(&last);
-    d.press_drag(grab, egui::vec2(12.0, 30.0), NONE);
+    let speeds = |d: &Driver| {
+        let ranges = &d.harness.state().ui.graph_ranges;
+        let (_, range) = ranges.iter().find(|(key, _)| key.ends_with(":true")).expect("the velocity graph's range");
+        (range.low, range.high)
+    };
+    let scale = speeds(&d);
+    // so steep that the limb ends past the highest value the graph shows, and the curve is faster than any before
+    let by = egui::vec2(12.0, -120.0);
+    assert!(!d.rect(ROTATION).contains(grab + by), "the premise: past the graph's edge");
+    d.press_drag(grab, by, NONE);
     let held = d.limbs(clip, "rotation");
     assert_ne!(d.project(), before, "the curve follows before the button is released");
     assert_eq!(d.rect(&last), still, "the graph does not rescale");
-    let at = d.handle(clip, "rotation", ROTATION, ".out");
-    assert!(at.distance(grab + egui::vec2(12.0, 30.0)) < 2.0, "the limb's end is at the pointer: {at:?}");
+    assert_eq!(speeds(&d), scale, "nor does the one of its velocity");
     assert_eq!(d.undo_len(), undo + 1);
-    d.button(grab + egui::vec2(12.0, 30.0), false, NONE);
+    d.button(grab + by, false, NONE);
     d.frames(2);
+    assert!(speeds(&d).1 > scale.1, "the premise: it is faster than the graph showed");
     let (into, out) = d.limbs(clip, "rotation");
     assert_eq!((into, out), held, "the release changes nothing more");
     assert!(alike(into.slope, out.slope) && (into.length - out.length).abs() <= Tick(2), "a straight line, as long on both sides: {into:?} {out:?}");
@@ -314,6 +338,162 @@ fn the_speed_of_a_linked_position_is_shaped_with_limbs() {
     assert_eq!(d.undo_len(), undo + 1);
 }
 
+/// The end of a limb stays on its own side of the keyframe: dragged past it, the limb is as short as the pointer can
+/// make it, not as long again on the other side.
+#[test]
+fn a_limb_dragged_past_its_keyframe_stays_at_its_shortest() {
+    let (mut d, clip) = Driver::demo();
+    d.animate(clip, "position", [json!([300.0, 300.0]), json!([600.0, 500.0]), json!([900.0, 700.0])]);
+    d.click("effectControls.motion.position.graphs");
+    d.pick(clip, "position", POSITION);
+    let grab = d.handle(clip, "position", POSITION, ".out");
+    let key = d.handle(clip, "position", POSITION, ".in").lerp(grab, 0.5);
+    let long = d.limbs(clip, "position").1.length;
+    let point = Tick((long.0 as f64 / f64::from(grab.x - key.x)) as i64);
+    for past in [20.0, 80.0] {
+        d.press_drag(grab, egui::vec2(key.x - grab.x - past, 0.0), NONE);
+        let short = d.limbs(clip, "position").1.length;
+        assert!(short > Tick::ZERO && short <= point * 2, "{past} past the keyframe: {short:?}, a point is {point:?}");
+        d.push(egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: NONE });
+        d.button(grab, false, NONE);
+        d.frames(2);
+        assert_eq!(d.limbs(clip, "position").1.length, long, "Escape puts it back");
+    }
+}
+
+/// A keyframe dragged up or down in the graph of a point's speed gives both its limbs the new speed. Each reaches as far
+/// as before, also between two keyframes at unequal distances.
+#[test]
+fn a_keyframe_dragged_in_the_speed_graph_changes_the_speed_alone() {
+    let (mut d, clip) = Driver::demo();
+    d.animate_at(clip, "position", &[(0.0, json!([300.0, 300.0])), (1.0, json!([500.0, 400.0])), (4.0, json!([900.0, 700.0]))]);
+    d.click("effectControls.motion.position.graphs");
+    d.pick(clip, "position", POSITION);
+    let reach = |d: &Driver| {
+        let k = &d.param(clip, "position").keyframes[1];
+        (k.in_influence, k.out_influence)
+    };
+    let drag_key = |d: &mut Driver, dy: f32| {
+        let id = d.part(clip, "position", POSITION, "keyframe");
+        let at = d.rect(&id).center();
+        d.drag(at, egui::vec2(0.0, dy), NONE);
+    };
+    let (before, was, undo) = (d.limbs(clip, "position"), reach(&d), d.undo_len());
+    assert!((before.0.length - before.1.length).abs() > Tick::from_seconds_f64(0.1), "the premise: {before:?}");
+    drag_key(&mut d, 15.0);
+    let (into, out) = d.limbs(clip, "position");
+    assert!(into.slope < before.0.slope && alike(into.slope, out.slope), "one new speed: {into:?} {out:?}");
+    assert_eq!((reach(&d), d.undo_len()), (was, undo + 1));
+    // split, each side keeps its distance to the other
+    let grab = d.handle(clip, "position", POSITION, ".out");
+    d.drag(grab, egui::vec2(0.0, -12.0), egui::Modifiers { alt: true, ..NONE });
+    let (before, was) = (d.limbs(clip, "position"), reach(&d));
+    assert!(before.1.slope > before.0.slope + 1.0, "the premise: {before:?}");
+    drag_key(&mut d, -8.0);
+    let (into, out) = d.limbs(clip, "position");
+    assert!(into.slope > before.0.slope && (into.slope - before.0.slope - (out.slope - before.1.slope)).abs() < 1e-6, "{before:?} {into:?} {out:?}");
+    assert_eq!(reach(&d), was);
+    // a speed has no sign
+    drag_key(&mut d, 400.0);
+    let (into, out) = d.limbs(clip, "position");
+    assert_eq!((into.slope, out.slope), (0.0, 0.0));
+    assert_eq!(reach(&d), was);
+}
+
+/// The graph's first edit of X gives X and Y their own keyframes, and with that the graph of their speed above goes. It
+/// goes when the button is let go: until then the limb stays under the pointer.
+#[test]
+fn the_first_drag_in_the_graph_of_x_stays_under_the_pointer() {
+    let (mut d, clip) = Driver::demo();
+    d.animate(clip, "position", [json!([300.0, 300.0]), json!([700.0, 500.0]), json!([900.0, 900.0])]);
+    d.click("effectControls.motion.position.graphs");
+    d.click("effectControls.motion.position.row.x.graphs");
+    let graph = "effectControls.position.x.graph";
+    d.pick(clip, "position.x", graph);
+    let grab = d.handle(clip, "position", graph, ".out");
+    let by = egui::vec2(4.0, 20.0);
+    d.press_drag(grab, by, NONE);
+    let separated = |d: &Driver| d.param(clip, "position").is_separated();
+    assert!(separated(&d), "the premise");
+    let at = d.handle(clip, "position", graph, ".out");
+    assert!(at.distance(grab + by) < 2.0, "{at:?} from {grab:?}");
+    assert!(d.has(POSITION));
+    let held = d.param(clip, "position");
+    d.button(grab + by, false, NONE);
+    d.frames(3);
+    assert_eq!(d.param(clip, "position"), held, "the release changes nothing more");
+    assert!(!d.has(POSITION), "the graph of the speed of both is gone");
+}
+
+/// A double-click in the graph of X adds a keyframe to X alone, whether or not Y has keyframes of its own already.
+#[test]
+fn a_double_click_in_the_graph_of_x_adds_a_keyframe_to_x() {
+    for apart in [false, true] {
+        let (mut d, clip) = Driver::demo();
+        d.animate(clip, "position", [json!([300.0, 300.0]), json!([700.0, 500.0]), json!([900.0, 900.0])]);
+        if apart {
+            let time = d.param(clip, "position").key_times()[1].0;
+            d.exec("effects.setKeyframe", json!({"clip": clip, "effect": "motion", "param": "position.x", "mediaTime": time, "value": 650.0}));
+        }
+        assert_eq!(d.param(clip, "position").is_separated(), apart);
+        d.click("effectControls.motion.position.graphs");
+        d.click("effectControls.motion.position.row.x.graphs");
+        let graph = "effectControls.position.x.graph";
+        d.reveal(graph);
+        let axes = |d: &Driver| filmcraft_project::Axis::ALL.map(|axis| d.param(clip, "position").axis(axis).unwrap());
+        let ([x, y], undo) = (axes(&d), d.undo_len());
+        let [first, second] = [0, 1].map(|i| {
+            let id = format!("{graph}.keyframe.{}", x.keyframes[i].time.0);
+            d.rect(&id).center().x
+        });
+        d.double_click(graph, (first + second) / 2.0, 0.9);
+        let [now, other] = axes(&d);
+        assert_eq!((now.keyframes.len(), &other), (x.keyframes.len() + 1, &y), "apart {apart}: {}", d.harness.state().ui.status);
+        assert!(now.keyframes[1].value.as_f64() > Some(700.0), "at the pointer: {:?}", now.keyframes[1].value);
+        assert_eq!(d.undo_len(), undo + 1, "apart {apart}");
+    }
+}
+
+/// A keyframe that stands a few milliseconds beside a frame is the one of that frame: a double-click there gives it the
+/// value and leaves it where it is.
+#[test]
+fn a_double_click_at_the_frame_of_a_keyframe_changes_that_one() {
+    for beside in [-0.004, 0.004] {
+        let (mut d, clip) = Driver::demo();
+        let middle = d.harness.state().session.sequence_rate().snap(Tick::from_seconds_f64(1.8)).seconds() + beside;
+        d.animate_at(clip, "rotation", &[(0.6, json!(0.0)), (middle, json!(40.0)), (3.0, json!(100.0))]);
+        d.click("effectControls.motion.rotation.graphs");
+        d.reveal(ROTATION);
+        let (before, undo) = (d.param(clip, "rotation"), d.undo_len());
+        let id = d.part(clip, "rotation", ROTATION, "keyframe");
+        let x = d.rect(&id).center().x;
+        d.double_click(ROTATION, x, 0.9);
+        let after = d.param(clip, "rotation");
+        assert_eq!(after.key_times(), before.key_times(), "{beside}: {}", d.harness.state().ui.status);
+        assert!(after.keyframes[1].value.as_f64() > Some(70.0), "{:?}", after.keyframes[1].value);
+        assert_eq!(d.undo_len(), undo + 1);
+    }
+}
+
+/// Between two keyframes a curve can go below what the parameter takes: the field shows what the picture has.
+#[test]
+fn the_field_of_a_parameter_shows_what_the_picture_has() {
+    let (mut d, clip) = Driver::demo();
+    d.animate(clip, "scale", [json!(5.0), json!(5.0), json!(5.0)]);
+    let time = d.param(clip, "scale").key_times()[1].0;
+    let handle = json!({"side": "out", "length": Tick::from_seconds_f64(0.8).0, "slope": -300.0});
+    d.exec("effects.setKeyframe", json!({"clip": clip, "effect": "motion", "param": "scale", "mediaTime": time, "handle": handle}));
+    d.exec("playhead.set", json!({"time": Tick::from_seconds_f64(2.3).0}));
+    let it = d.item(clip);
+    let at = it.effect_time_at(d.harness.state().session.playhead());
+    assert!(d.param(clip, "scale").f64_at(at) < -10.0, "the premise");
+    assert_eq!(it.effect("motion").unwrap().f64_at("scale", at), 0.0);
+    d.reveal("effectControls.motion.scale");
+    let shown = d.find_element("effectControls.motion.scale").unwrap();
+    let shown: f64 = shown["value"].as_str().unwrap().trim().parse().unwrap();
+    assert_eq!(shown, 0.0);
+}
+
 /// The grip under a graph makes it taller, every graph of its kind keeps the height, and it is saved with the panels.
 #[test]
 fn a_graph_can_be_made_taller_and_stays_so() {
@@ -333,6 +513,16 @@ fn a_graph_can_be_made_taller_and_stays_so() {
     d.reveal("effectControls.scale.graph.height");
     let other = d.rect("effectControls.scale.graph").height();
     assert!((other - taller).abs() < 1.0, "{other}, not {taller}");
+    // Escape during the drag puts the height back
+    let grip = d.rect("effectControls.scale.graph.height").center();
+    let kept = d.harness.state().ui.graph_heights;
+    d.press_drag(grip, egui::vec2(0.0, 40.0), NONE);
+    assert_ne!(d.harness.state().ui.graph_heights, kept, "the premise: it follows");
+    d.push(egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: NONE });
+    d.frames(1);
+    d.button(grip + egui::vec2(0.0, 40.0), false, NONE);
+    d.frames(2);
+    assert_eq!(d.harness.state().ui.graph_heights, kept);
 }
 
 /// A new keyframe is Linear and has no limbs; made Bezier it is smooth.

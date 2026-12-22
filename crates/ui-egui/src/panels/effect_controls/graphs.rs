@@ -8,7 +8,7 @@ use craft::ui::contract::{Bind, Gap, Props as _, Show as _, ShowContainer as _};
 use craft::ui::layout_components::Stack;
 use craft::ui::runtime::env::Env;
 use filmcraft_engine::UndoMark;
-use filmcraft_project::{ClipId, HandleSide as MediaSide, Keyframe, Limb, Param, ParamDef, ParamKind, ParamValue, TrackItem};
+use filmcraft_project::{ClipId, HandleSide as MediaSide, Keyframe, Limb, Param, ParamKind, ParamValue, TrackItem};
 use filmcraft_time::{TICKS_PER_SECOND, Tick};
 use serde_json::{Value, json};
 
@@ -23,9 +23,10 @@ fn components(value: &ParamValue) -> Vec<f64> {
     }
 }
 
-fn setter(clip: ClipId, idx: usize, pd: &ParamDef, mask: Option<usize>, time: Tick) -> Value {
-    let mut params = json!({"clip": clip.0, "effect": idx, "param": pd.id, "mediaTime": time.0});
-    if let Some(mask) = mask {
+/// What names the parameter `at` in a command.
+fn params_of(at: ParamAt<'_>) -> Value {
+    let mut params = json!({"clip": at.clip.0, "effect": at.idx, "param": at.pd.id});
+    if let Some(mask) = at.mask {
         params["mask"] = json!(mask);
     }
     params
@@ -41,15 +42,26 @@ pub(crate) struct GraphDrag {
     param: Param,
     /// The last pass's edits: a pointer that rests makes none.
     edits: Vec<Value>,
+    /// The effect (its clip and index) whose Position had one set of keyframes for X and Y when the drag began.
+    linked: Option<(ClipId, usize)>,
 }
 
-/// Runs one pass of a drag in the graph of `param`: `edits` are the keyframe edits that take the parameter from how it
-/// was to where the pointer is.
-fn follow<V>(app: &mut FilmcraftApp, event: &DragEvent<V>, param: &Param, edits: impl FnOnce(&Param, &V) -> Vec<Value>) {
+impl GraphDrag {
+    /// Whether the drag began while X and Y of effect `idx` of `clip` had one set of keyframes: its first edit can give
+    /// them their own.
+    pub(super) fn began_linked(&self, clip: ClipId, idx: usize) -> bool {
+        self.linked == Some((clip, idx))
+    }
+}
+
+/// Runs one pass of a drag in the graph of `param`, the parameter `at`: `edits` are the keyframe edits that take the
+/// parameter from how it was to where the pointer is, made as one.
+fn follow<V>(app: &mut FilmcraftApp, event: &DragEvent<V>, at: ParamAt<'_>, param: &Param, edits: impl FnOnce(&Param, &V) -> Vec<Value>) {
     let value = match event {
         DragEvent::Begin(_) => {
             let mark = app.session.undo_mark();
-            app.graph_drag = Some(GraphDrag { before: mark, after: mark, param: param.clone(), edits: Vec::new() });
+            let linked = at.e.param("position").is_some_and(|point| !point.is_separated()).then_some((at.clip, at.idx));
+            app.graph_drag = Some(GraphDrag { before: mark, after: mark, param: param.clone(), edits: Vec::new(), linked });
             return;
         }
         DragEvent::Update(value) | DragEvent::Commit(value) | DragEvent::Set(value) => Some(value),
@@ -58,30 +70,28 @@ fn follow<V>(app: &mut FilmcraftApp, event: &DragEvent<V>, param: &Param, edits:
     };
     let mut drag = app.graph_drag.take().filter(|_| !matches!(event, DragEvent::Set(_)));
     let edits = value.map_or_else(Vec::new, |value| edits(drag.as_ref().map_or(param, |drag| &drag.param), value));
-    if let Some(drag) = drag.as_mut().filter(|drag| drag.edits != edits) {
-        if app.session.undo_mark() == drag.after {
-            app.session.revert_to(drag.before);
-        } else {
-            drag.before = app.session.undo_mark();
-        }
-    }
-    if !edits.is_empty() && drag.as_ref().is_none_or(|drag| drag.edits != edits) {
-        let result = app.session.edit_group("Edit Keyframe", |session| {
-            for (i, params) in edits.iter().enumerate() {
-                // one run, so that what looks at the whole gesture (the motion blur of new moves) sees it from its start
-                let mut params = params.clone();
-                (params["merge"], params["begin"]) = (json!(true), json!(i == 0));
-                session.execute("effects.setKeyframe", params)?;
+    if drag.as_ref().is_none_or(|drag| drag.edits != edits) {
+        if let Some(drag) = &mut drag {
+            if app.session.undo_mark() == drag.after {
+                app.session.revert_to(drag.before);
+            } else {
+                drag.before = app.session.undo_mark();
             }
-            Ok(())
-        });
-        if let Err(error) = result {
-            app.ui.status = error.to_string();
+        }
+        if !edits.is_empty() {
+            let mut params = params_of(at);
+            params["keys"] = json!(edits);
+            if let Err(error) = app.session.execute("effects.setKeyframe", params) {
+                app.ui.status = error.to_string();
+            }
+        }
+        // only here: a pass that edits nothing leaves a step someone else made on top for what it is
+        if let Some(drag) = &mut drag {
+            (drag.after, drag.edits) = (app.session.undo_mark(), edits);
         }
     }
-    if let (DragEvent::Update(_), Some(mut drag)) = (event, drag) {
-        (drag.after, drag.edits) = (app.session.undo_mark(), edits);
-        app.graph_drag = Some(drag);
+    if matches!(event, DragEvent::Update(_)) {
+        app.graph_drag = drag;
     }
 }
 
@@ -97,10 +107,16 @@ fn media_side(it: &TrackItem, side: HandleSide) -> MediaSide {
     if (side == HandleSide::Out) != it.reverse { MediaSide::Out } else { MediaSide::In }
 }
 
-/// The edit that puts the end of a limb of `key` where `moved` has it.
-fn limb_edit(it: &TrackItem, key: &Keyframe, value: f64, moved: &HandleMove, speed: bool) -> Value {
+/// The edit of the keyframe at `index` of `param` that puts the end of its limb where `moved` has it: on the limb's own
+/// side of the keyframe, and no further than the next one there.
+fn limb_edit(it: &TrackItem, param: &Param, index: usize, moved: &HandleMove, speed: bool) -> Option<Value> {
+    let key = param.keyframes.get(index)?;
+    let value = key.value.as_f64().unwrap_or(0.0);
     let side = media_side(it, moved.side);
-    let length = Tick(((moved.time - timeline_time_of(it, key.time)).0.abs() as f64 * it.speed.abs()).round() as i64).max(Tick(1));
+    let next = if side == MediaSide::Out { index.checked_add(1)? } else { index.checked_sub(1)? };
+    let gap = (param.keyframes.get(next)?.time - key.time).abs();
+    let away = (moved.time - timeline_time_of(it, key.time)).0 * if moved.side == HandleSide::Out { 1 } else { -1 };
+    let length = Tick((away as f64 * it.speed.abs()).round() as i64).min(gap).max(Tick(1));
     let slope = if speed { moved.value } else { (moved.value - value) / length.seconds() * if side == MediaSide::Out { 1.0 } else { -1.0 } };
     let mode = if moved.broken {
         "split"
@@ -109,7 +125,12 @@ fn limb_edit(it: &TrackItem, key: &Keyframe, value: f64, moved: &HandleMove, spe
     } else {
         "keep"
     };
-    json!({"side": if side == MediaSide::Out { "out" } else { "in" }, "length": length.0, "slope": slope, "mode": mode})
+    Some(edit(key.time, "handle", json!({"side": side_id(side), "length": length.0, "slope": slope, "mode": mode})))
+}
+
+/// The name of a limb's side in a command.
+fn side_id(side: MediaSide) -> &'static str {
+    if side == MediaSide::Out { "out" } else { "in" }
 }
 
 /// The limbs of the keyframe at `index`, with their media sides.
@@ -280,7 +301,8 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, cell: Cell, at: Pa
             .show(ui);
         let grip = format!("effectControls.{}.graph.{}", pd.id, if speed { "velocityHeight" } else { "height" });
         let resized = GraphResize::new(tl!("Graph Height"), Bind::bound(&mut height)).automation_key(grip).show(ui);
-        (output, resized.events.iter().any(|event| event.value().is_some()))
+        // Escape puts the height back, which is no value the drag proposes
+        (output, resized.events.iter().any(|event| event.landed().is_some()))
     });
     let Some((output, resized)) = shown.inner else { return };
     if resized {
@@ -298,10 +320,9 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, cell: Cell, at: Pa
         move_values(app, event, at, &moved, speed);
     }
     if let Some(event) = &output.handle_moved {
-        follow(app, event, param, |param, moved: &HandleMove| {
-            let key = ids.iter().position(|id| *id == moved.key).and_then(|i| param.keyframes.get(i));
-            let edits = key.map(|key| edit(at, key.time, "handle", limb_edit(it, key, key.value.as_f64().unwrap_or(0.0), moved, speed)));
-            edits.into_iter().collect()
+        follow(app, event, at, param, |param, moved: &HandleMove| {
+            let index = ids.iter().position(|id| *id == moved.key);
+            index.and_then(|index| limb_edit(it, param, index, moved, speed)).into_iter().collect()
         });
     }
     if let Some(id) = output.context_held
@@ -311,26 +332,23 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, cell: Cell, at: Pa
     }
 }
 
-/// The parameters of `effects.setKeyframe` that set `name` of the keyframe at `time` of the parameter `at`.
-fn edit(at: ParamAt<'_>, time: Tick, name: &str, value: Value) -> Value {
-    let mut params = setter(at.clip, at.idx, at.pd, at.mask, time);
-    params[name] = value;
-    params
+/// One of the `keys` of `effects.setKeyframe`: it sets `name` of the keyframe at `time`.
+fn edit(time: Tick, name: &str, value: Value) -> Value {
+    json!({"mediaTime": time.0, name: value})
 }
 
 /// Moves the keyframes at the places `keys` of the parameter `at` together, as `event` of a drag says: their values on
 /// one curve, or on the velocity graph (`speed`) their speed.
 pub(super) fn move_values(app: &mut FilmcraftApp, event: &DragEvent<GraphKeyMove>, at: ParamAt<'_>, keys: &[usize], speed: bool) {
     let Some((_, param)) = super::shown_param(at.e, at.mask, at.pd.id) else { return };
-    follow(app, event, param.as_ref(), |param, moved: &GraphKeyMove| {
+    follow(app, event, at, param.as_ref(), |param, moved: &GraphKeyMove| {
         let mut edits = Vec::new();
         for (i, key) in keys.iter().filter_map(|i| Some((*i, param.keyframes.get(*i)?))) {
             if speed {
-                // joined limbs have one speed, and moving the one moves both
+                // joined limbs have one speed, and moving the one moves both; each reaches as far as it did
                 for (side, limb) in limbs(param, i).take(if key.split { 2 } else { 1 }) {
-                    let side = if side == MediaSide::Out { "out" } else { "in" };
                     let slope = (limb.slope + moved.delta_value).max(0.0);
-                    edits.push(edit(at, key.time, "handle", json!({"side": side, "length": limb.length.0, "slope": slope})));
+                    edits.push(edit(key.time, "handle", json!({"side": side_id(side), "slope": slope})));
                 }
                 continue;
             }
@@ -340,7 +358,7 @@ pub(super) fn move_values(app: &mut FilmcraftApp, event: &DragEvent<GraphKeyMove
                 if let ParamKind::Float { min, max, .. } = at.pd.kind {
                     *value = (*value).clamp(min, max);
                 }
-                edits.push(edit(at, key.time, "value", if values.len() == 1 { json!(values[0]) } else { json!(values) }));
+                edits.push(edit(key.time, "value", if values.len() == 1 { json!(values[0]) } else { json!(values) }));
             }
         }
         edits
@@ -349,8 +367,9 @@ pub(super) fn move_values(app: &mut FilmcraftApp, event: &DragEvent<GraphKeyMove
 
 /// A double-click on the value graph's empty plot adds a keyframe there, or sets the one at that frame: on a frame
 /// inside the clip, so the keyframe navigator reaches it, or on an audio sample for an audio clip while Edit Audio
-/// Between Frames is on. A point is one keyframe: the curve nearer the pointer takes
-/// the pointer's value, the other coordinate keeps the value sampled at that time.
+/// Between Frames is on. The keyframe at that frame can stand beside it and stays at its own time. A point is one
+/// keyframe: the curve nearer the pointer takes the pointer's value, the other coordinate keeps the value sampled at that
+/// time.
 fn insert_on_double_click(
     app: &mut FilmcraftApp,
     ui: &egui::Ui,
@@ -360,7 +379,7 @@ fn insert_on_double_click(
     curves: &[GraphCurve],
     range: GraphRange,
 ) {
-    let ParamAt { clip, it, idx, e, mask, pd } = at;
+    let ParamAt { clip, it, e, mask, pd, .. } = at;
     let plot = response.rect;
     let Some(pos) = double else { return };
     if !plot.contains(pos) || !ui.rect_contains_pointer(plot) {
@@ -379,16 +398,14 @@ fn insert_on_double_click(
     if curves.iter().flat_map(|c| &c.keys).any(|k| (egui::pos2(axis.x_of(k.time, plot.left()), y_of(k.value)) - pos).length() <= reach) {
         return;
     }
-    let rate = crate::panels::timeline::key_grid(app, &[clip]).unwrap_or_else(|| app.session.sequence_rate());
+    let samples = crate::panels::timeline::key_grid(app, &[clip]);
+    let rate = samples.unwrap_or_else(|| app.session.sequence_rate());
     let mut timeline = rate.snap_nearest(axis.tick_at(pos.x, plot.left())).max(it.start);
     if timeline >= it.end() {
         timeline = rate.snap((it.end() - Tick(1)).max(it.start));
     }
-    let param = match mask {
-        Some(m) => e.masks.get(m).and_then(|m| m.param(pd.id)),
-        None => e.params.get(pd.id),
-    };
-    let Some(param) = param else { return };
+    let Some((_, param)) = super::shown_param(e, mask, pd.id) else { return };
+    let here = if samples.is_none() { it.key_clock(timeline, rate).here(&param) } else { None };
     // Sampled where the command stores the keyframe.
     let mut sampled = components(&param.value_at(it.effect_time_at(timeline)));
     let value = match sampled.len() {
@@ -402,11 +419,9 @@ fn insert_on_double_click(
         }
         // An automatic (NaN) coordinate has no JSON form: the keyframe takes the sampled point.
         _ => {
-            if !param.keyframes.iter().any(|k| k.time == it.effect_time_at(timeline)) {
-                let mut body = json!({"clip": clip.0, "effect": idx, "param": pd.id, "time": timeline.0});
-                if let Some(mask) = mask {
-                    body["mask"] = json!(mask);
-                }
+            if here.is_none() && !param.has_keyframe_at(it.effect_time_at(timeline)) {
+                let mut body = params_of(at);
+                body["time"] = json!(timeline.0);
                 if let Err(error) = app.session.execute("effects.addKeyframe", body) {
                     app.ui.status = error.to_string();
                 }
@@ -414,12 +429,20 @@ fn insert_on_double_click(
             return;
         }
     };
-    // Insert or update: the value goes through `setParam`'s hard-range check.
-    let mut body = json!({"clip": clip.0, "effect": idx, "param": pd.id, "time": timeline.0, "value": value, "keyframe": true});
-    if let Some(mask) = mask {
-        body["mask"] = json!(mask);
-    }
-    if let Err(error) = app.session.execute("effects.setParam", body) {
+    // Insert or update: both commands check the parameter's hard range.
+    let mut body = params_of(at);
+    body["value"] = value;
+    let command = match here {
+        Some(media) => {
+            body["mediaTime"] = json!(media.0);
+            "effects.setKeyframe"
+        }
+        None => {
+            (body["time"], body["keyframe"]) = (json!(timeline.0), json!(true));
+            "effects.setParam"
+        }
+    };
+    if let Err(error) = app.session.execute(command, body) {
         app.ui.status = error.to_string();
     }
 }

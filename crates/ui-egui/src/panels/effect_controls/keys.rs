@@ -32,9 +32,14 @@ pub(crate) fn key_id(r: &KeyframeRef) -> KeyframeId {
 /// Builds the lane marks and their project references.
 pub(crate) fn lane_keys(clip: ClipId, it: &TrackItem, effect: usize, mask: Option<usize>, param: &str, p: &Param) -> LaneKeys {
     let mut lane = LaneKeys::default();
-    for time in p.key_times() {
+    let mut keys: Vec<(Tick, Interpolation)> = p.lanes().iter().flat_map(|lane| &lane.keyframes).map(|k| (k.time, k.interp)).collect();
+    if p.is_separated() {
+        // one mark where X and Y both have a keyframe, of X's kind as `interp_at` has it
+        keys.sort_by_key(|(time, _)| *time);
+        keys.dedup_by_key(|(time, _)| *time);
+    }
+    for (time, interp) in keys {
         let r = KeyframeRef { clip: clip.0, effect, mask, param: param.to_owned(), time };
-        let interp = interp_at(p, time).unwrap_or_default();
         let mark = KeyframeMark::new(key_id(&r), super::timeline_time_of(it, time), interpolation(interp));
         lane.marks.push(mark.key(time.0.to_string()));
         lane.refs.push(r);
@@ -87,7 +92,7 @@ pub(crate) fn selection(app: &FilmcraftApp) -> Selection<KeyframeId> {
 
 fn keyframe_exists(it: &TrackItem, k: &KeyframeRef) -> bool {
     let Some(e) = it.effects.get(k.effect) else { return false };
-    filmcraft_engine::param_target::read(e, k.mask, &k.param).is_some_and(|p| p.has_keyframe_at(k.time))
+    filmcraft_engine::param_target::has_keyframe_at(e, k.mask, &k.param, k.time)
 }
 
 fn keyframe_disabled(it: &TrackItem, k: &KeyframeRef, ph: Tick, rate: FrameRate) -> bool {
@@ -240,4 +245,44 @@ pub(crate) fn uniform_scale_ignores(it: &TrackItem, e: &EffectInstance, param: &
         return value.and_then(|v| v.as_bool()).unwrap_or(false);
     }
     uniform.and_then(|p| p.value.as_bool()).unwrap_or(e.effect == "motion")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use filmcraft_engine::param_target;
+    use filmcraft_project::ParamValue;
+
+    /// X and Y with their own keyframes share the lane of Position: one mark for each time that has a keyframe, of the
+    /// kind the menu shows for it. A keyframe is there for the selection where the curve it stands on has it.
+    #[test]
+    fn a_lane_of_x_and_y_marks_each_time_once() {
+        let mut session = filmcraft_engine::Session::default();
+        session.execute("file.openDemoProject", json!({})).unwrap();
+        let mut it = session.active_sequence().unwrap().video_tracks[0].items[0].clone();
+        let motion = it.effects.iter().position(|e| e.effect == "motion").unwrap();
+        let point = it.effects[motion].param_mut("position").unwrap();
+        let at = |seconds: i64| Tick::from_seconds_f64(seconds as f64);
+        for seconds in [1, 3] {
+            point.put_keyframe(at(seconds), ParamValue::Vec2(filmcraft_geom::Vec2::new(100.0 * seconds as f64, 50.0)));
+        }
+        assert!(point.separate());
+        let [x, y] = point.lanes_mut() else { panic!("X and Y") };
+        x.put_keyframe(at(4), ParamValue::Float(10.0));
+        y.put_keyframe(at(2), ParamValue::Float(20.0));
+        y.set_interpolation(0, Interpolation::Hold);
+        let e = &it.effects[motion];
+        let point = &e.params["position"];
+        let lane = lane_keys(it.id, &it, motion, None, "position", point);
+        assert_eq!(lane.refs.iter().map(|r| r.time).collect::<Vec<_>>(), [1, 2, 3, 4].map(at));
+        let kinds = |time: Tick| interp_at(point, time).map(interpolation);
+        assert!(lane.marks.iter().zip(&lane.refs).all(|(mark, r)| Some(mark.interpolation) == kinds(r.time)));
+        assert_eq!(kinds(at(1)), Some(KeyframeInterpolation::Linear), "X's, where Y holds");
+        for id in ["position", "position.x", "position.y", "position.z", "scale", "nothing"] {
+            for seconds in 0..=5 {
+                let read = param_target::read(e, None, id).is_some_and(|p| p.has_keyframe_at(at(seconds)));
+                assert_eq!(param_target::has_keyframe_at(e, None, id, at(seconds)), read, "{id} at {seconds}");
+            }
+        }
+    }
 }

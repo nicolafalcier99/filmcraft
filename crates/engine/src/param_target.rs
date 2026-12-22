@@ -37,6 +37,23 @@ pub fn read<'a>(e: &'a EffectInstance, mask: Option<usize>, pid: &str) -> Option
     e.params.get(point).filter(|p| is_point(p))?.axis(axis).map(Cow::Owned)
 }
 
+/// Whether the parameter named has a keyframe at `time`, told without copying the curve of a coordinate.
+pub fn has_keyframe_at(e: &EffectInstance, mask: Option<usize>, pid: &str, time: filmcraft_time::Tick) -> bool {
+    let param = match mask {
+        Some(mask) => e.masks.get(mask).and_then(|m| m.param(pid)),
+        None => e.params.get(pid),
+    };
+    if let Some(param) = param {
+        return param.has_keyframe_at(time);
+    }
+    let Some((point, axis)) = Axis::split_id(pid).filter(|_| mask.is_none()) else { return false };
+    match e.params.get(point).filter(|p| is_point(p)).map(Param::lanes) {
+        Some([x, y]) => if axis == Axis::X { x } else { y }.has_keyframe_at(time),
+        Some([linked]) => linked.has_keyframe_at(time),
+        _ => false,
+    }
+}
+
 /// Changes the parameter named with `edit`. The first change to one coordinate of an animated point gives X and Y their
 /// own keyframes; an edit that changes nothing leaves the point as it is, and a point left without keyframes has one
 /// value again. `None` when there is no such parameter.
