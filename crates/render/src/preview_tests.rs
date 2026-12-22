@@ -747,3 +747,73 @@ fn with_ducking_an_edit_on_a_disabled_transition_side_changes_the_music_segments
     p.sequence_mut(seq).unwrap().find_item_mut(a).unwrap().1.gain_db = -12.0;
     assert_ne!(hash_at(&p), before, "the disabled side the transition plays is part of the key");
 }
+
+/// Where a sound with a fade is heard.
+#[derive(Clone, Copy, Debug)]
+enum Heard {
+    OnTheTrack,
+    InANest,
+    AsADuckingKey,
+}
+
+/// The preview hash of sound that hears an Exponential Fade: into the first clip of a track, or over its cut to the next.
+fn hash_with_fade(heard: Heard, on_a_cut: bool) -> String {
+    let r = FrameRate::FPS_24;
+    let (mut p, _, ocean, inner) = setup();
+    let first = place_kind(&mut p, inner, TrackKind::Audio, ocean, 0, 24);
+    let second = place_kind(&mut p, inner, TrackKind::Audio, ocean, 24, 24);
+    let fade = filmcraft_project::Transition {
+        id: Default::default(),
+        effect: find_effect("exponential_fade").unwrap().instance(),
+        start: r.tick_of(if on_a_cut { 18 } else { 0 }),
+        duration: r.tick_of(12),
+        from: on_a_cut.then_some(first),
+        to: Some(if on_a_cut { second } else { first }),
+        align: Default::default(),
+        reverse: false,
+    };
+    p.sequence_mut(inner).unwrap().audio_tracks[0].transitions.push(fade);
+    match heard {
+        Heard::OnTheTrack => segment_with(&p, inner, if on_a_cut { 48_000 } else { 0 }),
+        Heard::InANest => {
+            let settings = p.sequence(inner).unwrap().settings.clone();
+            let outer = p.new_sequence("outer", settings, 1, 1, None);
+            place_kind(&mut p, outer, TrackKind::Audio, inner, 0, 48);
+            segment_with(&p, outer, 0)
+        }
+        Heard::AsADuckingKey => {
+            // music far after the voice, on a track that listens to it
+            let mut music = p.sequence(inner).unwrap().audio_tracks[0].clone();
+            music.id = filmcraft_project::TrackId(9_000);
+            music.transitions.clear();
+            music.items.truncate(1);
+            (music.items[0].id, music.items[0].start) = (ClipId(9_001), r.tick_of(96));
+            let q = p.sequence_mut(inner).unwrap();
+            let mut duck = find_effect("ducking").unwrap().instance();
+            filmcraft_project::mixer::set_ducking_listen(&mut duck, &[q.audio_tracks[0].id]);
+            music.effects.push(duck);
+            q.audio_tracks.push(music);
+            segment_with(&p, inner, 200_000)
+        }
+    }
+}
+
+fn segment_with(p: &Project, seq: ItemId, sample: i64) -> String {
+    audio_segments(p, seq).into_iter().find(|g| (g.first_sample..g.first_sample + g.samples).contains(&sample)).expect("a segment there").hash
+}
+
+/// An Exponential Fade into a clip sounds other than it did, so sound rendered before is not reused, wherever the fade is
+/// heard; on a cut it sounds as before, and its previews stay.
+#[test]
+fn sound_rendered_with_the_old_exponential_fade_in_is_not_reused() {
+    // the hashes of these sounds before the fade-in mirrored the fade-out: into a clip, and over a cut
+    let before = [
+        (Heard::OnTheTrack, "add90ec987f9f316e395bd2fca67038b", "f58b2534bee88b36035ee43f14eadb2d"),
+        (Heard::InANest, "5eec1f7954401f9af8222ca3bda67b5c", "b2f80ef32cba42b603a1197c0fde90b6"),
+        (Heard::AsADuckingKey, "968253d648cbd9b58db11d79f98e6e5c", "dda694023cbfd7d0173eaa34baef48ea"),
+    ];
+    for (heard, fade_in, on_a_cut) in before {
+        assert_ne!(hash_with_fade(heard, false), fade_in, "{heard:?}: a fade into the clip");
+        assert_eq!(hash_with_fade(heard, true), on_a_cut, "{heard:?}: a fade over a cut");
+    }
+}

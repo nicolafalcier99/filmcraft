@@ -52,8 +52,8 @@ pub const HASH_VERSION: &str = "filmcraft-preview-v1";
 /// Bump when motion-blurred pictures change. It goes only into the hash of a segment that draws a
 /// shutter, so every other preview stays valid. 2: a real shutter replaced the stack of copies. 3: also in Block
 /// Motion, Motion Camera, Move and Camera Shake. 4: capped samples are spread over the gap between them. 5: Transform's
-/// shutter follows the clip's speed, and Motion has one; neither mixes the two sides of a held keyframe.
-const SHUTTER_VERSION: u32 = 5;
+/// shutter follows the clip's speed, and Motion has one. 6: neither mixes the two sides of a held keyframe.
+const SHUTTER_VERSION: u32 = 6;
 
 /// Multiple of the frame duration a frame may take before a segment is marked red. Playback
 /// renders ahead on several worker threads (2–6), so a frame can take somewhat longer than its
@@ -277,6 +277,7 @@ pub fn audio_segments(project: &Project, seq_id: ItemId) -> Vec<AudioSegment> {
         .collect();
     for (ti, tr) in seq.audio_tracks.iter().enumerate().filter(|(_, t)| listened.contains(&t.id)) {
         global.json(&("ducking key", ti, &tr.transitions));
+        tr.transitions.iter().for_each(|x| hash_mirrored_fade(&mut global, x));
         // the clips the key is read from: the enabled ones, and every side of a transition, which plays a disabled
         // clip too (`audio::track_input_at`)
         let side = |id| tr.transitions.iter().any(|x| x.from == Some(id) || x.to == Some(id));
@@ -305,10 +306,7 @@ pub fn audio_segments(project: &Project, seq_id: ItemId) -> Vec<AudioSegment> {
                 xc.from = None;
                 xc.to = None;
                 h.json(&("transition", ti, &xc));
-                if x.from.is_none() && x.effect.effect == "exponential_fade" {
-                    // the curve the fade-in has since it mirrors the fade-out: audio rendered before it is not reused
-                    h.json(&"mirrored");
-                }
+                hash_mirrored_fade(&mut h, x);
                 for side in [x.from, x.to] {
                     match side.and_then(|id| tr.item(id)).filter(|i| i.enabled) {
                         Some(it) => {
@@ -401,6 +399,7 @@ fn hash_source(h: &mut Fnv128, project: &Project, id: ItemId, kind: TrackKind, d
                         let mut xc = x.clone();
                         xc.id = Default::default();
                         h.json(&xc);
+                        hash_mirrored_fade(h, x);
                     }
                 }
                 return;
@@ -420,6 +419,14 @@ fn hash_source(h: &mut Fnv128, project: &Project, id: ItemId, kind: TrackKind, d
                 }
             }
         }
+    }
+}
+
+/// Mark a hash as one of a sound with an Exponential Fade from nothing: since it mirrors the fade-out
+/// ([`crate::transitions::fade_gains`]), sound rendered before that is not reused. Other transitions add nothing.
+fn hash_mirrored_fade(h: &mut Fnv128, x: &Transition) {
+    if x.from.is_none() && x.effect.effect == "exponential_fade" {
+        h.json(&"mirrored");
     }
 }
 

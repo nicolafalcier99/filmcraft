@@ -416,6 +416,12 @@ fn audio_transition_curves() {
 /// a ramp, so its handle must come from the media just before its in point.
 #[test]
 fn audio_transition_on_a_cut_crossfades_through_the_handles() {
+    for kind in ["constant_gain", "exponential_fade"] {
+        crossfades_through_the_handles(kind);
+    }
+}
+
+fn crossfades_through_the_handles(kind: &str) {
     fn ramp(i: i64, _: usize) -> f32 {
         i as f32 * 1e-6
     }
@@ -424,7 +430,7 @@ fn audio_transition_on_a_cut_crossfades_through_the_handles() {
     let sec = |s: f64| Tick::from_seconds_f64(s);
     let a = r.p.make_track_item(a_src, TrackKind::Audio, Tick::ZERO, TimeRange::new(Tick::ZERO, sec(1.0)), FrameRate::FPS_24).unwrap();
     let b = r.p.make_track_item(b_src, TrackKind::Audio, sec(1.0), TimeRange::new(sec(2.0), sec(1.0)), FrameRate::FPS_24).unwrap();
-    let effect = filmcraft_project::vtransition::find_transition("constant_gain", filmcraft_project::EffectKind::AudioTransition).unwrap().instance();
+    let effect = filmcraft_project::vtransition::find_transition(kind, filmcraft_project::EffectKind::AudioTransition).unwrap().instance();
     let tr = Transition {
         id: TransitionId(1),
         effect,
@@ -441,11 +447,12 @@ fn audio_transition_on_a_cut_crossfades_through_the_handles() {
     t0.transitions.push(tr);
     // the incoming clip plays media sample 96 000 at the cut (sample 48 000)
     let b_at = |s: i64| ramp(s + 48_000, 0);
-    // constant gain at p = 0.25, 0.5 (the cut), 0.75: (1 - p)·A + p·B
+    // at a quarter, at the cut and at three quarters both clips have the crossfade's gains: a·A + b·B
     for (s, p) in [(42_000, 0.25), (48_000, 0.5), (54_000, 0.75)] {
-        let want = (1.0 - p) * 0.1 + p * b_at(s);
+        let (a, b) = crate::transitions::audio_gains(kind, p);
+        let want = a * 0.1 + b * b_at(s);
         let [l, rr] = r.mix(s, 1);
-        assert!(close(l[0], want, 1e-5) && close(rr[0], want, 1e-5), "sample {s}: {} (want {want})", l[0]);
+        assert!(close(l[0], want, 1e-5) && close(rr[0], want, 1e-5), "{kind}, sample {s}: {} (want {want})", l[0]);
     }
     // outside the transition each clip plays alone, at full level
     for (s, want) in [(35_000, 0.1), (61_000, b_at(61_000))] {
