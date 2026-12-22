@@ -1,5 +1,5 @@
 //! A point whose X and Y are animated apart.
-use super::curve::Cubic;
+use super::curve::{Cubic, bent};
 use super::{HandleSide, Interpolation, Keyframe, Param, ParamValue, default_influence};
 use filmcraft_geom::Vec2;
 use filmcraft_time::Tick;
@@ -67,7 +67,8 @@ impl Param {
     }
 
     /// One coordinate as a number with its own keyframes and curve, whether or not the coordinates are separated.
-    /// `None` for anything but a point.
+    /// Where the way bends, the limbs of a coordinate are not one line, and its keyframe is split. `None` for anything but
+    /// a point.
     pub fn axis(&self, axis: Axis) -> Option<Param> {
         if let Some([x, y]) = self.separated() {
             return Some(if axis == Axis::X { x.clone() } else { y.clone() });
@@ -84,12 +85,10 @@ impl Param {
         for (i, (k, v)) in self.keyframes.iter().zip(&values).enumerate() {
             let (into, out) = (i.checked_sub(1).and_then(|before| share(before, i)), share(i, i + 1));
             let part = |slope: Option<f64>, share: Option<f64>| slope.map(|s| s * share.unwrap_or(0.0));
-            keyframes.push(Keyframe {
-                value: ParamValue::Float(*v),
-                in_slope: part(k.in_slope, into.or(out)),
-                out_slope: part(k.out_slope, out.or(into)),
-                ..k.clone()
-            });
+            let mut key =
+                Keyframe { value: ParamValue::Float(*v), in_slope: part(k.in_slope, into.or(out)), out_slope: part(k.out_slope, out.or(into)), ..k.clone() };
+            key.split |= bent(&key);
+            keyframes.push(key);
         }
         let still = value(&self.value)?;
         let still = if still.is_finite() { still } else { values.first().copied().unwrap_or(still) };
@@ -133,11 +132,12 @@ fn point(x: &Param, y: &Param, t: Tick) -> Vec2 {
     Vec2::new(x.scalar_at(t), y.scalar_at(t))
 }
 
-/// Whether the two coordinates run through the same curve, scaled: keyframes at the same times, eased the same.
+/// Whether the two coordinates run through the same curve, scaled: keyframes at the same times, eased the same. Where the
+/// way bends only one of them can be split.
 fn same_shape(x: &Param, y: &Param) -> bool {
     x.keyframes.len() == y.keyframes.len()
         && x.keyframes.iter().zip(&y.keyframes).all(|(a, b)| {
-            (a.time, a.interp, a.split) == (b.time, b.interp, b.split)
+            (a.time, a.interp) == (b.time, b.interp)
                 && (a.in_influence, a.out_influence) == (b.in_influence, b.out_influence)
                 && (a.in_slope.is_some(), a.out_slope.is_some()) == (b.in_slope.is_some(), b.out_slope.is_some())
         })
@@ -160,12 +160,15 @@ fn link_alike(x: &Param, y: &Param) -> Param {
         let into = i.checked_sub(1).and_then(|i| places.get(i)).and_then(|&from| direction(from, place));
         let out = places.get(i + 1).and_then(|&to| direction(place, to));
         let speed = |x: Option<f64>, y: Option<f64>, way: Option<Vec2>| x.zip(y).map(|(x, y)| along(Vec2::new(x, y), way));
-        keyframes.push(Keyframe {
+        let mut key = Keyframe {
             value: ParamValue::Vec2(place),
             in_slope: speed(a.in_slope, b.in_slope, into.or(out)),
             out_slope: speed(a.out_slope, b.out_slope, out.or(into)),
             ..a.clone()
-        });
+        };
+        // a coordinate split without a bend was split by hand; one with a bend can be so from the corner alone
+        key.split = bent(&key) || [a, b].into_iter().any(|k| k.split && !bent(k));
+        keyframes.push(key);
     }
     let still = places.first().copied().unwrap_or_else(|| point(x, y, Tick::ZERO));
     Param::animated(ParamValue::Vec2(still), keyframes)
@@ -249,8 +252,8 @@ fn link_apart(x: &Param, y: &Param) -> Param {
         let into = i.checked_sub(1).and_then(|i| straight.get(i).copied().flatten());
         let out = straight.get(i).copied().flatten();
         let (a, b) = (k.in_slope.or(into).or(k.out_slope), k.out_slope.or(out).or(k.in_slope));
-        k.split = a.zip(b).is_some_and(|(a, b)| (a - b).abs() > 1e-6 * (1.0 + a.abs().max(b.abs())));
         (k.in_slope, k.out_slope) = (a, b);
+        k.split = bent(k);
     }
     let still = keyframes.first().map(|k| k.value.clone()).unwrap_or_else(|| ParamValue::Vec2(point(x, y, Tick::ZERO)));
     Param::animated(still, keyframes)

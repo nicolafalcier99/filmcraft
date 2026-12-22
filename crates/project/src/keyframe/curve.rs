@@ -82,6 +82,11 @@ fn untouched(k: &Keyframe) -> bool {
     flat && !k.split && (k.in_influence, k.out_influence) == (default_influence(), default_influence())
 }
 
+/// Whether the limbs are not one straight line. A side without a slope of its own does not say.
+pub(super) fn bent(k: &Keyframe) -> bool {
+    k.in_slope.zip(k.out_slope).is_some_and(|(a, b)| (a - b).abs() > 1e-6 * (1.0 + a.abs().max(b.abs())))
+}
+
 /// The two inner control points of the segment `a` to `b`: each one's place in time (0..1) and its slope, `None` where
 /// the side runs straight to the other keyframe.
 fn controls(a: &Keyframe, b: &Keyframe) -> (Option<(f64, f64)>, Option<(f64, f64)>) {
@@ -365,7 +370,8 @@ impl Param {
         }
     }
 
-    /// After the values went through `f`: the slopes in the new units. `before` holds the values as they were.
+    /// After the values went through `f`: the slopes in the new units. `before` holds the values as they were. Limbs of a
+    /// point that are no longer one line, or are one again, are split or joined with it.
     pub(super) fn rescale_slopes(&mut self, before: &[ParamValue], f: &impl Fn(ParamValue) -> ParamValue) {
         for i in 0..self.keyframes.len() {
             let ratio = |j: Option<usize>| {
@@ -380,8 +386,12 @@ impl Param {
             let (into, out) = (ratio(i.checked_sub(1)), ratio(Some(i + 1)));
             let (into, out) = (into.or(out).unwrap_or(1.0), out.or(into).unwrap_or(1.0));
             if let Some(k) = self.keyframes.get_mut(i) {
+                let was_bent = bent(k);
                 k.in_slope = k.in_slope.and_then(|s| finite_slope(s * into));
                 k.out_slope = k.out_slope.and_then(|s| finite_slope(s * out));
+                if bent(k) != was_bent {
+                    k.split = !was_bent;
+                }
             }
         }
     }

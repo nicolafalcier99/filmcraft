@@ -336,6 +336,70 @@ fn separating_and_linking_keep_the_move() {
     }
 }
 
+/// A way that goes right and then down, smooth at the corner: along the way its limbs are one line, in X and in Y they
+/// are not.
+fn corner() -> Param {
+    let mut p = points(&[(0.0, 0.0, 0.0), (1.0, 100.0, 0.0), (2.0, 100.0, 100.0)]);
+    p.set_interpolation(1, Interpolation::Bezier);
+    assert_eq!((p.keyframes[1].in_slope, p.keyframes[1].out_slope, p.keyframes[1].split), (Some(100.0), Some(100.0), false), "the premise");
+    p
+}
+
+#[test]
+fn a_limb_of_x_leaves_the_leg_after_a_corner_alone() {
+    let mut p = corner();
+    assert!(p.separate());
+    let [x, _] = p.lanes_mut() else { panic!("X and Y") };
+    assert!(x.move_handle(1, HandleSide::In, seconds(1.0 / 3.0), 120.0, HandleMode::Keep));
+    for t in (100..=200).map(|i| seconds(f64::from(i) / 100.0)) {
+        assert_eq!(x.f64_at(t), 100.0, "{t:?}");
+    }
+    // on a straight way the limbs of X and Y are one line, and stay one
+    let mut p = points(&[(0.0, 0.0, 0.0), (1.0, 100.0, 30.0), (2.0, 200.0, 60.0)]);
+    p.set_interpolation(1, Interpolation::Bezier);
+    assert!(p.separate());
+    for lane in p.lanes_mut() {
+        assert!(!lane.keyframes[1].split);
+        assert!(lane.move_handle(1, HandleSide::In, seconds(0.5), 70.0, HandleMode::Keep));
+        assert_eq!((lane.keyframes[1].in_slope, lane.keyframes[1].out_slope), (Some(70.0), Some(70.0)));
+    }
+}
+
+#[test]
+fn a_corner_linked_again_is_joined_or_split_as_it_was() {
+    let mut split = corner();
+    assert!(split.move_handle(1, HandleSide::Out, None, 40.0, HandleMode::Split));
+    let mut straight = points(&[(0.0, 0.0, 0.0), (1.0, 100.0, 0.0), (2.0, 200.0, 0.0)]);
+    straight.set_interpolation(1, Interpolation::Bezier);
+    assert!(straight.move_handle(1, HandleSide::Out, None, 100.0, HandleMode::Split));
+    for before in [corner(), split, straight] {
+        let mut p = before.clone();
+        assert!(p.separate() && p.link());
+        assert_eq!(p.keyframes, before.keyframes);
+    }
+}
+
+/// A picture made wider bends the limbs of a corner apart; made as wide as it was, they are one line again.
+#[test]
+fn a_wider_picture_splits_the_limbs_at_a_corner() {
+    let wider = |by: f64| {
+        move |v: ParamValue| match v {
+            ParamValue::Vec2(v) => ParamValue::Vec2(Vec2::new(v.x * by, v.y)),
+            other => other,
+        }
+    };
+    let mut p = corner();
+    p.map_values(wider(2.0));
+    assert!(p.keyframes[1].split);
+    let after = p.limb(1, HandleSide::Out);
+    assert!(p.move_handle(1, HandleSide::In, None, 120.0, HandleMode::Keep));
+    assert_eq!(p.limb(1, HandleSide::Out), after);
+    let mut p = corner();
+    p.map_values(wider(2.0));
+    p.map_values(wider(0.5));
+    assert_eq!(p, corner());
+}
+
 /// X and Y with keyframes at different times: linking keeps every place that had a keyframe.
 #[test]
 fn linking_apart_axes_passes_through_every_keyframe() {
