@@ -338,7 +338,7 @@ fn band(d: &mut dyn AudioEffect, kind: f32, freq: f32, q: f32) {
 }
 
 /// The item's enabled, DSP-backed audio effects in rack order.
-fn active(item: &TrackItem) -> Vec<(&EffectInstance, Mapping)> {
+pub(crate) fn active(item: &TrackItem) -> Vec<(&EffectInstance, Mapping)> {
     item.effects.iter().filter(|e| e.enabled && !e.def().is_some_and(|d| d.intrinsic)).filter_map(|e| mapping(&e.effect).map(|m| (e, m))).collect()
 }
 
@@ -347,7 +347,18 @@ pub fn has_effects(item: &TrackItem) -> bool {
     !active(item).is_empty()
 }
 
-struct Chain {
+/// Effects that leave the level of a clip's sound over time as it is: a meter, the ones that only place the sound left
+/// and right, and Ducking, which has no track to listen to on a clip.
+const LEVEL_KEEPERS: [&str; 4] = ["loudness_radar", "balance_a", "panner_ambisonics", filmcraft_project::mixer::DUCKING_EFFECT];
+
+/// Whether an enabled effect of the item changes how loud its sound is over time, besides the item's own Volume,
+/// Channel Volume and Panner, which the mixer applies after every effect: its waveform is then not its source's.
+pub fn shapes_sound(item: &TrackItem) -> bool {
+    active(item).iter().any(|(e, _)| !LEVEL_KEEPERS.contains(&e.effect.as_str()))
+}
+
+/// The running effects of one clip, for a reader that goes on where it stopped.
+pub(crate) struct Chain {
     fx: Vec<Box<dyn AudioEffect>>,
     latency: usize,
     /// Next timeline sample this chain will output.
@@ -420,20 +431,26 @@ pub fn process(item: &TrackItem, a0: i64, n: usize, sr: u32, read: &dyn Fn(i64, 
     process_for_source(item, a0, n, sr, read, None)
 }
 
-pub(crate) fn process_for_source(
+/// [`process`] for a reader that keeps its chain to itself: a read that starts where the last one ended goes on with
+/// `own`, any other starts a new chain. The chains the mixer shares are neither used nor pushed out.
+pub(crate) fn process_own(own: &mut Option<Chain>, item: &TrackItem, a0: i64, n: usize, sr: u32, read: &dyn Fn(i64, usize) -> Vec<Vec<f32>>) -> Vec<Vec<f32>> {
+    let width = read(a0, 0).len().max(1);
+    let (out, chain) = advance(own.take().filter(|c| c.next_out == a0), item, a0, n, sr, width, read);
+    *own = Some(chain);
+    out
+}
+
+/// The `n` samples from `a0` out of `taken`, a chain that expects `a0` next, or out of a new chain with its pre-roll;
+/// and the chain, which then expects the sample after them.
+fn advance(
+    taken: Option<Chain>,
     item: &TrackItem,
     a0: i64,
     n: usize,
     sr: u32,
+    width: usize,
     read: &dyn Fn(i64, usize) -> Vec<Vec<f32>>,
-    source: Option<&SharedSource>,
-) -> Vec<Vec<f32>> {
-    let width = read(a0, 0).len().max(1);
-    let key = (item.id.0, structure_hash(item), sr, width, source.map(|s| SourceIdentity(Arc::downgrade(s))));
-    let taken = {
-        let mut c = cache().lock().unwrap_or_else(|e| e.into_inner());
-        c.get_mut(&key).and_then(|v| v.iter().position(|ch| ch.next_out == a0).map(|i| v.swap_remove(i)))
-    };
+) -> (Vec<Vec<f32>>, Chain) {
     let (mut chain, mut input, skip) = match taken {
         Some(chain) => {
             let l = chain.latency as i64;
@@ -460,6 +477,24 @@ pub(crate) fn process_for_source(
     run(&mut chain, item, in0, &mut input, sr);
     chain.next_out = a0 + n as i64;
     let out: Vec<Vec<f32>> = input.iter().map(|c| c[skip..].to_vec()).collect();
+    (out, chain)
+}
+
+pub(crate) fn process_for_source(
+    item: &TrackItem,
+    a0: i64,
+    n: usize,
+    sr: u32,
+    read: &dyn Fn(i64, usize) -> Vec<Vec<f32>>,
+    source: Option<&SharedSource>,
+) -> Vec<Vec<f32>> {
+    let width = read(a0, 0).len().max(1);
+    let key = (item.id.0, structure_hash(item), sr, width, source.map(|s| SourceIdentity(Arc::downgrade(s))));
+    let taken = {
+        let mut c = cache().lock().unwrap_or_else(|e| e.into_inner());
+        c.get_mut(&key).and_then(|v| v.iter().position(|ch| ch.next_out == a0).map(|i| v.swap_remove(i)))
+    };
+    let (out, chain) = advance(taken, item, a0, n, sr, width, read);
     let mut c = cache().lock().unwrap_or_else(|e| e.into_inner());
     let v = c.entry(key).or_default();
     v.push(chain);

@@ -16,6 +16,7 @@ use filmcraft_frame::AudioBuffer;
 use filmcraft_project::{AudioChannels, Project, Sequence, Track, TrackId, TrackItem};
 use filmcraft_time::{TICKS_PER_SECOND, Tick, TimeRange};
 
+use crate::audio_fx::Chain;
 use crate::mixer::Override;
 use crate::{SourceProvider, transitions};
 
@@ -224,31 +225,7 @@ fn mix_item(project: &Project, item: &TrackItem, timing: &TrackItem, win: Window
     }
     let w = out.channels.len();
     let n = (a1 - a0) as usize;
-    let buf = if let Some(nested) = project.sequence(item.item) {
-        // Past the depth limit a nest is silent, like its picture is empty, so a sequence that
-        // contains itself (a damaged project; the editor refuses to make one) cannot recurse
-        // without end.
-        if live.depth >= crate::MAX_NEST_DEPTH {
-            return;
-        }
-        // A multi-camera clip plays the audio of its source's audio setting: camera 1, all
-        // cameras, or (when switching audio) the angle the clip selects.
-        let q = if nested.multicam.is_some() {
-            std::borrow::Cow::Owned(nested.with_angle_audio(item.multicam_angle(nested)))
-        } else {
-            std::borrow::Cow::Borrowed(nested)
-        };
-        // The nested sequence is the clip's source: speed, reverse and clip effects apply to its
-        // mix exactly as they do to a media clip's sound.
-        let read = |m0: i64, len: usize| Some(nested_mix(project, &q, Window { start: m0, frames: len, sr }, sources, w, live.depth));
-        effected(item, &read, a0, n, sr, w, None)
-    } else {
-        let Some(src) = sources.source(item.item) else { return };
-        if !src.info().has_audio() {
-            return;
-        }
-        effected(item, &|m0, len| src.audio_stream(item.audio_stream, m0, len, sr).ok(), a0, n, sr, w, Some(&src))
-    };
+    let Some(buf) = effected_clip(project, item, Window { start: a0, frames: n, sr }, sources, w, live.depth, None) else { return };
     // gains: clip gain × Volume (keyframed, per 64-sample block) × channel volume × panner
     let clip_gain = db_to_gain(item.gain_db);
     let vol = item.effect("volume").filter(|e| e.enabled && !e.param("bypass").and_then(|p| p.value.as_bool()).unwrap_or(false));
@@ -298,6 +275,45 @@ fn mix_item(project: &Project, item: &TrackItem, timing: &TrackItem, win: Window
     }
 }
 
+/// The sound of `item` after speed/reverse and clip effects, before clip gain, Volume and Panner, for the timeline samples
+/// of `win` (inside the clip) as `w` channels. `None` when the clip has no sound. `own` is the effect chain of a reader
+/// that keeps its own; without it the chain comes from the cache the mixer's readers share.
+pub(crate) fn effected_clip(
+    project: &Project,
+    item: &TrackItem,
+    win: Window,
+    sources: &dyn SourceProvider,
+    w: usize,
+    depth: u32,
+    own: Option<&mut Option<Chain>>,
+) -> Option<Vec<Vec<f32>>> {
+    let sr = win.sr;
+    if let Some(nested) = project.sequence(item.item) {
+        // Past the depth limit a nest is silent, like its picture is empty, so a sequence that
+        // contains itself (a damaged project; the editor refuses to make one) cannot recurse
+        // without end.
+        if depth >= crate::MAX_NEST_DEPTH {
+            return None;
+        }
+        // A multi-camera clip plays the audio of its source's audio setting: camera 1, all
+        // cameras, or (when switching audio) the angle the clip selects.
+        let q = if nested.multicam.is_some() {
+            std::borrow::Cow::Owned(nested.with_angle_audio(item.multicam_angle(nested)))
+        } else {
+            std::borrow::Cow::Borrowed(nested)
+        };
+        // The nested sequence is the clip's source: speed, reverse and clip effects apply to its
+        // mix exactly as they do to a media clip's sound.
+        let read = |m0: i64, len: usize| Some(nested_mix(project, &q, Window { start: m0, frames: len, sr }, sources, w, depth));
+        return Some(effected(item, &read, win, w, None, own));
+    }
+    let src = sources.source(item.item)?;
+    if !src.info().has_audio() {
+        return None;
+    }
+    Some(effected(item, &|m0, len| src.audio_stream(item.audio_stream, m0, len, sr).ok(), win, w, Some(&src), own))
+}
+
 /// `len` samples of a nested sequence's mix starting at sample `m0` of its own time, counted at
 /// `sr` (the rate of the sequence the nest is in), as `w` channels. The nested sequence is mixed at
 /// its own sample rate and converted when the two differ; time before its start is silent.
@@ -345,10 +361,22 @@ fn nested_mix(project: &Project, nested: &Sequence, win: Window, sources: &dyn S
 pub(crate) type SourceAudio<'a> = &'a dyn Fn(i64, usize) -> Option<AudioBuffer>;
 
 /// The clip's audio after speed/reverse and clip effects (before clip gain, Volume and Panner) for
-/// timeline samples `[a0, a0 + n)`, `w` channels.
-fn effected(item: &TrackItem, src: SourceAudio, a0: i64, n: usize, sr: u32, w: usize, source: Option<&filmcraft_media::SharedSource>) -> Vec<Vec<f32>> {
+/// the timeline samples of `win`, `w` channels; `own` as in [`effected_clip`].
+fn effected(
+    item: &TrackItem,
+    src: SourceAudio,
+    win: Window,
+    w: usize,
+    source: Option<&filmcraft_media::SharedSource>,
+    own: Option<&mut Option<Chain>>,
+) -> Vec<Vec<f32>> {
+    let Window { start: a0, frames: n, sr } = win;
     let read = |x0: i64, len: usize| raw_channels(item, src, x0, len, sr, w);
-    if crate::audio_fx::has_effects(item) { crate::audio_fx::process_for_source(item, a0, n, sr, &read, source) } else { read(a0, n) }
+    match own {
+        _ if !crate::audio_fx::has_effects(item) => read(a0, n),
+        Some(own) => crate::audio_fx::process_own(own, item, a0, n, sr, &read),
+        None => crate::audio_fx::process_for_source(item, a0, n, sr, &read, source),
+    }
 }
 
 /// One clip's own signal for timeline samples `[start, start + frames)` (sequence rate): clip gain
@@ -367,7 +395,7 @@ pub fn clip_signal(item: &TrackItem, start: i64, frames: usize, sr: u32, sources
         let n = (a1 - a0) as usize;
         let off = (a0 - start) as usize;
         let g = db_to_gain(item.gain_db);
-        let buf = effected(item, &|m0, len| src.audio_stream(item.audio_stream, m0, len, sr).ok(), a0, n, sr, 2, Some(&src));
+        let buf = effected(item, &|m0, len| src.audio_stream(item.audio_stream, m0, len, sr).ok(), Window { start: a0, frames: n, sr }, 2, Some(&src), None);
         for (dst, b) in out.iter_mut().zip(&buf) {
             for (d, x) in dst[off..off + n].iter_mut().zip(b) {
                 *d = x * g;
@@ -400,7 +428,7 @@ pub(crate) fn bounded_sample_rate(rate: u32) -> u32 {
 const MAX_CLIP_SPEED: f64 = 100.0;
 
 /// The speed a clip's audio is read at: its own, held to what [`MAX_CLIP_SPEED`] allows.
-fn read_speed(item: &TrackItem) -> f64 {
+pub(crate) fn read_speed(item: &TrackItem) -> f64 {
     item.speed.abs().clamp(1e-6, MAX_CLIP_SPEED)
 }
 
