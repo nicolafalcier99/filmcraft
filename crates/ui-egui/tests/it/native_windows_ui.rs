@@ -639,3 +639,38 @@ fn a_scrub_in_effect_controls_is_one_undo_step_beside_a_floating_panel() {
         assert_eq!(scale(&d), 100.0, "one undo brings back the value from before the press ({panel} floating)");
     }
 }
+
+/// The number pad's keys are apart from the number row in a floating window too.
+#[test]
+fn a_number_pad_key_in_a_floating_window_is_not_the_number_rows() {
+    let mut d = Driver::new(5);
+    d.ok("engine.execute", json!({"command": "shortcuts.set", "params": {"command": "tool.razor", "keys": "1"}}));
+    d.float("Info", [900.0, 120.0, 680.0, 420.0]);
+    let body = rect(&d.element("panel.Info")).center();
+    click_in(&mut d, true, body);
+    for (physical, razor) in [(egui::Key::Numpad1, false), (egui::Key::Num1, true)] {
+        for pressed in [true, false] {
+            let event = egui::Event::Key { key: egui::Key::Num1, physical_key: Some(physical), pressed, repeat: false, modifiers: egui::Modifiers::NONE };
+            window_frame(&mut d, vec![event]);
+        }
+        d.frames(3);
+        assert_eq!(d.app().ui.tool == filmcraft_ui_egui::state::Tool::Razor, razor, "{physical:?}");
+    }
+}
+
+/// A side button with a command runs it over a floating window, once, also when the frame takes a second pass.
+#[test]
+fn a_side_button_in_a_floating_window_runs_its_command_once() {
+    let mut d = Driver::new(5);
+    d.ok("engine.execute", json!({"command": "prefs.set", "params": {"key": "mouse.back", "value": "sequence.snap"}}));
+    d.float("Info", [900.0, 120.0, 680.0, 420.0]);
+    let at = rect(&d.element("panel.Info")).center();
+    let snapping = d.app().session.state.snapping;
+    let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Extra1, pressed, modifiers: egui::Modifiers::NONE };
+    WINDOW.with(|w| w.borrow_mut().focused = true);
+    window_frame(&mut d, vec![egui::Event::PointerMoved(at)]);
+    window_frame_replayed(&mut d, vec![button(true)]);
+    window_frame(&mut d, vec![button(false)]);
+    d.frames(3);
+    assert_eq!(d.app().session.state.snapping, !snapping);
+}

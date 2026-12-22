@@ -110,10 +110,4 @@ Tests: `crates/engine/src/marker_color_commands.rs` and
 
 ## Numpad keys
 
-FilmCraft's shortcut engine runs on egui, which maps numpad digits to the same `Key::Num*` variants as the main keyboard row. This means **numpad digits cannot currently be bound independently** of their main-keyboard equivalents — binding `0` on the numpad binds `0` everywhere, and vice versa.
-
-This is because egui reports numpad digits as the main-row digit keys (it does not expose distinct `Key::Numpad*` variants).
-
-- `0` is bound to **Multi-Camera Record On/Off Toggle** in the Premiere-compatible preset; rebind it if you rely on numpad `0` for something else (Edit ▸ Keyboard Shortcuts…).
-
-See [#2645](https://github.com/storytold/filmcraft/issues/2645) for upstream egui tracking.
+The number pad's keys are keys of their own, apart from the number row: what is assigned to `1` does not run from the pad's `1`, and the other way round. This holds in the main window and in floating panel windows. They have no commands by default; assign them in Edit ▸ Keyboard Shortcuts….

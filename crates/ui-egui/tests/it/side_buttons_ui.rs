@@ -104,3 +104,39 @@ fn a_side_button_with_a_command_runs_it_instead_of_walking() {
     d.side("panel.Timeline", Extra2);
     assert_eq!(d.app().ui.tool, Tool::Razor);
 }
+
+/// A button's command obeys the rules of the panel in focus, as its key does: Clear in Effect Controls removes the
+/// selected effect and keeps the clip, and Mark In in the Source monitor marks the source.
+#[test]
+fn a_side_buttons_command_goes_where_its_key_would() {
+    let mut d = Driver::demo();
+    let clip = d.app().session.active_sequence().unwrap().video_tracks[0].items[0].id.0;
+    d.exec("effects.apply", json!({"clips": [clip], "effect": "gaussian_blur"}));
+    d.exec("timeline.select", json!({"clips": [clip]}));
+    d.exec("effects.select", json!({"clip": clip, "effect": "gaussian_blur"}));
+    d.exec("prefs.set", json!({"key": "mouse.back", "value": "edit.clear"}));
+    d.ok("ui.panel.show", json!({"panel": "EffectControls"}));
+    d.frames(3);
+    let blurred = |d: &mut Driver| {
+        let found = d.app().session.active_sequence().unwrap().find_item(filmcraft_project::ClipId(clip)).map(|(_, it)| it.effects.clone());
+        found.expect("the clip stays").iter().any(|e| e.effect == "gaussian_blur")
+    };
+    assert!(blurred(&mut d));
+    d.side("panel.EffectControls", Extra1);
+    assert!(!blurred(&mut d), "the effect is removed");
+
+    d.exec("source.open", json!({"item": 5}));
+    d.ok("ui.panel.show", json!({"panel": "Source"}));
+    d.frames(3);
+    d.exec("prefs.set", json!({"key": "mouse.forward", "value": "markers.markIn"}));
+    let marks = |d: &mut Driver| {
+        let session = &d.app().session;
+        let source = format!("{:?}", session.project.item(filmcraft_project::ItemId(5)));
+        (source, session.active_sequence().unwrap().mark_in)
+    };
+    let before = marks(&mut d);
+    d.side("panel.Source", Extra2);
+    let after = marks(&mut d);
+    assert_ne!(after.0, before.0, "the source is marked: {}", d.app().ui.status);
+    assert_eq!(after.1, before.1, "the sequence is not");
+}

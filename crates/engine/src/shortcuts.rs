@@ -381,8 +381,31 @@ struct LegacyBinding {
     panel: Option<String>,
 }
 
+/// Commands whose id changed, as (old, new): saved key sets and the mouse's buttons may still name the old one.
+const RENAMED_COMMANDS: &[(&str, &str)] = &[("view.boostQuietAudioWaveforms", "view.boostQuietWaveforms")];
+
+/// `id` under the name the command has today.
+pub(crate) fn current_id(id: &str) -> &str {
+    RENAMED_COMMANDS.iter().find(|(old, _)| *old == id).map_or(id, |(_, new)| *new)
+}
+
+/// A saved or exported key set with the renamed commands under their names today.
+fn with_current_ids(text: &str) -> String {
+    RENAMED_COMMANDS.iter().fold(text.to_string(), |text, (old, new)| text.replace(&format!("\"{old}\""), &format!("\"{new}\"")))
+}
+
+/// `profiles.json`, with renamed commands under their names today. A file that is not text is left to the parser to
+/// refuse.
+fn parse_profiles(bytes: &[u8]) -> serde_json::Result<Profiles> {
+    match std::str::from_utf8(bytes) {
+        Ok(text) => serde_json::from_str(&with_current_ids(text)),
+        Err(_) => serde_json::from_slice(bytes),
+    }
+}
+
 /// The id an earlier version's file names, today.
 fn legacy_id(id: &str) -> &str {
+    let id = current_id(id);
     match id {
         "projectPanel.thumbnailLarger" => "mediaBin.zoom_in",
         "projectPanel.thumbnailSmaller" => "mediaBin.zoom_out",
@@ -663,6 +686,7 @@ impl Shortcuts {
     /// of an earlier version (told by its `format` tag) is converted into one, and a set with nothing to take out, or
     /// a text that is none, comes back as it is.
     pub fn set_text(&self, text: &str) -> std::result::Result<(String, Vec<DroppedKey>), String> {
+        let text = &with_current_ids(text);
         let mut profiles = Profiles::default();
         profiles.reconcile(&self.builtins);
         let (name, converted) = match serde_json::from_str::<PresetFile>(text) {
@@ -996,7 +1020,7 @@ impl Shortcuts {
         self.unreadable = None;
         let Some(path) = self.profiles_path() else { return };
         match std::fs::read(&path) {
-            Ok(bytes) => match serde_json::from_slice::<Profiles>(&bytes) {
+            Ok(bytes) => match parse_profiles(&bytes) {
                 Ok(p) => self.adopt(p, true),
                 Err(e) => {
                     log::warn!("{}: {e}", path.display());

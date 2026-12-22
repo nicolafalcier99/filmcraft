@@ -452,7 +452,7 @@ impl FilmcraftApp {
         let focus = self.dock_focus_pass;
         let raise = self.dock_raise_pass;
         let focused = self.ui.focused;
-        let mut panels = FilmPanels { app: self, open, active, seq_events: Vec::new() };
+        let mut panels = FilmPanels { app: self, open, active, seq_events: Vec::new(), side_presses: (false, false) };
         let mut area = DockArea::new(DOCK_KEY, Bind::given(workspace), &specs, &mut panels, config).current_panel(focused);
         match (maximized, widened) {
             (_, Some(_)) => area = area.hide(HidePanels::Except(&width_keep)),
@@ -466,10 +466,11 @@ impl FilmcraftApp {
             area = area.raise(panel);
         }
         let output = area.show(&mut child);
-        let FilmPanels { seq_events, .. } = panels;
+        let FilmPanels { seq_events, side_presses, .. } = panels;
         // Keys pressed in a floating window that nothing there took are the app's: the dock hands
         // them over (a window runs no app input hook of its own), so run them as the main window's.
         self.run_forwarded_keys(&ctx, output.window_events);
+        self.forward_side_buttons(&ctx, side_presses);
         self.dock_specs = specs;
         self.dock_width_keep = width_keep;
         self.dock_id = Some(output.response.id);
@@ -621,7 +622,8 @@ impl FilmcraftApp {
         }
         self.dock_forwarded_keys_frame = Some(frame);
         let platform = craft::keymap::egui::platform(ctx);
-        let layout = craft::keymap::Layout::new();
+        let mut layout = craft::keymap::Layout::new();
+        layout.set_separate_numpad(crate::framework::SEPARATE_NUMPAD);
         for window in windows {
             for event in window.events {
                 let egui::Event::Key { pressed: true, repeat, .. } = &event else { continue };
@@ -636,6 +638,23 @@ impl FilmcraftApp {
             }
         }
     }
+
+    /// The mouse's Back and Forward pressed in a floating window, for the next logic pass, once a frame.
+    fn forward_side_buttons(&mut self, ctx: &egui::Context, pressed: (bool, bool)) {
+        if pressed == (false, false) || self.control_input_only || self.dialog_holds_input() {
+            return;
+        }
+        let (id, frame) = (egui::Id::unique("filmcraft-side-buttons-frame"), ctx.cumulative_frame_nr());
+        if ctx.data(|data| data.get_temp::<u64>(id)) == Some(frame) {
+            return;
+        }
+        ctx.data_mut(|data| data.insert_temp(id, frame));
+        let fired = self.side_button_commands(ctx, pressed);
+        if !fired.is_empty() {
+            self.fired.extend(fired);
+            ctx.request_repaint();
+        }
+    }
 }
 
 /// FilmCraft's side of the dock area for one pass.
@@ -647,6 +666,8 @@ struct FilmPanels<'a> {
     active: Option<u64>,
     /// What the sequence tabs reported this pass.
     seq_events: Vec<DocumentTabsEvent<u64>>,
+    /// Back and Forward pressed in a floating window's own OS window this pass.
+    side_presses: (bool, bool),
 }
 
 impl FilmPanels<'_> {
@@ -681,6 +702,11 @@ impl FilmPanels<'_> {
 impl DockPanels<PanelKind> for FilmPanels<'_> {
     fn body(&mut self, panel: &PanelKind, ui: &mut egui::Ui, _cx: &mut BodyCx<'_>) {
         crate::framework::app_style(ui);
+        // The main window's presses are read by the logic pass; a window of its own has its own input.
+        if ui.ctx().viewport_id() != egui::ViewportId::ROOT {
+            let (back, forward) = FilmcraftApp::side_button_presses(ui.ctx());
+            self.side_presses = (self.side_presses.0 || back, self.side_presses.1 || forward);
+        }
         let rect = ui.max_rect();
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).id_salt(("panel", panel.id())));
         child.set_clip_rect(rect.intersect(ui.clip_rect()));

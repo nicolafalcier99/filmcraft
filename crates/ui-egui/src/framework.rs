@@ -189,6 +189,9 @@ pub fn install_headless_framed(ctx: &Context, system: Arc<dyn WindowSystem>, ser
     install_runtime(ctx, spec);
 }
 
+/// The number pad's keys are bound apart from the number row, in the main window and in floating ones.
+pub(crate) const SEPARATE_NUMPAD: bool = true;
+
 /// From `raw_input_hook`, before each frame: the app's theme mode and interface scale, its host and the bindings it
 /// keeps for itself. The interface scale is egui's zoom factor as the app last set it (Settings ▸ Appearance ▸ UI
 /// Scale, View ▸ Increase, Decrease and Reset Interface Zoom); the runtime writes it back unchanged. With
@@ -197,8 +200,7 @@ pub fn install_headless_framed(ctx: &Context, system: Arc<dyn WindowSystem>, ser
 pub fn before_input(ctx: &Context, app: &mut FilmcraftApp) {
     let host = Host::try_of_ctx(ctx);
     let system = system_appearance(ctx);
-    // The number pad's keys are bound apart from the number row.
-    craft::ui::runtime::keys::set_separate_numpad(ctx, true);
+    craft::ui::runtime::keys::set_separate_numpad(ctx, SEPARATE_NUMPAD);
     embed::before_input(ctx, |output| {
         app.fired.extend(output.fired);
         // Paste and Paste Insert stay disabled while FilmCraft's own clipboard is empty, as the menu shows them, but
