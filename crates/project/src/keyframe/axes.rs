@@ -1,6 +1,9 @@
 //! A point whose X and Y are animated apart.
 use super::curve::Cubic;
-use super::*;
+use super::{HandleSide, Interpolation, Keyframe, Param, ParamValue, default_influence};
+use filmcraft_geom::Vec2;
+use filmcraft_time::Tick;
+use serde::Deserialize;
 
 /// One coordinate of a point parameter.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

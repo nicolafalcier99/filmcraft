@@ -1,5 +1,7 @@
 //! The curve between two keyframes, and the limbs that shape it.
-use super::*;
+use super::{Interpolation, Keyframe, Param, ParamValue, curve_parameter, default_influence, ease};
+use filmcraft_time::Tick;
+use serde::Deserialize;
 
 /// The steepest slope a curve is drawn with. A damaged project can hold any number.
 const MAX_SLOPE: f64 = 1e12;
