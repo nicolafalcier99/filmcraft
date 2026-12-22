@@ -121,6 +121,21 @@ pub(crate) fn keep_off_by_hand(new: &mut EffectInstance, old: &EffectInstance) {
     }
 }
 
+/// Leave the shutter on where the Transform `new` of a preset takes the place of `old`, whose shutter is on: one saved
+/// without blur is no choice to switch it off, unless someone switched it off by hand there. `old`'s shutter angle stays
+/// too, unless the preset gives one. Nothing happens without an `angle` ([`angle_for_new_moves`]).
+pub(crate) fn keep_on(new: &mut EffectInstance, old: &EffectInstance, angle: Option<f64>) {
+    let Some(angle) = angle else { return };
+    let off = new.effect == "transform" && new.moves() && !is_on(new) && !off_by_hand(new);
+    if off
+        && is_on(old)
+        && switch_on(new, angle, false)
+        && let Some(kept) = old.param(SHUTTER_ANGLE)
+    {
+        new.params.insert(SHUTTER_ANGLE.into(), kept.clone());
+    }
+}
+
 fn switch(e: &EffectInstance) -> &'static str {
     if e.effect == "motion" { MOTION_BLUR } else { OWN_SHUTTER }
 }

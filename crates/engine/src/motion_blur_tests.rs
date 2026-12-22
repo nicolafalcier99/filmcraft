@@ -652,32 +652,99 @@ fn resetting_an_animated_shutter_angle_keeps_its_keyframes() {
     }
 }
 
-/// A clip with a Transform on which a preset with a moving Transform is applied.
-fn transform_preset(off_by_hand: bool) -> (bool, f64) {
+/// A clip with a still Transform, and the preset "Turn" with a moving one whose shutter is off, with its own shutter
+/// angle where `angle` is one. The setting is on.
+fn turn_preset(angle: Option<f64>) -> (Session, u64) {
     let mut s = demo();
     let ids = still_clips(&s, 2);
     set(&mut s, "timeline.motionBlurOnKeyframes", json!(false));
     s.execute("effects.apply", json!({"clips": ids, "effect": "transform"})).unwrap();
     key(&mut s, ids[0], "transform", "rotation", 0.1, json!(0.0));
     key(&mut s, ids[0], "transform", "rotation", 0.5, json!(45.0));
+    if let Some(angle) = angle {
+        set_transform(&mut s, ids[0], SHUTTER_ANGLE, json!(angle));
+    }
     let index = effect_index(&s, ids[0], "transform");
     s.execute("presets.save", json!({"clip": ids[0], "effects": [index], "name": "Turn"})).unwrap();
     set(&mut s, "timeline.motionBlurOnKeyframes", json!(true));
-    if off_by_hand {
-        s.execute("effects.setParam", json!({"clip": ids[1], "effect": "transform", "param": "shutter_override", "value": false})).unwrap();
-    }
-    let index = effect_index(&s, ids[1], "transform");
-    s.execute("presets.applyEffect", json!({"preset": "Turn", "clip": ids[1], "index": index})).unwrap();
-    assert!(effect(&s, ids[1], "transform").moves(), "premise");
-    transform_shutter(&s, ids[1])
+    (s, ids[1])
+}
+
+fn set_transform(s: &mut Session, clip: u64, param: &str, value: Value) {
+    s.execute("effects.setParam", json!({"clip": clip, "effect": "transform", "param": param, "value": value})).unwrap();
+}
+
+/// Apply "Turn" to the clip's Transform, and return its shutter then.
+fn turn(s: &mut Session, clip: u64) -> (bool, f64) {
+    let index = effect_index(s, clip, "transform");
+    s.execute("presets.applyEffect", json!({"preset": "Turn", "clip": clip, "index": index})).unwrap();
+    assert!(effect(s, clip, "transform").moves(), "premise");
+    transform_shutter(s, clip)
 }
 
 #[test]
 fn a_preset_applied_to_one_effect_turns_its_shutter_on() {
-    assert_eq!(transform_preset(false), (true, 180.0));
+    let (mut s, c) = turn_preset(None);
+    assert_eq!(turn(&mut s, c), (true, 180.0));
 }
 
 #[test]
 fn a_preset_applied_to_one_effect_leaves_a_shutter_off_that_was_switched_off_by_hand() {
-    assert!(!transform_preset(true).0);
+    let (mut s, c) = turn_preset(None);
+    set_transform(&mut s, c, "shutter_override", json!(false));
+    assert!(!turn(&mut s, c).0);
+}
+
+#[test]
+fn a_preset_applied_again_leaves_the_shutter_on_with_its_angle() {
+    let (mut s, c) = turn_preset(None);
+    assert_eq!(turn(&mut s, c), (true, 180.0));
+    assert_eq!(turn(&mut s, c), (true, 180.0));
+    set_transform(&mut s, c, SHUTTER_ANGLE, json!(90.0));
+    assert_eq!(turn(&mut s, c), (true, 90.0), "an angle set by hand");
+    set_transform(&mut s, c, "shutter_override", json!(false));
+    assert!(!turn(&mut s, c).0, "switched off by hand since");
+}
+
+#[test]
+fn a_preset_applied_to_a_still_transform_with_its_shutter_on_keeps_the_angle() {
+    let (mut s, c) = turn_preset(None);
+    set_transform(&mut s, c, "shutter_override", json!(true));
+    set_transform(&mut s, c, SHUTTER_ANGLE, json!(90.0));
+    assert_eq!(turn(&mut s, c), (true, 90.0));
+}
+
+#[test]
+fn a_preset_with_its_own_shutter_angle_brings_it_to_a_shutter_that_is_on() {
+    let (mut s, c) = turn_preset(Some(270.0));
+    assert_eq!(turn(&mut s, c), (true, 270.0));
+    set_transform(&mut s, c, SHUTTER_ANGLE, json!(90.0));
+    assert_eq!(turn(&mut s, c), (true, 270.0));
+}
+
+#[test]
+fn a_preset_applied_to_a_transform_that_moved_without_blur_leaves_it_off() {
+    let (mut s, c) = turn_preset(None);
+    set(&mut s, "timeline.motionBlurOnKeyframes", json!(false));
+    assert!(!turn(&mut s, c).0, "the setting is off");
+    set(&mut s, "timeline.motionBlurOnKeyframes", json!(true));
+    assert!(!turn(&mut s, c).0, "it moved before");
+}
+
+#[test]
+fn a_preset_whose_shutter_was_switched_off_by_hand_switches_it_off() {
+    let (mut s, c) = turn_preset(None);
+    assert!(turn(&mut s, c).0);
+    let preset = s.presets.user.iter_mut().find(|p| p.name == "Turn").unwrap();
+    let note = filmcraft_project::Param::new(filmcraft_project::ParamValue::Bool(true));
+    preset.effects[0].params.insert(filmcraft_project::effect::SHUTTER_OFF_BY_HAND.into(), note);
+    assert!(!turn(&mut s, c).0);
+}
+
+#[test]
+fn a_preset_takes_the_shutter_as_it_has_it_while_the_setting_is_off() {
+    let (mut s, c) = turn_preset(None);
+    assert!(turn(&mut s, c).0);
+    set(&mut s, "timeline.motionBlurOnKeyframes", json!(false));
+    assert!(!turn(&mut s, c).0);
 }

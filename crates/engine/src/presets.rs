@@ -1241,6 +1241,7 @@ fn apply_effect(s: &mut Session, p: &Value) -> Result<Value> {
             keep_clip_settings(&mut replacement, &*slot);
         }
         crate::motion_blur::keep_off_by_hand(&mut replacement, slot);
+        crate::motion_blur::keep_on(&mut replacement, slot, blur_angle);
         *slot = replacement;
         slot.enabled = enabled;
         put_effects(it, batch.collect());
