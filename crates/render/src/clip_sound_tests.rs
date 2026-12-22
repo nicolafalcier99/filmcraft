@@ -5,11 +5,7 @@ use filmcraft_time::{TICKS_PER_SECOND, Tick};
 
 use crate::audio_fx::shapes_sound;
 use crate::clip_sound::{ClipSound, sound_key};
-use crate::{SourceMap, mixer};
-
-#[path = "../tests/support/mixer.rs"]
-mod support;
-use support::{Rig, SR, kf, noise};
+use crate::mixer_tests::support::{Rig, SR, kf, noise};
 
 fn tone(i: i64, hz: f64) -> f32 {
     ((i as f64 * hz / SR as f64 * std::f64::consts::TAU).sin() * 0.5) as f32
