@@ -437,6 +437,8 @@ fn a_composition_renamed_in_effectcraft_renames_its_item_and_clips() {
         s.execute("file.save", json!({})).unwrap();
         refresh(&mut s);
         assert!(!s.is_dirty(), "the premise: saved");
+        let mark = s.undo_mark();
+        s.execute("markers.add", json!({"time": 0})).unwrap();
         std::thread::sleep(std::time::Duration::from_millis(30));
         let spec = craft_link::CreateSpec {
             name: "Main Title".into(),
@@ -449,10 +451,15 @@ fn a_composition_renamed_in_effectcraft_renames_its_item_and_clips() {
         std::fs::write(&ecproj, serde_json::to_vec(&spec).unwrap()).unwrap();
         let r = refresh(&mut s);
         assert!(r["refreshed"].as_array().is_some_and(|a| a.contains(&json!(item.0))), "read again: {r}");
-        assert_eq!(s.project.item(item).unwrap().name, "Main Title", "the bin item follows the composition");
-        let seq = s.active_sequence().unwrap();
-        let names: Vec<&str> = seq.all_tracks().flat_map(|t| t.items.iter()).filter(|c| clips.contains(&c.id)).map(|c| c.name.as_str()).collect();
-        assert!(!names.is_empty() && names.iter().all(|n| *n == "Main Title"), "the clips follow: {names:?}");
-        assert!(s.is_dirty(), "the new names are a change to save");
+        let follows = |s: &Session| {
+            assert_eq!(s.project.item(item).unwrap().name, "Main Title", "the bin item follows the composition");
+            let seq = s.active_sequence().unwrap();
+            let names: Vec<&str> = seq.all_tracks().flat_map(|t| t.items.iter()).filter(|c| clips.contains(&c.id)).map(|c| c.name.as_str()).collect();
+            assert!(!names.is_empty() && names.iter().all(|n| *n == "Main Title"), "the clips follow: {names:?}");
+            assert!(s.is_dirty(), "the new names are a change to save");
+        };
+        follows(&s);
+        assert_eq!(s.revert_to(mark), 1);
+        follows(&s);
     });
 }

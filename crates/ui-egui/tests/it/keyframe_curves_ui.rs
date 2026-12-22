@@ -568,3 +568,39 @@ fn a_drag_that_begins_a_move_turns_the_motion_blur_on_in_its_step() {
         assert!(d.project() == before, "{part}: one undo takes both back");
     }
 }
+
+/// A media file changes on disk and is read again while a keyframe is dragged in the graph. The drag goes on, and the clip
+/// keeps what was read: its new length stays with the drag's undo step and without it.
+#[test]
+fn a_file_read_again_during_a_drag_in_the_graph_stays_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("take.png");
+    let picture = |w: u32, h: u32| image::RgbaImage::from_pixel(w, h, image::Rgba([40, 90, 160, 255])).save(&file).unwrap();
+    picture(64, 36);
+    let (mut d, clip) = Driver::rotation();
+    let made = d.exec("file.import", json!({"paths": [file.to_string_lossy()]}));
+    let size = |d: &Driver| {
+        let project = &d.harness.state().session.project;
+        let media = project.items.values().filter_map(|it| it.as_media()).find(|m| m.info.name == "take.png");
+        media.and_then(|m| m.info.video.as_ref()).map(|v| (v.width, v.height)).unwrap_or_else(|| panic!("no picture: {made}"))
+    };
+    d.exec("media.refreshChanged", json!({}));
+    assert_eq!(size(&d), (64, 36), "the premise");
+    let (before, undo) = (d.param(clip, "rotation"), d.undo_len());
+    let id = d.part(clip, "rotation", ROTATION, "keyframe");
+    let grab = d.rect(&id).center();
+    let by = egui::vec2(0.0, -20.0);
+    d.press_drag(grab, by * 0.5, NONE);
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    picture(128, 72);
+    d.exec("media.refreshChanged", json!({}));
+    assert_eq!(size(&d), (128, 72), "the premise: it is read again");
+    d.push(egui::Event::PointerMoved(grab + by));
+    d.frames(2);
+    d.button(grab + by, false, NONE);
+    d.frames(2);
+    assert_ne!(d.param(clip, "rotation"), before);
+    assert_eq!((size(&d), d.undo_len()), ((128, 72), undo + 1));
+    d.exec("edit.undo", json!({}));
+    assert_eq!((size(&d), d.param(clip, "rotation")), ((128, 72), before));
+}

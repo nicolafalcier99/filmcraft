@@ -1488,7 +1488,7 @@ impl Session {
         self.history.redo = to.redo;
         self.history.merge_key = None;
         let previous = std::mem::replace(&mut self.project, to.project);
-        self.take_latest_reads();
+        self.take_latest_reads(&previous);
         self.fix_media_after_history_change(None, &previous);
         self.state = to.state;
         self.bump();
@@ -1517,7 +1517,7 @@ impl Session {
         }
         if let Some(prev) = earliest {
             let cur = std::mem::replace(&mut self.project, prev);
-            self.take_latest_reads();
+            self.take_latest_reads(&cur);
             self.fix_media_after_history_change(None, &cur);
             self.history.merge_key = None;
             self.fix_state();
@@ -1581,7 +1581,7 @@ impl Session {
         let (label, prev, origin) = self.history.undo.pop()?;
         self.history.merge_key = None;
         let cur = std::mem::replace(&mut self.project, prev);
-        self.take_latest_reads();
+        self.take_latest_reads(&cur);
         self.fix_media_after_history_change(origin.as_deref(), &cur);
         self.history.redo.push((label.clone(), cur, origin));
         self.fix_state();
@@ -1594,7 +1594,7 @@ impl Session {
         let (label, next, origin) = self.history.redo.pop()?;
         self.history.merge_key = None;
         let cur = std::mem::replace(&mut self.project, next);
-        self.take_latest_reads();
+        self.take_latest_reads(&cur);
         self.fix_media_after_history_change(origin.as_deref(), &cur);
         self.history.undo.push((label.clone(), cur, origin));
         self.fix_state();

@@ -63,6 +63,59 @@ fn a_rerendered_movie_is_read_again_without_an_undo_step() {
     assert_eq!(refresh(&mut s), json!({"refreshed": []}), "acted on once");
 }
 
+/// The file is read again after an edit. The history then brings back a project from before that read, and it has the
+/// file as it is now: length and identity come with the record of the read.
+#[test]
+fn a_project_brought_back_knows_a_changed_file_as_it_was_last_read() {
+    let edit = |s: &mut Session| s.execute("markers.add", json!({"time": 0})).map(|_| ());
+    type Way = (&'static str, fn(&mut Session));
+    let ways: [Way; 4] = [
+        ("revert_to", |_| {}),
+        ("undo", |s| drop(s.undo())),
+        ("redo", |s| {
+            s.redo();
+        }),
+        ("roll_back", |_| {}),
+    ];
+    for (way, bring_back) in ways {
+        let root = tmp_dir(&format!("watch-history-{way}"));
+        let a = root.join("a.mov");
+        make_movie(&a, DemoScene::Aurora, W, H, 12);
+        let (mut s, items, _) = session_with(&[&a]);
+        refresh(&mut s);
+        let (old, mark) = (s.project.item(items[0]).unwrap().as_media().unwrap().clone(), s.undo_mark());
+        let look = |s: &mut Session| {
+            rerender(&a, DemoScene::CityNight, 24);
+            assert_eq!(refresh(s), json!({"refreshed": [items[0].0]}), "{way}");
+        };
+        if way == "roll_back" {
+            let failed: crate::Result<()> = s.edit_group("test", |s| {
+                edit(s)?;
+                look(s);
+                Err(crate::EngineError::NoSequence)
+            });
+            assert!(failed.is_err());
+        } else {
+            edit(&mut s).unwrap();
+            if way == "redo" {
+                s.undo();
+            }
+            look(&mut s);
+        }
+        if way == "revert_to" {
+            assert_eq!(s.revert_to(mark), 1);
+        }
+        bring_back(&mut s);
+        let m = s.project.item(items[0]).unwrap().as_media().unwrap();
+        assert_eq!(m.info.duration.0, old.info.duration.0 * 2, "{way}: the new length");
+        let now = crate::relink::identity_of(&*s.services, &a.to_string_lossy()).ok();
+        assert_eq!(m.identity, now, "{way}: relinking compares with the new file");
+        assert_ne!(m.identity, old.identity, "{way}");
+        assert_eq!(m.last_read.as_ref().and_then(|r| r.identity), now, "{way}: as its record does");
+        assert_eq!(refresh(&mut s), json!({"refreshed": []}), "{way}: nothing is left to read");
+    }
+}
+
 #[test]
 fn a_file_still_being_written_is_tried_again() {
     let root = tmp_dir("watch-partial");

@@ -64,7 +64,8 @@ use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use filmcraft_project::{FileRecord, ItemId, ItemKind, MediaRef, Project};
+use filmcraft_media::MediaInfo;
+use filmcraft_project::{FileRecord, ItemId, ItemKind, MediaIdentity, MediaRef, Project};
 use serde_json::{Value, json};
 
 use crate::media_pool::{Identify, OfflineChange};
@@ -266,6 +267,23 @@ pub(crate) fn refresh_changed(s: &mut Session, _: &Value) -> Result<Value> {
     s.apply_media_stamps(now)
 }
 
+/// Gives `item` what a read of its file found beside its record: the `info`, the `identity` where the read could take one,
+/// and the name of a composition renamed in EffectCraft, which the item and its clips follow unless the user named them.
+/// Whether it renamed the item.
+fn take_facts(p: &mut Project, item: ItemId, info: MediaInfo, identity: Option<MediaIdentity>) -> bool {
+    let Some(it) = p.item_mut(item) else { return false };
+    let Some(m) = it.as_media_mut() else { return false };
+    let was = std::mem::replace(&mut m.info, info);
+    if identity.is_some() {
+        m.identity = identity;
+    }
+    let (MediaRef::File { path }, now) = (m.media.clone(), m.info.name.clone()) else { return false };
+    let Some(name) = crate::craft_link::renamed(&it.name, &path, &was.name, &now) else { return false };
+    let old = std::mem::replace(&mut it.name, name.clone());
+    crate::craft_link::rename_clips(p, item, &old, &name);
+    true
+}
+
 impl Session {
     /// Start stamping the project's media files on a worker thread, unless a look is still
     /// running (or the build has no files to look at: the web app).
@@ -427,26 +445,14 @@ impl Session {
         }
         let p = Arc::make_mut(&mut self.project);
         let mut refreshed: Vec<ItemId> = Vec::new();
-        let mut renames: Vec<(ItemId, String, String)> = Vec::new();
+        let mut renamed = false;
         for (id, path, info, record, identity, src) in fresh {
-            let Some(it) = p.item_mut(id) else { continue };
-            // a linked composition renamed in EffectCraft: the item follows, unless the user named it
-            let new_name = it.as_media().and_then(|m| crate::craft_link::renamed(&it.name, &path, &m.info.name, &info.name));
-            if let Some(m) = it.as_media_mut() {
-                m.info = info;
+            renamed |= take_facts(p, id, info, identity);
+            if let Some(m) = p.item_mut(id).and_then(|it| it.as_media_mut()) {
                 m.last_read = Some(record);
-                if identity.is_some() {
-                    m.identity = identity;
-                }
                 self.media.insert_reopened_file(id, &path, src, m.interpret.raw);
                 refreshed.push(id);
             }
-            if let Some(name) = new_name {
-                renames.push((id, std::mem::replace(&mut it.name, name.clone()), name));
-            }
-        }
-        for (id, was, name) in &renames {
-            crate::craft_link::rename_clips(p, *id, was, name);
         }
         // Every other item at a path read takes its read. One whose file won't open lets go of
         // the source opened from the file before, so it shows the file as it is (the slate, until
@@ -454,7 +460,7 @@ impl Session {
         // from that file is stale. Its identity is kept: Make Offline trusts it as the file the
         // project imported or linked.
         self.give_reads(reads);
-        if !renames.is_empty() {
+        if renamed {
             // a name that is seen and saved: the project changed
             self.bump();
         }
@@ -631,14 +637,31 @@ impl Session {
     /// Here, and where a read anew lands, an item's record changes without the read that changes it
     /// opening a source for it, so an item whose record changes lets go of the sources opened under
     /// the old one ([`Self::take_records`]).
-    pub(crate) fn take_latest_reads(&mut self) {
-        self.take_reads(|_| true);
+    ///
+    /// The read that gave an item of `previous`, the project before the history change, its record also gave it the
+    /// file's info and identity, and a linked composition's new name to the item and its clips: with the record the item
+    /// brought back takes those too. A name the item has from someone's hand stays, as when the file is read.
+    pub(crate) fn take_latest_reads(&mut self, previous: &Project) {
+        let newer = self.newer_reads(|_| true);
+        for (id, read) in &newer {
+            let Some(known) = previous.item(*id).and_then(|it| it.as_media()).filter(|m| m.last_read.as_ref() == Some(read)) else { continue };
+            // another file of the same item (a link taken back) has facts of its own
+            if self.project.item(*id).and_then(|it| it.as_media()).is_some_and(|m| m.media == known.media) {
+                take_facts(Arc::make_mut(&mut self.project), *id, known.info.clone(), known.identity);
+            }
+        }
+        self.take_records(newer);
     }
 
-    /// [`Self::take_latest_reads`] for the items whose paths `at` takes.
+    /// Each item whose path `at` takes gets the latest read there as its record.
     fn take_reads(&mut self, at: impl Fn(&str) -> bool) {
-        let newer: Vec<(ItemId, FileRecord)> = self
-            .project
+        let newer = self.newer_reads(at);
+        self.take_records(newer);
+    }
+
+    /// The items whose paths `at` takes and whose record is not the latest read there, each with that read.
+    fn newer_reads(&self, at: impl Fn(&str) -> bool) -> Vec<(ItemId, FileRecord)> {
+        self.project
             .items
             .values()
             .filter_map(|it| {
@@ -650,8 +673,7 @@ impl Session {
                 let read = self.media_stamps.get(path)?.read.as_ref()?;
                 (m.last_read.as_ref() != Some(read)).then(|| (it.id, read.clone()))
             })
-            .collect();
-        self.take_records(newer);
+            .collect()
     }
 
     /// Each of `newer`'s items records its read, and lets go of the source the pool opened under
