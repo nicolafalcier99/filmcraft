@@ -599,6 +599,8 @@ async fn cli_export(a: &Args) {
         return;
     }
     let out = a.pos(1).unwrap_or_else(|| usage("export <out> [--preset name | --format f]"));
+    // before the format: a number taken for the output has no extension to guess it from
+    let version = a.flag("--version-number").then(|| version_number(a, out));
     let mut p = json!({"path": out, "wait": true});
     match (a.opt("--preset"), a.opt("--format")) {
         (Some(preset), f) => {
@@ -631,10 +633,20 @@ async fn cli_export(a: &Args) {
         p["gpuRendering"] = json!(v); // off | auto (validated by the export command)
     }
     // `--version-number`: the next free version; `--version-number=N`: that one (checked by the export command)
-    if a.flag("--version-number") {
-        p["versionNumber"] = a.opt("--version-number").map_or(json!(true), parse_value);
+    if let Some(version) = version {
+        p["versionNumber"] = version;
     }
     let mut b = Backend::open(a);
+    // a running app from before version numbers ignores the parameter and would replace the file: ask it for the name
+    // first, which writes nothing
+    let versioned = !matches!(p["versionNumber"], Value::Null | Value::Bool(false));
+    if versioned && matches!(b, Backend::Bridge(_)) {
+        match b.exec("export.resolve", p.clone()).await {
+            Ok(v) if v.get("versionNumber").is_some() => {}
+            Ok(_) => fail("export: the running FilmCraft does not know --version-number; nothing was exported. Update it, or export without a version number"),
+            Err(e) => fail(format!("export: {e}")),
+        }
+    }
     let t0 = std::time::Instant::now();
     let r = if a.flag("--queue") {
         let mut q = p.clone();
@@ -651,7 +663,8 @@ async fn cli_export(a: &Args) {
             print(a, &v);
             let written = written_paths(&v, out).join(", ");
             for warning in v.get("warnings").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str) {
-                diag(format_args!("filmcraft-cli: warning: {warning} (CLI: --range entire)"));
+                let advice = if warning == filmcraft_engine::export_tools::SINGLE_FRAME_WARNING { " (CLI: --range entire)" } else { "" };
+                diag(format_args!("filmcraft-cli: warning: {warning}{advice}"));
             }
             for warning in export_warnings(&v) {
                 diag(format_args!("filmcraft-cli: warning: {warning}"));
@@ -666,6 +679,25 @@ async fn cli_export(a: &Args) {
         }
         Err(e) => fail(format!("export: {e}")),
     }
+}
+
+/// What `export --version-number` asks for. Its number stands after `=`: after a space it is another argument, which
+/// would be dropped or taken for the output, so that is refused.
+fn version_number(a: &Args, out: &str) -> Value {
+    let Some(number) = a.opt("--version-number") else {
+        if !out.is_empty() && out.bytes().all(|b| b.is_ascii_digit()) {
+            usage(format!("export: `{out}` would be the output's name: write the version as --version-number=N (and a name of digits as ./{out})"));
+        }
+        if let Some(stray) = a.pos(2) {
+            usage(format!("export: `{stray}` after the output is not read: write the version as --version-number=N"));
+        }
+        return json!(true);
+    };
+    let number = parse_value(number);
+    if number.is_null() {
+        usage("export: --version-number=N takes a whole number from 1 to 9999, true or false");
+    }
+    number
 }
 
 async fn cli_render(a: &Args) {

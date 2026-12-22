@@ -28,6 +28,11 @@ driver! {
 
 impl Driver {
     fn new(name: &str) -> Self {
+        Self::on(name, builder())
+    }
+
+    /// [`Driver::new`] in a harness with settings of its own.
+    fn on(name: &str, harness: egui_kittest::HarnessBuilder<FilmcraftApp>) -> Self {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/export-tests").join(format!("ui-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("data")).unwrap();
@@ -37,7 +42,7 @@ impl Driver {
         let app = FilmcraftApp::new(s, &egui::Context::default()).with_control(rx);
         let files = Arc::new(ScriptedFiles::held());
         let host_files = files.clone();
-        let harness = with_snapshots(builder()).build_eframe(move |cc| {
+        let harness = with_snapshots(harness).build_eframe(move |cc| {
             framework::install_headless_with(&cc.egui_ctx, Arc::new(NoWindows), HostServices { files: host_files, ..HostServices::headless() });
             app
         });
@@ -1018,6 +1023,183 @@ fn version_number_toggle_names_the_export() {
     assert_eq!(check["enabled"], false, "{check}");
     assert!(d.has("export.versionNumber.reason"));
     assert!(output(&mut d).ends_with("clip.png"), "{:?}", output(&mut d));
+}
+
+/// A typed version number is used for one Send to Queue: a second one takes the next free number, as the queue refuses
+/// a number it holds.
+#[test]
+fn a_typed_version_number_is_used_for_one_send_to_queue() {
+    let mut d = Driver::new("version-typed-queue");
+    d.ok("ui.set", json!({"mode": "export"}));
+    let loc = d.dir.to_string_lossy().to_string();
+    d.ok("ui.set", json!({"export": {"preset": "Waveform Audio 48 kHz 16-bit", "location": loc, "fileName": "clip"}}));
+    d.click("export.versionNumber");
+    d.app().ui.export.version_typed = Some(5);
+    d.frames(2);
+    d.click("export.sendToQueue");
+    assert_eq!(d.app().ui.export.version_typed, None);
+    d.click("export.sendToQueue");
+    let numbers: Vec<Option<u64>> = d.queue().iter().map(|item| item["versionNumber"].as_u64()).collect();
+    assert_eq!((numbers.len(), numbers[0]), (2, Some(5)), "{numbers:?}");
+    assert!(numbers[1].is_some() && numbers[1] != numbers[0], "{numbers:?}");
+}
+
+/// Escape in the number takes back what was typed: an automatic number is automatic again, and a typed one is the one
+/// from before the edit.
+#[test]
+fn escape_in_the_version_number_restores_it() {
+    let mut d = Driver::new("version-escape");
+    d.ok("ui.set", json!({"mode": "export"}));
+    let loc = d.dir.to_string_lossy().to_string();
+    d.ok("ui.set", json!({"export": {"preset": "Waveform Audio 48 kHz 16-bit", "location": loc, "fileName": "clip"}}));
+    d.click("export.versionNumber");
+    let output = |d: &mut Driver| PathBuf::from(d.find_element("export.summary.output").unwrap()["label"].as_str().unwrap());
+    for before in [None, Some(5)] {
+        d.app().ui.export.version_typed = before;
+        d.frames(2);
+        let named = output(&mut d);
+        d.click("export.versionNumber.number");
+        d.ok("ui.key", json!({"key": "Cmd+A"}));
+        d.ok("ui.type", json!({"text": "7"}));
+        d.frames(2);
+        assert_eq!(d.app().ui.export.version_typed, Some(7), "premise: a number is used while it is typed");
+        d.ok("ui.key", json!({"key": "Escape"}));
+        d.frames(2);
+        assert_eq!(d.app().ui.export.version_typed, before);
+        assert_eq!(output(&mut d), named);
+    }
+}
+
+/// A number that is being typed when the page goes away stays typed when the page is back at once: the field forgets
+/// the typing run, which is not an Escape.
+#[test]
+fn a_typed_version_number_stays_when_the_page_goes_away_during_typing() {
+    // short frames: the field is remembered for half a second after it was last shown
+    let mut d = Driver::on("version-page-left", builder().with_step_dt(1.0 / 60.0));
+    d.ok("ui.set", json!({"mode": "export"}));
+    let loc = d.dir.to_string_lossy().to_string();
+    d.ok("ui.set", json!({"export": {"preset": "Waveform Audio 48 kHz 16-bit", "location": loc, "fileName": "clip"}}));
+    d.click("export.versionNumber");
+    d.click("export.versionNumber.number");
+    d.ok("ui.key", json!({"key": "Cmd+A"}));
+    d.ok("ui.type", json!({"text": "7"}));
+    assert_eq!(d.app().ui.export.version_typed, Some(7), "premise: a number is used while it is typed");
+    d.app().ui.mode = filmcraft_ui_egui::state::Mode::Edit;
+    d.frames(1);
+    assert!(!d.has("export.versionNumber.number"), "premise: the field is gone");
+    d.app().ui.mode = filmcraft_ui_egui::state::Mode::Export;
+    d.frames(3);
+    assert!(d.has("export.versionNumber.number"), "premise: the field is back");
+    assert_eq!(d.app().ui.export.version_typed, Some(7));
+}
+
+/// Whether a polite live region of the frame says `text`.
+fn announced(d: &Driver, text: &str) -> bool {
+    use egui_kittest::kittest::{By, NodeT as _, Queryable as _};
+    let live = By::new().predicate(|node| node.live() == egui::accesskit::Live::Polite);
+    d.harness.query_all(live).any(|region| {
+        let mut nodes = vec![region];
+        while let Some(node) = nodes.pop() {
+            if node.accesskit_node().label().is_some_and(|label| label.contains(text)) {
+                return true;
+            }
+            nodes.extend(node.children());
+        }
+        false
+    })
+}
+
+/// A name that is too long with its version ending cannot be exported: the page gives the engine's reason under the
+/// box, says it to a screen reader once, and names no file as the output. Without the box the plain name is back.
+#[test]
+fn a_refused_version_number_is_said_on_the_page() {
+    use egui_kittest::kittest::Queryable as _;
+
+    let mut d = Driver::on("version-refused", builder().with_step_dt(1.0 / 60.0));
+    d.ok("ui.set", json!({"mode": "export"}));
+    let loc = d.dir.to_string_lossy().to_string();
+    let name = "n".repeat(250);
+    d.ok("ui.set", json!({"export": {"preset": "Waveform Audio 48 kHz 16-bit", "location": loc, "fileName": name}}));
+    d.frames(2);
+    let output = |d: &mut Driver| d.find_element("export.summary.output").unwrap()["label"].as_str().unwrap().to_string();
+    assert!(output(&mut d).contains(&name) && !d.has("export.versionNumber.refused"), "premise: the plain name fits");
+    let button_x = |d: &mut Driver| d.find_element("export.button").and_then(|button| button["rect"][0].as_f64());
+    let plain_x = button_x(&mut d);
+    assert!(plain_x.is_some());
+    d.app().ui.export.version_number = Some(true);
+    d.frames(2);
+    let refused = d.find_element("export.versionNumber.refused").expect("the reason")["label"].as_str().unwrap().to_string();
+    assert!(refused.contains("too long") && !refused.contains("export.resolve"), "{refused}");
+    assert!(announced(&d, "too long"), "the reason is announced");
+    assert!(!output(&mut d).contains(&name), "no file is named: {}", output(&mut d));
+    assert_eq!(d.harness.query_all_by_label_contains("Will save as").count(), 0);
+    d.snapshot("export-version-number-refused");
+    assert_eq!(button_x(&mut d), plain_x, "the long name in the reason keeps the page's columns");
+    d.frames(60);
+    assert!(d.has("export.versionNumber.refused") && !announced(&d, "too long"), "it is announced once");
+    d.app().ui.export.version_number = Some(false);
+    d.frames(2);
+    assert!(output(&mut d).contains(&name) && !d.has("export.versionNumber.refused"));
+    // as do the name the export gets and the one it replaces, when they are long and fit
+    let name = "n".repeat(240);
+    std::fs::write(d.path(&format!("{name}_r7.wav")), b"earlier").unwrap();
+    let export = &mut d.app().ui.export;
+    (export.file_name, export.version_number, export.version_typed) = (name, Some(true), Some(7));
+    d.frames(2);
+    assert!(d.has("export.versionNumber.warning"));
+    d.snapshot("export-version-number-long");
+    assert_eq!(button_x(&mut d), plain_x, "the long name in the warning keeps the page's columns");
+}
+
+/// The page's warning under a typed version number names the file that is replaced: here only the caption file.
+#[test]
+fn a_typed_version_number_warns_of_the_caption_file_it_replaces() {
+    let mut d = Driver::new("version-caption-file");
+    d.exec("captions.add", json!({"seconds": 0.0, "durationSeconds": 0.2, "text": "Hello"}));
+    d.ok("ui.set", json!({"mode": "export"}));
+    let loc = d.dir.to_string_lossy().to_string();
+    d.ok(
+        "ui.set",
+        json!({"export": {"preset": "Waveform Audio 48 kHz 16-bit", "location": loc, "fileName": "clip", "range": "custom", "customStart": 0.0, "customEnd": 0.25}}),
+    );
+    std::fs::write(d.path("clip_r7.srt"), b"earlier").unwrap();
+    d.click("export.versionNumber");
+    let export = &mut d.app().ui.export;
+    export.version_typed = Some(7);
+    export.settings.caption_sidecar = Some("srt".into());
+    d.wait_until("the warning", |d| d.has("export.versionNumber.warning"));
+    let warning = d.find_element("export.versionNumber.warning").unwrap()["label"].as_str().unwrap().to_string();
+    assert!(warning.contains("clip_r7.srt") && !warning.contains("clip_r7.wav"), "{warning}");
+}
+
+/// The warning follows the settings that decide which files are written, although the file's own name stays the same:
+/// it is there as soon as the caption file is asked for, not when the folder is looked at again.
+#[test]
+fn the_version_number_warning_follows_the_caption_file_setting_at_once() {
+    let mut d = Driver::on("version-caption-setting", builder().with_step_dt(1.0 / 60.0));
+    d.exec("captions.add", json!({"seconds": 0.0, "durationSeconds": 0.2, "text": "Hello"}));
+    d.ok("ui.set", json!({"mode": "export"}));
+    let loc = d.dir.to_string_lossy().to_string();
+    d.ok(
+        "ui.set",
+        json!({"export": {"preset": "Waveform Audio 48 kHz 16-bit", "location": loc, "fileName": "clip", "range": "custom", "customStart": 0.0, "customEnd": 0.25}}),
+    );
+    for number in [7, 8] {
+        std::fs::write(d.path(&format!("clip_r{number}.srt")), b"earlier").unwrap();
+    }
+    d.click("export.versionNumber");
+    // a number not asked about before, so the page has a new answer: the frames below are far less than the second it
+    // keeps one
+    for number in [7, 8] {
+        d.app().ui.export.settings.caption_sidecar = None;
+        d.app().ui.export.version_typed = Some(number);
+        d.frames(2);
+        assert!(!d.has("export.versionNumber.warning"), "premise: no caption file is written");
+        d.app().ui.export.settings.caption_sidecar = Some("srt".into());
+        d.frames(2);
+        assert!(d.has("export.versionNumber.warning"), "the caption file clip_r{number}.srt is replaced");
+        assert!(announced(&d, &format!("clip_r{number}.srt")), "and a screen reader is told");
+    }
 }
 
 /// Quick Export follows the Media setting: its Version Number box starts ticked and the export
