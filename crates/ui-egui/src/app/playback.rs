@@ -99,25 +99,34 @@ impl FilmcraftApp {
         }
         self.release_scrub_output();
         let a = self.audio.as_mut().ok_or("no audio output (check Settings > Audio Hardware)")?;
-        let sr = a.sample_rate().max(1);
+        let mut sr = a.sample_rate().max(1);
         a.stop();
-        let step = f64::from(audio.sample_rate.max(1)) / f64::from(sr);
         let seconds = audio.seconds();
-        let mut pos = 0.0f64;
-        let fill = Box::new(move |buf: &mut [f32], ch: usize| {
-            for frame in buf.chunks_mut(ch.max(1)) {
-                let i = pos as usize;
-                let f = (pos - i as f64) as f32;
-                let x0 = audio.samples.get(i).copied().unwrap_or(0.0);
-                let x1 = audio.samples.get(i + 1).copied().unwrap_or(0.0);
-                frame.fill(x0 + (x1 - x0) * f);
-                pos += step;
+        // as in `start_audio`: a device that opens at another rate gets the sound again, once
+        for _ in 0..2 {
+            let audio = audio.clone();
+            let step = f64::from(audio.sample_rate.max(1)) / f64::from(sr);
+            let mut pos = 0.0f64;
+            let fill = Box::new(move |buf: &mut [f32], ch: usize| {
+                for frame in buf.chunks_mut(ch.max(1)) {
+                    let i = pos as usize;
+                    let f = (pos - i as f64) as f32;
+                    let x0 = audio.samples.get(i).copied().unwrap_or(0.0);
+                    let x1 = audio.samples.get(i + 1).copied().unwrap_or(0.0);
+                    frame.fill(x0 + (x1 - x0) * f);
+                    pos += step;
+                }
+            });
+            let rate = a.start(fill)?.max(1);
+            if rate == sr {
+                self.playback.audio_clock = false;
+                self.playback.tts_preview = true;
+                return Ok(seconds);
             }
-        });
-        a.start(fill)?;
-        self.playback.audio_clock = false;
-        self.playback.tts_preview = true;
-        Ok(seconds)
+            a.stop();
+            sr = rate;
+        }
+        Err("the audio output keeps changing its sample rate: try again".into())
     }
 
     /// Whether [`FilmcraftApp::stop`] has a transport to stop: Program or Source playback, a
@@ -229,41 +238,57 @@ impl FilmcraftApp {
         let start_tick = self.playback.anchor_tick;
         self.release_scrub_output();
         let Some(a) = self.audio.as_mut() else { return };
-        let sr = a.sample_rate();
-        // Output frames still follow the accelerated timeline. The pitch preference selects
-        // either the original rate conversion or pitch-corrected program audio.
-        let Some((mix_rate, mix)) = shuttle::mix(&self.session, seq_id, sr, self.playback.speed) else {
-            a.stop();
-            self.playback.audio_retry_at = 0.0;
-            return;
-        };
-        let cursor = start_tick.to_units_floor(i64::from(mix_rate));
-        // the old stream stops before the new mixer resets the underrun counters
-        a.stop();
-        // Desktop: mix ahead on a thread so the device callback never waits on decoding.
-        #[cfg(not(target_arch = "wasm32"))]
-        let fill = play_ahead::spawn(mix, cursor, sr, a.channels(), self.playback.audio_stats.clone());
-        #[cfg(target_arch = "wasm32")]
-        let fill = {
-            let (mut mix, mut cursor) = (mix, cursor);
-            Box::new(move |buf: &mut [f32], ch: usize| {
-                mix(cursor, buf, ch);
-                cursor += (buf.len() / ch.max(1)) as i64;
-            })
-        };
-        match a.start(fill) {
-            Ok(_) => {
-                self.playback.audio_clock = true;
+        let mut sr = a.sample_rate();
+        // The rate is the one of the last open. A device that changed it since (a Bluetooth headset
+        // that switched for a voice-over take) tells so only when it opens: mix again for it, once.
+        for again in [true, false] {
+            // Output frames still follow the accelerated timeline. The pitch preference selects
+            // either the original rate conversion or pitch-corrected program audio.
+            let Some((mix_rate, mix)) = shuttle::mix(&self.session, seq_id, sr, self.playback.speed) else {
+                a.stop();
                 self.playback.audio_retry_at = 0.0;
-                if let Some(note) = self.audio.as_ref().and_then(|audio| audio.note()) {
-                    self.ui.status = note;
+                return;
+            };
+            let cursor = start_tick.to_units_floor(i64::from(mix_rate));
+            // the old stream stops before the new mixer resets the underrun counters
+            a.stop();
+            // Desktop: mix ahead on a thread so the device callback never waits on decoding.
+            #[cfg(not(target_arch = "wasm32"))]
+            let fill = play_ahead::spawn(mix, cursor, sr, a.channels(), self.playback.audio_stats.clone());
+            #[cfg(target_arch = "wasm32")]
+            let fill = {
+                let (mut mix, mut cursor) = (mix, cursor);
+                Box::new(move |buf: &mut [f32], ch: usize| {
+                    mix(cursor, buf, ch);
+                    cursor += (buf.len() / ch.max(1)) as i64;
+                })
+            };
+            match a.start(fill) {
+                Ok(rate) if rate != sr => {
+                    // this mix would sound at the wrong speed
+                    a.stop();
+                    if again {
+                        sr = rate;
+                        continue;
+                    }
+                    log::warn!("the audio output keeps changing its sample rate");
+                    self.playback.audio_clock = false;
+                    self.playback.audio_retry_at = now + AUDIO_RETRY_S;
+                }
+                Ok(_) => {
+                    self.playback.audio_clock = true;
+                    self.playback.audio_retry_at = 0.0;
+                    if let Some(note) = a.note() {
+                        self.ui.status = note;
+                    }
+                }
+                Err(e) => {
+                    log::warn!("audio output unavailable: {e}");
+                    self.playback.audio_clock = false;
+                    self.playback.audio_retry_at = now + AUDIO_RETRY_S;
                 }
             }
-            Err(e) => {
-                log::warn!("audio output unavailable: {e}");
-                self.playback.audio_clock = false;
-                self.playback.audio_retry_at = now + AUDIO_RETRY_S;
-            }
+            return;
         }
     }
 
@@ -480,8 +505,11 @@ impl FilmcraftApp {
         } else if t >= hi && self.playback.speed > 0.0 && (exporting || looping || !self.session.voiceover.recording()) {
             // a voice-over take keeps playing (and recording) into the empty timeline past the end
             if looping {
+                // the restart is the same play: it keeps the bound of a marked one, for when Loop goes off
+                let (stop_at, rest_at) = (self.playback.stop_at, self.playback.rest_at);
                 self.session.set_playhead(lo);
                 self.play(self.playback.speed);
+                (self.playback.stop_at, self.playback.rest_at) = (stop_at, rest_at);
             } else {
                 self.session.set_playhead(last_frame(rate, hi));
                 self.stop_by_itself(ctx);

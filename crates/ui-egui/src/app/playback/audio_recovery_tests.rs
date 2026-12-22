@@ -98,6 +98,90 @@ fn stopping_reverse_and_resuming_forward_restarts_audio() {
     app.stop();
 }
 
+/// A headset that runs at another rate than at its last open: it says so only when it opens.
+struct Retuned {
+    /// The rate it reports while stopped, then the one it last opened at.
+    rate: u32,
+    /// The rate of each open in turn; the last one stays.
+    opens_at: Vec<u32>,
+    /// How many opens there were, and what the last one was given to play.
+    heard: Arc<std::sync::Mutex<(usize, Vec<f32>)>>,
+}
+
+impl AudioOut for Retuned {
+    fn sample_rate(&self) -> u32 {
+        self.rate
+    }
+    fn start(&mut self, mut fill: Box<dyn FnMut(&mut [f32], usize) + Send>) -> Result<u32, String> {
+        let mut heard = self.heard.lock().unwrap();
+        self.rate = self.opens_at.get(heard.0).or(self.opens_at.last()).copied().unwrap();
+        heard.0 += 1;
+        heard.1 = vec![0.0; 2048];
+        fill(&mut heard.1, 2);
+        Ok(self.rate)
+    }
+    fn stop(&mut self) {}
+    fn played_frames(&self) -> Option<u64> {
+        Some(0)
+    }
+}
+
+/// The first sound after the output changed its rate is mixed for the rate the output opened at: a 440 Hz tone stays
+/// at 440 Hz in the Program monitor, the Source monitor and the Text to Speech preview. An output that changes again
+/// is not played at the wrong speed.
+#[test]
+fn an_output_that_opens_at_another_rate_gets_a_mix_for_that_rate() {
+    let tone: Vec<f32> = (0..48_000 * 4).map(|i| (0.2 * (std::f64::consts::TAU * 440.0 * i as f64 / 48_000.0).sin()) as f32).collect();
+    let level = |buf: &[f32], hz: f64| {
+        let (mut re, mut im) = (0.0, 0.0);
+        for (i, frame) in buf.as_chunks::<2>().0.iter().enumerate() {
+            let phase = std::f64::consts::TAU * hz * i as f64 / 24_000.0;
+            re += f64::from(frame[0]) * phase.cos();
+            im += f64::from(frame[0]) * phase.sin();
+        }
+        2.0 * re.hypot(im) / (buf.len() / 2) as f64
+    };
+    let mut session = Session::default();
+    session.execute("file.newSequence", json!({"width":16,"height":16})).unwrap();
+    let inter: Vec<f32> = tone.iter().flat_map(|x| [*x, *x]).collect();
+    let bytes: Arc<[u8]> = filmcraft_engine::previews::write_wav_f32(&inter, 48_000).into();
+    let item = filmcraft_engine::commands::import_bytes(&mut session, "/rate-tone.wav", bytes, None).unwrap();
+    session.execute("timeline.place", json!({"item":item.0,"audioTrack":"A1","seconds":0.0})).unwrap();
+    session.execute("source.open", json!({"item":item.0})).unwrap();
+    session.tts_preview = Some(Arc::new(filmcraft_tts::Audio { samples: tone, sample_rate: 48_000 }));
+    let mut app = FilmcraftApp::new(session, &egui::Context::default());
+    for monitor in ["program", "source", "speech"] {
+        for (opens_at, settles) in [(vec![24_000], true), (vec![24_000, 48_000], false)] {
+            let heard = Arc::new(std::sync::Mutex::new((0, Vec::new())));
+            app.audio = Some(Box::new(Retuned { rate: 48_000, opens_at, heard: heard.clone() }));
+            let sounding = match monitor {
+                "program" => {
+                    app.session.set_playhead(Tick::ZERO);
+                    app.play(1.0);
+                    app.end_preroll(0.0);
+                    app.playback.audio_clock
+                }
+                "source" => {
+                    app.play_source().unwrap();
+                    app.source_playback.clock.audio_clock
+                }
+                _ => app.play_tts_preview().is_ok(),
+            };
+            let (opens, buf) = heard.lock().unwrap().clone();
+            assert_eq!(opens, 2, "{monitor}: one more open, not more");
+            assert_eq!(sounding, settles, "{monitor}: plays only at the rate it mixed for");
+            if settles {
+                assert!(level(&buf, 440.0) > 0.08 && level(&buf, 880.0) < 0.03, "{monitor}: mixed at 24 kHz");
+            } else if monitor != "speech" {
+                let retry = if monitor == "program" { app.playback.audio_retry_at } else { app.source_playback.clock.audio_retry_at };
+                assert!(retry > 0.0, "{monitor}: the wall clock runs on and the output is tried again");
+            }
+            app.stop();
+            app.stop_source();
+        }
+    }
+}
+
 /// Capture the block primed by the real shuttle playback path, without relying on a
 /// physical device or consuming the producer faster than a device would.
 #[test]
