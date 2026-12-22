@@ -747,6 +747,8 @@ fn route(
     params: Value,
     pasted: Option<craft::ui::runtime::commands::ClipContent>,
 ) -> Result<Value, String> {
+    // a script may use the id a command had in an earlier version
+    let id = filmcraft_engine::shortcuts::legacy_id(id);
     // The menus show a project's commands disabled with no project open; a shortcut or a click that still names one
     // is answered, not run on the empty project in its place. An explicit `engine.execute` runs on it, and the edit
     // commands a focused text field takes (a Settings field) reach the field.

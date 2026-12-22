@@ -173,6 +173,12 @@ fn quiet_waveform_boost_is_a_separate_persisted_view_option() {
     assert_eq!(view_item(&mut d, dynamic)["checked"], true);
     assert_eq!(view_item(&mut d, boost)["checked"], true);
 
+    // a script may still use the id the command had before
+    for (method, on) in [("engine.execute", false), ("ui.menu.invoke", true)] {
+        d.ok(method, json!({"command": "view.boostQuietAudioWaveforms", "params": {"on": on}}));
+        assert_eq!(view_item(&mut d, boost)["checked"], on);
+    }
+
     let mut reopened = open_with_prefs();
     assert_eq!(view_item(&mut reopened, boost)["checked"], true);
     reopened.menu(boost);

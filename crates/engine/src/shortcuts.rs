@@ -381,8 +381,8 @@ struct LegacyBinding {
     panel: Option<String>,
 }
 
-/// The id today of the command an earlier version's file or saved set calls `id`.
-fn legacy_id(id: &str) -> &str {
+/// The id today of the command an earlier version's file, saved set or script calls `id`.
+pub fn legacy_id(id: &str) -> &str {
     match id {
         "projectPanel.thumbnailLarger" => "mediaBin.zoom_in",
         "projectPanel.thumbnailSmaller" => "mediaBin.zoom_out",
