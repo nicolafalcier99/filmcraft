@@ -173,6 +173,8 @@ becomes smooth, also a Bezier one of an old project whose flat limbs were made l
 
 X and Y of a point such as Motion's `position` are the parameters `position.x` and `position.y` in the keyframe commands.
 The first edit of one of them gives each its own keyframes, in the same undo step and without changing the move.
+A `keyframes` list that names `position` and one of its coordinates at the same time changes that keyframe once, as
+`position`: naming the coordinate too does not separate them.
 A keyframe where the path bends is split in X and in Y when its two limbs have different slopes there, so moving one limb
 leaves the other side of the keyframe alone.
 `effects.linkCoordinates` (`{"clip": id, "effect": n, "param": "position"}`) puts them back on one set; where the two had
