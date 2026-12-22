@@ -3,7 +3,8 @@
 //!
 //! Every value comes from the clip (Motion ▸ Motion Blur and Shutter Angle), so a project draws the same on every
 //! machine. Times are taken on the timeline and turned into the clip's effect time one by one, so speed, reverse and
-//! frame holds count: a hold with Hold Filters stops the move, and the picture is sharp. Transform's shutter is its own
+//! frame holds count: a hold with Hold Filters stops the move, and the picture is sharp. A held keyframe is no move
+//! either: the shutter stays on the side of the jump the frame's own time is on. Transform's shutter is its own
 //! ([`crate::vfx::distort`]); a clip with both blurs in Transform first and in Motion after it.
 
 use filmcraft_geom::{Affine, Rect, Vec2};
@@ -16,6 +17,10 @@ use crate::vfx::distort::{Placed, blurred, shutter_samples, shutter_times};
 
 /// A shutter this many degrees open or less is closed.
 const CLOSED: f64 = 0.5;
+
+/// A move of fewer output pixels than this, over a whole shutter at the speed of its fastest part, draws no blur anyone
+/// could see: the picture is placed as without a shutter, which the graphics card can do.
+const VISIBLE: f64 = 0.5;
 
 /// Whether `item`'s Motion draws a shutter anywhere in the clip: it is switched on, open and over keyframes that move.
 pub(crate) fn blurs(item: &TrackItem) -> bool {
@@ -39,8 +44,12 @@ pub(crate) struct Shutter<'a> {
     par: Option<(u32, u32)>,
     /// Whether Auto Reframe's cover is part of the placement ([`crate::reframe_cover`]).
     cover: bool,
-    /// Ticks of the timeline the shutter is open for.
+    /// Ticks of the timeline the shutter is open for, and from the frame's time to the middle of them: 0 unless a jump
+    /// cuts one side of the shutter off.
     open: f64,
+    middle: f64,
+    /// The media times on the frame's side of every jump.
+    side: (Tick, Tick),
     /// Output pixels per sequence pixel.
     scale: f64,
     samples: usize,
@@ -49,7 +58,8 @@ pub(crate) struct Shutter<'a> {
 }
 
 impl<'a> Shutter<'a> {
-    /// `None` where the picture is drawn as without a shutter: it is off or closed, or nothing moves while it is open.
+    /// `None` where the picture is drawn as without a shutter: it is off or closed, or what moves while it is open is too
+    /// little to see.
     pub fn new(project: &Project, seq: &'a Sequence, item: &'a TrackItem, t: Tick, opts: crate::RenderOptions) -> Option<Self> {
         if !blurs(item) {
             return None;
@@ -62,6 +72,27 @@ impl<'a> Shutter<'a> {
             None if adjustment => (seq.settings.width, seq.settings.height),
             None => return None,
         };
+        let speed = item.effect_speed();
+        if angle.is_nan() || angle <= CLOSED || speed == 0.0 {
+            return None;
+        }
+        let now = item.effect_time_at(t);
+        let half = angle / 720.0 * seq.settings.frame_rate.frame_duration().0 as f64;
+        let (mut side, mut from, mut to) = ((Tick::MIN, Tick::MAX), -half, half);
+        for jump in item.effect("motion")?.jumps() {
+            // the value of a keyframe holds from its own time on
+            let last = if jump <= now { jump } else { jump - Tick(1) };
+            if jump <= now {
+                side.0 = side.0.max(last)
+            } else {
+                side.1 = side.1.min(last)
+            }
+            let at = (last - now).0 as f64 / speed;
+            if (jump <= now) == (speed > 0.0) { from = from.max(at) } else { to = to.min(at) }
+        }
+        if to - from < 1.0 {
+            return None;
+        }
         let mut shutter = Self {
             seq,
             item,
@@ -69,17 +100,16 @@ impl<'a> Shutter<'a> {
             src,
             par: crate::source_par(project, item.item),
             cover: opts.effects && !adjustment,
-            open: angle / 360.0 * seq.settings.frame_rate.frame_duration().0 as f64,
+            open: to - from,
+            middle: (from + to) / 2.0,
+            side,
             scale: opts.scale as f64,
             samples: 1,
             travel: 0.0,
         };
-        if angle.is_nan() || angle <= CLOSED || item.effect_speed() == 0.0 {
-            return None;
-        }
         let size = (src.0 as f64, src.1 as f64);
         (shutter.samples, shutter.travel) = shutter_samples(size, shutter.keys(), |k| shutter.placed(k));
-        (shutter.samples > 1).then_some(shutter)
+        (shutter.travel >= VISIBLE).then_some(shutter)
     }
 
     pub fn samples(&self) -> usize {
@@ -89,14 +119,14 @@ impl<'a> Shutter<'a> {
     /// The times of Motion's keyframes as shares of the shutter's time.
     fn keys(&self) -> impl Iterator<Item = f64> {
         let now = self.item.effect_time_at(self.t);
-        let open = self.open * self.item.effect_speed();
+        let speed = self.item.effect_speed();
         let motion = self.item.effect("motion");
-        motion.into_iter().flat_map(|m| m.params.values()).flat_map(|p| &p.keyframes).map(move |k| (k.time - now).0 as f64 / open)
+        motion.into_iter().flat_map(|m| m.params.values()).flat_map(|p| &p.keyframes).map(move |k| ((k.time - now).0 as f64 / speed - self.middle) / self.open)
     }
 
     /// Where the clip's picture is at `k` of the shutter's time: its full-resolution pixels to output pixels.
     fn placed(&self, k: f64) -> Placed {
-        let mt = self.item.effect_time_at(self.t + Tick((k * self.open).round() as i64));
+        let mt = self.item.effect_time_at(self.t + Tick((self.middle + k * self.open).round() as i64)).clamp(self.side.0, self.side.1);
         let motion = crate::motion_matrix(self.seq, self.item, self.src, self.par, mt);
         let m = if self.cover { crate::reframe_cover(self.seq, self.item, self.src, motion) } else { motion };
         let (rotation, anchor) = self.item.effect("motion").map_or((0.0, Vec2::ZERO), |e| (e.f64_at("rotation", mt), e.vec2_at("anchor", mt)));
@@ -121,25 +151,40 @@ impl<'a> Shutter<'a> {
         self.blurred(layer, w, h, |k| self.placed(k).m.then_apply(&to_source))
     }
 
-    /// A graphic, which `draw` draws through a matrix from its pixels to a canvas's, blurred on a canvas of `w` × `h`.
+    /// A graphic, which `draw` draws, blurred on a canvas of `w` × `h` ([`Self::drawn`]).
+    pub fn place_drawn(&self, w: usize, h: usize, draw: impl FnOnce(&Affine, usize, usize) -> Option<(Image, i32, i32)>) -> Image {
+        match self.drawn(w, h, draw) {
+            Some((drawn, to_source)) => self.blurred(&drawn, w, h, |k| self.placed(k).m.then_apply(&to_source)),
+            None => Image::new(w, h),
+        }
+    }
+
+    /// The one picture of a graphic that every sample reads, and the matrix from its pixels to the graphic's. `draw`
+    /// draws through a matrix from the graphic's pixels to those of a canvas of a size, and gives only the part of the
+    /// canvas it covers, with its place there.
     ///
     /// It is drawn once, as large as it gets while the shutter is open, with all of it that crosses the canvas: also
     /// what lies outside the graphic's own frame, which shows without a shutter too. A part over a whole canvas away
     /// from the frame is left out, so a very fast move does not need a very large picture.
-    pub fn place_drawn(&self, w: usize, h: usize, draw: impl FnOnce(&Affine, &mut Image)) -> Image {
+    pub(crate) fn drawn(&self, w: usize, h: usize, draw: impl FnOnce(&Affine, usize, usize) -> Option<(Image, i32, i32)>) -> Option<(Image, Affine)> {
         let base = self.placed(self.largest().0).m;
-        let Some(back) = base.inverse() else { return Image::new(w, h) };
+        let back = base.inverse()?;
         // the drawing to its place at a time of the shutter
         let moved = |k: f64| self.placed(k).m.then_apply(&back);
         let canvas = Rect::new(0.0, 0.0, w as f64, h as f64);
         let around = Rect::new(-canvas.w, -canvas.h, canvas.w * 3.0, canvas.h * 3.0);
-        let seen = shutter_times(self.keys()).into_iter().filter_map(|k| moved(k).inverse()).map(|m| m.bounds(&canvas)).fold(canvas, |a, b| a.union(&b));
-        let Some(seen) = seen.intersect(&around) else { return Image::new(w, h) };
+        let back_to_drawing: Vec<Affine> = shutter_times(self.keys()).into_iter().filter_map(|k| moved(k).inverse()).collect();
+        let seen = back_to_drawing.iter().map(|m| m.bounds(&canvas)).fold(canvas, |a, b| a.union(&b)).intersect(&around)?;
         // whole pixels, and one more around for the sampling
         let (x, y) = (seen.x.floor() - 1.0, seen.y.floor() - 1.0);
-        let mut drawn = Image::new((seen.right().ceil() + 1.0 - x) as usize, (seen.bottom().ceil() + 1.0 - y) as usize);
-        draw(&Affine::translate(-x, -y).then_apply(&base), &mut drawn);
-        self.blurred(&drawn, w, h, |k| moved(k).then_apply(&Affine::translate(x, y)))
+        let (across, down) = ((seen.right().ceil() + 1.0 - x) as usize, (seen.bottom().ceil() + 1.0 - y) as usize);
+        let (part, left, top) = draw(&Affine::translate(-x, -y).then_apply(&base), across, down)?;
+        // where the graphic is smaller the picture is halved, again and again, and needs a few pixels left for that
+        const WIDEST: f64 = 64.0;
+        let smaller = back_to_drawing.iter().map(stretch).fold(1.0, f64::max);
+        let border = (2.0 * smaller).ceil().min(WIDEST) as usize;
+        let place = Affine::translate(x + f64::from(left) - border as f64, y + f64::from(top) - border as f64);
+        Some((bordered(&part, border), back.then_apply(&place)))
     }
 
     /// The mean of `src` over the shutter on a canvas of `w` × `h`, `placed` being its place there at a time.
@@ -158,6 +203,19 @@ impl<'a> Shutter<'a> {
 /// The most output pixels one source pixel covers under `m`.
 pub(crate) fn stretch(m: &Affine) -> f64 {
     m.a.hypot(m.b).max(m.c.hypot(m.d))
+}
+
+/// `img` inside a clear border.
+fn bordered(img: &Image, border: usize) -> Image {
+    let mut out = Image::new(img.w + 2 * border, img.h + 2 * border);
+    if out.w == 0 || img.w == 0 {
+        return out;
+    }
+    for (y, row) in img.px.chunks(img.w * 4).enumerate() {
+        let to = ((y + border) * out.w + border) * 4;
+        out.px[to..to + row.len()].copy_from_slice(row);
+    }
+    out
 }
 
 /// The `w` × `h` pixels of `img` inside a border.

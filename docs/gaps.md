@@ -371,9 +371,9 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
   coarse-to-fine Lucas–Kanade, CPU; #780); Morph Cut morphs the subject along that optical flow
   instead of cross-dissolving (CPU; #805); Transform shutter angle motion blur (#415); Motion has
   Motion Blur with its Shutter Angle, which blurs the keyframed position, scale, rotation and anchor
-  point (a blurred clip that moves is drawn on the CPU also where the graphics card draws the rest;
-  it blurs the clip's own move only, not what happens inside the footage; a clip that moves with both
-  Motion and Transform is blurred by one after the other); Ultra Key
+  point (a clip that moves half a pixel or more while the shutter is open is drawn on the CPU also where
+  the graphics card draws the rest; it blurs the clip's own move only, not what happens inside the
+  footage; a clip that moves with both Motion and Transform is blurred by one after the other); Ultra Key
   Setting applied as a parameter preset (#458); rectangle and polygon masks round their corners
   with circular fillets (`masks.add` `cornerRadius`, `masks.roundCorners`, every path keyframe;
   #813), from an on-monitor corner-roundness handle with a live preview (one undo step per drag;

@@ -131,10 +131,14 @@ fn a_transform_held_still_by_a_frame_hold_is_sharp() {
 
 #[test]
 fn a_transform_on_a_reversed_clip_blurs_like_the_same_move_the_other_way() {
-    let (there, _) = transform_scene(&[(0, 280.0), (48, 40.0)]);
+    // at 200 % backwards, the 48 media frames of the clip's keyframes pass in its last 24
+    let (there, _) = transform_scene(&[(24, 280.0), (48, 40.0)]);
     let (mut back, c) = transform_scene(&[(0, 40.0), (48, 280.0)]);
-    back.clip(c).reverse = true;
-    assert!(largest_difference(&there.at(20), &back.at(20)) < 0.01);
+    let it = back.clip(c);
+    (it.speed, it.reverse) = (2.0, true);
+    let (want, got) = (there.at(36), back.at(36));
+    assert!(partly_covered(&want) >= 6, "premise: both move, 10 px a frame: {}", partly_covered(&want));
+    assert!(largest_difference(&want, &got) < 0.01, "{} columns partly covered, not {}", partly_covered(&got), partly_covered(&want));
 }
 
 // ------------------------------------------------------------------ Motion
@@ -421,6 +425,17 @@ fn the_plan_for_the_graphics_card_draws_the_same_blur() {
     s.seq = s.p.new_sequence("outer", SequenceSettings { width: 320, height: 180, frame_rate: R, ..Default::default() }, 1, 0, None);
     s.place(0, nested);
     check(&s, "in a nested sequence");
+    // an adjustment layer that covers the frame at the frame's own time, and not while the shutter is open
+    let mut s = scene(2);
+    let red = s.matte([1.0, 0.0, 0.0, 1.0], 320, 180);
+    s.place(0, red);
+    let a = s.p.add_item("A", Label::Lavender, ItemKind::AdjustmentLayer { width: 320, height: 180, rate: R, duration: R.tick_of(48) }, None);
+    let c = s.place(1, a);
+    s.clip(c).effects.insert(0, find_effect("invert").unwrap().instance());
+    motion(s.clip(c), "position", slide(&[(0, 32.0), (4, 288.0)]));
+    blur(s.clip(c), 180.0);
+    assert!(largest_difference(&s.at(2), &sharp(&s).at(2)) > 0.1, "premise");
+    check(&s, "an adjustment layer that passes over the frame");
 }
 
 #[test]
@@ -473,21 +488,147 @@ fn previews_are_named_for_the_motion_shutter_only_where_it_draws() {
     let plain = hash(&s);
     blur(s.clip(c), 180.0);
     assert_eq!(hash(&s), plain, "and one over a clip that does not move");
+    motion(s.clip(c), "position", held(&[(0, 32.0), (24, 288.0)]));
+    let plain = hash(&s);
+    blur(s.clip(c), 180.0);
+    assert_eq!(hash(&sharp(&s)), plain);
+    assert_eq!(hash(&s), plain, "or that only jumps");
+    // Transform's note of a shutter switched off by hand draws nothing either
+    let (mut s, c) = transform_scene(&[(0, 40.0), (48, 280.0)]);
+    let transform = s.clip(c).effect_mut("transform").unwrap();
+    transform.params.insert("shutter_override".into(), Param::new(ParamValue::Bool(false)));
+    let plain = hash(&s);
+    let note = Param::new(ParamValue::Bool(true));
+    s.clip(c).effect_mut("transform").unwrap().params.insert(filmcraft_project::effect::SHUTTER_OFF_BY_HAND.into(), note);
+    assert_eq!(hash(&s), plain);
+}
+
+#[test]
+fn a_shutter_angle_with_keyframes_opens_as_they_say() {
+    let (mut s, c) = column(20, &[(0, 32.0), (8, 288.0)]);
+    let plain = crate::preview::video_segments(&s.p, s.seq)[0].hash.clone();
+    blur(s.clip(c), 0.0);
+    motion(s.clip(c), "shutter_angle", ramp(&[(1, 0.0), (7, 360.0)]));
+    assert_eq!(s.at(1).px, sharp(&s).at(1).px, "closed at the first keyframe");
+    // half open in the middle, and wide open at the end
+    assert_blurred(&s, 4, 180.0, 0.06);
+    assert_blurred(&s, 7, 360.0, 0.06);
+    assert_ne!(crate::preview::video_segments(&s.p, s.seq)[0].hash, plain);
+}
+
+/// [`slide`] with keyframes that hold.
+fn held(keys: &[(i64, f64)]) -> Param {
+    let mut p = slide(keys);
+    p.keyframes.iter_mut().for_each(|k| k.interp = filmcraft_project::Interpolation::Hold);
+    p
+}
+
+#[test]
+fn a_motion_shutter_does_not_mix_the_two_sides_of_a_held_keyframe() {
+    // only jumps: every frame is one sharp picture
+    let (mut s, c) = column(20, &[(0, 100.0)]);
+    motion(s.clip(c), "position", held(&[(0, 100.0), (10, 200.0), (20, 60.0)]));
+    let plain: Vec<Image> = (9..=11).map(|f| s.at(f)).collect();
+    blur(s.clip(c), 360.0);
+    for (f, want) in (9..=11).zip(&plain) {
+        assert_eq!(s.at(f).px, want.px, "frame {f}");
+    }
+    // a slide, a stop, a jump at frame 10, a stop, and a slide on
+    for reverse in [false, true] {
+        let (mut s, c) = column(20, &[(0, 40.0), (6, 100.0), (10, 200.0), (14, 200.0), (20, 260.0)]);
+        s.clip(c).effect_mut("motion").unwrap().param_mut("position").unwrap().keyframes[1].interp = filmcraft_project::Interpolation::Hold;
+        if reverse {
+            // the clip's 48 frames of media run back, from the end of the last
+            s.clip(c).reverse = true;
+        }
+        blur(s.clip(c), 360.0);
+        let at = |f: i64| if reverse { 48 - f } else { f };
+        for f in 8..=12 {
+            assert_eq!(s.at(at(f)).px, sharp(&s).at(at(f)).px, "frame {f}, reversed: {reverse}");
+        }
+        for f in [3, 17] {
+            assert_blurred(&s, at(f), 360.0, 0.12);
+        }
+    }
+    // a slide that ends in a jump: the frame of the jump shows what comes after it, the one before what was before
+    let (mut s, c) = column(20, &[(0, 40.0), (6, 100.0), (6, 240.0), (12, 300.0)]);
+    let keys = &mut s.clip(c).effect_mut("motion").unwrap().param_mut("position").unwrap().keyframes;
+    let tick = Tick(1);
+    keys[1].time -= tick;
+    keys[1].interp = filmcraft_project::Interpolation::Hold;
+    blur(s.clip(c), 360.0);
+    let row = |f: i64| -> Vec<f32> { (0..320).map(|x| s.at(f).get(x, 90)[3]).collect() };
+    let lit = |row: &[f32], from: usize, to: usize| row[from..to].iter().sum::<f32>();
+    assert!(lit(&row(6), 0, 200) < 0.01, "nothing of the place before the jump");
+    assert!((lit(&row(6), 200, 320) - 20.0).abs() < 0.1);
+    assert_ne!(s.at(6).px, sharp(&s).at(6).px, "the move after the jump blurs");
+}
+
+#[test]
+fn a_move_too_small_to_see_is_drawn_as_without_a_shutter() {
+    // 0.4 px a frame while the shutter is open, and just over the limit
+    let scene = |to: f64| {
+        let (mut s, c) = column(100, &[(0, 60.0), (40, to)]);
+        blur(s.clip(c), 180.0);
+        s
+    };
+    let (slow, fast) = (scene(60.0 + 40.0 * 0.8), scene(60.0 + 40.0 * 1.2));
+    assert_eq!(slow.at(20).px, sharp(&slow).at(20).px);
+    assert_ne!(fast.at(20).px, sharp(&fast).at(20).px);
+    // the CPU hands over a canvas as large as the frame, the graphics card gets the clip's own picture
+    let cpu_layers = |s: &Scene| match crate::plan::plan_frame(&s.p, s.seq, R.tick_of(20), RenderOptions::default(), crate::plan::DeviceCaps::ALL, &s.map) {
+        crate::plan::FramePlan::Layers { layers, .. } => layers[0].frame.width == 320,
+        _ => panic!("one clip is one layer"),
+    };
+    assert!(!cpu_layers(&slow), "the graphics card places it, as without a shutter");
+    assert!(cpu_layers(&fast));
+    // the estimate, for a frame large enough that the CPU's path costs more than the graphics card's
+    let cost = |s: &Scene| {
+        let mut p = s.p.clone();
+        let settings = &mut p.sequence_mut(s.seq).unwrap().settings;
+        (settings.width, settings.height) = (1920, 1080);
+        crate::preview::video_segments(&p, s.seq)[0].cost_ms
+    };
+    assert_eq!(cost(&slow), cost(&sharp(&slow)));
+    assert!(cost(&fast) > cost(&sharp(&fast)));
+}
+
+#[test]
+fn a_graphic_that_grows_from_nothing_is_drawn_on_a_canvas_of_its_own_size() {
+    // 40 % a frame: as the shutter closes at the first one, the shape is 10 × 6 px
+    let mut s = scene(1);
+    let g = s.p.add_item("G", Label::Rose, ItemKind::Graphic { width: 320, height: 180, rate: R }, None);
+    let c = s.place(0, g);
+    s.clip(c).effects.push(new_shape_layer(0, Vec2::new(160.0, 90.0), Vec2::new(100.0, 60.0), vec![]));
+    motion(s.clip(c), "scale", ramp(&[(0, 0.0), (10, 400.0)]));
+    blur(s.clip(c), 180.0);
+    for frame in [0, 1, 4] {
+        let shutter = motion_blur::Shutter::new(&s.p, s.p.sequence(s.seq).unwrap(), s.clip_ref(c), R.tick_of(frame), RenderOptions::default()).unwrap();
+        let it = s.clip_ref(c);
+        let mt = it.effect_time_at(R.tick_of(frame));
+        let (drawn, _) = shutter.drawn(320, 180, |m, w, h| graphic_clip::render_graphic_tight(it, mt, (320, 180), m, w, h)).unwrap();
+        assert!(frame != 0 || drawn.w * drawn.h < 100 * 100, "{} × {}", drawn.w, drawn.h);
+        assert_blurred(&s, frame, 180.0, 0.06);
+    }
 }
 
 #[test]
 fn a_fast_blurred_clip_is_marked_for_rendering() {
-    let cost = |angle: Option<f64>, to: f64| {
+    use crate::preview::Need;
+    let segment = |angle: Option<f64>, to: f64| {
         let (mut s, c) = column(320, &[(0, 0.0), (48, to)]);
         s.p.sequence_mut(s.seq).unwrap().settings.width = 1920;
         s.p.sequence_mut(s.seq).unwrap().settings.height = 1080;
         if let Some(angle) = angle {
             blur(s.clip(c), angle);
         }
-        crate::preview::video_segments(&s.p, s.seq)[0].cost_ms
+        crate::preview::video_segments(&s.p, s.seq)[0].clone()
     };
-    let (none, slow, fast) = (cost(None, 14_400.0), cost(Some(180.0), 96.0), cost(Some(180.0), 14_400.0));
-    assert!(none < slow && slow < fast, "sharp {none} ms, slow {slow} ms, fast {fast} ms");
+    let (none, slow, fast) = (segment(None, 14_400.0), segment(Some(180.0), 96.0), segment(Some(180.0), 14_400.0));
+    let costs = [none.cost_ms, slow.cost_ms, fast.cost_ms];
+    assert!(costs.is_sorted_by(|a, b| a < b), "sharp, slow and fast: {costs:?} ms");
+    assert_eq!(fast.need, Need::Render, "{} ms", fast.cost_ms);
+    assert_ne!(none.need, Need::Render, "{} ms", none.cost_ms);
 }
 
 /// `cargo test -p filmcraft-render --release -- --ignored motion_blur_times --nocapture`: what a blurred frame costs.

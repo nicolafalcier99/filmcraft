@@ -228,14 +228,23 @@ impl EffectInstance {
         self.params.get(id).map(|p| p.vec2_at(t)).unwrap_or_default()
     }
     /// Whether keyframes of Motion or Transform move the picture: a parameter that places it goes from one value to
-    /// another. False for every other effect.
+    /// another. A held keyframe goes nowhere: it jumps ([`Self::jumps`]). False for every other effect.
     pub fn moves(&self) -> bool {
+        self.placings().any(|k| k[0].interp != crate::Interpolation::Hold)
+    }
+    /// The media times at which the picture jumps to another place: those of the keyframes after a held one with another
+    /// value.
+    pub fn jumps(&self) -> impl Iterator<Item = filmcraft_time::Tick> + '_ {
+        self.placings().filter(|k| k[0].interp == crate::Interpolation::Hold).map(|k| k[1].time)
+    }
+    /// The neighbouring keyframes of Motion or Transform that place the picture differently.
+    fn placings(&self) -> impl Iterator<Item = &[crate::Keyframe]> + '_ {
         let places: &[&str] = match self.effect.as_str() {
             "motion" => &["position", "scale", "scale_width", "rotation", "anchor"],
             "transform" => &["anchor", "position", "scale_height", "scale_width", "skew", "skew_axis", "rotation"],
-            _ => return false,
+            _ => &[],
         };
-        places.iter().filter_map(|id| self.params.get(*id)).any(|p| p.keyframes.windows(2).any(|k| k[0].value != k[1].value))
+        places.iter().filter_map(|id| self.params.get(*id)).flat_map(|p| p.keyframes.windows(2)).filter(|k| k[0].value != k[1].value)
     }
     pub fn is_animated(&self) -> bool {
         self.params.values().any(Param::is_animated) || self.masks.iter().any(Mask::is_animated)
@@ -1079,6 +1088,15 @@ mod tests {
         assert!(!keyed("motion", "scale", &[100.0, 100.0]), "so do two of the same value");
         assert!(!keyed("transform", "opacity", &[0.0, 100.0]), "a fade is no move");
         assert!(!keyed("gaussian_blur", "blurriness", &[0.0, 100.0]));
+        // a held keyframe jumps to the next, one before or after it can still move
+        let mut e = find_effect("motion").unwrap().instance();
+        for (i, v) in [100.0, 120.0, 150.0].into_iter().enumerate() {
+            e.param_mut("scale").unwrap().put_keyframe(Tick(i as i64), ParamValue::Float(v));
+        }
+        e.param_mut("scale").unwrap().keyframes[0].interp = crate::Interpolation::Hold;
+        assert!(e.moves());
+        e.param_mut("scale").unwrap().keyframes[1].interp = crate::Interpolation::Hold;
+        assert!(!e.moves());
     }
 
     #[test]

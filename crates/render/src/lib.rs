@@ -626,12 +626,12 @@ pub(crate) fn item_layer_ex(
     let pi = project.item(item.item)?;
     if matches!(pi.kind, ItemKind::Graphic { .. }) && !(item.has_opacity_masks() || opts.effects && item.has_standard_effects()) {
         // vectors straight to the output: no resampling, crisp at any Motion scale
-        let draw = |m: &Affine, canvas: &mut Image| graphic_clip::render_graphic(item, mt, src_size, m, canvas);
         let canvas = match &shutter {
-            Some(shutter) => shutter.place_drawn(w, h, draw),
+            Some(shutter) => shutter.place_drawn(w, h, |m, w, h| graphic_clip::render_graphic_tight(item, mt, src_size, m, w, h)),
             None => {
                 let mut canvas = Image::new(w, h);
-                draw(&Affine::scale(opts.scale as f64, opts.scale as f64).then_apply(&motion), &mut canvas);
+                let m = Affine::scale(opts.scale as f64, opts.scale as f64).then_apply(&motion);
+                graphic_clip::render_graphic(item, mt, src_size, &m, &mut canvas);
                 canvas
             }
         };
