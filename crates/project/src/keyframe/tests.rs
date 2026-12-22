@@ -467,6 +467,53 @@ fn smooth_again_follows_a_way_that_was_not_there_before() {
     }
 }
 
+/// A keyframe has one limb with a slope: made Bezier it keeps that limb. A split one keeps the other limb as it is drawn,
+/// one that is not split gets the same slope on the other side. A keyframe without a slope of its own becomes smooth.
+#[test]
+fn a_limb_shaped_on_one_side_stays_when_the_keyframe_becomes_bezier() {
+    use Interpolation::{AutoBezier, Bezier, ContinuousBezier, EaseIn, EaseOut};
+    let keyed = |interp| {
+        let mut p = floats(&[(0.0, 0.0), (1.0, 50.0), (4.0, 100.0)]);
+        p.keyframes[1].interp = interp;
+        p
+    };
+    let limbs = |p: &Param| [HandleSide::In, HandleSide::Out].map(|side| p.limb(1, side));
+    for kind in [Bezier, AutoBezier, ContinuousBezier] {
+        for side in [HandleSide::In, HandleSide::Out] {
+            let mut p = keyed(kind);
+            (p.keyframes[1].in_influence, p.keyframes[1].out_influence) = (0.5, 0.004);
+            assert!(p.move_handle(1, side, seconds(0.7), 30.0, HandleMode::Split));
+            assert!(p.keyframes[1].in_slope.is_none() || p.keyframes[1].out_slope.is_none(), "the premise");
+            let before = p.clone();
+            p.set_interpolation(1, Bezier);
+            assert_eq!(limbs(&p), limbs(&before), "{kind:?} {side:?}");
+            assert!(p.keyframes[1].split);
+            assert!(times(&p).all(|t| close(p.f64_at(t), before.f64_at(t))), "{kind:?} {side:?}: the curve is drawn as it was");
+        }
+    }
+    for (kind, side) in [(EaseOut, HandleSide::Out), (EaseIn, HandleSide::In)] {
+        let mut p = keyed(kind);
+        assert!(p.move_handle(1, side, seconds(0.7), 30.0, HandleMode::Keep));
+        let shaped = p.limb(1, side);
+        p.set_interpolation(1, Bezier);
+        assert_eq!(p.limb(1, side), shaped, "{kind:?}");
+        assert!(limbs(&p).iter().all(|limb| limb.is_some_and(|limb| close(limb.slope, 30.0))), "{kind:?}: one straight line, {:?}", limbs(&p));
+        assert!(!p.keyframes[1].split);
+    }
+    // the keyframe before had its limb moved, which left a flat one here: not this keyframe's own
+    let mut p = keyed(Interpolation::Linear);
+    p.keyframes[0].interp = Bezier;
+    assert!(p.move_handle(0, HandleSide::Out, seconds(0.5), 10.0, HandleMode::Keep));
+    assert_eq!((p.keyframes[1].in_slope, p.keyframes[1].out_slope), (Some(0.0), None), "the premise");
+    // and an old one without any slope
+    let mut old = keyed(Bezier);
+    (old.keyframes[1].in_influence, old.keyframes[1].out_influence) = (0.8, 0.8);
+    for mut p in [p, old] {
+        p.set_interpolation(1, Bezier);
+        assert!(limbs(&p).iter().all(|limb| limb.is_some_and(|limb| limb.slope > 10.0)), "smooth: {:?}", limbs(&p));
+    }
+}
+
 /// The speed at a keyframe changes and each limb keeps its reach.
 #[test]
 fn a_limb_can_get_a_slope_and_keep_its_length() {

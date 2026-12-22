@@ -277,15 +277,19 @@ impl Param {
     /// Changes the kind of the keyframes at `indices`. One that becomes Bezier is made smooth: its limbs are joined and
     /// follow the way through its neighbours, flat at an end and at a peak, and no steeper than keeps the curve between
     /// the values of its keyframes. One that already has slopes keeps them, unless its limbs are joined, flat and of the
-    /// default length: that is what an end or a peak gets, and the way through it can have changed since. The other
-    /// kinds have none.
+    /// default length: that is what an end or a peak gets, and the way through it can have changed since. A slope on one
+    /// side alone stays too ([`Self::pair_limb`]). A keyframe without a slope of its own becomes smooth, also a Bezier
+    /// one from before slopes whose flat limbs are longer. The other kinds have none.
     pub fn set_interpolations(&mut self, indices: &[usize], interp: Interpolation) {
+        let smooth = eases(interp, HandleSide::In) && eases(interp, HandleSide::Out);
         for &i in indices {
+            if smooth {
+                self.pair_limb(i);
+            }
             if let Some(k) = self.keyframes.get_mut(i) {
                 k.interp = interp;
             }
         }
-        let smooth = eases(interp, HandleSide::In) && eases(interp, HandleSide::Out);
         for &i in indices {
             if smooth {
                 let slope = self.smooth_slope(i);
@@ -310,6 +314,21 @@ impl Param {
                 next.in_influence = default_influence();
             }
         }
+    }
+
+    /// Before the keyframe at `index` becomes Bezier: where only one of its sides has a slope of its own, the other one
+    /// gets its limb. A split keyframe's stays flat, as it is drawn; else it is as steep, and the two are one line.
+    fn pair_limb(&mut self, index: usize) {
+        let Some(k) = self.keyframes.get(index) else { return };
+        // a flat limb where this kind has none came from the keyframe before: `set_limb` of that one put it there
+        let own = |side, slope: Option<f64>| slope.filter(|s| *s != 0.0 || eases(k.interp, side));
+        let (other, slope) = match (own(HandleSide::In, k.in_slope), own(HandleSide::Out, k.out_slope)) {
+            (Some(slope), None) => (HandleSide::Out, slope),
+            (None, Some(slope)) => (HandleSide::In, slope),
+            _ => return,
+        };
+        let slope = if k.split { 0.0 } else { slope };
+        self.set_limb(index, other, None, slope);
     }
 
     /// The slope at which the curve flows through the keyframe at `index`.
