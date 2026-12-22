@@ -248,11 +248,23 @@ fn param_entry<'a>(e: &'a mut EffectInstance, id: &str) -> Option<&'a mut Param>
     e.params.get_mut(id)
 }
 
+/// How [`apply_props`] writes a property.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Write {
+    /// The value goes into the animated property's keyframe, or is its static value.
+    Value,
+    /// [`Write::Value`] of what a drag or a step takes the shown value to: a keyframe on the playhead's frame but at
+    /// another time changes its own value by as much ([`Param::change_each_at`]).
+    FromShown,
+    /// A keyframe on each property, animated or not.
+    Keyframe,
+}
+
 /// Set properties `props` on layer `e` (keyframe-aware at media time `mt`, or at the keyframe on the playhead's frame of
 /// `clock`). Changing the text
 /// keeps per-character styles on their characters.
 ///
-/// With `keyframe`, each property gets a keyframe at `mt` (it becomes animated, the same as
+/// With [`Write::Keyframe`], each property gets a keyframe at `mt` (it becomes animated, the same as
 /// `effects.setParam` with `keyframe: true`) instead of changing its static value when it is not
 /// animated yet; the result lists each such property's keyframe count (#1877).
 fn apply_props(
@@ -260,7 +272,7 @@ fn apply_props(
     props: &serde_json::Map<String, Value>,
     mt: Tick,
     clock: Option<&KeyClock>,
-    keyframe: bool,
+    write: Write,
 ) -> Result<Vec<(String, usize)>> {
     let time = |lane: &Param| clock.and_then(|clock| clock.here(lane)).unwrap_or(mt);
     let mut counts = Vec::new();
@@ -270,17 +282,23 @@ fn apply_props(
             continue;
         }
         let id = param_id(k);
-        if keyframe && filmcraft_project::find_effect(&e.effect).and_then(|d| d.param(id)).is_some_and(|d| !d.animatable) {
+        let def = filmcraft_project::find_effect(&e.effect).and_then(|d| d.param(id));
+        if write == Write::Keyframe && def.is_some_and(|d| !d.animatable) {
             return Err(bad("graphics.set", format!("`{k}` cannot be animated")));
         }
         let prm = param_entry(e, id).ok_or_else(|| bad("graphics.set", format!("no property `{k}`")))?;
         let pv = to_param(&prm.value, id, v).ok_or_else(|| bad("graphics.set", format!("`{k}`: value has the wrong type")))?;
         let old = prm.value_at(mt);
-        if keyframe {
-            prm.put_keyframe(time(prm), pv.clone());
-            counts.push((k.clone(), prm.key_times().len()));
-        } else {
-            prm.set_each_at(mt, pv.clone(), time);
+        match write {
+            Write::Keyframe => {
+                prm.put_each_at(pv.clone(), time);
+                counts.push((k.clone(), prm.key_times().len()));
+            }
+            Write::FromShown => {
+                let shown = def.map_or_else(|| old.clone(), |d| d.value_at(prm, mt));
+                prm.change_each_at(mt, &shown, pv.clone(), def.and_then(filmcraft_project::ParamDef::range), time);
+            }
+            Write::Value => prm.set_each_at(mt, pv.clone(), time),
         }
         if let (ParamValue::Text(a), ParamValue::Text(b), "text") = (&old, &pv, id)
             && let Some(x) = e.layer.as_mut()
@@ -303,28 +321,12 @@ pub(crate) fn set_props(
     label: &str,
     merge: Option<&str>,
 ) -> Result<()> {
-    set_props_keyed(s, clip, eidx, props, tl, label, merge, false).map(|_| ())
+    set_props_on(s, &[(clip, eidx)], props, tl, label, merge, Write::Value).map(|_| ())
 }
 
-/// [`set_props`] that can put a keyframe on each property (`keyframe`); returns the keyframe count
-/// of each property it did that for.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn set_props_keyed(
-    s: &mut Session,
-    clip: ClipId,
-    eidx: usize,
-    props: &serde_json::Map<String, Value>,
-    tl: Option<Tick>,
-    label: &str,
-    merge: Option<&str>,
-    keyframe: bool,
-) -> Result<Vec<(String, usize)>> {
-    set_props_on(s, &[(clip, eidx)], props, tl, label, merge, keyframe)
-}
-
-/// [`set_props_keyed`] on several layers (each a clip and the effect index of one of its layers)
+/// [`set_props`] on several layers (each a clip and the effect index of one of its layers)
 /// as one undo step: every layer gets the same values, each at its own clip's media time, and an
-/// error on any of them changes none (#4625). Returns the first layer's keyframe counts.
+/// error on any of them changes none (#4625). `write` says how. Returns the first layer's keyframe counts.
 fn set_props_on(
     s: &mut Session,
     targets: &[(ClipId, usize)],
@@ -332,7 +334,7 @@ fn set_props_on(
     tl: Option<Tick>,
     label: &str,
     merge: Option<&str>,
-    keyframe: bool,
+    write: Write,
 ) -> Result<Vec<(String, usize)>> {
     let props = props.clone();
     let mut counts = Vec::new();
@@ -344,7 +346,7 @@ fn set_props_on(
             let placed = it.clone();
             let clock = placed.key_clock(playhead, rate);
             let e = it.effects.get_mut(eidx).ok_or_else(|| bad("graphics.set", "no such layer"))?;
-            let c = apply_props(e, &props, mt, tl.is_none().then_some(&clock), keyframe)?;
+            let c = apply_props(e, &props, mt, tl.is_none().then_some(&clock), write)?;
             if i == 0 {
                 counts = c;
             }
@@ -424,7 +426,7 @@ fn set_text_type(s: &mut Session, p: &Value) -> Result<Value> {
         let placed = it.clone();
         let clock = placed.key_clock(ph, rate);
         let e = it.effects.get_mut(ei).ok_or_else(|| bad(ID, "no such layer"))?;
-        apply_props(e, &props, mt, Some(&clock), false)?;
+        apply_props(e, &props, mt, Some(&clock), Write::Value)?;
         if let Some(a) = param_entry(e, "anchor") {
             a.map_values(|v| match v.as_vec2() {
                 Some(a) => ParamValue::Vec2(Vec2::new(a.x + shift.0 as f64, a.y + shift.1 as f64)),
@@ -558,8 +560,9 @@ pub(crate) fn move_layers(s: &mut Session, clip: ClipId, moves: Vec<(usize, Vec2
         for (ei, pos) in &moves {
             let Some(e) = it.effects.get_mut(*ei) else { continue };
             let Some(prm) = e.params.get_mut("position") else { continue };
-            let old = prm.value_at(mt).as_vec2().unwrap_or(*pos);
-            prm.set_each_at(mt, ParamValue::Vec2(*pos), |lane| clock.here(lane).unwrap_or(mt));
+            let shown = prm.value_at(mt);
+            let old = shown.as_vec2().unwrap_or(*pos);
+            prm.change_each_at(mt, &shown, ParamValue::Vec2(*pos), None, |lane| clock.here(lane).unwrap_or(mt));
             // a pinned layer keeps following its target from its new place: its offsets change
             // by how much further it moved than its target (when both move, by
             // the same delta (a drag) nothing changes; by different ones (Align, Distribute),
@@ -669,7 +672,8 @@ fn align_clips(s: &mut Session, clips: &[ClipId], how: &str, mode: AlignTo) -> R
             let clock = placed.key_clock(t, rate);
             let moved = crate::motion_blur::moving(it);
             if let Some(prm) = it.effects.iter_mut().find(|e| e.effect == "motion").and_then(|e| e.params.get_mut("position")) {
-                prm.set_each_at(mt, ParamValue::Vec2(*pos), |lane| clock.here(lane).unwrap_or(mt));
+                let shown = prm.value_at(mt);
+                prm.change_each_at(mt, &shown, ParamValue::Vec2(*pos), None, |lane| clock.here(lane).unwrap_or(mt));
             }
             crate::motion_blur::switch_on_new_moves(it, &moved, blur_angle);
         }
@@ -1110,7 +1114,7 @@ pub fn commands() -> Vec<CommandSpec> {
                 if shape == "polygon"
                     && let Some(n) = f64_p(p, "sides")
                 {
-                    apply_props(&mut layer, &serde_json::Map::from_iter([("sides".into(), json!(n))]), Tick::ZERO, None, false)?;
+                    apply_props(&mut layer, &serde_json::Map::from_iter([("sides".into(), json!(n))]), Tick::ZERO, None, Write::Value)?;
                 }
                 let into = u64_p(p, "clip").map(ClipId).filter(|c| s.active_sequence().is_some_and(|q| is_graphic(s, q, *c)));
                 let (clip, layer_i) = match into {
@@ -1143,7 +1147,7 @@ pub fn commands() -> Vec<CommandSpec> {
             "Set Graphic Properties",
             &[],
             None,
-            r##"{"clip":id?,"clips":[id]? (instead of `clip`: the same props on that layer of each listed graphic clip, as one undo step),"layer":n|name?,"props":{"font":"Inter","font_style":"Bold","size":120,"align":"center","tracking":50,"leading":0,"fill_color":"#ffcc00","stroke":true,"stroke_width":6,"background":true,"shadow":true,"position":[x,y],"scale":100,"rotation":0,"opacity":100,…},"time":ticks? (timeline time, default the playhead: a property that is already animated gets or changes a keyframe there, any other changes its fixed value),"keyframe":bool? (true: every property in `props` gets a keyframe at `time` and becomes animated; the result lists each one's keyframe count),"merge":bool?,"begin":bool?}"##,
+            r##"{"clip":id?,"clips":[id]? (instead of `clip`: the same props on that layer of each listed graphic clip, as one undo step),"layer":n|name?,"props":{"font":"Inter","font_style":"Bold","size":120,"align":"center","tracking":50,"leading":0,"fill_color":"#ffcc00","stroke":true,"stroke_width":6,"background":true,"shadow":true,"position":[x,y],"scale":100,"rotation":0,"opacity":100,…},"time":ticks? (timeline time, default the playhead: a property that is already animated gets or changes a keyframe there, any other changes its fixed value),"keyframe":bool? (true: every property in `props` gets a keyframe at `time` and becomes animated; the result lists each one's keyframe count),"fromShown":bool? (as in `effects.setParam`: the values are where a drag or a step takes what the playhead shows),"merge":bool?,"begin":bool?}"##,
             has_graphic,
             |s, p| {
                 // `clips`: several selected text clips take a property change together (#4625)
@@ -1169,7 +1173,12 @@ pub fn commands() -> Vec<CommandSpec> {
                     s.history.merge_key = None;
                 }
                 let keyframe = bool_p(p, "keyframe").unwrap_or(false);
-                let counts = set_props_on(s, &targets, &props, tl, "Change Graphic Property", merge.as_deref(), keyframe)?;
+                let write = match (keyframe, bool_p(p, "fromShown").unwrap_or(false)) {
+                    (true, _) => Write::Keyframe,
+                    (false, true) => Write::FromShown,
+                    (false, false) => Write::Value,
+                };
+                let counts = set_props_on(s, &targets, &props, tl, "Change Graphic Property", merge.as_deref(), write)?;
                 // unchanged for a call without `keyframe`: nothing to report
                 if keyframe {
                     Ok(json!({"keyframes": counts.into_iter().map(|(k, n)| (k, json!(n))).collect::<serde_json::Map<_, _>>()}))

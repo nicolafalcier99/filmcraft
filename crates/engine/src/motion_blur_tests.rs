@@ -920,10 +920,11 @@ fn every_command_that_writes_keyframes_turns_the_blur_on_when_it_begins_a_move()
     }
 }
 
-/// X jumps while Y stands: linked, the two have one kind of keyframe, and what comes out is judged like any other edit.
+/// X jumps while Y stands, its limbs flat or none: linked, the point jumps at the same time. Linking begins no move, so
+/// the blur stays off.
 #[test]
-fn linking_x_and_y_turns_the_blur_on_where_it_begins_a_move() {
-    for hold in ["position.x", "position.y"] {
+fn linking_x_and_y_keeps_a_jump_a_jump() {
+    for (hold, other, kind) in [("position.x", "position.y", "linear"), ("position.y", "position.x", "linear"), ("position.x", "position.y", "bezier")] {
         let mut s = demo();
         let c = still_clips(&s, 1)[0];
         let keys = two_keys(&mut s, c, "position", [json!([10.0, 20.0]), json!([10.0, 20.0])]);
@@ -931,8 +932,13 @@ fn linking_x_and_y_turns_the_blur_on_where_it_begins_a_move() {
             s.execute("effects.setInterpolation", json!({"clip": c, "effect": "motion", "param": hold, "mediaTime": t, "interpolation": "hold"})).unwrap();
         }
         s.execute("effects.setKeyframe", json!({"clip": c, "effect": "motion", "param": hold, "mediaTime": keys[1], "value": 90.0})).unwrap();
-        assert!(!effect(&s, c, "motion").moves(), "{hold}: a jump");
+        for t in keys {
+            s.execute("effects.setInterpolation", json!({"clip": c, "effect": "motion", "param": other, "mediaTime": t, "interpolation": kind})).unwrap();
+        }
+        let jumps = |s: &Session| effect(s, c, "motion").jumps().map(|t| t.0).collect::<Vec<_>>();
+        assert_eq!((effect(&s, c, "motion").moves(), jumps(&s)), (false, vec![keys[1]]), "{hold}: a jump");
         s.execute("effects.linkCoordinates", json!({"clip": c, "effect": "motion", "param": "position"})).unwrap();
-        assert_eq!(blur(&s, c).0.is_some(), effect(&s, c, "motion").moves(), "{hold}");
+        assert_eq!((effect(&s, c, "motion").moves(), jumps(&s)), (false, vec![keys[1]]), "{hold}, the other one {kind}");
+        assert_eq!(blur(&s, c), (None, None));
     }
 }

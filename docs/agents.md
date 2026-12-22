@@ -144,14 +144,23 @@ A keyframe belongs to the frame nearest to it, measured in the sequence's time; 
 to the later one. Without a `time`, `effects.setParam` and `effects.addKeyframe` work on the keyframe of the playhead's
 frame: `setParam` changes its value and leaves it where it is, `addKeyframe` removes it. Where several share the frame it
 is the one nearest to the playhead. With an explicit `time` only a keyframe at exactly that time counts, so keyframes can
-stand closer together than a frame.
+stand closer together than a frame. `effects.setInterpolation` without any time changes the same keyframe.
+
+A keyframe of the playhead's frame that stands at another time has a value of its own, not quite the one the playhead
+shows. A `value` replaces it; a coordinate of a point given as the playhead shows it leaves that coordinate as it is. With
+`"fromShown": true` (`effects.setParam`, `graphics.set`) `value` says where a drag or a step takes the shown value, and
+the keyframe's own value changes by as much. The nudge, align, move, font size and leading commands always work that way.
 
 `effects.setKeyframe` shapes the curve at a keyframe. Its `handle` is one limb: `side` (`in` or `out`, in media time),
-`length` (media ticks), `slope` (the parameter's unit per second of media; for a point the speed along its path, never
-below 0) and `mode`. `keep` (the default) moves both limbs of a joined keyframe in one straight line and one limb of a
+`length` (media ticks; left out, each limb keeps the length it has and only the slope changes), `slope` (the parameter's
+unit per second of media; for a point the speed along its path, never below 0) and `mode`. `keep` (the default) moves both limbs of a joined keyframe in one straight line and one limb of a
 split one, `split` moves that limb alone and leaves the keyframe split, `join` puts both back in one line. A limb is never
-longer than the gap to the next keyframe. `effects.setInterpolation` with `bezier` makes the curve flow through the
-keyframe without going past its neighbours.
+longer than the gap to the next keyframe. `keys` (`[{"mediaTime": t, "value": v, "handle": {…}}, …]`) makes several such
+edits of one parameter at once: all of them, or none when one is refused.
+
+`effects.setInterpolation` with `bezier` makes the curve flow through the keyframe without going past its neighbours. A
+keyframe that has limbs already keeps them, except joined ones that lie flat at the default length, as the first and the
+last keyframe and a peak get them: those follow the curve as it is now.
 
 X and Y of a point such as Motion's `position` are the parameters `position.x` and `position.y` in the keyframe commands.
 The first edit of one of them gives each its own keyframes, in the same undo step and without changing the move.
@@ -177,7 +186,8 @@ Use the optional `interp` argument to set interpolation when `effects.addKeyfram
 `effects.setParam` writes a new key, or `effects.toggleAnimation` seeds the first key. It accepts
 `linear`, `bezier`, `autoBezier`, `continuousBezier`, `hold`, `easeIn`, and `easeOut`, ignoring case.
 An unrecognized name uses linear. When `interp` is omitted, `effects.setParam` inherits the preceding
-key's interpolation if there is one, provided the new key was inserted without `keyframe: true`. Other
+key's interpolation if there is one, provided the new key was inserted without `keyframe: true` and the
+preceding key's outgoing limb has no slope of its own: after a shaped or smooth key the new one is linear. Other
 new keys start as linear. Use `effects.setInterpolation` with `interpolation` to change an existing key.
 
 ### From an installed release

@@ -688,13 +688,20 @@ pub fn capture(it: &TrackItem, idx: &[usize], name: &str, description: &str, mod
         e.essential = false;
         // a preset file never carries a clip-specific analysis
         crate::stabilizer::clear_analysis(e);
-        for p in params_mut(e) {
-            match mode {
-                None => {
-                    // without keyframes: the value at the playhead
-                    *p = Param::new(p.value_at(mt));
+        if mode.is_some() {
+            params_mut(e).into_iter().for_each(|p| p.retime(1.0, |t| t - it.source_in));
+            continue;
+        }
+        // without keyframes: the value shown at the playhead
+        let shown: Vec<_> = e.params.keys().filter_map(|id| Some((id.clone(), e.value_at(id, mt)?))).collect();
+        for (id, value) in shown {
+            e.params.insert(id, Param::new(value));
+        }
+        for mask in &mut e.masks {
+            for d in filmcraft_project::mask::mask_param_defs() {
+                if let Some(p) = mask.param_mut(d.id) {
+                    *p = Param::new(d.value_at(p, mt));
                 }
-                Some(_) => p.retime(1.0, |t| t - it.source_in),
             }
         }
     }

@@ -36,7 +36,7 @@
 use filmcraft_edit as edit;
 pub use filmcraft_export::still::StillFormat;
 use filmcraft_geom::Vec2;
-use filmcraft_project::{ClipId, ItemKind, ParamValue, Sequence, TrackId, TrackKind};
+use filmcraft_project::{ClipId, ItemKind, ParamDef, ParamValue, Sequence, TrackId, TrackKind};
 use filmcraft_time::Tick;
 use serde_json::{Value, json};
 
@@ -487,9 +487,10 @@ fn edit_layers(s: &mut Session, label: &str, param: &'static str, text_only: boo
             if text_only && !e.params.contains_key("text") {
                 continue;
             }
-            let Some(p) = e.params.get_mut(param) else { continue };
-            if let Some(v) = f(&p.value_at(mt)) {
-                p.set_each_at(mt, v, |lane| clock.here(lane).unwrap_or(mt));
+            let range = e.def().and_then(|d| d.param(param)).and_then(ParamDef::range);
+            let (Some(shown), Some(p)) = (e.value_at(param, mt), e.params.get_mut(param)) else { continue };
+            if let Some(v) = f(&shown) {
+                p.change_each_at(mt, &shown, v, range, |lane| clock.here(lane).unwrap_or(mt));
                 n += 1;
             }
         }
@@ -547,9 +548,10 @@ fn nudge_object(s: &mut Session, dx: f64, dy: f64) -> Result<Value> {
             let clock = placed.key_clock(tl, rate);
             let moved = crate::motion_blur::moving(it);
             if let Some(p) = it.effect_mut("motion").and_then(|e| e.param_mut("position"))
-                && let Some(v) = shift(&p.value_at(mt))
+                && let shown = p.value_at(mt)
+                && let Some(v) = shift(&shown)
             {
-                p.set_each_at(mt, v, |lane| clock.here(lane).unwrap_or(mt));
+                p.change_each_at(mt, &shown, v, None, |lane| clock.here(lane).unwrap_or(mt));
             }
             crate::motion_blur::switch_on_new_moves(it, &moved, blur_angle);
         }

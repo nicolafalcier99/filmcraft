@@ -1,6 +1,6 @@
 //! The keyframe on the playhead's frame: the nearest one less than half a frame away, whichever side of it.
 use crate::Session;
-use filmcraft_project::{ClipId, TrackItem};
+use filmcraft_project::{ClipId, Param, ParamValue, TrackItem};
 use filmcraft_time::{FrameRate, Tick};
 use serde_json::{Value, json};
 
@@ -133,5 +133,190 @@ fn the_clip_mixers_fader_changes_the_key_beside_the_playheads_frame() {
                 assert_eq!(keys(&s, clip).len(), 3, "before {before}");
             }
         }
+    }
+}
+
+/// One parameter of a clip's effect or of a mask on it.
+#[derive(Clone, Copy)]
+struct Spot {
+    clip: ClipId,
+    effect: usize,
+    param: &'static str,
+    mask: bool,
+}
+
+impl Spot {
+    fn read(self, s: &Session) -> Param {
+        let e = &item(s, self.clip).effects[self.effect];
+        if self.mask { e.masks[0].param(self.param) } else { e.param(self.param) }.unwrap().clone()
+    }
+    fn on(self, more: Value) -> Value {
+        let mut v = json!({"clip": self.clip.0, "effect": self.effect, "param": self.param});
+        if self.mask {
+            v["mask"] = json!(0);
+        }
+        v.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        v
+    }
+}
+
+/// The demo's first video clip and a title above it, both selected in turn by the tests, with `param` keyed 4 ms before
+/// or after a frame and again a second later; the playhead stands on that frame.
+fn keyed(on_title: bool, effect: &str, param: &'static str, values: Option<[Value; 2]>, before: bool) -> (Session, Spot, Tick) {
+    let mut s = Session::default();
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    let (first, rate) = (s.active_sequence().unwrap().video_tracks[0].items[0].id, s.sequence_rate());
+    let clip = if on_title { ClipId(s.execute("graphics.newText", json!({"text": "Title", "time": 0})).unwrap()["clip"].as_u64().unwrap()) } else { first };
+    s.execute("timeline.select", json!({"clips": [clip.0], "linked": false})).unwrap();
+    let effect = item(&s, clip).effects.iter().position(|e| e.effect == effect).unwrap();
+    let mask = effect_has_no(&s, clip, effect, param);
+    if mask {
+        s.execute("masks.add", json!({"clip": clip.0, "effect": effect})).unwrap();
+    }
+    let spot = Spot { clip, effect, param, mask };
+    let frame = rate.tick_of(rate.frame_at(item(&s, clip).start) + 20);
+    let at = if before { frame - NEAR } else { frame + NEAR };
+    for (i, time) in [at, frame + Tick(filmcraft_time::TICKS_PER_SECOND)].into_iter().enumerate() {
+        let value = values.as_ref().map_or(Value::Null, |v| v[i].clone());
+        let more = if value.is_null() { json!({"time": time.0}) } else { json!({"time": time.0, "value": value}) };
+        assert_eq!(s.execute("effects.addKeyframe", spot.on(more)).unwrap()["added"], true);
+    }
+    s.execute("playhead.set", json!({"time": frame.0})).unwrap();
+    assert_eq!(spot.read(&s).key_times().len(), 2, "premise");
+    (s, spot, frame)
+}
+
+/// `param` is one of a mask the effect does not have yet.
+fn effect_has_no(s: &Session, clip: ClipId, effect: usize, param: &str) -> bool {
+    item(s, clip).effects[effect].param(param).is_none()
+}
+
+/// Every command that sets a value at the playhead changes the keyframe beside the frame: none is added, none moves.
+#[test]
+fn every_edit_at_the_playhead_goes_into_the_key_beside_the_frame() {
+    let points = || Some([json!([300.0, 200.0]), json!([700.0, 450.0])]);
+    let numbers = || Some([json!(40.0), json!(80.0)]);
+    type Case = (&'static str, bool, &'static str, &'static str, Option<[Value; 2]>, Value);
+    let cases: [Case; 12] = [
+        ("graphics.nudgeRight", false, "motion", "position", points(), json!({})),
+        ("graphics.nudgeRight", true, "graphic_text", "position", points(), json!({})),
+        ("graphics.alignFrame.left", false, "motion", "position", points(), json!({})),
+        ("graphics.alignFrame.left", true, "graphic_text", "position", points(), json!({})),
+        ("graphics.moveLayers", true, "graphic_text", "position", points(), json!({"delta": [5.0, 6.0]})),
+        ("graphics.set", true, "graphic_text", "scale", numbers(), json!({"props": {"scale": 55.0}})),
+        ("graphics.set", true, "graphic_text", "scale", numbers(), json!({"props": {"scale": 55.0}, "keyframe": true})),
+        ("graphics.fontSizeUp", true, "graphic_text", "size", numbers(), json!({})),
+        ("effects.reset", false, "motion", "scale", numbers(), json!({})),
+        ("effects.resetParam", false, "motion", "scale", numbers(), json!({"effect": "motion", "param": "scale"})),
+        ("masks.set", false, "opacity", "feather", numbers(), json!({"effect": "opacity", "mask": 0, "feather": 33.0})),
+        ("masks.translate", false, "opacity", "path", None, json!({"effect": "opacity", "mask": 0, "delta": [5.0, 6.0]})),
+    ];
+    for (command, on_title, effect, param, values, params) in cases {
+        for before in [true, false] {
+            let what = format!("{command} of {effect} {param}, before {before}");
+            let (mut s, spot, _) = keyed(on_title, effect, param, values.clone(), before);
+            let was = spot.read(&s);
+            let mut params = params.clone();
+            if !command.contains("nudge") && !command.contains("font") {
+                params["clip"] = json!(spot.clip.0);
+            }
+            if command == "effects.reset" {
+                params["index"] = json!(spot.effect);
+            }
+            s.execute(command, params).unwrap_or_else(|e| panic!("{what}: {e}"));
+            let now = spot.read(&s);
+            assert_eq!(now.key_times(), was.key_times(), "{what}: no key more, and none moves");
+            assert_ne!(now.keyframes[0].value, was.keyframes[0].value, "{what}: its value changes");
+            assert_eq!(now.keyframes[1], was.keyframes[1], "{what}: the other one stays");
+        }
+    }
+}
+
+/// The key beside the frame has another value than the one shown on the frame. A step moves the key's own value, so the
+/// step back gives the first one again.
+#[test]
+fn a_step_and_the_step_back_give_the_first_value_again() {
+    let points = || Some([json!([300.0, 200.0]), json!([700.0, 450.0])]);
+    let numbers = || Some([json!(40.0), json!(80.0)]);
+    let moved = |d: f64| ("graphics.moveLayers", json!({"delta": [d, 2.0 * d]}));
+    type Case = (bool, &'static str, &'static str, Option<[Value; 2]>, [(&'static str, Value); 2]);
+    let cases: [Case; 5] = [
+        (false, "motion", "position", points(), [("graphics.nudgeRight", json!({})), ("graphics.nudgeLeft", json!({}))]),
+        (true, "graphic_text", "position", points(), [("graphics.nudgeUp5", json!({})), ("graphics.nudgeDown5", json!({}))]),
+        (true, "graphic_text", "position", points(), [moved(7.0), moved(-7.0)]),
+        (true, "graphic_text", "size", numbers(), [("graphics.fontSizeUp", json!({})), ("graphics.fontSizeDown", json!({}))]),
+        (true, "graphic_text", "leading", numbers(), [("graphics.leadingUp", json!({})), ("graphics.leadingDown", json!({}))]),
+    ];
+    for (on_title, effect, param, values, [there, back]) in cases {
+        for before in [true, false] {
+            for apart in [false, true] {
+                if apart && param != "position" {
+                    continue;
+                }
+                let what = format!("{} of {effect} {param}, before {before}, apart {apart}", there.0);
+                let (mut s, spot, _) = keyed(on_title, effect, param, values.clone(), before);
+                if apart {
+                    s.edit_sequence("test", |q, _, _| {
+                        assert!(q.find_item_mut(spot.clip).unwrap().1.effects[spot.effect].param_mut(param).unwrap().separate());
+                        Ok(())
+                    })
+                    .unwrap();
+                }
+                let was = spot.read(&s);
+                let first = |p: &Param| match p.value_at(p.key_times()[0]) {
+                    ParamValue::Vec2(v) => vec![v.x, v.y],
+                    v => vec![v.as_f64().unwrap()],
+                };
+                s.execute(there.0, there.1.clone()).unwrap_or_else(|e| panic!("{what}: {e}"));
+                assert_ne!(first(&spot.read(&s)), first(&was), "{what}");
+                s.execute(back.0, back.1.clone()).unwrap();
+                let now = spot.read(&s);
+                assert_eq!(now.key_times(), was.key_times(), "{what}");
+                assert!(first(&now).iter().zip(first(&was)).all(|(a, b)| (a - b).abs() < 1e-9), "{what}: {:?} {:?}", first(&now), first(&was));
+            }
+        }
+    }
+}
+
+/// The Program monitor's boxes say where they take what is shown (`fromShown`): the key beside the frame goes as far. A
+/// number typed into a field is the key's new value; the coordinate of a point that nobody typed stays the key's own.
+#[test]
+fn a_drag_moves_the_key_by_its_way_and_a_typed_coordinate_leaves_the_other_one() {
+    for (on_title, effect) in [(false, "motion"), (true, "graphic_text")] {
+        let (mut s, spot, frame) = keyed(on_title, effect, "position", Some([json!([300.0, 200.0]), json!([700.0, 450.0])]), true);
+        let own = |s: &Session| spot.read(s).keyframes[0].value.as_vec2().unwrap();
+        let shown = |s: &Session| spot.read(s).vec2_at(item(s, spot.clip).effect_time_at(frame));
+        let was = shown(&s);
+        assert!(was.x > 300.5 && was.y > 200.5, "premise: another value than the key's {was:?}");
+        let set = |s: &mut Session, value: Value, from_shown: bool| {
+            let p = if on_title {
+                json!({"clip": spot.clip.0, "layer": 0, "props": {"position": value}, "fromShown": from_shown})
+            } else {
+                spot.on(json!({"value": value, "fromShown": from_shown}))
+            };
+            s.execute(if on_title { "graphics.set" } else { "effects.setParam" }, p).unwrap();
+        };
+        set(&mut s, json!([was.x + 50.0, was.y - 20.0]), true);
+        assert!((own(&s) - filmcraft_geom::Vec2::new(350.0, 180.0)).length() < 1e-9, "{:?}", own(&s));
+        let was = shown(&s);
+        set(&mut s, json!([900.0, was.y]), false);
+        assert_eq!(own(&s), filmcraft_geom::Vec2::new(900.0, own(&s).y));
+        assert!((own(&s).y - 180.0).abs() < 1e-9, "Y stays: {:?}", own(&s));
+        assert_eq!(spot.read(&s).key_times().len(), 2);
+    }
+    // the key's own value stops at the end of the range, as a typed one does
+    let (mut s, spot, _) = keyed(false, "opacity", "opacity", Some([json!(98.0), json!(40.0)]), true);
+    s.execute("effects.setParam", spot.on(json!({"value": 100.0, "fromShown": true}))).unwrap();
+    assert_eq!(spot.read(&s).keyframes[0].value, ParamValue::Float(100.0));
+}
+
+/// Without any time the kind of keyframe changes on the playhead's frame, where the button finds it.
+#[test]
+fn the_kind_of_the_key_beside_the_frame_changes_without_a_time() {
+    for before in [true, false] {
+        let (mut s, spot, _) = keyed(false, "motion", "scale", Some([json!(40.0), json!(80.0)]), before);
+        s.execute("effects.setInterpolation", spot.on(json!({"interpolation": "hold"}))).unwrap();
+        let kinds: Vec<_> = spot.read(&s).keyframes.iter().map(|k| k.interp).collect();
+        assert_eq!(kinds, [filmcraft_project::Interpolation::Hold, filmcraft_project::Interpolation::Linear]);
     }
 }

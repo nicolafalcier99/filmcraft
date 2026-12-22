@@ -9,8 +9,8 @@ use filmcraft_media::Generator;
 use filmcraft_media::generators::GeneratorSource;
 use filmcraft_media::sequence::ImageSequenceRate;
 use filmcraft_project::{
-    ClipId, ItemId, ItemKind, Label, Marker, MarkerId, MarkerKind, MediaClip, MediaRef, ParamValue, Project, SequenceSettings, Track, TrackId, TrackKind,
-    Transition, TransitionAlign, TransitionId, marked_end, resolve_auto_points,
+    ClipId, ItemId, ItemKind, Label, Marker, MarkerId, MarkerKind, MediaClip, MediaRef, ParamDef, ParamValue, Project, SequenceSettings, Track, TrackId,
+    TrackKind, Transition, TransitionAlign, TransitionId, marked_end, resolve_auto_points,
 };
 use filmcraft_time::{FrameRate, TICKS_PER_SECOND, Tick, TimeRange, parse_timecode};
 use serde_json::{Value, json};
@@ -4482,7 +4482,7 @@ fn build() -> Vec<CommandSpec> {
             "Set Effect Parameter",
             [],
             None,
-            r##"{"clip":id,"effect":"motion"|index,"param":str (`position.x` or `position.y` is one coordinate of a point: its first edit gives an animated X and Y keyframes of their own),"mask":n?,"value":num|[x,y]|"#rrggbb"|bool|path|"option name" (a choice takes its index or its name),"time":ticks? (where the keyframe goes when the parameter is animated, kept there even outside the clip; default: the playhead, pinned to the clip, or the keyframe that stands on its frame, less than half a frame away; a parameter that is not animated gets a new static value whatever the time),"keyframe":bool? (true: write a keyframe at `time` and animate the parameter),"interp":"linear|bezier|autoBezier|continuousBezier|hold|easeIn|easeOut"? (new keys only),"merge":bool|key?,"begin":bool?}"##,
+            r##"{"clip":id,"effect":"motion"|index,"param":str (`position.x` or `position.y` is one coordinate of a point: its first edit gives an animated X and Y keyframes of their own),"mask":n?,"value":num|[x,y]|"#rrggbb"|bool|path|"option name" (a choice takes its index or its name),"time":ticks? (where the keyframe goes when the parameter is animated, kept there even outside the clip; default: the playhead, pinned to the clip, or the keyframe that stands on its frame, less than half a frame away; a parameter that is not animated gets a new static value whatever the time),"keyframe":bool? (true: write a keyframe at `time` and animate the parameter),"fromShown":bool? (true: `value` is where a drag or a step takes what the playhead shows; a keyframe on the playhead's frame but at another time then changes its own value by as much, instead of getting `value`),"interp":"linear|bezier|autoBezier|continuousBezier|hold|easeIn|easeOut"? (new keys only),"merge":bool|key?,"begin":bool?}"##,
             has_seq,
             |s, p| {
                 let c = clip_p(p, "clip").ok_or_else(|| bad("effects.setParam", "need `clip`"))?;
@@ -4491,6 +4491,7 @@ fn build() -> Vec<CommandSpec> {
                 let val = p.get("value").cloned().ok_or_else(|| bad("effects.setParam", "need `value`"))?;
                 let eff = p.get("effect").cloned().unwrap_or(json!("motion"));
                 let keyframe = bool_p(p, "keyframe").unwrap_or(false);
+                let from_shown = bool_p(p, "fromShown").unwrap_or(false);
                 let interp = str_p(p, "interp").map(parse_interpolation);
                 // an explicit `time` outside the clip keeps its keyframe there, before the start as after
                 // the end, so a ramp across a cut keeps its slope (#1055); the playhead is pinned to the clip
@@ -4594,27 +4595,31 @@ fn build() -> Vec<CommandSpec> {
                         let v = json_to_param(&prm.value, &val).ok_or_else(|| bad("effects.setParam", "value has the wrong type"))?;
                         // the parameter's hard range, which `effects.list` publishes: a value outside it
                         // (a factor where a percentage is meant, #2679) is refused, not saved
-                        if let (Some(filmcraft_project::ParamKind::Float { min, max, .. }), ParamValue::Float(x)) = (def.map(|d| &d.kind), &v)
-                            && !(*min..=*max).contains(x)
+                        if let (Some((min, max)), ParamValue::Float(x)) = (def.and_then(ParamDef::range), &v)
+                            && !(min..=max).contains(x)
                         {
                             return Err(bad("effects.setParam", format!("`{pid}` must be between {min} and {max}, got {x}")));
                         }
-                        let before = prm.key_times().len();
+                        // X and Y of a separated point each count for themselves
+                        let before: Vec<usize> = prm.lanes().iter().map(|lane| lane.keyframes.len()).collect();
                         // without a `time` the playhead's frame has the keyframe nearest to it
                         let time = |lane: &filmcraft_project::Param| if at.is_some() { mt } else { clock.time_in(lane) };
                         if keyframe {
                             // the stopwatch and the value in one step
-                            prm.put_keyframe(time(prm), v.clone());
+                            prm.put_each_at(v.clone(), time);
+                        } else if from_shown {
+                            let shown = def.map_or_else(|| prm.value_at(mt), |d| d.value_at(prm, mt));
+                            prm.change_each_at(mt, &shown, v.clone(), def.and_then(ParamDef::range), time);
                         } else {
                             prm.set_each_at(mt, v.clone(), time);
                         }
-                        let count = prm.key_times().len();
-                        if let Some(interp) = interp
-                            && count > before
-                        {
-                            prm.interpolate_at(&[mt], interp);
+                        if let Some(interp) = interp {
+                            // a new keyframe is at `mt`: only one that was there already can be at another time
+                            for (lane, _) in prm.lanes_mut().iter_mut().zip(before).filter(|(lane, before)| lane.keyframes.len() > *before) {
+                                lane.interpolate_at(&[mt], interp);
+                            }
                         }
-                        Ok((count, v))
+                        Ok((prm.key_times().len(), v))
                     })
                     .ok_or_else(|| bad("effects.setParam", format!("no param `{pid}`")))??;
                     let accepted_value = param_value_to_json(&v);
@@ -4682,8 +4687,15 @@ fn build() -> Vec<CommandSpec> {
                     if p.get("mask").is_none_or(Value::is_null) {
                         add_missing_param(e, &pid);
                     }
-                    crate::param_target::edit(e, u64_p(p, "mask").map(|m| m as usize), &pid, |prm| {
+                    let mask = u64_p(p, "mask").map(|m| m as usize);
+                    let def = crate::param_target::def(e, mask, &pid);
+                    crate::param_target::edit(e, mask, &pid, |prm| {
+                        // switched off, the parameter stays at the value that was shown
+                        let shown = def.map(|d| d.value_at(prm, mt)).filter(|_| prm.is_animated());
                         prm.toggle_animation(mt);
+                        if let Some(shown) = shown {
+                            prm.value = shown;
+                        }
                         if let Some(interp) = interp {
                             prm.interpolate_at(&[mt], interp);
                         }
@@ -4815,7 +4827,7 @@ fn build() -> Vec<CommandSpec> {
             "Edit Keyframe",
             [],
             None,
-            r#"{"clip":id,"effect":str|index,"param":str,"mediaTime":ticks,"value":any?,"inInfluence":0..1?,"outInfluence":0..1?,"handle":{"side":"in"|"out","length":mediaTicks,"slope":unitsPerSecond,"mode":"keep"|"split"|"join"?}? (drags one limb of an eased keyframe; joined limbs move together in a straight line, `split` moves this one alone and keeps the keyframe split, `join` puts both in line again; of a point the slope is the speed along its path),"merge":bool|key?,"begin":bool?}"#,
+            r#"{"clip":id,"effect":str|index,"param":str,"mediaTime":ticks,"value":any?,"inInfluence":0..1?,"outInfluence":0..1?,"handle":{"side":"in"|"out","length":mediaTicks?,"slope":unitsPerSecond,"mode":"keep"|"split"|"join"?}? (drags one limb of an eased keyframe; joined limbs move together in a straight line, `split` moves this one alone and keeps the keyframe split, `join` puts both in line again; without a `length` only the slope changes and each limb reaches as far as before; of a point the slope is the speed along its path),"keys":[{"mediaTime":ticks,"value":any?,"inInfluence":0..1?,"outInfluence":0..1?,"handle":{…}?}]? (instead of `mediaTime` and what follows it: several edits of keyframes of the parameter, made in order as one),"merge":bool|key?,"begin":bool?}"#,
             has_seq,
             |s, p| keyframe_op(s, p, "set")
         ),
@@ -5158,10 +5170,8 @@ fn link_coordinates(s: &mut Session, p: &Value) -> Result<Value> {
     let c = clip_p(p, "clip").ok_or_else(|| bad(CMD, "need `clip`"))?;
     let pid = str_p(p, "param").ok_or_else(|| bad(CMD, "need `param`"))?.to_string();
     let eff = p.get("effect").cloned().unwrap_or(json!("motion"));
-    let blur_angle = crate::motion_blur::angle_for_new_moves(s);
     s.edit_sequence("Link X and Y", |q, _, _| {
         let (_, it) = q.find_item_mut(c).ok_or(filmcraft_edit::EditError::NoItem(c))?;
-        let moved = crate::motion_blur::moving(it);
         let e = match &eff {
             Value::Number(n) => n.as_u64().and_then(|n| it.effects.get_mut(usize::try_from(n).ok()?)),
             Value::String(sid) => it.effects.iter_mut().find(|e| &e.effect == sid),
@@ -5169,10 +5179,13 @@ fn link_coordinates(s: &mut Session, p: &Value) -> Result<Value> {
         }
         .ok_or_else(|| bad(CMD, "no such effect"))?;
         let param = e.params.get_mut(&pid).ok_or_else(|| bad(CMD, "no such param"))?;
+        if !matches!(param.value, ParamValue::Vec2(_)) {
+            return Err(bad(CMD, format!("`{pid}` is not a point")));
+        }
         if !param.link() {
             return Err(bad(CMD, format!("X and Y of `{pid}` are linked already")));
         }
-        crate::motion_blur::switch_on_new_moves(it, &moved, blur_angle);
+        // no look for new moves, as other edits have it: a point whose X and Y stand or jump does the same linked
         Ok(Value::Null)
     })
 }
@@ -5180,7 +5193,8 @@ fn link_coordinates(s: &mut Session, p: &Value) -> Result<Value> {
 /// One dragged limb, as the `handle` of `effects.setKeyframe` gives it.
 struct HandleDrag {
     side: filmcraft_project::HandleSide,
-    length: Tick,
+    /// `None`: each limb keeps the reach it has.
+    length: Option<Tick>,
     slope: f64,
     mode: filmcraft_project::HandleMode,
 }
@@ -5199,9 +5213,23 @@ fn handle_p(p: &Value) -> Result<Option<HandleDrag>> {
         Some(Some("join")) => HandleMode::Join,
         _ => return Err(bad("keyframe", "`mode` of `handle` must be keep, split or join")),
     };
-    let length = h.get("length").and_then(Value::as_i64).map(Tick).ok_or_else(|| bad("keyframe", "`handle` needs a `length` in ticks"))?;
+    let length = match h.get("length") {
+        None | Some(Value::Null) => None,
+        Some(length) => Some(Tick(length.as_i64().ok_or_else(|| bad("keyframe", "`length` of `handle` must be in ticks"))?)),
+    };
     let slope = f64_p(h, "slope").ok_or_else(|| bad("keyframe", "`handle` needs a `slope`"))?;
     Ok(Some(HandleDrag { side, length, slope, mode }))
+}
+
+/// The edits of `effects.setKeyframe`, in order: those of its `keys`, or the one it is itself. Each with the media time of
+/// its keyframe and its `handle`.
+fn key_edits_p(p: &Value) -> Result<Vec<(Tick, &Value, Option<HandleDrag>)>> {
+    let edits = match p.get("keys").filter(|keys| !keys.is_null()) {
+        Some(keys) => keys.as_array().ok_or_else(|| bad("keyframe", "`keys` must be a list"))?.iter().collect(),
+        None => vec![p],
+    };
+    let time = |p: &Value| p.get("mediaTime").and_then(Value::as_i64).map(Tick).ok_or_else(|| bad("keyframe", "need `mediaTime`"));
+    edits.into_iter().map(|p| Ok((time(p)?, p, handle_p(p)?))).collect()
 }
 
 /// The `interpolation` parameter; a missing or unknown name is linear.
@@ -5236,7 +5264,7 @@ fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
     let rate = s.sequence_rate();
     let mtime = p.get("mediaTime").and_then(Value::as_i64).map(Tick);
     let to = p.get("to").and_then(Value::as_i64).map(Tick);
-    let handle = handle_p(p)?;
+    let edits = if op == "set" { key_edits_p(p)? } else { Vec::new() };
     let label = match op {
         "add" => "Add Keyframe",
         "delete" => "Delete Keyframe",
@@ -5264,14 +5292,7 @@ fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
         };
         let (index, e) = index.and_then(|i| Some((i, it.effects.get_mut(i)?))).ok_or_else(|| bad("keyframe", "no such effect"))?;
         // the parameter's hard range, as `effects.setParam` checks it (a mask's own parameters have no definition)
-        let range = if p.get("mask").is_none_or(Value::is_null) {
-            e.def().and_then(|d| d.param(&pid)).and_then(|d| match d.kind {
-                filmcraft_project::ParamKind::Float { min, max, .. } => Some((min, max)),
-                _ => None,
-            })
-        } else {
-            None
-        };
+        let range = if p.get("mask").is_none_or(Value::is_null) { e.def().and_then(|d| d.param(&pid)).and_then(ParamDef::range) } else { None };
         if p.get("mask").is_none_or(Value::is_null) {
             // a parameter the instance does not store starts from its default, as `effects.toggleAnimation` has it
             if op == "add"
@@ -5283,13 +5304,19 @@ fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
             blur.set_by_hand(e, index, &pid);
         }
         let no_key = || bad("keyframe", "no keyframe at that time");
-        crate::param_target::edit(e, u64_p(p, "mask").map(|m| m as usize), &pid, |prm| match op {
+        let mask = u64_p(p, "mask").map(|m| m as usize);
+        let def = crate::param_target::def(e, mask, &pid);
+        crate::param_target::edit(e, mask, &pid, |prm| match op {
             "add" => {
                 // toggle: remove the keyframe on the playhead's frame, else add one
                 let mt_now = if at.is_some() { mt_now } else { clock.time_in(prm) };
                 let added = !prm.remove_keyframe_at(mt_now);
                 if added {
-                    prm.add_keyframe(mt_now);
+                    // the value shown there
+                    match def.map(|d| d.value_at(prm, mt_now)) {
+                        Some(shown) => prm.start_keyframe(mt_now, shown),
+                        None => prm.add_keyframe(mt_now),
+                    }
                     let value = p.get("value");
                     let interp = str_p(p, "interp").map(parse_interpolation);
                     if let Some(v) = value {
@@ -5325,34 +5352,37 @@ fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
                 Ok(())
             }
             "set" => {
-                let at = mtime.ok_or_else(|| bad("keyframe", "need `mediaTime`"))?;
-                if !prm.has_keyframe_at(at) {
-                    return Err(no_key());
-                }
-                if let Some(v) = p.get("value") {
-                    prm.set_at(at, json_to_param(&prm.value, v).ok_or_else(|| bad("keyframe", "value has the wrong type"))?);
-                }
-                for k in prm.lanes_mut().iter_mut().flat_map(|lane| &mut lane.keyframes).filter(|k| k.time == at) {
-                    if let Some(x) = f64_p(p, "inInfluence") {
-                        k.in_influence = x.clamp(0.01, 1.0);
+                for (at, p, handle) in &edits {
+                    let at = *at;
+                    if !prm.has_keyframe_at(at) {
+                        return Err(no_key());
                     }
-                    if let Some(x) = f64_p(p, "outInfluence") {
-                        k.out_influence = x.clamp(0.01, 1.0);
+                    if let Some(v) = p.get("value") {
+                        prm.set_at(at, json_to_param(&prm.value, v).ok_or_else(|| bad("keyframe", "value has the wrong type"))?);
                     }
-                }
-                if let Some(h) = handle {
-                    if prm.is_separated() {
-                        return Err(bad("keyframe", format!("X and Y have curves of their own: name `{pid}.x` or `{pid}.y`")));
+                    for k in prm.lanes_mut().iter_mut().flat_map(|lane| &mut lane.keyframes).filter(|k| k.time == at) {
+                        if let Some(x) = f64_p(p, "inInfluence") {
+                            k.in_influence = x.clamp(0.01, 1.0);
+                        }
+                        if let Some(x) = f64_p(p, "outInfluence") {
+                            k.out_influence = x.clamp(0.01, 1.0);
+                        }
                     }
-                    let i = prm.keyframes.iter().position(|k| k.time == at).ok_or_else(no_key)?;
-                    if !prm.move_handle(i, h.side, h.length, h.slope, h.mode) {
-                        return Err(bad("keyframe", "the keyframe has no limb on that side"));
+                    if let Some(h) = handle {
+                        if prm.is_separated() {
+                            return Err(bad("keyframe", format!("X and Y have curves of their own: name `{pid}.x` or `{pid}.y`")));
+                        }
+                        let i = prm.keyframes.iter().position(|k| k.time == at).ok_or_else(no_key)?;
+                        if !prm.move_handle(i, h.side, h.length, h.slope, h.mode) {
+                            return Err(bad("keyframe", "the keyframe has no limb on that side"));
+                        }
                     }
                 }
                 Ok(())
             }
             _ => {
-                let at = mtime.unwrap_or(mt_now);
+                // without a time the keyframe on the playhead's frame, as `add` finds it
+                let at = mtime.unwrap_or_else(|| if at.is_some() { mt_now } else { clock.time_in(prm) });
                 if !prm.has_keyframe_at(at) {
                     return Err(no_key());
                 }

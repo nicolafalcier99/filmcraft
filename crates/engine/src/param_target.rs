@@ -1,7 +1,7 @@
 //! The parameter a command names: an effect's, a mask's, or one coordinate of a point (`position.x`).
 use std::borrow::Cow;
 
-use filmcraft_project::{Axis, EffectInstance, Param, ParamValue};
+use filmcraft_project::{Axis, EffectInstance, Param, ParamDef, ParamValue};
 
 use crate::Result;
 
@@ -15,6 +15,14 @@ pub(crate) fn base<'a>(e: &EffectInstance, pid: &'a str) -> &'a str {
 
 fn is_point(param: &Param) -> bool {
     matches!(param.value, ParamValue::Vec2(_))
+}
+
+/// What defines the parameter named: the effect, or the mask it belongs to. `None` for one coordinate of a point.
+pub(crate) fn def(e: &EffectInstance, mask: Option<usize>, pid: &str) -> Option<&'static ParamDef> {
+    if mask.is_some() {
+        return filmcraft_project::mask::mask_param_defs().iter().find(|d| d.id == pid);
+    }
+    e.def()?.param(pid)
 }
 
 /// The parameter named, to read. A coordinate reads as a number with its own keyframes, separated or not.

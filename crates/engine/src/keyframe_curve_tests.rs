@@ -60,9 +60,11 @@ fn bezier_flows_through_the_keyframe_and_one_undo_takes_it_back() {
     let effect = item(&s, clip).effects.iter().position(|e| e.effect == "motion").unwrap();
     let keys: Vec<Value> =
         position(&s, clip).keyframes.iter().map(|k| json!({"clip": clip.0, "effect": effect, "param": "position", "time": k.time.0})).collect();
-    s.execute("effects.setInterpolation", json!({"keyframes": keys, "interpolation": "hold"})).unwrap();
-    s.execute("effects.setInterpolation", json!({"keyframes": keys, "interpolation": "bezier"})).unwrap();
-    assert!((position(&s, clip).limb(1, HandleSide::Out).unwrap().slope - slope).abs() < 1e-6);
+    for keys in [keys.clone(), keys.into_iter().rev().collect()] {
+        s.execute("effects.setInterpolation", json!({"keyframes": keys, "interpolation": "hold"})).unwrap();
+        s.execute("effects.setInterpolation", json!({"keyframes": keys, "interpolation": "bezier"})).unwrap();
+        assert!((position(&s, clip).limb(1, HandleSide::Out).unwrap().slope - slope).abs() < 1e-6, "{keys:?}");
+    }
 }
 
 #[test]
@@ -95,6 +97,7 @@ fn a_limb_drag_is_one_undo_step_and_joins_splits_and_rejoins() {
     for bad in [
         json!({"side": "up", "length": 5, "slope": 1.0}),
         json!({"side": "in", "length": 5}),
+        json!({"side": "in", "length": "far", "slope": 1.0}),
         json!({"side": "in", "length": 5, "slope": 1.0, "mode": "glue"}),
         json!(3),
     ] {
@@ -128,7 +131,10 @@ fn the_first_edit_of_x_separates_it_in_the_same_undo_step() {
     s.execute("effects.linkCoordinates", on(clip, "position", json!({}))).unwrap();
     assert!(!position(&s, clip).is_separated() && same(&path(&s, clip), &was));
     let undo = s.history.undo.len();
-    assert!(s.execute("effects.linkCoordinates", on(clip, "position", json!({}))).is_err());
+    for (param, why) in [("position", "linked already"), ("scale", "not a point")] {
+        let refused = s.execute("effects.linkCoordinates", on(clip, param, json!({}))).unwrap_err().to_string();
+        assert!(refused.contains(why), "{refused}");
+    }
     assert_eq!(s.history.undo.len(), undo);
 }
 
@@ -303,4 +309,117 @@ fn keyframes_picked_in_position_and_in_x_and_y_move_as_one() {
     assert_eq!(moved["keyframes"].as_array().unwrap().len(), 3, "all three stay picked");
     s.execute("effects.deleteKeyframes", json!({"keyframes": moved["keyframes"]})).unwrap();
     assert_eq!((position(&s, clip).is_separated(), position(&s, clip).key_times().len()), (false, 2));
+}
+
+/// Several keyframes changed by one command: one undo step and one change of the project, or none at all.
+#[test]
+fn a_list_of_keyframe_edits_is_made_as_one() {
+    let (mut s, clip) = moving();
+    let keys: Vec<i64> = position(&s, clip).keyframes.iter().map(|k| k.time.0).collect();
+    let (before, undo, revision) = (s.project.clone(), s.history.undo.len(), s.revision);
+    let edits = [json!({"mediaTime": keys[0], "value": [1.0, 2.0]}), json!({"mediaTime": keys[2], "value": [3.0, 4.0]})];
+    s.execute("effects.setKeyframe", on(clip, "position", json!({"keys": edits}))).unwrap();
+    let values: Vec<_> = position(&s, clip).keyframes.iter().map(|k| k.value.as_vec2().unwrap().x).collect();
+    assert_eq!((values, s.history.undo.len(), s.revision), (vec![1.0, 500.0, 3.0], undo + 1, revision + 1));
+    s.undo();
+    assert_eq!(s.project, before);
+    for bad in [json!([{"mediaTime": keys[0], "value": [1.0, 2.0]}, {"mediaTime": keys[0] + 1, "value": [1.0, 2.0]}]), json!([{"value": 3.0}]), json!(7)] {
+        assert!(s.execute("effects.setKeyframe", on(clip, "position", json!({"keys": bad}))).is_err());
+        assert_eq!(s.project, before);
+    }
+}
+
+/// X and Y with keyframes beside the playhead's frame, at times of their own: `keyframe` finds each one.
+#[test]
+fn a_keyframe_asked_for_goes_into_the_one_each_coordinate_has_on_the_frame() {
+    let (mut s, clip) = moving();
+    let title = ClipId(s.execute("graphics.newText", json!({"text": "Title", "time": item(&s, clip).start.0})).unwrap()["clip"].as_u64().unwrap());
+    let layer = item(&s, title).effects.iter().position(|e| e.effect == "graphic_text").unwrap();
+    let motion = item(&s, clip).effects.iter().position(|e| e.effect == "motion").unwrap();
+    let rate = s.sequence_rate();
+    let frame = rate.snap(item(&s, clip).start + seconds(1.5));
+    let read = |s: &Session, clip: ClipId, effect: usize| item(s, clip).effects[effect].param("position").unwrap().clone();
+    for (clip, effect) in [(clip, motion), (title, layer)] {
+        let at = |more: Value, param: &str| {
+            let mut p = json!({"clip": clip.0, "effect": effect, "param": param, "keyframe": true});
+            p.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            p
+        };
+        for beside in [-0.4, 0.4] {
+            s.execute("effects.setParam", at(json!({"value": [10.0, 20.0], "time": (frame + seconds(beside)).0}), "position")).unwrap();
+        }
+        s.execute("effects.setParam", at(json!({"value": 5.0, "time": (frame - seconds(0.004)).0}), "position.x")).unwrap();
+        s.execute("effects.setParam", at(json!({"value": 6.0, "time": (frame + seconds(0.005)).0}), "position.y")).unwrap();
+        s.execute("playhead.set", json!({"time": frame.0})).unwrap();
+        let times = |s: &Session| Axis::ALL.map(|a| read(s, clip, effect).axis(a).unwrap().key_times());
+        let was = times(&s);
+        s.execute("effects.setParam", at(json!({"value": [71.0, 72.0]}), "position")).unwrap();
+        assert_eq!(times(&s), was, "no keyframe beside another one");
+        let p = read(&s, clip, effect);
+        let here = item(&s, clip).effect_time_at(frame);
+        assert!((p.vec2_at(here) - filmcraft_geom::Vec2::new(71.0, 72.0)).length() < 5.0, "{:?}", p.vec2_at(here));
+        if effect == layer {
+            let p = json!({"clip": clip.0, "layer": 0, "props": {"position": [81.0, 82.0]}, "keyframe": true});
+            s.execute("graphics.set", p).unwrap();
+            assert_eq!(times(&s), was, "graphics.set");
+        }
+    }
+}
+
+/// `interp` is for the keyframe the value makes: X gets one, Y has one there already and keeps its kind.
+#[test]
+fn the_kind_given_with_a_value_is_for_the_new_keyframe_of_that_coordinate() {
+    use filmcraft_project::Interpolation;
+    let (mut s, clip) = moving();
+    let keys: Vec<i64> = position(&s, clip).keyframes.iter().map(|k| k.time.0).collect();
+    s.execute("effects.deleteKeyframe", on(clip, "position.x", json!({"mediaTime": keys[1]}))).unwrap();
+    let here = position(&s, clip).vec2_at(Tick(keys[1]));
+    let at = item(&s, clip).start + (Tick(keys[1]) - item(&s, clip).source_in);
+    s.execute("effects.setParam", on(clip, "position", json!({"value": [here.x + 40.0, here.y], "time": at.0, "interp": "hold"}))).unwrap();
+    let kinds = |axis| position(&s, clip).axis(axis).unwrap().keyframes.iter().map(|k| k.interp).collect::<Vec<_>>();
+    assert_eq!(kinds(Axis::X), [Interpolation::Linear, Interpolation::Hold, Interpolation::Linear]);
+    assert_eq!(kinds(Axis::Y), [Interpolation::Linear; 3]);
+}
+
+/// Between two keyframes the curve of Opacity, of a mask's Feather and of Scale dips below 0, where 0 is shown. What is
+/// stored from there is what was shown.
+#[test]
+fn what_is_kept_from_a_curve_is_the_value_it_showed() {
+    let (mut s, clip) = moving();
+    s.execute("masks.add", json!({"clip": clip.0, "effect": "opacity"})).unwrap();
+    let start = item(&s, clip).start;
+    let dip = start + seconds(1.5);
+    s.execute("playhead.set", json!({"time": dip.0})).unwrap();
+    let mt = item(&s, clip).effect_time_at(item(&s, clip).held_time(dip, s.sequence_rate()));
+    for (effect, param, mask) in [("opacity", "opacity", false), ("motion", "scale", false), ("opacity", "feather", true)] {
+        let on = |more: Value| {
+            let mut p = json!({"clip": clip.0, "effect": effect, "param": param});
+            if mask {
+                p["mask"] = json!(0);
+            }
+            p.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            p
+        };
+        for t in [1.0, 2.0] {
+            let time = (start + seconds(t)).0;
+            s.execute("effects.setParam", on(json!({"value": 5.0, "keyframe": true, "time": time, "interp": "bezier"}))).unwrap();
+        }
+        let read = |s: &Session| {
+            let e = item(s, clip).effect(effect).unwrap().clone();
+            if mask { e.masks[0].param(param) } else { e.param(param) }.unwrap().clone()
+        };
+        let first = read(&s).keyframes[0].time;
+        let handle = json!({"mediaTime": first.0, "handle": {"side": "out", "length": seconds(0.5).0, "slope": -400.0}});
+        s.execute("effects.setKeyframe", on(handle)).unwrap();
+        assert!(read(&s).f64_at(mt) < -20.0, "{param}: the curve itself dips");
+        let index = item(&s, clip).effects.iter().position(|e| e.effect == effect).unwrap();
+        let still = crate::presets::capture(item(&s, clip), &[index], "Still", "", None, mt, (1920, 1080)).effects.remove(0);
+        let kept = if mask { still.masks[0].param(param) } else { still.param(param) }.unwrap().clone();
+        assert_eq!((kept.is_animated(), kept.value), (false, ParamValue::Float(0.0)), "{param}: a preset without keyframes");
+        s.execute("effects.addKeyframe", on(json!({}))).unwrap();
+        assert_eq!(read(&s).keyframes[1].value, ParamValue::Float(0.0), "{param}: a keyframe added on it");
+        s.undo();
+        s.execute("effects.toggleAnimation", on(json!({}))).unwrap();
+        assert_eq!((read(&s).is_animated(), read(&s).value), (false, ParamValue::Float(0.0)), "{param}: the stopwatch off");
+    }
 }
