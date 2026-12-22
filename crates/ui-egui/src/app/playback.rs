@@ -277,9 +277,11 @@ impl FilmcraftApp {
         let Some(audio) = self.audio.as_mut().filter(|a| self.playback.audio_clock && a.played_frames().is_some()) else { return };
         let waking = audio.waking();
         if self.playback.audio_behind {
+            // the silence counts as played once the device is awake; a wait that only ran out is a stall
+            let awake = !waking && audio.played_frames().is_some_and(|f| f > 0);
             if waking {
                 self.playback.audio_seen.1 = now;
-            } else {
+            } else if awake {
                 self.playback.anchor_tick += Tick::from_seconds_f64((now - self.playback.anchor_time) * self.playback.speed);
                 self.playback.anchor_time = now;
                 self.playback.audio_seen = (0, now);
@@ -396,8 +398,14 @@ impl FilmcraftApp {
                 self.playback.audio_seen = (f, now);
             } else if now - self.playback.audio_seen.1 >= AUDIO_STALL_S {
                 // the device stopped consuming samples: continue from where the audio got to on
-                // the wall clock, without sound
-                let played = if sr > 0 { f as f64 / sr as f64 } else { 0.0 };
+                // the wall clock, without sound (behind a take, the timeline is on that clock already)
+                let played = if std::mem::take(&mut self.playback.audio_behind) {
+                    now - self.playback.anchor_time
+                } else if sr > 0 {
+                    f as f64 / sr as f64
+                } else {
+                    0.0
+                };
                 self.playback.anchor_tick += Tick::from_seconds_f64(played * self.playback.speed);
                 self.playback.anchor_time = now;
                 self.playback.audio_clock = false;

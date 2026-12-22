@@ -642,10 +642,12 @@ struct Headset {
     waking: AtomicBool,
     lost: AtomicBool,
     played: AtomicU64,
+    opens: AtomicUsize,
 }
 
 impl AudioOut for Arc<Headset> {
     fn start(&mut self, _: Box<dyn FnMut(&mut [f32], usize) + Send>) -> Result<u32, String> {
+        self.opens.fetch_add(1, Ordering::Relaxed);
         self.played.store(0, Ordering::Relaxed);
         self.lost.store(false, Ordering::Relaxed);
         Ok(48_000)
@@ -702,6 +704,12 @@ impl Take {
         assert!((shown - wall).abs() < 0.2, "at {now} the playhead shows {shown}, the microphone is at {wall}");
     }
 
+    /// The headphones are awake, and the first of the silence that woke them counts as played.
+    fn wake(&self) {
+        self.headset.waking.store(false, Ordering::Relaxed);
+        self.headset.played.store(480, Ordering::Relaxed);
+    }
+
     fn discards(&self) -> usize {
         self.discards.load(Ordering::Relaxed)
     }
@@ -729,8 +737,9 @@ fn headphones_that_wake_in_the_middle_of_a_take_keep_it() {
         take.assert_in_step(now + AUDIO_RETRY_S);
         assert!(take.app.playback.audio_clock, "the retry opened the headphones, and waking is no stall");
     }
-    take.headset.waking.store(false, Ordering::Relaxed);
+    take.wake();
     take.assert_in_step(11.9 + AUDIO_RETRY_S);
+    assert!(!take.app.playback.audio_behind, "the mix plays again");
     take.headset.played.store(48_000, Ordering::Relaxed);
     take.assert_in_step(12.9 + AUDIO_RETRY_S);
     assert!(take.app.playback.audio_clock, "the sound is back");
@@ -749,9 +758,43 @@ fn a_restarted_stream_that_wakes_the_headphones_does_not_shift_the_take() {
     take.headset.waking.store(true, Ordering::Relaxed);
     take.assert_in_step(11.6);
     take.assert_in_step(12.3);
-    take.headset.waking.store(false, Ordering::Relaxed);
+    take.wake();
     take.assert_in_step(12.4);
     assert!(take.app.playback.audio_clock);
+    assert!(!take.app.playback.audio_behind, "the mix plays again");
+    assert_eq!(take.discards(), synced, "nothing that was recorded is dropped");
+    take.end();
+}
+
+/// A device that opens in the middle of a take but never plays: each stream waits for it only for
+/// so long, and playback gives it up instead of opening it again and again.
+#[test]
+fn a_device_that_never_plays_in_the_middle_of_a_take_is_given_up() {
+    const LIMIT: f64 = 3.0;
+    let mut take = Take::start(false);
+    let synced = take.discards();
+    take.headset.played.store(48_000, Ordering::Relaxed);
+    take.assert_in_step(11.0);
+    let before = take.headset.opens.load(Ordering::Relaxed);
+    let (mut opens, mut opened) = (before, 11.0);
+    let mut shown = take.app.session.playhead();
+    for tenth in 111..=250 {
+        let now = f64::from(tenth) / 10.0;
+        // the limit starts over with every stream
+        take.headset.waking.store(now - opened < LIMIT, Ordering::Relaxed);
+        take.assert_in_step(now);
+        let playhead = take.app.session.playhead();
+        assert!(playhead >= shown, "at {now} the playhead steps back from {shown:?} to {playhead:?}");
+        shown = playhead;
+        let count = take.headset.opens.load(Ordering::Relaxed);
+        if count != opens {
+            (opens, opened) = (count, now);
+        }
+    }
+    assert_eq!(opens, before + 1, "only the silence that was to wake the device was opened");
+    assert!(!take.app.playback.audio_clock, "the device is given up");
+    assert!(!take.app.playback.audio_behind);
+    assert!(take.app.ui.status.contains("not responding"), "{}", take.app.ui.status);
     assert_eq!(take.discards(), synced, "nothing that was recorded is dropped");
     take.end();
 }
@@ -770,7 +813,7 @@ fn headphones_lost_while_they_wake_start_the_capture_over_only_once() {
     // the last frame before the retry, and the retry
     take.step(10.49 + AUDIO_RETRY_S);
     take.step(10.5 + AUDIO_RETRY_S);
-    take.headset.waking.store(false, Ordering::Relaxed);
+    take.wake();
     take.step(11.3 + AUDIO_RETRY_S);
     assert!(take.app.session.playhead().seconds() > AUDIO_RETRY_S, "the playhead ran on while the headphones woke again");
     assert_eq!(take.discards(), synced + 1, "the second wake drops nothing");

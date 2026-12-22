@@ -16,7 +16,8 @@ pub trait AudioOut {
     /// cannot be restarted reports `played_frames() == None`.
     fn recover(&mut self) {}
     /// The output plays silence first because its device still wakes up (Bluetooth headphones):
-    /// `played_frames` stands still, and playback does not take that for a stall. Must end by itself.
+    /// `played_frames` stands still, and playback does not take that for a stall. Must end by itself: a device
+    /// that is not awake by then has played nothing, and playback gives it up.
     fn waking(&self) -> bool {
         false
     }
