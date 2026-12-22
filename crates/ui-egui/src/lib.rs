@@ -382,8 +382,9 @@ pub struct FilmcraftApp {
     /// The panel the app asked to take key focus since the last dock pass (`ui.set {focused}`, a
     /// cue that moves into Source's group): the next pass asks the dock area to focus it once.
     pub(crate) dock_focus: Option<PanelKind>,
-    /// The last frame in which key focus the dock area reports is not a move: a maximize or restore moved the panels.
-    pub(crate) dock_layout_moved_until: u64,
+    /// After a maximize or restore moved the panels: the last frame in which key focus the dock area reports for the control
+    /// that had it then is not a move, and that control.
+    pub(crate) dock_layout_moved: Option<(u64, Option<egui::Id>)>,
     /// Where the pointer is on the screen while files dragged in from another app hover over the window: the OS is
     /// asked, as macOS sends no pointer motion then ([`os_file_hover`]). Tests stand in for the OS here.
     pub os_pointer: os_file_hover::ScreenPointer,

@@ -125,7 +125,7 @@ impl FilmcraftApp {
             dock_id: None,
             dock_float_space: None,
             dock_focus: None,
-            dock_layout_moved_until: 0,
+            dock_layout_moved: None,
             os_pointer: crate::os_file_hover::no_pointer,
             stretch_selection_held: false,
             switch_anchor: None,
