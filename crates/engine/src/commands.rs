@@ -7018,6 +7018,12 @@ fn install_loaded(s: &mut Session, path: &str, discard: bool, loaded: filmcraft_
     Ok(json!({"path": path, "schemaVersion": from, "migrated": migrated, "missingMedia": missing, "snapshot": snapshot}))
 }
 
+/// The schema the project file at `path` is written in; `None` when it is missing or cannot be read.
+fn schema_on_disk(services: &dyn crate::Services, path: &str) -> Option<u32> {
+    let bytes = services.read_file_bounded(path, filmcraft_format::MAX_PROJECT_BYTES).ok()?;
+    filmcraft_format::detect_version(&serde_json::from_slice::<Value>(&bytes).ok()?).ok()
+}
+
 /// Load a recovery candidate (newest when `id` is None) as the current, unsaved project.
 fn recover(s: &mut Session, id: Option<&str>) -> Result<Value> {
     let per = s.persistence.as_ref().ok_or_else(|| EngineError::Other("recovery is not running".into()))?;
@@ -7034,6 +7040,11 @@ fn recover(s: &mut Session, id: Option<&str>) -> Result<Value> {
     if s.path.as_deref().is_some_and(crate::folder_edit::is_manifest) {
         s.path = None;
         s.previews.reset_temp();
+    }
+    // The file the project came from may still be at an older schema: File > Save must keep its
+    // backup and Auto Save must leave it alone, as after opening it.
+    if let Some(found) = s.path.as_deref().and_then(|path| schema_on_disk(&*s.services, path)) {
+        s.loaded_schema = s.loaded_schema.min(found);
     }
     if let Some(seq) = s.state.active_sequence {
         s.events.push(crate::Event::OpenSequence(seq));
