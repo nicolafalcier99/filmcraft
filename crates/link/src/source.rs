@@ -365,6 +365,8 @@ fn media_info(link: &LinkFile, t: &TargetInfo, rate: FrameRate) -> MediaInfo {
             has_alpha: t.has_alpha,
             bitrate: None,
             hdr: None,
+            dolby_vision: None,
+            dolby_vision_switches: false,
             color_assumed: None,
         }),
         audio_streams: t

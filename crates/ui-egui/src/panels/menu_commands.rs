@@ -16,8 +16,6 @@ pub struct Extras {
     pub dynamic_waveforms: bool,
     /// Whether waveforms are mirrored about the middle of the clip instead of standing on its bottom edge.
     pub centered_waveforms: bool,
-    /// Whether the waveform of a quiet recording is drawn louder than it is, by up to 12 dB.
-    pub boosted_waveforms: bool,
     /// Whether the waveform of a clip with audio effects shows the sound after them.
     pub effects_in_waveforms: bool,
     /// Whether a drag in the Timeline that takes audio clips alone lands on the audio samples of the sequence, between
@@ -27,7 +25,7 @@ pub struct Extras {
 
 impl Default for Extras {
     fn default() -> Self {
-        Self { dynamic_waveforms: false, centered_waveforms: true, boosted_waveforms: false, effects_in_waveforms: true, audio_between_frames: false }
+        Self { dynamic_waveforms: false, centered_waveforms: true, effects_in_waveforms: true, audio_between_frames: false }
     }
 }
 
@@ -40,8 +38,8 @@ pub(crate) fn enabled(app: &FilmcraftApp, id: &str) -> Result<(), String> {
 pub(crate) fn checked(app: &FilmcraftApp, id: &str) -> Option<bool> {
     match id {
         "view.dynamicAudioWaveforms" => Some(app.ui.extras.dynamic_waveforms),
+        "view.boostQuietWaveforms" => Some(app.session.prefs.timeline.boost_quiet_waveforms),
         "view.centeredAudioWaveforms" => Some(app.ui.extras.centered_waveforms),
-        "view.boostQuietAudioWaveforms" => Some(app.ui.extras.boosted_waveforms),
         "view.effectsInAudioWaveforms" => Some(app.ui.extras.effects_in_waveforms),
         "view.editAudioBetweenFrames" => Some(app.ui.extras.audio_between_frames),
         "mixer.meterInputOnly" => Some(app.ui.mixer_meter_input_only),
@@ -111,6 +109,12 @@ pub(crate) fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, param
             app.ui.extras.dynamic_waveforms = params.get("on").and_then(Value::as_bool).unwrap_or(!app.ui.extras.dynamic_waveforms);
             Some(Ok(json!({"dynamicAudioWaveforms": app.ui.extras.dynamic_waveforms})))
         }
+        "view.boostQuietWaveforms" => {
+            let mut prefs = app.session.prefs.clone();
+            let on = params.get("on").and_then(Value::as_bool).unwrap_or(!prefs.timeline.boost_quiet_waveforms);
+            prefs.timeline.boost_quiet_waveforms = on;
+            Some(app.session.set_prefs(prefs).map(|()| json!({"boostQuietWaveforms": on})).map_err(|e| format!("saving preferences: {e}")))
+        }
         "view.editAudioBetweenFrames" => {
             app.ui.extras.audio_between_frames = params.get("on").and_then(Value::as_bool).unwrap_or(!app.ui.extras.audio_between_frames);
             Some(Ok(json!({"editAudioBetweenFrames": app.ui.extras.audio_between_frames})))
@@ -118,10 +122,6 @@ pub(crate) fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, param
         "view.centeredAudioWaveforms" => {
             app.ui.extras.centered_waveforms = params.get("on").and_then(Value::as_bool).unwrap_or(!app.ui.extras.centered_waveforms);
             Some(Ok(json!({"centeredAudioWaveforms": app.ui.extras.centered_waveforms})))
-        }
-        "view.boostQuietAudioWaveforms" => {
-            app.ui.extras.boosted_waveforms = params.get("on").and_then(Value::as_bool).unwrap_or(!app.ui.extras.boosted_waveforms);
-            Some(Ok(json!({"boostQuietAudioWaveforms": app.ui.extras.boosted_waveforms})))
         }
         "view.effectsInAudioWaveforms" => {
             app.ui.extras.effects_in_waveforms = params.get("on").and_then(Value::as_bool).unwrap_or(!app.ui.extras.effects_in_waveforms);
@@ -132,6 +132,11 @@ pub(crate) fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, param
             request_open(ctx, OpenRequest::Reveal(path));
             json!({"path": s})
         })),
+        "help.systemInfo" => {
+            // A command from a script or agent gets the whole report back; a menu click leaves the collecting to the worker.
+            let report = crate::panels::info_dialogs::open_system_info(app, ctx, !dialogs);
+            Some(Ok(json!({"dialog": "systemInfo", "report": report})))
+        }
         "help.systemCompatibilityReport" => {
             let report = system_report(app);
             crate::panels::info_dialogs::open_report(app, ctx);

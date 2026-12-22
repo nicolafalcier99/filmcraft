@@ -6,14 +6,16 @@ use craft::timeline::ui::TimecodeField;
 use craft::ui::bars::{Bar, BarGroup, BarKind};
 use craft::ui::buttons::IconButton;
 use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, Trigger};
-use craft::ui::display::{Divider, Shade, Text};
+use craft::ui::display::{Divider, Icon, Shade, Text};
 use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::pickers::Select;
+use craft::ui::primitives::IconSpec;
 use craft::ui::text::FieldLook;
 use filmcraft_project::marked_end;
 use serde_json::json;
 
 use crate::FilmcraftApp;
+use crate::frames::PlaybackHealth;
 use crate::panels::monitor::Which;
 use crate::panels::monitor_time::StripCtx;
 use crate::panels::monitor_view::{self, ZOOMS};
@@ -111,6 +113,7 @@ fn safe_zone_rows(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which) {
 fn settings(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which) {
     let prefix = monitor_view::prefix(which);
     let view = monitor_view::view(app, which).clone();
+    let use_gpu = monitor_view::uses_gpu_compositor(app, which, &view);
     let button = IconButton::new(IconId::new("wrench")).label(tl!("Settings")).automation_key(format!("{prefix}.settings")).show(ui);
     Menu::new(tl!("Settings")).opened_by(&button.response, Trigger::Click).show(ui, |ui, _| {
         view_row(app, ui, which, "display.composite", tl!("Composite Video"), view.display_mode() == Some(crate::state::DisplayMode::Composite), false);
@@ -154,10 +157,25 @@ fn settings(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which) {
             let head = format!("{}.settings.{group}", monitor_view::prefix(which));
             Menu::submenu_row_keyed(ui, label, head, true, None, |ui, _| {
                 for (key, resolution) in monitor_view::RES_NAMES {
-                    view_row(app, ui, which, &format!("{group}.{key}"), crate::i18n::t(resolution.label()), current == resolution, false);
+                    view_row(
+                        app,
+                        ui,
+                        which,
+                        &format!("{group}.{key}"),
+                        monitor_view::resolution_choice_label(resolution, use_gpu),
+                        current == resolution,
+                        false,
+                    );
                 }
             });
         }
+        // keyed as the resolution submenus are, so the control channel opens it by name
+        let head = format!("{}.settings.cpuPreview", monitor_view::prefix(which));
+        Menu::submenu_row_keyed(ui, tl!("CPU Preview"), head, true, None, |ui, _| {
+            for (key, mode) in monitor_view::CPU_PREVIEW_NAMES {
+                view_row(app, ui, which, &format!("cpuPreview.{key}"), crate::i18n::t(mode.label()), view.cpu_preview == mode, false);
+            }
+        });
         view_row(app, ui, which, "highQualityPlayback", tl!("High Quality Playback"), view.high_quality, true);
         Divider::horizontal().show(ui);
         view_row(app, ui, which, "showRulers", tl!("Show Rulers"), view.show_rulers, true);
@@ -270,8 +288,10 @@ fn zoom(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which) {
 /// The playback resolution select of `which` and its settings (wrench) menu.
 fn resolution(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which) {
     let prefix = monitor_view::prefix(which);
-    let resolution = monitor_view::view(app, which).res;
-    let entries: Vec<_> = PlaybackRes::ALL.into_iter().map(|r| Entry::new(r, crate::i18n::t(r.label()).to_string())).collect();
+    let view = monitor_view::view(app, which);
+    let resolution = view.res;
+    let use_gpu = monitor_view::uses_gpu_compositor(app, which, view);
+    let entries: Vec<_> = PlaybackRes::ALL.into_iter().map(|r| Entry::new(r, monitor_view::resolution_choice_label(r, use_gpu).to_string())).collect();
     if let Some(pick) = Select::new(tl!("Select Playback Resolution"), Bind::given(resolution), &entries)
         .automation_key(format!("{prefix}.resolution"))
         .show(ui)
@@ -284,7 +304,7 @@ fn resolution(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which) {
     settings(app, ui, which);
 }
 
-fn timecode(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, strip: &StripCtx) {
+fn timecode(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, strip: &StripCtx) -> egui::Vec2 {
     let prefix = monitor_view::prefix(which);
     let minimum = if which == Which::Program { filmcraft_time::Tick::ZERO } else { strip.origin };
     let field = TimecodeField::new(tl!("Current Time"), Bind::given(strip.time), strip.format)
@@ -293,6 +313,7 @@ fn timecode(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, strip: &Str
         .large()
         .automation_key(format!("{prefix}.timecode"))
         .show(ui);
+    super::time_display::menu(app, ui, &field.response, &format!("{prefix}.timecode"));
     if let Some(time) = field.edit.events.landed() {
         // Source's clock keeps its own anchor and would put the old time back: it stops first, as Source's other
         // seeks do
@@ -304,9 +325,10 @@ fn timecode(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, strip: &Str
             app.ui.status = error.to_string();
         }
     }
-    if let Some(error) = field.error {
-        app.ui.status = craft::ui::runtime::env::Env::of(ui).words::<craft::timeline::ui::TimecodeWords>().message(&error);
+    if let Some(error) = &field.error {
+        app.ui.status = craft::ui::runtime::env::Env::of(ui).words::<craft::timeline::ui::TimecodeWords>().message(error);
     }
+    field.response.rect.size()
 }
 
 /// The duration at the strip's end: in the current time's face and size (the large timecode's role), muted beside its
@@ -317,16 +339,78 @@ fn duration(ui: &mut egui::Ui, strip: &StripCtx) {
     Text::new(craft::timeline::format_time(end - start, &strip.format)).role(TypeRole::BodyLarge).shade(Shade::Muted).show(ui);
 }
 
+/// The Program monitor's playing mark: a disc in the colour of how playback goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, craft::ui::contract::MemoProps)]
+enum PlayDot {
+    /// Every frame was shown: `status.good.solid`.
+    InTime,
+    /// Frames were dropped in this play: `status.warn.solid`.
+    Dropping,
+    /// The play is slow to start or drops most of its frames: `status.bad.solid`.
+    Behind,
+}
+
+const IN_TIME: PlayDot = PlayDot::InTime;
+const DROPPING: PlayDot = PlayDot::Dropping;
+const BEHIND: PlayDot = PlayDot::Behind;
+
+/// The disc's radius as a share of the icon's square.
+const PLAY_DOT: f32 = 0.3;
+/// How far around the dot, in points, the pointer still counts as resting on it.
+const PLAY_DOT_REACH: f32 = 3.0;
+
+impl craft::ui::primitives::Glyph for PlayDot {
+    fn paint(&self, painter: &egui::Painter, tokens: &craft::ui::style::UiTokens, rect: egui::Rect, _: egui::Color32, _: bool) {
+        let status = &tokens.color.status;
+        let color = match self {
+            PlayDot::InTime => status.good.solid,
+            PlayDot::Dropping => status.warn.solid,
+            PlayDot::Behind => status.bad.solid,
+        };
+        painter.circle_filled(rect.center(), rect.width().min(rect.height()) * PLAY_DOT, craft::ui::style::rgba_color(color));
+    }
+}
+
+/// The mark of a play that goes as `health` says and has dropped `dropped` frames: a dot that changes colour, with no
+/// words beside it. Its words are its name, and pointing at it tells how many frames were dropped; a play that is
+/// behind says so there too, so the red dot is not told by colour alone.
+fn playback_mark(health: PlaybackHealth, dropped: u64) -> Icon<'static> {
+    let (dot, label): (&'static PlayDot, _) = match health {
+        PlaybackHealth::InTime => (&IN_TIME, tl!("Playing in time")),
+        PlaybackHealth::Dropping => (&DROPPING, tl!("Dropping frames")),
+        PlaybackHealth::DroppingMost => (&BEHIND, tl!("Dropping most frames")),
+        PlaybackHealth::SlowStart => (&BEHIND, tl!("Slow to start")),
+    };
+    Icon::new(IconSpec::glyph(dot)).label(label).tooltip(playback_told(health, dropped)).automation_key("program.playback.mark")
+}
+
+/// What pointing at the playing mark tells.
+fn playback_told(health: PlaybackHealth, dropped: u64) -> String {
+    match health {
+        PlaybackHealth::InTime | PlaybackHealth::Dropping => tlf!("Dropped frames: {n}", n = dropped),
+        PlaybackHealth::DroppingMost => tlf!("Dropping most frames. Dropped frames: {n}", n = dropped),
+        PlaybackHealth::SlowStart => tlf!("Slow to start. Dropped frames: {n}", n = dropped),
+    }
+}
+
 /// The controls `Bar` of `which` over the time strip `strip`: the current time and the zoom at the start, the
 /// resolution, the settings and the duration at the end (Nick, 2026-12-16), and Source's drag buttons between them.
-/// When they do not fit one line the times keep it and the choices move, together, to a centred line of their own. It
-/// stands close under the picture and over the strip, as production's controls row did, so the picture keeps its
-/// height.
+/// When they do not fit one line the times keep it and the choices move, together, to a centred line of their own. The
+/// Program bar also holds the playing mark in a slot after the current time. The bar stands close under the picture and
+/// over the strip, as production's controls row did, so the picture keeps its height.
 pub(crate) fn controls(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, strip: &StripCtx) {
     let source = which == Which::Source;
+    let mut slot = None;
     Bar::new(tl!("Monitor controls"), BarKind::Options).under_picture().show_middle_drops_moving(ui, |ui, group, one_line| match group {
         BarGroup::Start => {
-            timecode(app, ui, which, strip);
+            let field = timecode(app, ui, which, strip);
+            if which == Which::Program {
+                // Keep the row the same size through Play, drops and Stop. Reflowing the
+                // bar on Stop costs a layout pass while the audio meters are settling.
+                let mark = playback_mark(PlaybackHealth::InTime, 0).measure_in(ui, craft::behavior::Proposal::Ideal);
+                let room = craft::ui::layout::place_in_flow(ui, egui::vec2(mark.x, field.y));
+                slot = Some(egui::Rect::from_center_size(room.center(), mark));
+            }
             if one_line {
                 zoom(app, ui, which);
             }
@@ -349,4 +433,17 @@ pub(crate) fn controls(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, 
             duration(ui, strip);
         }
     });
+    if let Some(rect) = slot
+        && app.program_playing()
+    {
+        let meter = &app.playback.meter;
+        let (health, dropped) = (meter.health(), meter.counts().1);
+        let mark = playback_mark(health, dropped).show_at(ui, rect);
+        // The dot takes no hover of its own over the bar, so its tooltip does not open there: the same text shows at
+        // the pointer while it rests on the dot.
+        let tip = craft::ui::contract::Tooltip::from(playback_told(health, dropped));
+        let at = ui.input(|i| i.pointer.hover_pos()).filter(|at| mark.rect.expand(PLAY_DOT_REACH).contains(*at));
+        let pressed = ui.input(|i| i.pointer.any_down());
+        craft::ui::contract::tooltip::at_pointer(ui, ui.scope_id().with("program.playback.mark"), at.map(|_| &tip), at, pressed);
+    }
 }

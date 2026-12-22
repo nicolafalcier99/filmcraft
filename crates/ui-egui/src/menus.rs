@@ -60,6 +60,8 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     uic!("app.language.hindi", "हिन्दी", ["Edit", "Language"], None),
     uic!("app.language.japanese", "日本語", ["Edit", "Language"], None),
     uic!("app.language.chinese", "简体中文", ["Edit", "Language"], None),
+    #[cfg(not(target_arch = "wasm32"))]
+    uic!("app.language.traditionalChinese", "繁體中文（台灣）", ["Edit", "Language"], None),
     uic!("app.language.korean", "한국어", ["Edit", "Language"], None),
     uic!("source.playback.toggle", "Source Play/Stop", [], None),
     uic!("source.playback.play", "Play Source", [], None),
@@ -87,16 +89,21 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     uic!("view.interfaceZoomIn", "Increase Interface Zoom", ["View"], Some("Cmd+=")),
     uic!("view.interfaceZoomOut", "Decrease Interface Zoom", ["View"], Some("Cmd+-")),
     uic!("view.resetInterfaceZoom", "Reset Interface Zoom", ["View"], None),
+    uic!("view.playbackRes.auto", "Auto", ["View", "Playback Resolution"], None),
     uic!("view.playbackRes.full", "Full", ["View", "Playback Resolution"], None),
     uic!("view.playbackRes.half", "1/2", ["View", "Playback Resolution"], None),
     uic!("view.playbackRes.quarter", "1/4", ["View", "Playback Resolution"], None),
     uic!("view.playbackRes.eighth", "1/8", ["View", "Playback Resolution"], None),
     uic!("view.playbackRes.sixteenth", "1/16", ["View", "Playback Resolution"], None),
+    uic!("view.pausedRes.auto", "Auto", ["View", "Paused Resolution"], None),
     uic!("view.pausedRes.full", "Full", ["View", "Paused Resolution"], None),
     uic!("view.pausedRes.half", "1/2", ["View", "Paused Resolution"], None),
     uic!("view.pausedRes.quarter", "1/4", ["View", "Paused Resolution"], None),
     uic!("view.pausedRes.eighth", "1/8", ["View", "Paused Resolution"], None),
     uic!("view.pausedRes.sixteenth", "1/16", ["View", "Paused Resolution"], None),
+    uic!("view.cpuPreview.adaptive", "Adaptive", ["View", "CPU Preview"], None),
+    uic!("view.cpuPreview.performance", "Performance first", ["View", "CPU Preview"], None),
+    uic!("view.cpuPreview.accuracy", "Accuracy first", ["View", "CPU Preview"], None),
     uic!("view.highQualityPlayback", "High Quality Playback", ["View"], None),
     uic!("view.display.composite", "Composite Video", ["View", "Display Mode"], None),
     uic!("view.display.alpha", "Alpha", ["View", "Display Mode"], None),
@@ -143,8 +150,8 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     uic!("view.guideTemplates.delete", "Delete Guide Template", [], None),
     uic!("view.compare.setReference", "Set Comparison Reference", [], None),
     uic!("view.dynamicAudioWaveforms", "Dynamic Audio Waveforms", ["View"], None),
+    uic!("view.boostQuietWaveforms", "Boost Quiet Audio Waveforms", ["View"], None),
     uic!("view.centeredAudioWaveforms", "Centered Audio Waveforms", ["View"], None),
-    uic!("view.boostQuietAudioWaveforms", "Boost Quiet Audio Waveforms", ["View"], None),
     uic!("view.effectsInAudioWaveforms", "Show Effects in Audio Waveforms", ["View"], None),
     uic!("view.editAudioBetweenFrames", "Edit Audio Between Frames", ["View"], None),
     uic!("multicam.toggleView", "Multi-Camera View", ["View"], Some("Shift+0")),
@@ -207,6 +214,7 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     uic!("help.github", "FilmCraft on GitHub", ["Help"], None),
     uic!("help.reportIssue", "Report an Issue…", ["Help"], None),
     uic!("help.revealLogFiles", "Reveal Log Files…", ["Help"], None),
+    uic!("help.systemInfo", "System Info…", ["Help"], None),
     uic!("help.systemCompatibilityReport", "System Compatibility Report…", ["Help"], None),
     uic!("app.checkForUpdates", "Check for Updates…", ["Help"], None),
     uic!("app.about", "About FilmCraft", ["Help"], None),
@@ -230,13 +238,15 @@ pub const UI_COMMANDS: &[UiCommand] = &[
 ];
 
 /// The interface languages by their command ids, which scripts and saved shortcuts keep using.
-pub(crate) const LANGUAGE_IDS: [(&str, &str); 18] = [
+pub(crate) const LANGUAGE_IDS: &[(&str, &str)] = &[
     ("app.language.english", "en"),
     ("app.language.japanese", "ja"),
     ("app.language.spanish", "es"),
     ("app.language.portuguese", "pt-br"),
     ("app.language.ukrainian", "uk"),
     ("app.language.chinese", "zh-cn"),
+    #[cfg(not(target_arch = "wasm32"))]
+    ("app.language.traditionalChinese", "zh-tw"),
     ("app.language.german", "de"),
     ("app.language.russian", "ru"),
     ("app.language.french", "fr"),
@@ -518,6 +528,7 @@ pub(crate) fn state_of(app: &FilmcraftApp, id: &str) -> (bool, Option<bool>) {
         "sequence.showThroughEdits" => Some(st.show_through_edits),
         "markers.rippleSequenceMarkers" => Some(st.ripple_sequence_markers),
         "markers.copyPasteIncludesSequenceMarkers" => Some(st.copy_paste_sequence_markers),
+        "clip.multicamEnable" => Some(multicam_enabled(&app.session)),
         "mixer.meterInputOnly" => Some(app.ui.mixer_meter_input_only),
         "timeline.videoThumbnails" => Some(timeline.show_thumbnails),
         "timeline.audioWaveforms" => Some(timeline.show_waveforms),
@@ -556,6 +567,15 @@ pub(crate) fn state_of(app: &FilmcraftApp, id: &str) -> (bool, Option<bool>) {
     (enabled, checked)
 }
 
+/// Checkmark of Clip ▸ Multi-Camera ▸ Enable (#4642): the selected nested sequence clips (with
+/// their linked clips) are all enabled multi-camera clips, as in the Timeline's clip menu.
+fn multicam_enabled(session: &filmcraft_engine::Session) -> bool {
+    let Some(q) = session.active_sequence() else { return false };
+    let clips = filmcraft_engine::commands::with_links(session, &session.state.selection);
+    let mut nests = clips.iter().filter_map(|c| q.find_item(*c)).map(|(_, it)| it).filter(|it| session.project.sequence(it.item).is_some()).peekable();
+    nests.peek().is_some() && nests.all(|it| it.multicam.is_some_and(|m| m.enabled))
+}
+
 /// The enabled, checked and toggle state of every command, including `mixer.meterInputOnly` and
 /// the Media Browser's commands.
 pub(crate) fn command_states(app: &FilmcraftApp) -> craft::ui::runtime::commands::CommandStates {
@@ -588,7 +608,11 @@ pub(crate) fn command_states(app: &FilmcraftApp) -> craft::ui::runtime::commands
 
 /// The interface language `language`, saved as `pref` (`"system"` for Automatic).
 fn set_language(app: &mut FilmcraftApp, ctx: &egui::Context, code: &str, pref: &str) -> Result<Value, String> {
-    if !crate::appearance::covers_language(ctx, code) {
+    // The Taiwan face is selected with the new language, so coverage of the current fonts cannot
+    // decide whether it will work. Use the same installation and fallback as Settings. A web font
+    // the host can still fetch is not a refusal: `apply_language` requests it.
+    let fetchable = crate::i18n::needs_web_font(app, code);
+    if code != "zh-tw" && !fetchable && !crate::appearance::covers_language(ctx, code) {
         if code == "hi" {
             let message =
                 tl!("no Hindi font is installed on this system (for example Nirmala UI or Noto Sans Devanagari); the interface language is unchanged");
@@ -601,10 +625,21 @@ fn set_language(app: &mut FilmcraftApp, ctx: &egui::Context, code: &str, pref: &
     let saved = app.session.execute("prefs.set", json!({"key": "general.interfaceLanguage", "value": pref}));
     // Installs the fonts, the coverage fallback and the language.
     crate::i18n::apply_language(app, ctx, code);
+    ctx.request_repaint();
+    if code == "zh-tw" && app.ui.language != code {
+        let status = app.ui.status.clone();
+        return Err(match saved {
+            Ok(_) => status,
+            Err(e) => tlf!("{status} The language preference could not be saved: {e}", status, e),
+        });
+    }
     if let Err(e) = saved {
         app.ui.status = tlf!("The language changed but could not be saved: {e}", e);
     }
-    ctx.request_repaint();
+    if crate::i18n::web_font_pending(app) {
+        // The language is not shown yet: report the request rather than the old language as a switch.
+        return Ok(json!({"loadingLanguage": code}));
+    }
     Ok(json!(app.ui.language))
 }
 
@@ -645,6 +680,20 @@ fn route_script_transport(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str,
     }
     let params = params.clone();
     crate::panels::script::with_example_monitor(app, |preview| invoke_command(preview, ctx, id, params))
+}
+
+/// The interface's Transcribe runs in the background, with progress and Cancel in the Transcript tab; agents and
+/// scripts (`engine.execute`) keep waiting for it unless they ask otherwise.
+fn in_background(id: &str, params: &mut Value) {
+    if id != "transcript.generate" || params.get("wait").is_some() {
+        return;
+    }
+    if params.is_null() {
+        *params = json!({});
+    }
+    if let Some(m) = params.as_object_mut() {
+        m.insert("wait".into(), json!(false));
+    }
 }
 
 /// The commands that run while no project is open (the launch screen): starting or opening a project, adding media
@@ -724,6 +773,108 @@ fn skip_imported_files(id: &str, params: &mut Value) {
     }
 }
 
+/// The Script panel's own commands, whichever panel has the keyboard; `None` for every other id.
+fn route_script_command(app: &mut FilmcraftApp, id: &str, params: &Value) -> Option<Result<Value, String>> {
+    Some(match id {
+        "script.openPanel" => open_script_panel(app, params),
+        "script.findInScript" => params
+            .get("item")
+            .and_then(Value::as_u64)
+            .or_else(|| app.session.state.project_selection.first().map(|id| id.0))
+            .ok_or_else(|| "select a project clip".to_owned())
+            .and_then(|source| crate::panels::script::find_source(app, filmcraft_project::ItemId(source))),
+        "script.addMarkAtSelection" => crate::panels::script::add_mark_at_selection(app),
+        "script.toggleOffscreen" => crate::panels::script::toggle_offscreen_selection(app),
+        "script.applyCandleColor" => crate::panels::script::apply_candle_color(app),
+        _ => return None,
+    })
+}
+
+fn open_script_panel(app: &mut FilmcraftApp, params: &Value) -> Result<Value, String> {
+    let item = params.get("item").and_then(Value::as_u64).ok_or("script.openPanel needs an item")?;
+    if app.session.project.item(filmcraft_project::ItemId(item)).and_then(|item| item.as_script()).is_none() {
+        return Err("that project item is not a script".into());
+    }
+    crate::panels::script::activate_tab(app, Some(item));
+    app.show_panel(PanelKind::Script);
+    Ok(json!({"item": item}))
+}
+
+/// Copy and Paste (`id`) with the Script panel focused: its rows, or the text of an open row or label editor.
+fn script_copy_paste(
+    app: &mut FilmcraftApp,
+    ctx: &egui::Context,
+    id: &str,
+    pasted: Option<&craft::ui::runtime::commands::ClipContent>,
+) -> Result<Value, String> {
+    // An open row or label editor pastes its own text (its Copy is the text field's, above): the menu's click and
+    // an automation client's invoke reach the field, not the panel behind it. Paste is the framework's edit command,
+    // which asks the platform for the clipboard and hands the field its content; a ⌘V press alone carries none.
+    // A paste the board gives back with content (no field took it) pastes below.
+    if ctx.text_edit_focused() && pasted.is_none() {
+        use craft::ui::runtime::commands::{EditCommands, FireSource, fire};
+        if !fire(ctx, EditCommands::Paste, FireSource::Menu) {
+            return Err("the focused field cannot paste now".into());
+        }
+        return Ok(Value::Null);
+    }
+    if id == "edit.copy" {
+        let result = crate::panels::script::copy_paste_section(app, true)?;
+        if let Some(text) = crate::panels::script::copied_plain_text(app) {
+            ctx.copy_text(text);
+        }
+        return Ok(result);
+    }
+    let text =
+        pasted.and_then(|p| p.text.as_deref()).map(str::to_owned).or_else(|| craft::ui::runtime::commands::ClipboardHandle::of(ctx).read_text().ok().flatten());
+    if let Some(text) = text {
+        return crate::panels::script::paste_plain_text(app, &text);
+    }
+    if app.ui.script.section_clipboard.is_some() {
+        return crate::panels::script::copy_paste_section(app, false);
+    }
+    Ok(Value::Null)
+}
+
+/// The language and theme rows of the framework menu, and the language ids scripts have always used;
+/// `None` for every other id.
+fn route_language_and_theme(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Value) -> Option<Result<Value, String>> {
+    let as_command = craft::menu::CommandRef::with_params(id, params.clone());
+    if let Some(choice) = LanguageChoice::from_command(&as_command) {
+        return Some(match choice {
+            LanguageChoice::Automatic => {
+                let code = crate::i18n::code(crate::i18n::system_lang(&app.hooks));
+                set_language(app, ctx, code, "system")
+            }
+            LanguageChoice::Code(code) => {
+                if !crate::i18n::LANGUAGES.iter().any(|(known, _)| *known == code) {
+                    Err(format!("unknown language `{code}`"))
+                } else {
+                    set_language(app, ctx, &code, &code)
+                }
+            }
+            _ => Err("unknown language choice".into()),
+        });
+    }
+    if let Some((_, code)) = LANGUAGE_IDS.iter().find(|(known, _)| *known == id) {
+        return Some(set_language(app, ctx, code, code));
+    }
+    if let Some(choice) = ThemeChoice::from_command(&as_command) {
+        return Some(match choice {
+            ThemeChoice::NextMode => {
+                crate::panels::settings::cycle_appearance(app, ctx);
+                Ok(json!({"appearanceMode": app.session.prefs.appearance.appearance_mode}))
+            }
+            ThemeChoice::Theme { id, dark, .. } => saved_theme(&id, dark).ok_or_else(|| format!("unknown theme `{}`", id.as_str())).map(|saved| {
+                crate::panels::settings::set_theme(app, ctx, saved);
+                Value::Null
+            }),
+            _ => Err("following the system appearance is chosen in Preferences ▸ Appearance".into()),
+        });
+    }
+    None
+}
+
 fn route_command(
     app: &mut FilmcraftApp,
     ctx: &egui::Context,
@@ -749,28 +900,8 @@ fn route_command(
     if matches!(id, "edit.undo" | "edit.redo") && app.tl.preview.is_running() && ctx.input(|i| i.pointer.any_down()) {
         return Err(tl!("Release the drag first, or press Escape to cancel it.").into());
     }
-    if id == "script.openPanel" {
-        let item = params.get("item").and_then(Value::as_u64).ok_or("script.openPanel needs an item")?;
-        if app.session.project.item(filmcraft_project::ItemId(item)).and_then(|item| item.as_script()).is_none() {
-            return Err("that project item is not a script".into());
-        }
-        crate::panels::script::activate_tab(app, Some(item));
-        app.show_panel(PanelKind::Script);
-        return Ok(json!({"item": item}));
-    }
-    if id == "script.findInScript" {
-        let source =
-            params.get("item").and_then(Value::as_u64).or_else(|| app.session.state.project_selection.first().map(|id| id.0)).ok_or("select a project clip")?;
-        return crate::panels::script::find_source(app, filmcraft_project::ItemId(source));
-    }
-    if id == "script.addMarkAtSelection" {
-        return crate::panels::script::add_mark_at_selection(app);
-    }
-    if id == "script.toggleOffscreen" {
-        return crate::panels::script::toggle_offscreen_selection(app);
-    }
-    if id == "script.applyCandleColor" {
-        return crate::panels::script::apply_candle_color(app);
+    if let Some(result) = route_script_command(app, id, &params) {
+        return result;
     }
     if app.ui.focused == PanelKind::Script && id == "edit.clear" && params.as_object().is_none_or(|map| map.is_empty()) && !ctx.text_edit_focused() {
         return crate::panels::script::delete_selection(app);
@@ -812,36 +943,7 @@ fn route_command(
         return copy_or_cut_effect(app, ctx, id == "edit.cut");
     }
     if app.ui.focused == PanelKind::Script && params.as_object().is_none_or(|map| map.is_empty()) && matches!(id, "edit.copy" | "edit.paste") {
-        // An open row or label editor pastes its own text (its Copy is the text field's, above): the menu's click and
-        // an automation client's invoke reach the field, not the panel behind it. Paste is the framework's edit command,
-        // which asks the platform for the clipboard and hands the field its content; a ⌘V press alone carries none.
-        // A paste the board gives back with content (no field took it) pastes below.
-        if ctx.text_edit_focused() && pasted.is_none() {
-            use craft::ui::runtime::commands::{EditCommands, FireSource, fire};
-            if !fire(ctx, EditCommands::Paste, FireSource::Menu) {
-                return Err("the focused field cannot paste now".into());
-            }
-            return Ok(Value::Null);
-        }
-        if id == "edit.copy" {
-            let result = crate::panels::script::copy_paste_section(app, true)?;
-            if let Some(text) = crate::panels::script::copied_plain_text(app) {
-                ctx.copy_text(text);
-            }
-            return Ok(result);
-        }
-        let text = pasted
-            .as_ref()
-            .and_then(|p| p.text.as_deref())
-            .map(str::to_owned)
-            .or_else(|| craft::ui::runtime::commands::ClipboardHandle::of(ctx).read_text().ok().flatten());
-        if let Some(text) = text {
-            return crate::panels::script::paste_plain_text(app, &text);
-        }
-        if app.ui.script.section_clipboard.is_some() {
-            return crate::panels::script::copy_paste_section(app, false);
-        }
-        return Ok(Value::Null);
+        return script_copy_paste(app, ctx, id, pasted.as_ref());
     }
     // Edit ▸ Copy as Craft Link, and ⌘C in the Project panel with sequences selected: the link files go on the
     // system clipboard (a focused text field took its Copy above); a refusal shows in the status line
@@ -856,6 +958,11 @@ fn route_command(
         let chord = craft::keymap::Chord::new(craft::keymap::Mods::CMD, craft::keymap::Key::A);
         host.key_equivalent(host.key_window(), craft::ui::runtime::windows::KeyEquivalent::Tap(chord));
         ctx.request_repaint();
+        return Ok(Value::Null);
+    }
+    // Export keeps the last Edit panel's focus for the return trip. With no
+    // text field taking Select All, don't pass it on to that hidden panel.
+    if !app.engine_call && app.ui.mode == Mode::Export && id == "edit.selectAll" {
         return Ok(Value::Null);
     }
     // Select All / Deselect All act on the Project panel's items when it has focus (#168), only
@@ -913,39 +1020,8 @@ fn route_command(
         let object = params.as_object_mut().ok_or("command parameters must be an object")?;
         object.insert("target".into(), json!("source"));
     }
-    // The language rows of the framework menu, and the ids scripts have always used
-    let as_command = craft::menu::CommandRef::with_params(id, params.clone());
-    if let Some(choice) = LanguageChoice::from_command(&as_command) {
-        return match choice {
-            LanguageChoice::Automatic => {
-                let code = crate::i18n::code(crate::i18n::system_lang(&app.hooks));
-                set_language(app, ctx, code, "system")
-            }
-            LanguageChoice::Code(code) => {
-                if !crate::i18n::LANGUAGES.iter().any(|(known, _)| *known == code) {
-                    return Err(format!("unknown language `{code}`"));
-                }
-                set_language(app, ctx, &code, &code)
-            }
-            _ => Err("unknown language choice".into()),
-        };
-    }
-    if let Some((_, code)) = LANGUAGE_IDS.iter().find(|(known, _)| *known == id) {
-        return set_language(app, ctx, code, code);
-    }
-    if let Some(choice) = ThemeChoice::from_command(&as_command) {
-        return match choice {
-            ThemeChoice::NextMode => {
-                crate::panels::settings::cycle_appearance(app, ctx);
-                Ok(json!({"appearanceMode": app.session.prefs.appearance.appearance_mode}))
-            }
-            ThemeChoice::Theme { id, dark, .. } => {
-                let saved = saved_theme(&id, dark).ok_or_else(|| format!("unknown theme `{}`", id.as_str()))?;
-                crate::panels::settings::set_theme(app, ctx, saved);
-                Ok(Value::Null)
-            }
-            _ => Err("following the system appearance is chosen in Preferences ▸ Appearance".into()),
-        };
+    if let Some(result) = route_language_and_theme(app, ctx, id, &params) {
+        return result;
     }
     if id == "file.exportFrame" {
         if params.get("target").is_none() {
@@ -981,6 +1057,9 @@ fn route_command(
     // The dialogs answer only the menu (#1540): from `engine.execute` the command goes on to the
     // engine with the parameters given, and answers an error when it needs some. The UI commands
     // the menu-dialog route also carries (dynamic waveforms, reveal, …) answer either way.
+    if menu {
+        in_background(id, &mut params);
+    }
     // Transcribe without the speech model asks to download it first (G19)
     if let Some(r) = crate::panels::speech_model::route(app, id, &params, menu) {
         return r;
@@ -1429,6 +1508,12 @@ fn route_command(
         if let Some(path) = path {
             saved_status(app, id, &path);
         }
+    }
+    if r.is_ok() && id == "playhead.set" {
+        // A playhead move while playback runs continues from the new position (the pump would
+        // otherwise overwrite it on the next tick: #1622). Use the playback clock: a control
+        // request can run on a hidden logic tick, where egui's input time is stale.
+        app.reanchor_playback(app.now());
     }
     if r.is_ok() && matches!(id, "playhead.start" | "playhead.end") {
         reveal_playhead(app, ctx);

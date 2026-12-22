@@ -18,7 +18,9 @@ use craft::theme::{Mode, ModeChoice, Rgba, Srgba, ThemeId};
 use craft::theme_store::SelectionChange;
 use craft::theme_store::ui::AppearancePage;
 use craft::ui::buttons::Button;
-use craft::ui::choice::{Checkbox, Swatch};
+#[cfg(not(target_arch = "wasm32"))]
+use craft::ui::choice::Checkbox;
+use craft::ui::choice::Swatch;
 use craft::ui::contract::{Bind, Entry, FieldLayout, Props as _, Show as _, ShowContainer as _};
 use craft::ui::display::Text;
 use craft::ui::layout_components::Grid;
@@ -1079,7 +1081,6 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut Ui) -> bool {
     let Some(mut draft) = app.ui.settings.take() else { return false };
     let mut state = std::mem::take(&mut draft.window);
     state.selected = draft.page.clone();
-    let asked = draft.page.clone();
     let mut model = SettingsModel::new(app, ui.ctx().clone(), draft);
     // Production's Preferences stood Cancel and the accented OK at the end edge, round-ended 82 by 30 buttons, and
     // dimmed the window behind it (black at 100), where FilmCraft's other dialogs leave it clear.
@@ -1100,19 +1101,14 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut Ui) -> bool {
                 .show(ui, &mut model)
         },
     );
-    let (closed, page, pick) = (output.closed.is_some(), output.page, output.pick_color);
     let mut draft = model.draft;
-    // A row picked in this pass is in the window's state; `page` is still the page this pass showed, and taking it
-    // would put the old page back before the picked one was ever drawn.
-    let picked = (state.selected != asked).then(|| state.selected.clone());
+    // A sidebar click changes the selection for the next pass. output.page still names the page drawn this pass.
+    draft.page.clone_from(&state.selected);
     draft.window = state;
-    if let Some(page) = picked.or(page) {
-        draft.page = page;
-    }
-    if let Some(request) = pick {
+    if let Some(request) = output.pick_color {
         draft.picking = Some(ColorPick::new(request));
     }
-    if closed {
+    if output.closed.is_some() {
         return false;
     }
     app.ui.settings = Some(draft);

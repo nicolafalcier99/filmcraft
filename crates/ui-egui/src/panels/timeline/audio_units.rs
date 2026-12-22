@@ -163,7 +163,7 @@ mod tests {
             trim(&music, TrimKind::Trim, -fine, true),
             ClipEdit::Slip { clip: FwClip(music.id.0), delta: fine },
             ClipEdit::Cut { clip: FwClip(music.id.0), at: music.start + fine, all_tracks: false },
-            ClipEdit::Move { clips: vec![FwClip(music.id.0)], delta: fine, track_delta: 0, new_track: false, copy: false, insert: false },
+            ClipEdit::Move { clips: vec![FwClip(music.id.0)], delta: fine, origin_track: None, track_delta: 0, new_track: false, copy: false, insert: false },
         ] {
             assert_eq!(delta_of(&held(&app, &edit)), delta_of(&edit), "{edit:?} stays between frames");
         }
@@ -174,8 +174,8 @@ mod tests {
         for edit in [
             trim(&music, TrimKind::Ripple, -fine, true),
             ClipEdit::Cut { clip: FwClip(music.id.0), at: music.start + fine, all_tracks: true },
-            ClipEdit::Move { clips: vec![FwClip(music.id.0)], delta: fine, track_delta: 0, new_track: false, copy: false, insert: true },
-            ClipEdit::Move { clips: vec![FwClip(linked.id.0)], delta: fine, track_delta: 0, new_track: false, copy: false, insert: false },
+            ClipEdit::Move { clips: vec![FwClip(music.id.0)], delta: fine, origin_track: None, track_delta: 0, new_track: false, copy: false, insert: true },
+            ClipEdit::Move { clips: vec![FwClip(linked.id.0)], delta: fine, origin_track: None, track_delta: 0, new_track: false, copy: false, insert: false },
         ] {
             assert!(on_frames(&app, delta_of(&held(&app, &edit))), "{edit:?} is on frames");
         }
@@ -194,7 +194,15 @@ mod tests {
         for switch in [true, false] {
             app.ui.extras.audio_between_frames = switch;
             for asked in [rate.tick_of(-150), rate.tick_of(80), rate.tick_of(5) + fine] {
-                let edit = ClipEdit::Move { clips: vec![FwClip(music.id.0)], delta: asked, track_delta: 0, new_track: false, copy: false, insert: true };
+                let edit = ClipEdit::Move {
+                    clips: vec![FwClip(music.id.0)],
+                    delta: asked,
+                    origin_track: None,
+                    track_delta: 0,
+                    new_track: false,
+                    copy: false,
+                    insert: true,
+                };
                 let delta = delta_of(&held(&app, &edit));
                 assert!(on_frames(&app, start + delta), "switch {switch}: an insert by {asked:?} lands at {:?}, between frames", start + delta);
                 assert!(delta - asked <= rate.tick_of(1) && asked - delta <= rate.tick_of(1), "switch {switch}: {delta:?} stays within a frame of {asked:?}");
@@ -221,7 +229,15 @@ mod tests {
         assert!(on_frames(&app, picture.start), "premise: the picture starts on a frame");
         // a distance off the frames comes from a snap onto an audio edge left between frames while the switch was on
         for asked in [fine, rate.tick_of(5) + fine, rate.tick_of(40) - fine] {
-            let edit = ClipEdit::Move { clips: vec![FwClip(picture.id.0)], delta: asked, track_delta: 0, new_track: false, copy: false, insert: false };
+            let edit = ClipEdit::Move {
+                clips: vec![FwClip(picture.id.0)],
+                delta: asked,
+                origin_track: None,
+                track_delta: 0,
+                new_track: false,
+                copy: false,
+                insert: false,
+            };
             let delta = delta_of(&held(&app, &edit));
             assert!(on_frames(&app, picture.start + delta), "a move by {asked:?} lands at {:?}, between frames", picture.start + delta);
             assert!(delta - asked <= rate.tick_of(1) && asked - delta <= rate.tick_of(1), "{delta:?} stays within a frame of {asked:?}");

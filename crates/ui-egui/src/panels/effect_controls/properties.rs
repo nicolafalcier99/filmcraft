@@ -29,15 +29,15 @@ fn command(app: &mut FilmcraftApp, name: &str, params: serde_json::Value) -> boo
     }
 }
 
-fn properties_nav(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &TrackItem, effect: &str, param: &str) {
+fn properties_nav(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &TrackItem, prop: Prop<'_>) {
+    let Prop { effect, param, label, .. } = prop;
     let p = it.effect(effect).and_then(|e| e.param(param));
     let nav = p.map(|p| super::key_nav(app, it, p));
     let previous = nav.as_ref().and_then(|nav| nav.previous);
     let next = nav.as_ref().and_then(|nav| nav.next);
     let here = nav.as_ref().and_then(|nav| nav.here);
     let at_key = here.is_some();
-    let label = filmcraft_project::find_effect(effect).and_then(|definition| definition.param(param)).map_or(param, |definition| definition.label);
-    let out = KeyframeNavigator::new(crate::i18n::t(label).to_owned(), previous.is_some(), next.is_some(), at_key)
+    let out = KeyframeNavigator::new(label.to_owned(), previous.is_some(), next.is_some(), at_key)
         .automation_key(format!("properties.{effect}.{param}"))
         .animated(p.is_some_and(|p| p.is_animated()))
         .show(ui);
@@ -160,7 +160,7 @@ fn row(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &TrackItem, 
     let mut field = Field::new(label.to_string());
     if nav {
         // The keyframe navigator at the row's end, so the navigators of a section stand in one column.
-        field = field.trailing(|ui, _| properties_nav(&mut app.borrow_mut(), ui, clip, it, effect, param));
+        field = field.trailing(|ui, _| properties_nav(&mut app.borrow_mut(), ui, clip, it, prop));
     }
     field.show(ui, |ui, _| {
         Row::new().show(ui, |ui, _| {
@@ -289,7 +289,7 @@ pub fn properties_panel(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::R
                                     let level = Prop {
                                         effect: "volume",
                                         param: "level",
-                                        label: tl!("Level"),
+                                        label: crate::i18n::tr_ctx("audio.volume", "Level"),
                                         range: (-96.0, 15.0),
                                         step: 0.1,
                                         decimals: 1,

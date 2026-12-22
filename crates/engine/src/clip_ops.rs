@@ -65,8 +65,8 @@ mod subclip;
 mod video_options;
 
 use audio_options::{breakout_to_mono, extract_audio};
+pub(crate) use common::collect_ids;
 pub use common::{SourceView, source_sample_grid, source_view};
-pub(crate) use common::{collapse_history, collect_ids};
 pub use edit_menu::is_attribute_effect;
 pub(crate) use edit_menu::paste_effect;
 use edit_menu::{apply_label, consolidate_duplicates, paste_attributes, remove_attributes, remove_unused, select_all_matching, select_label_group};
@@ -77,6 +77,7 @@ use enabled::{
 pub(crate) use file::item_range;
 use file::{bin_from_selection, close_project, offline_file, sequence_from_clip};
 use replace::{Replace, replace_with};
+pub(crate) use subclip::FILE_TC;
 pub use subclip::subclip_defaults;
 use subclip::{audio_channels, edit_subclip, make_subclip, modify_timecode};
 pub(crate) use video_options::add_frame_hold;

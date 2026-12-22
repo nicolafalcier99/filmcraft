@@ -5,7 +5,10 @@
 //! With `FILMCRAFT_UI_SHOTS=<dir>` the tests also render the UI with wgpu and write PNGs there.
 
 use crate::support::{Drive, Launch, builder, demo_session, driver, reveal_in_effect_controls, reveal_in_panel, save_shot, with_shots};
+use egui::accesskit::Role;
+use egui_kittest::kittest::Queryable;
 use filmcraft_project::{ClipId, TrackItem, TrackKind};
+use filmcraft_ui_egui::i18n;
 use serde_json::json;
 
 driver!(Driver);
@@ -130,6 +133,25 @@ fn properties_show_the_audio_of_a_video_clip() {
     d.exec("timeline.select", json!({"clips": [pair.audio]}));
     d.rect("properties.volume.level.addKeyframe");
     assert!(d.find("properties.motion.scale.addKeyframe").is_none());
+}
+
+/// The Properties panel gives the audio Volume number field its contextual name.
+#[test]
+fn properties_volume_accessible_name_uses_the_audio_context() {
+    let (mut d, pair) = Driver::demo(&["Properties"]);
+    d.exec("timeline.select", json!({"clips": [pair.audio]}));
+
+    let ctx = d.harness.ctx.clone();
+    // AccessKit exposes the label even on headless runners without Chinese fonts.
+    ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+    let previous = i18n::lang();
+    d.harness.state_mut().ui.language = "zh-tw".to_owned();
+    i18n::set_lang(&ctx, i18n::code_lang("zh-tw").expect("Traditional Chinese is offered"));
+    d.frames(3);
+
+    let volume = d.harness.query_by_role_and_label(Role::SpinButton, "音量").is_some();
+    i18n::set_lang(&ctx, previous);
+    assert!(volume, "the Volume number field has the contextual name");
 }
 
 #[test]
@@ -755,4 +777,21 @@ fn a_mouse_click_on_the_level_lets_typing_replace_it_or_work_on_it() {
             assert!((d.level(pair.audio).0 - want).abs() < 1e-6, "{panel}: 6 then \"{typed}\" is {want}, not {}", d.level(pair.audio).0);
         }
     }
+}
+
+/// A selected clip on a locked track keeps its level: the Shift drag moves the other selected clips without it.
+#[test]
+fn a_shift_drag_leaves_a_selected_clip_on_a_locked_track_alone() {
+    let (mut d, clips) = Driver::three_clips();
+    d.exec("effects.setParam", json!({"clip": clips[1], "effect": "volume", "param": "level", "value": -9.0}));
+    d.exec("timeline.setTrack", json!({"track": "A2", "locked": true}));
+    d.frames(2);
+    assert!(d.selected().contains(&clips[1]), "premise: the clip on the locked track is still selected");
+    let levels = |d: &Driver| clips.map(|c| d.level(c).0);
+    let before = levels(&d);
+    d.shift_drag(clips[0], 0.75, -10.0);
+    let after = levels(&d);
+    let by = after[0] - before[0];
+    assert!(by < -1.0 && (after[2] - before[2] - by).abs() < 1e-6, "the unlocked clips move together: {before:?} to {after:?}");
+    assert_eq!(after[1], before[1], "the locked track's clip stays");
 }

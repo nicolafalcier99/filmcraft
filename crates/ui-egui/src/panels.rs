@@ -19,6 +19,8 @@ pub mod essential_sound;
 pub mod events;
 pub mod export_mode;
 pub mod eyedropper;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod folder_recovery;
 mod folder_walk;
 pub mod frame_export;
 pub mod graphics;
@@ -72,6 +74,7 @@ mod shortcuts_mouse;
 pub mod slip_monitor;
 pub mod speech_model;
 pub mod text;
+pub mod time_display;
 pub mod timecode;
 pub mod timeline;
 pub mod timeline_automation;

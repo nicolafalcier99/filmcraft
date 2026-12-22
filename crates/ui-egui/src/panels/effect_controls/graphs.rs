@@ -297,7 +297,7 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, cell: Cell, at: Pa
     // while a graph is dragged none of them rescales: the velocity's follows the value's curve too
     let held = app.graph_drag.is_some() && ui.input(|i| i.pointer.any_down());
     let shown = Stack::new().fill_width().gap(Gap::None).show(ui, |ui, _| {
-        let output = GraphEditor::new(crate::i18n::t(pd.label), Bind::bound(&mut range), &curves, &selected)
+        let output = GraphEditor::new(rows::param_label(pd), Bind::bound(&mut range), &curves, &selected)
             .layout(GraphLayout::Inline)
             .live(true)
             .hold_range(held)

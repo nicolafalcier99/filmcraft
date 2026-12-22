@@ -155,7 +155,7 @@ mod tests {
     }
 
     fn stamp(path: &str) -> FileStamp {
-        crate::media_watch::stamp(path).expect("the file system keeps times")
+        crate::media_watch::stamp(&crate::FsServices, path).expect("the file system keeps times")
     }
 
     fn identity(path: &str) -> MediaIdentity {

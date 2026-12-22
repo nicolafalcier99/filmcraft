@@ -143,12 +143,12 @@ impl FilmcraftApp {
         self.applied_prefs = Some(p);
     }
 
-    /// Keeps the Timeline as the user set it up ([`state::TimelineSetup`], with the source patching and the height of Effect Controls' graphs) across restarts: reads its file before the
-    /// first frame, and writes it after a change, once the pointer that drags the change is up. A change that comes
-    /// in every frame with no button down (the wheel over the headers, a held key) is not a write in every frame:
-    /// the first is written at once, the next ones when [`SETUP_WRITE_REST_S`] have passed since the last write.
-    /// `time` is the frame's time in seconds. Returns the seconds until a change that was held back is due, for the
-    /// caller to ask for a frame then; closing writes at once.
+    /// Keeps the Timeline as the user set it up ([`state::TimelineSetup`], with the source patching and the height of
+    /// Effect Controls' graphs) across restarts: reads its file before the first frame, and writes it after a change,
+    /// once the pointer that drags the change is up. A change that comes in every frame with no button down (the wheel
+    /// over the headers, a held key) is not a write in every frame: the first is written at once, the next ones when
+    /// [`SETUP_WRITE_REST_S`] have passed since the last write. `time` is the frame's time in seconds. Returns the
+    /// seconds until a change that was held back is due, for the caller to ask for a frame then; closing writes at once.
     pub(super) fn keep_timeline_setup(&mut self, pointer_down: bool, time: f64, closing: bool) -> Option<f64> {
         let path = |app: &Self| app.session.prefs_path.as_ref().and_then(|p| p.parent()).map(|d| d.join(state::TimelineSetup::FILE));
         if self.timeline_setup.is_none() {

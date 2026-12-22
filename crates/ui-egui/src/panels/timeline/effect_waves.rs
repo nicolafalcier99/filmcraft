@@ -243,7 +243,7 @@ impl EffectWaves {
             let mut sound = ClipSound::of(&project, sequence, clip.id, &provider)?;
             let rate = sound.sample_rate();
             let list = grid_peaks(rate, sound.len(), |start, n| if cancel.is_cancelled() { None } else { sound.read(start, n) })?;
-            Some(Wave { key, clip, rate, peaks: Peaks::new(list, 0) })
+            Some(Wave { key, clip, rate, peaks: Peaks::new(list) })
         });
         shown
     }
@@ -268,7 +268,7 @@ mod tests {
     }
 
     fn wave(clip: TrackItem, peaks: usize) -> Wave {
-        Wave { key: 1, clip, rate: 48_000, peaks: Peaks::new(vec![(-0.5, 0.5); peaks], 0) }
+        Wave { key: 1, clip, rate: 48_000, peaks: Peaks::new(vec![(-0.5, 0.5); peaks]) }
     }
 
     /// While a clip is trimmed, moved or played at another speed and its new wave is not there yet, the old one lies on

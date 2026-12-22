@@ -128,21 +128,29 @@ pub(crate) fn key_nav(app: &FilmcraftApp, it: &TrackItem, p: &Param) -> KeyNav {
     KeyNav { previous: clock.previous(p), next: clock.next(p), here: clock.here(p) }
 }
 
-/// Edit ▸ Select All (⌘A) with Effect Controls focused selects every keyframe the panel shows
-/// instead of the Timeline's clips (#1241). False when the panel is not focused or shows none.
+/// Select All in Effect Controls selects editable keys. If every key is inactive, the panel
+/// still consumes the shortcut so the Timeline keeps its clip selection (#1241, #6247).
 pub(crate) fn select_all_keyframes(app: &mut FilmcraftApp) -> bool {
     if app.ui.focused != crate::dock::PanelKind::EffectControls {
         return false;
     }
     let mut keys = Vec::new();
+    let mut has_inactive_keys = false;
     let ph = app.session.playhead();
     let rate = app.session.sequence_rate();
     for (clip, it, _) in selected_clips(app) {
         let mt = effect_time_now(&it, ph, rate);
         for (effect, e) in it.effects.iter().enumerate() {
             let key = |param: &str, mask, time| KeyframeRef { clip: clip.0, effect, param: param.to_string(), mask, time };
-            // not a disabled row's (Scale Width while Uniform Scale is on, Shutter Angle while Motion Blur is off)
-            for (param, p) in e.params.iter().filter(|(param, _)| !keys::row_ignored(&it, e, param, mt)) {
+            for (param, p) in &e.params {
+                if !p.is_animated() {
+                    continue;
+                }
+                // a disabled row's (Scale Width while Uniform Scale is on, Shutter Angle while Motion Blur is off)
+                if keys::param_disabled(&it, e, param, mt) {
+                    has_inactive_keys = true;
+                    continue;
+                }
                 keys.extend(p.key_times().into_iter().map(|time| key(param, None, time)));
             }
             for (m, mask) in e.masks.iter().enumerate() {
@@ -152,7 +160,7 @@ pub(crate) fn select_all_keyframes(app: &mut FilmcraftApp) -> bool {
             }
         }
     }
-    if keys.is_empty() {
+    if keys.is_empty() && !has_inactive_keys {
         return false;
     }
     app.ui.keyframe_selection = keys;
@@ -174,7 +182,21 @@ pub(crate) fn selected_clips(app: &FilmcraftApp) -> Vec<(ClipId, TrackItem, Trac
         })
         .collect();
     let Some(&(clip, it, kind)) = picked.iter().find(|p| p.2 == TrackKind::Video).or(picked.first()) else { return Vec::new() };
-    let mut out = vec![(clip, it.clone(), kind)];
+    let mut selected = it.clone();
+    // Show the new controls on old gradients without rewriting the saved clip. The
+    // first edit stores the parameter through effects.setParam or toggleAnimation.
+    for e in &mut selected.effects {
+        if e.effect == "vr_color_gradients"
+            && let Some(def) = e.def()
+        {
+            for pd in &def.params {
+                if !e.params.contains_key(pd.id) {
+                    e.params.insert(pd.id.to_owned(), filmcraft_project::Param::new(pd.default.clone()));
+                }
+            }
+        }
+    }
+    let mut out = vec![(clip, selected, kind)];
     if kind == TrackKind::Video {
         let linked = picked.iter().find(|p| p.2 == TrackKind::Audio && p.1.link.is_some() && p.1.link == it.link).copied().or_else(|| {
             if !app.session.state.linked_selection {
@@ -282,7 +304,7 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
         super::empty_state(tl!("(no sequences)")).show(ui);
         return;
     };
-    let format = TimeFormat::timecode(seq.settings.frame_rate.sane()).drop_frame(seq.settings.drop_frame);
+    let format = TimeFormat::timecode(seq.settings.frame_rate.sane()).drop_frame(seq.settings.drop_frame).display(seq.settings.display);
     let track = seq.find_item(*clip).map(|(id, _)| id.0).unwrap_or_default();
     let start = it.start;
     let end = start + Tick(it.duration.0.max(1));

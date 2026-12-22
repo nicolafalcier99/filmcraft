@@ -130,7 +130,8 @@ impl Tool {
             vec![Tool::Ripple, Tool::Rolling, Tool::RateStretch, Tool::Remix],
             vec![Tool::Razor],
             vec![Tool::Slip, Tool::Slide],
-            vec![Tool::Pen, Tool::Rectangle, Tool::Ellipse],
+            vec![Tool::Pen],
+            vec![Tool::Rectangle, Tool::Ellipse],
             vec![Tool::Hand, Tool::Zoom],
             vec![Tool::Type, Tool::VerticalType],
         ]
@@ -140,6 +141,7 @@ impl Tool {
 /// Playback resolution (Premiere's Full / 1/2 / 1/4 / 1/8 / 1/16).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PlaybackRes {
+    Auto,
     Full,
     #[default]
     Half,
@@ -149,10 +151,11 @@ pub enum PlaybackRes {
 }
 
 impl PlaybackRes {
-    pub const ALL: [PlaybackRes; 5] = [PlaybackRes::Full, PlaybackRes::Half, PlaybackRes::Quarter, PlaybackRes::Eighth, PlaybackRes::Sixteenth];
+    pub const ALL: [PlaybackRes; 6] =
+        [PlaybackRes::Auto, PlaybackRes::Full, PlaybackRes::Half, PlaybackRes::Quarter, PlaybackRes::Eighth, PlaybackRes::Sixteenth];
     pub fn scale(self) -> f32 {
         match self {
-            PlaybackRes::Full => 1.0,
+            PlaybackRes::Auto | PlaybackRes::Full => 1.0,
             PlaybackRes::Half => 0.5,
             PlaybackRes::Quarter => 0.25,
             PlaybackRes::Eighth => 0.125,
@@ -161,6 +164,7 @@ impl PlaybackRes {
     }
     pub fn label(self) -> &'static str {
         match self {
+            PlaybackRes::Auto => "Auto",
             PlaybackRes::Full => "Full",
             PlaybackRes::Half => "1/2",
             PlaybackRes::Quarter => "1/4",
@@ -239,7 +243,6 @@ pub struct TimelineSetup {
     pub show_audio_names: bool,
     pub dynamic_waveforms: bool,
     pub centered_waveforms: bool,
-    pub boosted_waveforms: bool,
     pub effects_in_waveforms: bool,
     pub audio_between_frames: bool,
     /// Where the user sent the source (the V and A buttons) and which tracks they targeted, by the tracks' places: the
@@ -276,7 +279,6 @@ impl TimelineSetup {
             show_audio_names: v.show_audio_names,
             dynamic_waveforms: extras.dynamic_waveforms,
             centered_waveforms: extras.centered_waveforms,
-            boosted_waveforms: extras.boosted_waveforms,
             effects_in_waveforms: extras.effects_in_waveforms,
             audio_between_frames: extras.audio_between_frames,
             source_patching: None,
@@ -289,26 +291,25 @@ impl TimelineSetup {
         (v.video_track_h, v.audio_track_h) = (self.video_track_height, self.audio_track_height);
         (v.show_thumbnails, v.thumbnail_mode, v.show_waveforms) = (self.show_thumbnails, self.thumbnail_mode, self.show_waveforms);
         (v.show_video_names, v.show_audio_names) = (self.show_video_names, self.show_audio_names);
-        (extras.dynamic_waveforms, extras.centered_waveforms, extras.boosted_waveforms) =
-            (self.dynamic_waveforms, self.centered_waveforms, self.boosted_waveforms);
-        extras.effects_in_waveforms = self.effects_in_waveforms;
-        extras.audio_between_frames = self.audio_between_frames;
+        (extras.dynamic_waveforms, extras.centered_waveforms) = (self.dynamic_waveforms, self.centered_waveforms);
+        (extras.effects_in_waveforms, extras.audio_between_frames) = (self.effects_in_waveforms, self.audio_between_frames);
     }
 
     /// The setup in `path`, the default when there is none. The file is not trusted: a number out of range is brought
-    /// into it, and a file that does not read gives the default. The ranges are the Timeline's own, so what the user
-    /// can set there comes back: the line between video and audio goes to either end (a pane dragged shut), and the
-    /// headers have no widest width of their own (the limit here only keeps an edited file from giving a Timeline
-    /// that is all header).
+    /// into it, and a file that does not read gives the default. What the user can set in the Timeline comes back: the
+    /// line between video and audio goes to either end (a pane dragged shut), and the headers have no widest width of
+    /// their own (the limit here only keeps an edited file from giving a Timeline that is all header).
     pub fn load(path: &std::path::Path) -> Self {
+        // the heights the track height commands keep to
+        use crate::panels::keyboard::{MAX_TRACK_H, MIN_TRACK_H};
         let read: Self = std::fs::read(path).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
         let d = Self::default();
         let within = |x: f32, or: f32, lo: f32, hi: f32| if x.is_finite() { x.clamp(lo, hi) } else { or };
         Self {
             split: within(read.split, d.split, 0.0, 1.0),
             header_width: within(read.header_width, d.header_width, 120.0, 4096.0),
-            video_track_height: within(read.video_track_height, d.video_track_height, 8.0, 600.0),
-            audio_track_height: within(read.audio_track_height, d.audio_track_height, 8.0, 600.0),
+            video_track_height: within(read.video_track_height, d.video_track_height, MIN_TRACK_H, MAX_TRACK_H),
+            audio_track_height: within(read.audio_track_height, d.audio_track_height, MIN_TRACK_H, MAX_TRACK_H),
             ..read
         }
     }
@@ -417,6 +418,7 @@ pub struct MonitorView {
     pub paused_res: PlaybackRes,
     /// High Quality Playback: play at the paused resolution when it is higher.
     pub high_quality: bool,
+    pub cpu_preview: craft_preview_policy::Mode,
     /// Magnification: None = Fit, else the zoom factor (1.0 = 100%: one frame pixel per screen pixel).
     pub zoom: Option<f32>,
     /// Pan offset of a magnified picture from the centre (points).
@@ -454,6 +456,7 @@ impl Default for MonitorView {
             res: PlaybackRes::Half,
             paused_res: PlaybackRes::Full,
             high_quality: false,
+            cpu_preview: Default::default(),
             zoom: None,
             pan: [0.0, 0.0],
             time_zoom: None,
@@ -493,6 +496,8 @@ impl MonitorView {
 /// progress and the Source drag tool. Never saved (`MonitorView` keeps the saved fields).
 #[derive(Clone, Debug, Default)]
 pub struct MonitorRuntime {
+    pub(crate) last_picture: Option<(i64, u64)>,
+    pub(crate) editing_picture: bool,
     /// The picture's zoom and pan.
     pub view: craft::ui::dialog::FullWindowView,
     /// The In/Out range drag in progress.

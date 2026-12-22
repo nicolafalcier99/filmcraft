@@ -4,8 +4,8 @@ use std::f32::consts::{FRAC_PI_2, PI};
 
 use super::cards::{Card, V3, eye, focal_for};
 use super::{
-    Tx, bell, ease_in, ease_in_out, ease_out, hash, line_blur, mid_mix, mix, over, paint, peak_travel, push_gap, push_shutter, sample_times, samples_for,
-    scale4, shutter, shutter_along, smear, smoothstep, temporal, zoom_blur,
+    Tx, bell, ease_in, ease_in_out, ease_out, hash, line_frame, mix, mix_frames, over, paint, peak_travel, push_gap, push_shutter, sample_times, samples_for,
+    scale4, shutter, shutter_along, smear, smoothstep, temporal, zoom_frame,
 };
 use crate::image::Image;
 
@@ -198,6 +198,19 @@ fn motion_camera_at(zoom: f32, rot: f32, q: f32) -> [(f32, f32); 2] {
     [(1.0 + zoom * ease_in(q.min(0.7) / 0.7), rot * ease_in(q)), (1.0 + zoom * (1.0 - ease_out(((q - 0.3) / 0.7).clamp(0.0, 1.0))), -rot * (1.0 - ease_out(q)))]
 }
 
+/// The share of B in Motion Camera's mix at a progress. Dissolve Position divides the time outside the dissolve between
+/// A and B. A full dissolve spans the shot, and older edits keep the original 30–70% mix. Without a dissolve the shots
+/// change in a cut, and every blur sample shows the one the frame's own time is on.
+fn motion_camera_dissolve(t: &Tx) -> impl Fn(f32) -> f32 {
+    let duration = t.frac("dissolve_duration").clamp(0.0, 1.0);
+    let position = t.frac("dissolve_position").clamp(0.0, 1.0);
+    let rest = 1.0 - duration;
+    let start = rest * position;
+    let end = if duration == 0.0 { start } else { 1.0 - rest * (1.0 - position) };
+    let p = t.p;
+    move |q| smoothstep(start, end, if duration == 0.0 { p } else { q })
+}
+
 /// Motion Camera's blur with a real shutter: the samples of the way the corners of its two pictures go. Without one
 /// it is a zoom blur of each picture, not a shutter.
 pub(super) fn motion_camera_blur(t: &Tx) -> (f32, usize) {
@@ -287,6 +300,61 @@ fn spring(x: f32, bounce: f32) -> f32 {
     f(x) + x * (1.0 - f(1.0))
 }
 
+/// Move alternating copies of A and B along the requested axis. The bow is
+/// evaluated in screen space so both sides of the moving join bend together.
+fn rolling(t: &Tx) -> Image {
+    let (sin, cos) = t.num("angle").to_radians().sin_cos();
+    let sign = if t.flag("reverse_direction") { -1.0 } else { 1.0 };
+    let (dx, dy) = (sign * sin, -sign * cos);
+    let (w, h) = (t.wf, t.hf);
+    let span = (w * dx.abs() + h * dy.abs()).max(1.0);
+    let passes = 2.0 * t.num("rolls").round().clamp(1.0, 3.0) - 1.0;
+    let amplitude = t.num("amplitude").clamp(-200.0, 200.0) / 200.0;
+    let edge = t.choice("edge_behavior");
+    let strength = bell(t.p);
+    // A small lead per pass carries the join farther by the cut for each
+    // additional roll. The lead falls away towards the two clean endpoints.
+    let travel = smoothstep(0.0, 1.0, t.p) + 0.05 * (PI * t.p).sin().powi(2);
+    let phase = passes * travel;
+    let curvature = amplitude * strength;
+    // Bend along the roll as well as across it. In normalized coordinates
+    // s + k*s*(1-s²) fixes both ends and stays monotone for -1 <= k <= 1/2.
+    let stretch = curvature / (1.0 + curvature.max(0.0));
+    let strip = paint(t.w, t.h, |x, y| {
+        let (x, y) = (x - w * 0.5, y - h * 0.5);
+        let along = x * dx + y * dy;
+        let across = y * dx - x * dy;
+        let profile = 1.0 - (2.0 * along / span).powi(2);
+        let bend = curvature * profile;
+        // Use the same coordinate to select the shot and sample its image.
+        let along = along * (1.0 + stretch * profile);
+        let tile = (phase + 0.5 - along / span).floor();
+        let src = if tile as i32 % 2 == 0 { t.a } else { t.b };
+        let u = along - (phase - tile) * span;
+        let v = if bend >= 0.0 { across * (1.0 + bend) } else { across / (1.0 - bend) };
+        let sx = w * 0.5 + dx * u - dy * v;
+        let sy = h * 0.5 + dy * u + dx * v;
+        match edge {
+            0 => src.sample_bilinear_clamped(sx.rem_euclid(w), sy.rem_euclid(h)),
+            1 => {
+                let reflect = |p: f32, size: f32| size - (p.rem_euclid(2.0 * size) - size).abs();
+                src.sample_bilinear_clamped(reflect(sx, w), reflect(sy, h))
+            }
+            _ => src.sample_bilinear(sx, sy),
+        }
+    });
+    // At full speed, sparse shutter samples produce several distinct copies
+    // of thin edges. Integrate along the travel direction like Whip.
+    let length = t.frac("motion_blur").clamp(0.0, 1.0) * span * passes * strength * 0.02;
+    if t.flag("blur_enabled") && length >= 0.75 {
+        // Cover both endpoints with no more than one pixel between samples.
+        let samples = (2.0 * length).ceil() as usize + 1;
+        line_frame(&strip, dx * length, dy * length, samples, |x, y| (x, y))
+    } else {
+        strip
+    }
+}
+
 pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
     let c = center3(t);
     let (w, h) = (t.wf, t.hf);
@@ -346,7 +414,7 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
                 pushed
             } else {
                 let n = super::taps(len * 2.0);
-                paint(t.w, t.h, |x, y| line_blur(&pushed, x, y, dx * len, dy * len, n))
+                line_frame(&pushed, dx * len, dy * len, n, |x, y| (x, y))
             }
         }
         "roll" => {
@@ -360,6 +428,7 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
                 vec![Layer::new(Card::flat().rot_z(hub, a), t.a), Layer::new(Card::flat().rot_z(hub, a - gap * sign), t.b)]
             })
         }
+        "roll_3d" if filmcraft_project::vtransition::repeated_roll(t.e) => rolling(t),
         "roll_3d" => {
             // a cube: A on the front face, B on the face that turns to the front
             let side = if horiz { w } else { h };
@@ -768,11 +837,16 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
             let rot = t.num("rotation").to_radians();
             let mb = t.frac("motion_blur");
             let p = t.p;
-            // the picture `img` pushed in by `z` and turned by the angle of sine `s` and cosine `co`, at (x, y)
-            let pushed = |img: &Image, (z, s, co): (f32, f32, f32), x: f32, y: f32, blur: f32, n: usize| {
+            let dissolve = motion_camera_dissolve(t);
+            // where the pixel at (x, y) is read from in a picture pushed in by `z` and turned by the angle of sine `s`
+            // and cosine `co`
+            let reads = |(z, s, co): (f32, f32, f32), x: f32, y: f32| {
                 let (ux, uy) = ((x - w / 2.0) / z, (y - h / 2.0) / z);
-                let (lx, ly) = (ux * co - uy * s + w / 2.0, ux * s + uy * co + h / 2.0);
-                zoom_blur(img, lx, ly, w / 2.0, h / 2.0, blur, n)
+                (ux * co - uy * s + w / 2.0, ux * s + uy * co + h / 2.0)
+            };
+            let pushed = |img: &Image, camera: (f32, f32, f32), x: f32, y: f32| {
+                let (u, v) = reads(camera, x, y);
+                img.sample_bilinear_clamped(u, v)
             };
             let turned = |(z, r): (f32, f32)| {
                 let (s, co) = (-r).sin_cos();
@@ -782,12 +856,12 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
             if n > 1 {
                 // a real shutter: the push and the turn as they are at each sample, and no blur of its own
                 let times = sample_times(p, sh, n);
-                let cameras: Vec<_> = times.iter().map(|&q| (motion_camera_at(zoom, rot, q).map(turned), mid_mix(q))).collect();
+                let cameras: Vec<_> = times.iter().map(|&q| (motion_camera_at(zoom, rot, q).map(turned), dissolve(q))).collect();
                 let img = paint(t.w, t.h, |x, y| {
                     let mut acc = [0.0; 4];
                     for &([a, b], k) in &cameras {
-                        let a = if k < 1.0 { pushed(t.a, a, x, y, 0.0, 1) } else { [0.0; 4] };
-                        let b = if k > 0.0 { pushed(t.b, b, x, y, 0.0, 1) } else { [0.0; 4] };
+                        let a = if k < 1.0 { pushed(t.a, a, x, y) } else { [0.0; 4] };
+                        let b = if k > 0.0 { pushed(t.b, b, x, y) } else { [0.0; 4] };
                         let c = mix(a, b, k);
                         for i in 0..4 {
                             acc[i] += c[i];
@@ -804,7 +878,7 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
                 let (grow, turn) = times
                     .windows(2)
                     .flat_map(|q| {
-                        let [from, to] = [q[0], q[1]].map(|q| (motion_camera_at(zoom, rot, q), mid_mix(q)));
+                        let [from, to] = [q[0], q[1]].map(|q| (motion_camera_at(zoom, rot, q), dissolve(q)));
                         let shown = [from.1 < 1.0 || to.1 < 1.0, from.1 > 0.0 || to.1 > 0.0];
                         (0..2).filter(move |&i| shown[i]).map(move |i| (to.0[i].0 / from.0[i].0, to.0[i].1 - from.0[i].1))
                     })
@@ -818,16 +892,15 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
                     (grow * (c * dx - s * dy) - dx, grow * (s * dx + c * dy) - dy)
                 })
             } else {
-                let k = mid_mix(p);
+                let k = dissolve(p);
                 let [a, b] = motion_camera_at(zoom, rot, p).map(turned);
                 // without the transition's length, a zoom blur of each picture that is a share of the transition
                 let blur = if t.frames.is_some() { 0.0 } else { mb * bell(p) * 0.35 };
                 let n = super::taps(blur * w * 0.3);
-                paint(t.w, t.h, |x, y| {
-                    let a = if k < 1.0 { pushed(t.a, a, x, y, blur, n) } else { [0.0; 4] };
-                    let b = if k > 0.0 { pushed(t.b, b, x, y, blur, n) } else { [0.0; 4] };
-                    mix(a, b, k)
-                })
+                let sample = |img: &Image, camera| zoom_frame(img, w / 2.0, h / 2.0, blur, n, |x, y| reads(camera, x, y));
+                let a = (k < 1.0).then(|| sample(t.a, a));
+                let b = (k > 0.0).then(|| sample(t.b, b));
+                mix_frames(t.w, t.h, a, b, k)
             }
         }
         "motion_tween" => {

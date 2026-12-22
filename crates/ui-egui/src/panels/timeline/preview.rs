@@ -316,6 +316,12 @@ impl Preview {
         self.clip.tip.clone().or_else(|| self.line.as_ref().and_then(|l| l.tip.clone()))
     }
 
+    /// Lines affected by a gesture belong to that pass alone. The same id
+    /// can have both a replacement item and a new span.
+    pub(super) fn changed_clips(&self) -> impl Iterator<Item = ClipId> + '_ {
+        self.clip.items.keys().chain(self.clip.spans.keys()).copied()
+    }
+
     /// The previewed clip `clip`.
     pub(crate) fn item(&self, clip: ClipId) -> Option<&TrackItem> {
         self.clip.items.get(&clip)
@@ -745,7 +751,15 @@ mod tests {
         app.session.state.selection.clear();
         let video = seq.video_tracks[0].items.iter().find(|i| i.link.is_some()).unwrap();
         let audio = seq.audio_tracks[0].items.iter().find(|i| i.link == video.link).unwrap();
-        let edit = ClipEdit::Move { clips: vec![fw_clip(video.id)], delta: Tick::ZERO, track_delta: 1, new_track: false, copy: false, insert: false };
+        let edit = ClipEdit::Move {
+            clips: vec![fw_clip(video.id)],
+            delta: Tick::ZERO,
+            origin_track: None,
+            track_delta: 1,
+            new_track: false,
+            copy: false,
+            insert: false,
+        };
         let preview = update(&app, edit);
         assert_eq!(preview.span(audio.id), Some((audio.start, audio.duration, Some(seq.audio_tracks[1].id))));
     }

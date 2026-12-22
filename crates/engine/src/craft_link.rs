@@ -360,7 +360,7 @@ fn refresh(s: &mut Session, _: &Value) -> Result<Value> {
                 .map(|(src, mut record)| {
                     // recorded as the media watcher records a link file, with the project's stamp
                     // folded in, so its next look finds this read and does not open the link again
-                    if let Some(seen) = crate::media_watch::stamp(&file) {
+                    if let Some(seen) = crate::media_watch::stamp(&*s.services, &file) {
                         record.stamp = Some(seen);
                     }
                     (src, record)

@@ -56,6 +56,7 @@ fn effect_of(content: &RowContent) -> Option<usize> {
     match content {
         RowContent::Heading(_) => None,
         RowContent::Group { effect }
+        | RowContent::ParamGroup { effect, .. }
         | RowContent::CustomSetup { effect }
         | RowContent::MaskTools { effect }
         | RowContent::MaskGroup { effect, .. }

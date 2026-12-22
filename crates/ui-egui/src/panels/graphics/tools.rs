@@ -82,6 +82,11 @@ pub(crate) fn select_tool(app: &mut FilmcraftApp, ctx: &egui::Context, tool: Too
         super::session::end(app);
     }
     app.ui.tool = tool;
+    // Shortcuts and commands can switch tools while the rail is hidden.
+    let rail = &mut app.ui.tool_rail;
+    if let Some(last_used) = craft::ui::rails::remembered(&rail.slots, &tool, &rail.last_used) {
+        *rail.last_used = last_used;
+    }
 }
 
 /// The tool of `app.ui.tool` among the graphics tools (Selection, Type, Vertical Type, Rectangle,

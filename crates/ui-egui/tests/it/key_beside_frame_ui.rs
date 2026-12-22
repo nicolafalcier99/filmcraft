@@ -284,8 +284,11 @@ impl Driver {
     fn press_drag(&mut self, from: egui::Pos2, by: egui::Vec2) {
         self.push(egui::Event::PointerMoved(from));
         self.button(from, true);
-        for i in 1..=6 {
-            self.push(egui::Event::PointerMoved(from + by * (i as f32 / 6.0)));
+        // a field that scrubs holds the pointer: the rest of the way comes as raw motion
+        let mut system = crate::support::SystemPointer::at(from);
+        for _ in 0..6 {
+            system.hand(self, by / 6.0);
+            system.frame(self);
         }
     }
 

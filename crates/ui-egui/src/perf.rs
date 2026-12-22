@@ -19,6 +19,9 @@ pub fn stats(app: &FilmcraftApp) -> Value {
         "dropRate": if shown + dropped == 0 { 0.0 } else { dropped as f64 / (shown + dropped) as f64 },
         "health": app.playback.meter.health().id(),
         "resolution": app.ui.program.res.label(),
+        "cpuPreview": app.ui.program.cpu_preview.label(),
+        "shownScale": app.program_picture().map(|k| k.size as f64 / 1000.0),
+        "shownDraft": app.program_picture().map(|k| k.draft),
         "draftDecode": app.session.prefs.playback.draft_decode,
     });
     #[cfg(not(target_arch = "wasm32"))]
@@ -33,8 +36,14 @@ pub fn stats(app: &FilmcraftApp) -> Value {
     frames["cache"] = json!({"images": images, "imageMB": image_bytes as f64 / 1e6, "plans": plans, "planMB": plan_bytes as f64 / 1e6});
     v["frames"] = frames;
     v["gpu"] = app.gpu.as_ref().map_or(Value::Null, |g| {
+        let (reads, bytes) = g.compositor.readback_stats();
         json!({
+            "planeUploads": g.compositor.plane_uploads,
+            "reusedUploads": g.compositor.upload_hits,
+            "readbacks": reads,
+            "readbackBytes": bytes,
             "uploadedBytes": g.compositor.uploaded_bytes,
+            "residentNv12Layers": g.compositor.resident_layers,
             "transitions": g.compositor.gpu_transitions,
             "cpuTransitions": g.compositor.cpu_transitions,
             "adjustments": g.compositor.gpu_adjustments,
@@ -46,7 +55,7 @@ pub fn stats(app: &FilmcraftApp) -> Value {
     v["monitor"] = json!({
         "frame": app.program_picture().map(|k| k.frame),
         "revision": app.program_picture().map(|k| k.revision),
-        "projectRevision": app.session.revision,
+        "projectRevision": app.session.render_revision(),
         "playheadFrame": app.session.active_sequence().map(|q| q.settings.frame_rate.frame_at(app.session.playhead())),
     });
     v["ui"] = json!({"fps": app.fps, "frameMs": if app.fps > 0.0 { 1000.0 / app.fps as f64 } else { 0.0 }});

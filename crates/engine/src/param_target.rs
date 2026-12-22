@@ -66,6 +66,10 @@ pub(crate) fn edit<R>(e: &mut EffectInstance, mask: Option<usize>, pid: &str, ed
     if let Some(mask) = mask {
         return e.masks.get_mut(mask)?.param_mut(pid).map(edit);
     }
+    // a hidden flag such as `reference_sign` is not declared by its effect: no command sets or keyframes it
+    if e.def().is_some_and(|d| d.param(base(e, pid)).is_none()) {
+        return None;
+    }
     if let Some(param) = e.params.get_mut(pid) {
         let result = edit(param);
         param.rejoin_when_still();

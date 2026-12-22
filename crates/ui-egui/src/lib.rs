@@ -229,8 +229,13 @@ pub struct FilmcraftApp {
     pub(crate) fired: Vec<craft::ui::runtime::commands::Fired>,
     /// The drag of a keyframe or a limb in an Effect Controls graph, while it runs.
     pub(crate) graph_drag: Option<crate::panels::effect_controls::graphs::GraphDrag>,
+    /// Whether the input of the last two frames (the older first) held a Cut clipboard event with no Delete key press:
+    /// Windows' Shift+Delete, which the framework reads as the chord's press (`keys::is_cut_chord`).
+    pub(crate) cut_chords: [bool; 2],
     /// The undo mark of each running value gesture, forgotten when it ends.
     pub(crate) edit_marks: HashMap<craft::behavior::GestureId, filmcraft_engine::UndoMark>,
+    /// Selection follows ordinary keyframe moves through the session's undo history.
+    pub(crate) key_moves: panels::effect_controls::keys::KeyMoves,
     /// Each running drag of a clip's Volume line between two keyframes: the level (dB) under the
     /// pointer when it began, and the media time and level of the two keyframes then.
     pub(crate) line_grabs: HashMap<craft::behavior::GestureId, (f64, Vec<(filmcraft_time::Tick, f64)>)>,
@@ -265,6 +270,12 @@ pub struct FilmcraftApp {
     pub(crate) control: Option<craft::automation::ControlChannel>,
     /// The `ui.resize` requests waiting for the window to present a frame at their size.
     pub(crate) resizes: Vec<app::control::ResizeWait>,
+    /// The running `ui.drag`, advanced one step at a time in the control step so it can
+    /// follow a pointer hold; later requests wait for it.
+    pub(crate) control_drag: Option<control::ControlDrag>,
+    /// A `ui.drag` step was withdrawn and the drag has ended: its held reply gets
+    /// the input-cancelled error at the pass's end, not success.
+    pub(crate) control_drag_withdrawn: bool,
     /// The running control server; dropping it stops the server, so the app holds it beside `control`.
     #[allow(dead_code)] // held for its drop
     #[cfg(not(target_arch = "wasm32"))]
@@ -334,6 +345,7 @@ pub struct FilmcraftApp {
     /// Audio during scrubbing (#211).
     pub scrub: scrub::ScrubAudio,
     pub dialog: Option<Dialog>,
+    pub(crate) system_info: Option<panels::info_dialogs::SystemInfo>,
     pub(crate) updates_rt: updates_ui::Runtime,
     /// The native file dialog the host is showing ([`Self::pick`]).
     native_dialog: Option<native_dialogs::PendingDialog>,
@@ -396,15 +408,18 @@ pub struct FilmcraftApp {
     /// change of it (an access click or the keyboard moving focus into another group) focuses
     /// that panel, as a press in its body does.
     pub(crate) dock_key_focus: Option<PanelKind>,
-    /// Whether the current or the previous frame's first pass had input events: a key focus move in a
-    /// later pass, or in the frame after an access click, came from that input.
+    /// Whether the first pass of the current frame or of one of the two before had input events: a key
+    /// focus move in a later pass, or in the two frames after an access click, came from that input.
     pub(crate) dock_frame_input: bool,
     /// A clip or transition was just clicked in the Timeline: the dock may bring Effect Controls forward.
     pub(crate) clip_picked: bool,
-    /// Whether the previous frame's first pass had input events.
-    pub(crate) dock_last_frame_input: bool,
+    /// Whether the first pass of the previous frame, and of the one before it, had input events.
+    pub(crate) dock_last_frames_input: [bool; 2],
     /// What the log is told about playhead drags and idle redrawing (`drag_watch`).
     pub(crate) watch: drag_watch::Watch,
+    /// The frame whose forwarded floating-window keys were last replayed: a later pass or
+    /// repeated body run of that frame forwards the same batch again, and it must fire once.
+    pub(crate) dock_forwarded_keys_frame: Option<u64>,
     /// Explicit automation mode: native widget input and native menu commands are excluded.
     pub(crate) control_input_only: bool,
     /// Set while a control-channel `engine.execute` runs: a command whose menu form opens a
@@ -462,6 +477,10 @@ pub struct FilmcraftApp {
     fonts_ready: bool,
     /// Where every language change installs the interface fonts from.
     font_source: appearance::FontSource,
+    /// The web font the host is fetching for a language choice, if any (see `apply_language`).
+    pending_web_font: Option<i18n::WebFontRequest>,
+    /// The id of the latest web font request; a late answer to an older request is ignored.
+    web_font_request_id: u64,
     /// The sequence whose view `ui.timeline` holds, and that view as it was last exchanged with
     /// `session.state.timeline_views` (see `sync_timeline_view`).
     timeline_view_of: Option<filmcraft_engine::project::ItemId>,
@@ -517,4 +536,5 @@ pub struct GpuState {
     pub broken: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// Largest texture side the device accepts.
     pub max_texture: u32,
+    pub resident_nv12: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }

@@ -16,6 +16,7 @@ pub mod clip_sound;
 pub mod color_match;
 pub mod colorman;
 pub mod effects;
+mod exact;
 pub mod flow;
 pub mod gpufx;
 pub mod graphic_clip;
@@ -47,6 +48,7 @@ use filmcraft_project::{ItemId, ItemKind, ParamValue, Project, Sequence, TrackIt
 use filmcraft_time::{Tick, TimeDisplay, format_time};
 
 pub use blend::Blend;
+pub use exact::ExactSources;
 pub use image::Image;
 
 /// Resolves project items to media sources (the engine owns the media pool).
@@ -106,7 +108,22 @@ pub fn output_size(seq: &Sequence, scale: f32) -> (usize, usize) {
 /// to those bytes ([`VideoFrame::to_opaque_srgb8`]), without the float picture in between.
 pub fn render_sequence_rgba8(project: &Project, seq_id: ItemId, t: Tick, opts: RenderOptions, sources: &dyn SourceProvider) -> (usize, usize, Vec<u8>) {
     let Some(seq) = project.sequence(seq_id) else { return (1, 1, Image::new(1, 1).over_black_with_alpha_rgba8()) };
+    monitor_bytes(seq_canvas(project, seq, t, opts, sources, None))
+}
+
+/// Like [`render_sequence_rgba8`] for an interactive frame worker. A cancelled
+/// decode can leave an empty or partial canvas. Do not allocate a full-size
+/// float image or convert that canvas into pixels the worker would discard.
+pub fn try_monitor_rgba8(project: &Project, seq_id: ItemId, t: Tick, opts: RenderOptions, sources: &dyn SourceProvider) -> Option<(usize, usize, Vec<u8>)> {
+    if filmcraft_media::cancel::cancelled() {
+        return None;
+    }
+    let Some(seq) = project.sequence(seq_id) else { return Some((1, 1, Image::new(1, 1).over_black_with_alpha_rgba8())) };
     let canvas = seq_canvas(project, seq, t, opts, sources, None);
+    (!filmcraft_media::cancel::cancelled()).then(|| monitor_bytes(canvas))
+}
+
+fn monitor_bytes(canvas: Canvas) -> (usize, usize, Vec<u8>) {
     if let Some(px) = canvas.frame.as_ref().and_then(|(f, n)| f.to_opaque_srgb8(*n)) {
         return (canvas.w, canvas.h, px);
     }
@@ -269,15 +286,7 @@ fn seq_canvas(project: &Project, seq: &Sequence, t: Tick, opts: RenderOptions, s
             };
             let la = la.map(|l| l.0).unwrap_or_else(|| Image::new(w, h));
             let lb = lb.map(|l| l.0).unwrap_or_else(|| Image::new(w, h));
-            let p = tr.progress(t) as f32;
-            // Reverse plays the transition backwards (e.g. an iris closing on the outgoing clip)
-            // while still going from A to B.
-            let frames = transition_frames(tr, seq);
-            let mixed = if tr.reverse {
-                transitions::apply_timed(&tr.effect, &lb, &la, 1.0 - p, opts.scale, frames)
-            } else {
-                transitions::apply_timed(&tr.effect, &la, &lb, p, opts.scale, frames)
-            };
+            let mixed = transitions::apply_timed(tr, &la, &lb, t, seq.settings.frame_rate.frame_duration(), opts.scale);
             blend::composite(canvas.get(), &mixed, 1.0, bl);
             continue;
         }
@@ -342,8 +351,7 @@ fn seq_canvas(project: &Project, seq: &Sequence, t: Tick, opts: RenderOptions, s
 /// A transition's length in frames of its sequence, for its motion blur's shutter. `None` for a
 /// transition without a length.
 pub(crate) fn transition_frames(tr: &filmcraft_project::Transition, seq: &Sequence) -> Option<f32> {
-    let frames = tr.duration.0 as f64 / filmcraft_time::TICKS_PER_SECOND as f64 * seq.settings.frame_rate.as_f64();
-    (frames.is_finite() && frames > 0.0).then_some(frames as f32)
+    transitions::length_in_frames(tr, seq.settings.frame_rate.frame_duration())
 }
 
 fn is_adjustment(project: &Project, item: &TrackItem) -> bool {
@@ -975,3 +983,24 @@ mod region_tests;
 #[cfg(test)]
 #[path = "par_tests.rs"]
 mod par_tests;
+
+#[cfg(test)]
+mod monitor_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[test]
+    fn cancelled_monitor_frames_have_no_bytes_and_retries_match_the_reference() {
+        let mut project = Project::new("Monitor");
+        let settings = filmcraft_project::SequenceSettings { width: 64, height: 36, ..Default::default() };
+        let seq = project.new_sequence("Test", settings, 1, 1, None);
+        let sources = SourceMap::default();
+        let opts = RenderOptions::default();
+        let expected = render_sequence_rgba8(&project, seq, Tick::ZERO, opts, &sources);
+        let cancel = Arc::new(AtomicBool::new(true));
+        let render = || filmcraft_media::cancel::with_cancel(&cancel, || try_monitor_rgba8(&project, seq, Tick::ZERO, opts, &sources));
+        assert!(render().is_none());
+        cancel.store(false, Ordering::Relaxed);
+        assert_eq!(render(), Some(expected));
+    }
+}

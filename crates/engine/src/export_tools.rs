@@ -15,7 +15,8 @@
 //!   another as ordinary background jobs ([`crate::Job`], visible in `jobs.list`); the frontend's
 //!   per-frame [`Session::poll_persistence`] (or `export.queue.list`) advances it.
 //! - **Quick Export** (`export.quick`): the active sequence with a preset (the last one used,
-//!   initially Match Source – Adaptive High Bitrate) to a default path next to the project.
+//!   initially Match Source – Adaptive High Bitrate) to the Default Output Folder preference
+//!   (`general.defaultOutputFolder`) when set, else a default path next to the project.
 //!
 //! - **Version Number** (`versionNumber` on `file.exportMedia`, `export.quick`, `export.queue.add`
 //!   and `export.resolve`): `true` puts the next free version ending into the file name
@@ -24,7 +25,7 @@
 //!   app names the file itself. See [`versioned_path`].
 //!
 //! Commands: `export.presets.{list,get,save,delete,favorite,import,export}`, `export.formats`,
-//! `export.resolve`, `export.queue.{add,list,start,stop,cancel,retry,remove,move,clear}`,
+//! `export.resolve`, `export.queue.{add,addBin,list,start,stop,cancel,retry,remove,move,clear}`,
 //! `export.quick`; `file.exportMedia` uses the same settings builder.
 
 use std::path::{Path, PathBuf};
@@ -40,6 +41,8 @@ use serde_json::{Value, json};
 
 use crate::commands::{CommandSpec, always, bad, bool_p, checked_u64_p, f64_p, has_seq, str_p, time_p, u64_p};
 use crate::{EngineError, Event, Result, Session, export_version};
+
+mod bin;
 
 pub const FILE_FORMAT: &str = "filmcraft.export-presets";
 const LIBRARY_FILE: &str = "export-presets.json";
@@ -313,6 +316,9 @@ fn apply_flat_overrides(settings: &mut ExportSettings, p: &Value, cmd: &str) -> 
     if let Some(v) = str_p(p, "apvProfile") {
         settings.apv_profile = v.to_string();
     }
+    if let Some(v) = p.get("uncompressedPixelFormat") {
+        settings.uncompressed_pixel_format = serde_json::from_value(v.clone()).map_err(|_| bad(cmd, "uncompressedPixelFormat: uyvy8 | v210 | rgb24"))?;
+    }
     if let Some(v) = str_p(p, "h264Profile") {
         settings.h264_profile = serde_json::from_value(json!(v)).map_err(|_| bad(cmd, "h264Profile: baseline | main | high | high10"))?;
     }
@@ -347,6 +353,9 @@ fn apply_flat_overrides(settings: &mut ExportSettings, p: &Value, cmd: &str) -> 
     }
     if let Some(v) = str_p(p, "captionSidecar") {
         settings.caption_sidecar = (!v.is_empty() && v != "none").then(|| v.to_ascii_lowercase());
+    }
+    if let Some(v) = bool_p(p, "captionSidecarEveryFrame") {
+        settings.caption_sidecar_every_frame = v;
     }
     if let Some(v) = f64_p(p, "loudnessLufs") {
         settings.effects.loudness.enabled = true;
@@ -434,9 +443,29 @@ fn range_with_warnings(s: &Session, project: &Project, seq: ItemId, v: Option<&V
     Ok((Some(range), warnings))
 }
 
-/// Where exports go when no path is given: next to the saved project, else ~/Movies, else the
-/// home directory, else the temporary directory.
+/// User preference for native exports. The web build continues to use virtual destinations.
+/// `~`, `~/x` (and `~\x` on Windows) expand to the home folder. A value that is still relative
+/// (or `~` with no home folder) is ignored, so exports never land in the working directory.
+pub fn configured_export_dir(s: &Session) -> Option<PathBuf> {
+    let folder = s.prefs.general.default_output_folder.trim();
+    if cfg!(target_arch = "wasm32") || folder.is_empty() {
+        return None;
+    }
+    let expanded = match folder {
+        "~" => crate::media_browser::std_home_dir()?,
+        _ if cfg!(windows) && folder.starts_with("~\\") => expand_home(&folder.replacen('\\', "/", 1)),
+        _ => expand_home(folder),
+    };
+    let dir = PathBuf::from(expanded);
+    dir.is_absolute().then_some(dir)
+}
+
+/// Where exports go when no path is given: the preferred folder, beside the saved project, or
+/// the platform's default destination.
 pub fn default_export_dir(s: &Session) -> PathBuf {
+    if let Some(dir) = configured_export_dir(s) {
+        return dir;
+    }
     if let Some(d) = s.path.as_deref().and_then(|p| Path::new(p).parent()).filter(|d| !d.as_os_str().is_empty()) {
         return d.to_path_buf();
     }
@@ -513,20 +542,59 @@ fn output_path(s: &Session, p: &Value, seq: ItemId, settings: &ExportSettings, s
 /// Returns what `captions.export` reports for the file: `path`, `format`, `captions` and `warnings`
 /// (what the format could not hold as it is).
 fn write_sidecar(s: &Session, project: &Project, seq: ItemId, settings: &ExportSettings) -> Result<Option<Value>> {
-    let Some(kind) = settings.caption_sidecar.as_deref() else { return Ok(None) };
+    let Some(kind) = settings.caption_sidecar.as_deref() else {
+        if settings.caption_sidecar_every_frame {
+            return Err(bad("export", "captionSidecarEveryFrame pads an MCC sidecar: set captionSidecar to mcc"));
+        }
+        return Ok(None);
+    };
     let q = project.sequence(seq).ok_or(EngineError::NoSequence)?;
-    let Some(track) = q.caption_tracks.first() else { return Ok(None) };
-    let format = filmcraft_captions::Format::from_name(kind).ok_or_else(|| bad("export", format!("caption sidecar `{kind}`: srt | vtt")))?;
+    // A packet on every frame is asked for a continuous stream, so the MCC is written with or
+    // without a caption track (empty packets only, then); a sparse sidecar needs captions.
+    let track = q.caption_tracks.first();
+    if track.is_none() && !settings.caption_sidecar_every_frame {
+        return Ok(None);
+    }
+    let format = filmcraft_captions::Format::from_name(kind)
+        .ok_or_else(|| bad("export", format!("caption sidecar `{kind}`: srt | vtt | scc | mcc | stl | ttml | dfxp")))?;
     let range = filmcraft_export::export_range(project, seq, settings).map_err(|e| EngineError::Other(e.to_string()))?;
-    // SCC and MCC carry the master's time codes: their cues keep their sequence times and count from
-    // the sequence's start timecode, as `captions.export` writes them, so a ranged sidecar agrees
-    // with it frame for frame and with an MXF export's time code. Other formats count from the
-    // first exported frame.
+    let mut opts = filmcraft_captions::write_options(
+        q.settings.drop_frame,
+        Some(filmcraft_captions::FrameRate { num: q.settings.frame_rate.num, den: q.settings.frame_rate.den }),
+    );
+    // With a packet on every frame (MCC, written at 29.97 fps, which the export must be too): one per
+    // frame the export writes, from its first frame `f0`. The range may start inside a frame, so
+    // count the frames the export writes, not the range's length.
+    let every_frame = if settings.caption_sidecar_every_frame {
+        let rate = settings.resolve(q.settings.width, q.settings.height, q.settings.frame_rate, q.settings.sample_rate).rate;
+        let (f0, f1) = filmcraft_export::frame_span(rate, range);
+        let until = crate::captions::every_frame_until("export", "captionSidecarEveryFrame", format, rate, rate.tick_of(f1 - f0))?;
+        opts.every_frame_until = Some(until);
+        Some(rate.tick_of(f0))
+    } else {
+        None
+    };
+    // SCC and MCC carry the master's time codes: they count from the sequence's start timecode, as
+    // `captions.export` writes them, so a ranged sidecar agrees with it frame for frame and with an
+    // MXF export's time code. Their cues keep their sequence times, except with a packet on every
+    // frame: the writer pads from the document's time zero, so there the cues count from the first
+    // exported frame, which is labelled with its master time code (the same labels). Other formats
+    // count from the first exported frame.
     let timecoded = matches!(format, filmcraft_captions::Format::Scc | filmcraft_captions::Format::Mcc);
-    let offset = if timecoded { Tick::ZERO } else { range.start };
-    let mut doc = filmcraft_captions::document_from_track(track, offset);
+    let offset = match every_frame {
+        Some(first_frame) => first_frame,
+        None if timecoded => Tick::ZERO,
+        None => range.start,
+    };
+    let mut doc = track.map_or_else(filmcraft_captions::Document::default, |track| filmcraft_captions::document_from_track(track, offset));
     if timecoded {
         doc.start_timecode = crate::captions::start_label(q);
+        if every_frame.is_some() {
+            // the master time code of the first exported frame, counted in the MCC's frames
+            let mcc = filmcraft_captions::mcc::RATE;
+            let frames = filmcraft_captions::label_frame(doc.start_timecode, mcc, opts.drop_frame) + mcc.frame_at(offset);
+            doc.start_timecode = filmcraft_captions::label_time(frames, mcc, opts.drop_frame);
+        }
     }
     let (first, end) = (range.start - offset, range.end() - offset);
     doc.cues.retain_mut(|cue| {
@@ -534,23 +602,30 @@ fn write_sidecar(s: &Session, project: &Project, seq: ItemId, settings: &ExportS
         cue.end = cue.end.min(end);
         cue.start < cue.end
     });
-    let opts = filmcraft_captions::write_options(
-        q.settings.drop_frame,
-        Some(filmcraft_captions::FrameRate { num: q.settings.frame_rate.num, den: q.settings.frame_rate.den }),
-    );
     let warnings = filmcraft_captions::charset_warnings(&doc, format, opts);
-    let bytes = filmcraft_captions::write(&doc, format, opts);
-    let path = sidecar_path(settings, &settings.path).unwrap_or_default();
-    s.services.write_file(&path, &bytes).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
+    let path = sidecar_path(&settings.path, kind, format);
+    // An exclusive export (a bin sent to the queue) reserves its sidecar's name: the host creates it
+    // only if it is free, and may hold the bytes until the media succeeds.
+    let written = if settings.exclusive_output {
+        s.services.stage_export_sidecar(&path, &filmcraft_captions::write(&doc, format, opts))
+    } else {
+        crate::captions::write_streamed(s, &path, &doc, format, opts).map(drop)
+    };
+    written.map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
     Ok(Some(json!({"path": path, "format": format.name(), "captions": doc.cues.len(), "warnings": warnings})))
 }
 
-/// Where the caption sidecar of an export to `path` goes, as [`write_sidecar`] writes it: beside the file, with the
-/// caption format's extension. `None` when the export writes none.
-fn sidecar_path(settings: &ExportSettings, path: &str) -> Option<String> {
+/// Where the caption sidecar of an export to `path` goes: beside the file, with the caption format's extension.
+fn sidecar_path(path: &str, kind: &str, format: filmcraft_captions::Format) -> String {
+    let ext = if format == filmcraft_captions::Format::WebVtt { "vtt" } else { kind };
+    format!("{}.{ext}", path.rsplit_once('.').map_or(path, |x| x.0))
+}
+
+/// The caption sidecar an export of `settings` to `path` may write, as [`write_sidecar`] writes it. `None` when the
+/// settings ask for none.
+fn sidecar_file(settings: &ExportSettings, path: &str) -> Option<String> {
     let kind = settings.caption_sidecar.as_deref()?;
-    let ext = if filmcraft_captions::Format::from_name(kind) == Some(filmcraft_captions::Format::WebVtt) { "vtt" } else { kind };
-    Some(format!("{}.{ext}", path.rsplit_once('.').map_or(path, |x| x.0)))
+    filmcraft_captions::Format::from_name(kind).map(|format| sidecar_path(path, kind, format))
 }
 
 /// Run an export of `seq` in `project` as a background job (or now, with `wait`); returns the job id
@@ -570,12 +645,39 @@ pub fn spawn_export(
     }
     if s.services.export_in_memory() {
         let services = s.services.clone();
-        settings.sink = Some(filmcraft_export::OutputSink(Arc::new(move |path: &str, data: Vec<u8>| services.write_file(path, &data))));
+        let exclusive = settings.exclusive_output;
+        settings.sink =
+            Some(filmcraft_export::OutputSink(Arc::new(
+                move |path: &str, data: Vec<u8>| {
+                    if exclusive { services.write_file_new(path, &data) } else { services.write_file(path, &data) }
+                },
+            )));
     }
     if let Some(dir) = Path::new(&settings.path).parent().filter(|d| !d.as_os_str().is_empty() && !s.services.export_in_memory()) {
         let _ = std::fs::create_dir_all(dir);
     }
     let sidecar = write_sidecar(s, &project, seq, &settings)?;
+    let exclusive = settings.exclusive_output;
+    let started = start_export(s, project, seq, settings, label, kind, wait);
+    if started.is_err() {
+        // The job never ran: the exclusive sidecar written above would stay behind, and a retry
+        // writes another one under a new name. A failed `write_sidecar` returned before this point.
+        discard_sidecar(s, exclusive, sidecar.as_ref().and_then(|v| v["path"].as_str()));
+    }
+    started.map(|id| (id, sidecar))
+}
+
+/// Remove the caption sidecar an exclusive export wrote when its job did not run to the end.
+/// Only a path this job created exclusively reaches here, never a file that was already there.
+pub(crate) fn discard_sidecar(s: &Session, exclusive: bool, sidecar: Option<&str>) {
+    if let Some(path) = sidecar.filter(|_| exclusive) {
+        let _ = s.services.remove_file(path);
+    }
+}
+
+/// The part of [`spawn_export`] after the sidecar: create the exporter and start the job.
+fn start_export(s: &mut Session, project: Arc<Project>, seq: ItemId, settings: ExportSettings, label: String, kind: crate::JobKind, wait: bool) -> Result<u64> {
+    let format = settings.format;
     let id = s.next_job_id();
     let job = crate::Job::new(id, label, kind);
     // Export always renders full-resolution media, whatever the proxy toggle says, from its own
@@ -589,7 +691,7 @@ pub fn spawn_export(
         exporter.set_batch(1);
         s.jobs.push(job);
         s.stepped.push(crate::SteppedJob { job: id, exporter, provider, progress: prog, result: res });
-        return Ok((id, sidecar));
+        return Ok(id);
     }
     let run = move || {
         let r = filmcraft_export::on_own_threads(settings.max_threads, || filmcraft_export::export(&project, seq, &settings, &provider, &prog))
@@ -606,9 +708,9 @@ pub fn spawn_export(
     if wait || cfg!(target_arch = "wasm32") {
         run();
     } else {
-        std::thread::Builder::new().name("filmcraft-export".into()).spawn(run).map_err(|e| EngineError::Other(e.to_string()))?;
+        spawn_job(s, id, "filmcraft-export", run)?;
     }
-    Ok((id, sidecar))
+    Ok(id)
 }
 
 /// Last-resort guard for a background job body (export, previews, proxies, …): a panic marks the
@@ -621,15 +723,50 @@ pub(crate) fn guard_job(
 ) -> impl FnOnce() + Send + 'static {
     move || {
         if std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).is_err() {
-            let msg = "internal error (see the crash log); the job was stopped".to_string();
-            *progress.error.lock().unwrap_or_else(|x| x.into_inner()) = Some(msg.clone());
-            progress.finished.store(true, Ordering::Relaxed);
-            *result.lock().unwrap_or_else(|x| x.into_inner()) = Some(Err(msg));
+            fail_job(&progress, &result, "internal error (see the crash log); the job was stopped".to_string());
         }
         // the parts of a job (preview segments, proxies) share the renderers they kept; the job
         // is over, so free them (GPU devices and memory) instead of holding them idle
         filmcraft_export::release_idle_renderers();
     }
+}
+
+/// End a job that will never finish on its own as failed, saying why: its error, finished, and
+/// an `Err` result, so `jobs.list`, the header and the polls that wait on it all see it over.
+pub(crate) fn fail_job(progress: &filmcraft_export::Progress, result: &crate::narration::JobResult, msg: String) {
+    *progress.error.lock().unwrap_or_else(|x| x.into_inner()) = Some(msg.clone());
+    // Release, as where a media job marks itself finished: whoever sees it finished sees the error
+    progress.finished.store(true, Ordering::Release);
+    *result.lock().unwrap_or_else(|x| x.into_inner()) = Some(Err(msg));
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Set by a test: the next job thread started from this thread is refused, as the OS refuses
+    /// one at its thread limit.
+    pub(crate) static REFUSE_NEXT_SPAWN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Start the thread, named `name`, that runs the body of job `id`, the job listed last with that
+/// id. A thread that cannot start drops `run` unrun, so the job is failed here with the reason,
+/// which is also returned: otherwise it would show as running for good, and Cancel could not end
+/// it.
+pub(crate) fn spawn_job(s: &Session, id: u64, name: &str, run: impl FnOnce() + Send + 'static) -> Result<()> {
+    spawn_thread(name, run).map_err(|e| {
+        let msg = format!("could not start the job: {e}");
+        if let Some(job) = s.jobs.iter().rev().find(|j| j.id == id) {
+            fail_job(&job.progress, &job.result, msg.clone());
+        }
+        EngineError::Other(msg)
+    })
+}
+
+fn spawn_thread(name: &str, run: impl FnOnce() + Send + 'static) -> std::io::Result<()> {
+    #[cfg(test)]
+    if REFUSE_NEXT_SPAWN.take() {
+        return Err(std::io::ErrorKind::WouldBlock.into());
+    }
+    std::thread::Builder::new().name(name.into()).spawn(run).map(drop)
 }
 
 /// How many numbered stills an image-sequence export writes (`None`: not an image sequence, or no
@@ -782,7 +919,7 @@ fn version_taken(s: &Session, path: &str) -> bool {
 /// MXF, the file of each sound channel.
 fn output_files(settings: &ExportSettings, path: &str) -> Vec<String> {
     let mut files = vec![path.to_string()];
-    files.extend(sidecar_path(settings, path));
+    files.extend(sidecar_file(settings, path));
     files.extend(opatom_audio_paths(path, settings));
     files
 }
@@ -967,6 +1104,9 @@ pub struct QueueItem {
     pub id: u64,
     pub sequence: ItemId,
     pub sequence_name: String,
+    /// The original media or subclip when `sequence` exists only in the export snapshot.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_item: Option<ItemId>,
     /// Preset the settings came from ("" = custom).
     pub preset: String,
     pub settings: ExportSettings,
@@ -1030,7 +1170,7 @@ fn item_json(s: &Session, it: &QueueItem) -> Value {
         Some(j) => (j.progress.fraction() as f64, j.progress.status.lock().unwrap_or_else(|e| e.into_inner()).clone()),
         None => (if it.status == QueueStatus::Done { 1.0 } else { it.reached.unwrap_or(0.0) }, String::new()),
     };
-    let mut v = json!({
+    let mut value = json!({
         "id": it.id,
         "sequence": it.sequence.0,
         "sequenceName": it.sequence_name,
@@ -1049,18 +1189,22 @@ fn item_json(s: &Session, it: &QueueItem) -> Value {
         // that ran and its warnings (`null` until it is done, and when it failed)
         "result": job.and_then(|j| j.result.lock().unwrap_or_else(|e| e.into_inner()).clone()).and_then(std::result::Result::ok),
     });
-    if let Some(number) = it.version_number {
-        v["versionNumber"] = json!(number);
+    if let Some(item) = it.source_item {
+        value["sourceItem"] = json!(item.0);
     }
-    v
+    if let Some(number) = it.version_number {
+        value["versionNumber"] = json!(number);
+    }
+    value
 }
 
 /// Advance the queue: settle finished encodes, start the next ready item. `wait` encodes all of
-/// them now (blocking).
+/// them now (blocking), after the encode already running, if any.
 pub fn pump_queue(s: &mut Session, wait: bool) {
     loop {
-        // settle
+        // settle; `unsettled`: an encode this pass saw still running
         let mut finished_any = false;
+        let mut unsettled = false;
         for i in 0..s.export_queue.items.len() {
             let it = &s.export_queue.items[i];
             if it.status != QueueStatus::Encoding {
@@ -1068,7 +1212,10 @@ pub fn pump_queue(s: &mut Session, wait: bool) {
             }
             let Some(j) = it.job.and_then(|id| s.jobs.iter().find(|j| j.id == id)) else { continue };
             let res = j.result.lock().unwrap_or_else(|e| e.into_inner()).clone();
-            let Some(r) = res else { continue };
+            let Some(r) = res else {
+                unsettled = true;
+                continue;
+            };
             let reached = f64::from(j.progress.fraction());
             let it = &mut s.export_queue.items[i];
             match r {
@@ -1085,7 +1232,25 @@ pub fn pump_queue(s: &mut Session, wait: bool) {
             }
             // the file is the item's own now: a retry writes it again
             it.started |= it.status == QueueStatus::Done;
+            // Only successful bin exports offer the previously reserved sidecar for download.
+            // Failed and cancelled jobs release the file so a retry can use the same name.
+            if it.settings.exclusive_output
+                && let Some(sidecar) = bin::caption_sidecar(&it.project, it.sequence, &it.settings)
+            {
+                if it.status == QueueStatus::Done {
+                    s.services.publish_export_sidecar(&sidecar);
+                } else {
+                    discard_sidecar(s, true, Some(&sidecar));
+                }
+            }
             finished_any = true;
+        }
+        // an encode started earlier without waiting is still running: waiting means seeing it
+        // through, then the rest of the queue (there is no encode thread or sleep on wasm32). The
+        // pass's own reading decides, so an encode that ends just after it is settled next time
+        if wait && unsettled && !cfg!(target_arch = "wasm32") {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            continue;
         }
         if s.export_queue.items.iter().any(|i| i.status == QueueStatus::Encoding) || !s.export_queue.running {
             return;
@@ -1348,7 +1513,6 @@ fn queue_add(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let project = s.project.clone();
     let many = seqs.len() * ranges.len() > 1;
-    let mut ids = Vec::new();
     let mut n = 0usize;
     let mut items = Vec::new();
     let mut warnings: Vec<String> = Vec::new();
@@ -1366,39 +1530,69 @@ fn queue_add(s: &mut Session, p: &Value) -> Result<Value> {
             let suffix = if many && (ranges.len() > 1 || str_p(p, "path").is_some_and(|x| !is_folder(&expand_home(x)))) { Some(n) } else { None };
             st.path = output_path(s, p, seq, &st, suffix);
             n += 1;
-            items.push((seq, st));
+            items.push(PendingExport { sequence: seq, settings: st, source_item: None });
         }
     }
     // every name is settled before anything is queued: a refused item leaves the queue as it was
     let mut claims = QueueClaims::of(s, None);
     let mut settled = Vec::new();
-    for (seq, mut st) in items {
+    for mut item in items {
         // the version ending comes after the `_N` of several items; a versioned name is never one
         // the queue holds, so it is not numbered again
-        let version = versioned_path(s, p, cmd, &st, &claims, true)?;
+        let version = versioned_path(s, p, cmd, &item.settings, &claims, true)?;
         if let Some(version) = &version {
-            st.path = version.path.clone();
+            item.settings.path.clone_from(&version.path);
             warnings.extend(version.warning.clone());
-        } else if let Some(path) = claims.free_path(s, &project, seq, &st) {
-            st.path = path;
+        }
+        // the name the export writes, its version ending on it, must be none a bin export holds
+        bin::check_output_reservations(s, &project, std::slice::from_ref(&item))?;
+        if version.is_none()
+            && let Some(path) = claims.free_path(s, &project, item.sequence, &item.settings)
+        {
+            item.settings.path = path;
             warnings.push(RENAMED_WARNING.to_string());
         }
-        claims.add(&project, seq, &st);
-        settled.push((seq, st, version));
+        claims.add(&project, item.sequence, &item.settings);
+        settled.push((item, version));
     }
-    for (seq, st, version) in settled {
+    let ids = enqueue_versioned(s, p, project, preset.as_ref(), settled);
+    Ok(json!({"added": ids, "items": queue_list_json(s), "warnings": warnings}))
+}
+
+struct PendingExport {
+    sequence: ItemId,
+    settings: ExportSettings,
+    source_item: Option<ItemId>,
+}
+
+fn enqueue(s: &mut Session, p: &Value, project: Arc<Project>, preset: Option<&ExportPreset>, items: Vec<PendingExport>) -> Vec<u64> {
+    enqueue_versioned(s, p, project, preset, items.into_iter().map(|item| (item, None)).collect())
+}
+
+/// [`enqueue`] for items whose names may have a version number: an automatic one is the queued item's until it is taken
+/// off the queue ([`ExportQueue::given`]).
+fn enqueue_versioned(
+    s: &mut Session,
+    p: &Value,
+    project: Arc<Project>,
+    preset: Option<&ExportPreset>,
+    items: Vec<(PendingExport, Option<Versioned>)>,
+) -> Vec<u64> {
+    let mut ids = Vec::new();
+    for (PendingExport { sequence, settings, source_item }, version) in items {
         s.export_queue.next_id += 1;
         let id = s.export_queue.next_id;
-        for file in version_files(&st, &version) {
+        for file in version_files(&settings, &version) {
             s.export_queue.given.push((queue_path_key(&file), Some(id)));
         }
-        let name = s.project.item(seq).map(|i| i.name.clone()).unwrap_or_default();
+        let name = project.item(sequence).map(|i| i.name.clone()).unwrap_or_default();
         s.export_queue.items.push(QueueItem {
             id,
-            sequence: seq,
+            sequence,
             sequence_name: name,
-            preset: preset.as_ref().map(|x| x.name.clone()).unwrap_or_default(),
-            settings: st,
+            source_item,
+            preset: preset.map(|x| x.name.clone()).unwrap_or_default(),
+            settings,
             status: QueueStatus::Ready,
             job: None,
             error: None,
@@ -1413,7 +1607,7 @@ fn queue_add(s: &mut Session, p: &Value) -> Result<Value> {
         s.export_queue.running = true;
         pump_queue(s, bool_p(p, "wait").unwrap_or(false));
     }
-    Ok(json!({"added": ids, "items": queue_list_json(s), "warnings": warnings}))
+    ids
 }
 
 fn queue_list_json(s: &Session) -> Value {
@@ -1455,9 +1649,12 @@ fn cancel_item(s: &mut Session, i: usize) {
 }
 
 fn queue_cancel(s: &mut Session, p: &Value) -> Result<Value> {
+    // the item the call cancels, when it names one: the wait below is for that item alone
+    let mut target = None;
     if p.get("id").is_some() {
         let i = queue_item_p(s, p, "export.queue.cancel")?;
         cancel_item(s, i);
+        target = Some(i);
     } else {
         s.export_queue.running = false;
         for i in 0..s.export_queue.items.len() {
@@ -1467,7 +1664,11 @@ fn queue_cancel(s: &mut Session, p: &Value) -> Result<Value> {
     // wait for a cancelled encode to stop (there is no encode thread, clock or sleep on wasm32)
     if bool_p(p, "wait").unwrap_or(false) && !cfg!(target_arch = "wasm32") {
         let t0 = web_time::Instant::now();
-        while s.export_queue.items.iter().any(|i| i.status == QueueStatus::Encoding) && t0.elapsed() < std::time::Duration::from_secs(60) {
+        let encoding = |s: &Session| match target {
+            Some(i) => s.export_queue.items.get(i).is_some_and(|it| it.status == QueueStatus::Encoding),
+            None => s.export_queue.items.iter().any(|it| it.status == QueueStatus::Encoding),
+        };
+        while encoding(s) && t0.elapsed() < std::time::Duration::from_secs(60) {
             let running = s.export_queue.running;
             s.export_queue.running = false;
             pump_queue(s, false);
@@ -1485,17 +1686,25 @@ fn queue_retry(s: &mut Session, p: &Value) -> Result<Value> {
     if matches!(it.status, QueueStatus::Encoding | QueueStatus::Ready) {
         return Err(bad(cmd, "only finished, failed or cancelled exports can be retried"));
     }
-    // a cancelled or failed item let go of its file: if another item has it since, number this one
     let mut warnings = Vec::new();
-    let renamed = QueueClaims::of(s, Some(it.id)).free_path(s, &it.project, it.sequence, &it.settings);
-    // a renamed versioned file would lose its version ending (`clip_r2_2.wav`): refused
-    if renamed.is_some() && it.version_number.is_some() {
-        return Err(bad(cmd, format!("{} is taken since; export it again for another number", file_name(&it.settings.path))));
-    }
+    let renamed = if it.settings.exclusive_output {
+        // a bin export keeps its files: a retry takes an unused name where the old one is gone or taken
+        Some(bin::retry_path(s, it)?)
+    } else {
+        // a cancelled or failed item let go of its file: if another item has it since, number this one
+        let renamed = QueueClaims::of(s, Some(it.id)).free_path(s, &it.project, it.sequence, &it.settings);
+        if renamed.is_some() {
+            // a renamed versioned file would lose its version ending (`clip_r2_2.wav`): refused
+            if it.version_number.is_some() {
+                return Err(bad(cmd, format!("{} is taken since; export it again for another number", file_name(&it.settings.path))));
+            }
+            warnings.push(RENAMED_WARNING);
+        }
+        renamed
+    };
     let Some(it) = s.export_queue.items.get_mut(i) else { return Err(bad(cmd, "no such item")) };
     if let Some(path) = renamed {
         it.settings.path = path;
-        warnings.push(RENAMED_WARNING);
     }
     it.status = QueueStatus::Ready;
     it.error = None;
@@ -1825,6 +2034,14 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             r#"{…settings params,"path":str|dir?,"versionNumber":bool|int?,"sequences":[id]?,"ranges":[range]?,"start":bool?,"wait":bool?}"#,
             has_seq,
             queue_add,
+            true,
+        ),
+        spec(
+            "export.queue.addBin",
+            "Send Bin to Export Queue",
+            r#"{…settings params,"bin":id,"path":dir?,"start":bool?,"wait":bool?}"#,
+            always,
+            bin::queue_add_bin,
             true,
         ),
         spec("export.queue.list", "List Export Queue", "{}", always, queue_list, false),
