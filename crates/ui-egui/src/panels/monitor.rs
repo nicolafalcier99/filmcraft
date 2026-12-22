@@ -12,7 +12,7 @@ use craft::theme::TypeRole;
 use craft::ui::runtime::drag::{DropMark, DropTarget, DropZone, zone_target};
 use craft::ui::runtime::env::Label;
 use craft_ui::contract::{Props as _, Show as _, ShowContainer as _};
-use craft_ui::display::{Shade, Text};
+use craft_ui::display::{Elide, Shade, Text};
 use craft_ui::layout_components::Stack;
 use egui::{Rect, pos2, vec2};
 use filmcraft_project::{ItemId, ItemKind};
@@ -728,9 +728,11 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, which: Which)
     if cinema {
         picture_content(app, ui, rect, &data);
     } else {
+        let folder = if let Target::Item(item) = target { folder_of(app, item) } else { None };
         let app = std::cell::RefCell::new(app);
-        Stack::new()
-            .fill()
+        let panel = Stack::new().fill();
+        let panel = if which == Which::Source { panel.header(|ui, _| source_name(ui, &name, folder.as_deref())) } else { panel };
+        panel
             .footer(|ui, _| {
                 let mut app = app.borrow_mut();
                 crate::panels::monitor_controls::controls(&mut app, ui, which, &strip);
@@ -751,6 +753,27 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, which: Which)
                 picture_content(&mut app.borrow_mut(), ui, area, &data);
             });
     }
+}
+
+/// The folder of the file behind the project item, where there is one.
+fn folder_of(app: &FilmcraftApp, item: filmcraft_project::ItemId) -> Option<String> {
+    let (_, media, _) = app.session.project.resolve_media(item)?;
+    let filmcraft_project::MediaRef::File { path } = &media.media else { return None };
+    std::path::Path::new(path).parent().map(|folder| folder.display().to_string()).filter(|folder| !folder.is_empty())
+}
+
+/// The name of the clip in the Source monitor, over its picture: on one line, cut in the middle where the panel is
+/// narrow, and whole with the clip's folder under the pointer.
+fn source_name(ui: &mut egui::Ui, name: &str, folder: Option<&str>) {
+    use craft::ui::contract::{Pad, PadEdges};
+    let whole = folder.map_or_else(|| name.to_owned(), |folder| format!("{name}\n{folder}"));
+    let tip = craft::ui::contract::Tooltip::from(whole.clone());
+    Stack::new().fill_width().pad(Pad::Regular).pad_edges(PadEdges::Inline).show(ui, |ui, _| {
+        let line = Text::new(name.to_owned()).elide(Elide::Middle).description(whole.clone()).automation_key("source.name").show(ui);
+        let (at, pressed) = ui.input(|i| (i.pointer.hover_pos(), i.pointer.any_down()));
+        let at = at.filter(|at| line.rect.contains(*at));
+        craft::ui::contract::tooltip::at_pointer(ui, ui.scope_id().with("source.name"), at.map(|_| &tip), at, pressed);
+    });
 }
 
 /// The zoom and pan of the Source monitor belong to the clip on show: another clip opens whole, fitted in the picture

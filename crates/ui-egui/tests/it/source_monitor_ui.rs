@@ -167,3 +167,73 @@ fn audio_time_units_are_switched_from_the_source_wrench_menu() {
     });
     assert!(off_frame, "every press landed on a frame");
 }
+
+/// The Source monitor on item 5, a file in a folder with a long name, in a window `width` wide.
+fn long_named(width: f32) -> (Harness<'static, FilmcraftApp>, String) {
+    const FOLDER: &str = "/Volumes/Cards/Day 2/Camera B";
+    let name = "Interview at the harbour second take with wind noise 2026-12-20 A001_C014.mov".to_owned();
+    let mut s = Session::default();
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    s.execute("source.open", json!({"item":5})).unwrap();
+    let project = std::sync::Arc::make_mut(&mut s.project);
+    let item = project.item_mut(filmcraft_project::ItemId(5)).unwrap();
+    item.name.clone_from(&name);
+    let filmcraft_project::ItemKind::Media(media) = &mut item.kind else { panic!("item 5 is media") };
+    media.media = filmcraft_project::MediaRef::File { path: format!("{FOLDER}/A001_C014.mov") };
+    let mut h = crate::support::with_shots(crate::support::harness().with_size(egui::vec2(width, 700.0))).build_eframe(move |cc| {
+        filmcraft_ui_egui::framework::install_headless(&cc.egui_ctx);
+        FilmcraftApp::new(s, &egui::Context::default())
+    });
+    settle(&mut h);
+    (h, format!("{name}\n{FOLDER}"))
+}
+
+fn painted_in(h: &Harness<'static, FilmcraftApp>, area: egui::Rect) -> Vec<String> {
+    let texts = crate::support::painted_texts(h);
+    texts.iter().filter(|t| area.contains(t.visual_bounding_rect().center())).map(|t| t.galley.text().to_owned()).collect()
+}
+
+/// The name of the opened clip stands over the picture, and changes with the clip.
+#[test]
+fn the_source_monitor_names_its_clip() {
+    let mut h = harness(5);
+    for item in [5, 6] {
+        h.state_mut().session.execute("source.open", json!({"item":item})).unwrap();
+        settle(&mut h);
+        let name = h.state().session.project.item(filmcraft_project::ItemId(item)).unwrap().name.clone();
+        let line = rect(&h, "source.name");
+        assert!(rect(&h, "panel.Source").contains_rect(line));
+        assert_eq!(painted_in(&h, line), [name]);
+    }
+}
+
+/// In a narrow panel the name is cut in the middle, so its beginning and its end stay; the pointer on it tells the whole
+/// name and the folder of the file.
+#[test]
+fn a_long_source_name_is_cut_in_the_middle_and_told_whole_on_hover() {
+    use egui_kittest::kittest::{By, NodeT as _, Queryable as _};
+    let (mut h, whole) = long_named(1000.0);
+    let name = whole.lines().next().unwrap();
+    let line = rect(&h, "source.name");
+    assert!(rect(&h, "panel.Source").contains_rect(line));
+    let painted = painted_in(&h, line);
+    let [shown] = painted.as_slice() else { panic!("one line, not {painted:?}") };
+    let (start, end) = shown.split_once('…').expect("the name is cut");
+    assert!(name.starts_with(start.trim_end()) && name.ends_with(end.trim_start()) && start.len() > 5 && end.len() > 3, "{shown}");
+    if let Some(dir) = crate::support::shots_dir() {
+        std::fs::create_dir_all(&dir).unwrap();
+        h.render().expect("wgpu render").save(dir.join("source-name-narrow.png")).unwrap();
+    }
+    h.input_mut().events.push(egui::Event::PointerMoved(line.center()));
+    // the tooltip is a node of its own, with its text as the label
+    let told = |h: &Harness<'static, FilmcraftApp>| h.query_all(By::new()).any(|n| n.accesskit_node().label().is_some_and(|l| l.contains(&whole)));
+    assert!(!told(&h));
+    for _ in 0..200 {
+        if told(&h) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        step(&mut h);
+    }
+    assert!(told(&h), "the whole name and the folder");
+}
