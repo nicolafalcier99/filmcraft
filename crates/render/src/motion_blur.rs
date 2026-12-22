@@ -8,15 +8,12 @@
 //! ([`crate::vfx::distort`]); a clip with both blurs in Transform first and in Motion after it.
 
 use filmcraft_geom::{Affine, Rect, Vec2};
-use filmcraft_project::effect::{MOTION_BLUR, SHUTTER_ANGLE};
-use filmcraft_project::{Project, Sequence, TrackItem};
+use filmcraft_project::effect::{SHUTTER_ANGLE, SHUTTER_CLOSED};
+use filmcraft_project::{EffectInstance, Project, Sequence, TrackItem};
 use filmcraft_time::Tick;
 
 use crate::image::Image;
 use crate::vfx::distort::{Placed, blurred, shutter_samples, shutter_times};
-
-/// A shutter this many degrees open or less is closed.
-const CLOSED: f64 = 0.5;
 
 /// A move of fewer output pixels than this, over a whole shutter at the speed of its fastest part, draws no blur anyone
 /// could see: the picture is placed as without a shutter, which the graphics card can do.
@@ -24,14 +21,7 @@ const VISIBLE: f64 = 0.5;
 
 /// Whether `item`'s Motion draws a shutter anywhere in the clip: it is switched on, open and over keyframes that move.
 pub(crate) fn blurs(item: &TrackItem) -> bool {
-    item.effect("motion").is_some_and(|m| {
-        let open = m.param(SHUTTER_ANGLE).is_some_and(|a| a.keyframes.iter().any(|k| k.value.as_f64().is_some_and(|v| v > CLOSED)));
-        switched_on(m) && m.moves() && (open || m.f64_at(SHUTTER_ANGLE, Tick::ZERO) > CLOSED)
-    })
-}
-
-fn switched_on(motion: &filmcraft_project::EffectInstance) -> bool {
-    motion.enabled && motion.param(MOTION_BLUR).and_then(|p| p.value.as_bool()).unwrap_or(false)
+    item.effect("motion").is_some_and(EffectInstance::motion_blurs)
 }
 
 /// The shutter of one clip's Motion at one time of the timeline, while its picture moves.
@@ -73,7 +63,7 @@ impl<'a> Shutter<'a> {
             None => return None,
         };
         let speed = item.effect_speed();
-        if angle.is_nan() || angle <= CLOSED || speed == 0.0 {
+        if angle.is_nan() || angle <= SHUTTER_CLOSED || speed == 0.0 {
             return None;
         }
         let now = item.effect_time_at(t);

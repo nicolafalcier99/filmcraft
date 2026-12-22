@@ -88,6 +88,8 @@ pub struct EffectDef {
 pub const MOTION_BLUR: &str = "motion_blur";
 /// The degrees the shutter of that blur is open for, 180 being half a frame of the sequence. Transform has its own.
 pub const SHUTTER_ANGLE: &str = "shutter_angle";
+/// A shutter of Motion this many degrees open or less is closed.
+pub const SHUTTER_CLOSED: f64 = 0.5;
 /// Kept in a Transform whose own shutter someone switched off. Its switch is always stored, so without this an off one
 /// looks like one nobody touched. No definition has it: nothing draws or shows it.
 pub const SHUTTER_OFF_BY_HAND: &str = "shutter_off_by_hand";
@@ -236,6 +238,17 @@ impl EffectInstance {
     /// value.
     pub fn jumps(&self) -> impl Iterator<Item = filmcraft_time::Tick> + '_ {
         self.placings().filter(|k| k[0].interp == crate::Interpolation::Hold).map(|k| k[1].time)
+    }
+    /// Whether this Motion draws a shutter anywhere in its clip: its blur is switched on, the shutter opens, and
+    /// keyframes move the picture ([`Self::moves`]). False for every other effect.
+    pub fn motion_blurs(&self) -> bool {
+        let on = || self.param(MOTION_BLUR).and_then(|p| p.value.as_bool()).unwrap_or(false);
+        let is_open = |v: f64| v > SHUTTER_CLOSED;
+        let opens = || {
+            let keyed = self.param(SHUTTER_ANGLE).is_some_and(|a| a.keyframes.iter().any(|k| k.value.as_f64().is_some_and(is_open)));
+            keyed || is_open(self.f64_at(SHUTTER_ANGLE, filmcraft_time::Tick::ZERO))
+        };
+        self.effect == "motion" && self.enabled && on() && self.moves() && opens()
     }
     /// The neighbouring keyframes of Motion or Transform that place the picture differently. Scale Width places nothing
     /// while Uniform Scale is on; not stored, that is on in Motion and off in Transform, as the renderer reads it.

@@ -59,10 +59,7 @@ pub use comp::ExtractedMedia;
 /// Warns about the clips whose Motion is blurred, in `sequence` and the sequences nested in it, which are written too:
 /// a format that keeps the move alone draws them sharp.
 fn warn_motion_blur_loss(project: &Project, sequence: ItemId, report: &mut Report) {
-    let on = |it: &&filmcraft_project::TrackItem| {
-        let motion = it.effect("motion").filter(|m| m.enabled && m.moves());
-        motion.and_then(|m| m.param(filmcraft_project::effect::MOTION_BLUR)).and_then(|p| p.value.as_bool()) == Some(true)
-    };
+    let blurs = |it: &&filmcraft_project::TrackItem| it.effect("motion").is_some_and(EffectInstance::motion_blurs);
     let (mut pending, mut seen, mut clips) = (vec![sequence], std::collections::BTreeSet::new(), 0);
     while let Some(id) = pending.pop() {
         if !seen.insert(id) {
@@ -70,7 +67,7 @@ fn warn_motion_blur_loss(project: &Project, sequence: ItemId, report: &mut Repor
         }
         match project.item(id).map(|i| &i.kind) {
             Some(ItemKind::Sequence(q)) => {
-                clips += q.video_tracks.iter().flat_map(|t| &t.items).filter(on).count();
+                clips += q.video_tracks.iter().flat_map(|t| &t.items).filter(blurs).count();
                 pending.extend(q.all_tracks().flat_map(|t| &t.items).map(|it| it.item));
             }
             Some(ItemKind::Subclip { parent, .. }) => pending.push(*parent),

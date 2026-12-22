@@ -184,6 +184,21 @@ fn an_xml_export_says_that_the_blur_of_a_moving_clip_is_left_out() {
     for format in [Format::Fcp7Xml, Format::Fcpxml] {
         assert_eq!(about_blur(&p, format), 1, "{format:?}");
     }
+    // a closed shutter blurs nothing, one that opens on the way does
+    for (keys, lost) in [(&[0.0][..], 0), (&[0.0, 180.0][..], 1)] {
+        edit(&mut p, s, clip, |m| {
+            let mut angle = filmcraft_project::Param::new(ParamValue::Float(keys[0]));
+            if keys.len() > 1 {
+                for (i, v) in keys.iter().enumerate() {
+                    angle.put_keyframe(RATE.tick_of(24 * i as i64), ParamValue::Float(*v));
+                }
+            }
+            m.params.insert("shutter_angle".into(), angle);
+        });
+        for format in [Format::Fcp7Xml, Format::Fcpxml] {
+            assert_eq!(about_blur(&p, format), lost, "{format:?}, angle {keys:?}");
+        }
+    }
     // OTIO keeps FilmCraft's own parameters
     let (bytes, report) = export_report(&p, s, Format::Otio);
     assert!(!report.mentions("motion blur"), "{report}");
