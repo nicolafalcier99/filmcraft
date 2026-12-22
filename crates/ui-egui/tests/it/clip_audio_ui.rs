@@ -438,6 +438,39 @@ fn a_shift_drag_moves_a_volume_keyframe_in_time_or_in_level_only() {
     }
 }
 
+/// A volume keyframe with a level Volume does not take from anyone (an imported timeline can carry 20 dB) moves in time
+/// with Shift and keeps its level, also when the drag went to another level first and came back.
+#[test]
+fn a_volume_keyframe_past_the_range_moves_in_time() {
+    let (mut d, clips) = Driver::three_clips();
+    d.exec("timeline.select", json!({"clips": [clips[0]]}));
+    d.keys(clips[0], &[(1.0, -3.0), (3.0, -6.0)]);
+    let session = &mut d.harness.state_mut().session;
+    let seq = session.state.active_sequence.expect("a sequence");
+    let (_, it) = std::sync::Arc::make_mut(&mut session.project).sequence_mut(seq).and_then(|s| s.find_item_mut(ClipId(clips[0]))).expect("the clip");
+    it.effect_mut("volume").and_then(|e| e.param_mut("level")).expect("a level").keyframes[0].value = filmcraft_project::ParamValue::Float(20.0);
+    d.frames(3);
+    let key = |d: &Driver| d.level(clips[0]).1[0];
+    let before = key(&d);
+    let at = centre(d.rect(&format!("timeline.clip.{}.volume.kf.0", clips[0])));
+    d.ok("ui.drag", json!({"from": {"x": at.0, "y": at.1}, "to": {"x": at.0 + 40.0, "y": at.1 + 10.0}, "steps": 6, "modifiers": {"shift": true}}));
+    d.frames(3);
+    assert!(key(&d).0 > before.0 && key(&d).1 == 20.0, "{before:?} to {:?}", key(&d));
+    d.exec("edit.undo", json!({}));
+    assert_eq!(key(&d), before, "one undo step");
+
+    d.ok("ui.drag", json!({"from": {"x": at.0, "y": at.1}, "to": {"x": at.0 + 40.0, "y": at.1 + 10.0}, "steps": 6, "hold": true}));
+    d.frames(3);
+    assert!(key(&d).1 < 15.0, "premise: the level went with the pointer: {:?}", key(&d));
+    d.harness.input_mut().events.push(egui::Event::ModifiersChanged(egui::Modifiers::SHIFT));
+    d.frames(3);
+    assert!(key(&d).0 > before.0 && key(&d).1 == 20.0, "Shift gives the level back: {before:?} to {:?}", key(&d));
+    d.ok("ui.release", json!({}));
+    d.frames(3);
+    d.exec("edit.undo", json!({}));
+    assert_eq!(key(&d), before, "one undo step");
+}
+
 /// Option and a click on the volume line add a keyframe there; the same click without Option adds none.
 #[test]
 fn an_option_click_on_the_volume_line_adds_a_keyframe() {

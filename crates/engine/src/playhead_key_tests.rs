@@ -521,6 +521,48 @@ fn a_keyframe_is_not_set_outside_the_range() {
     assert_eq!(spot.read(&s).keyframes[0].value, ParamValue::Float(max));
 }
 
+/// An imported timeline can carry a level Volume does not take from anyone: 20 dB, or -300 dB. Such a keyframe moves in
+/// time and keeps its level, also when the same drag changed the level before; a new level past the range is refused.
+#[test]
+fn a_keyframe_past_the_range_moves_in_time_and_keeps_its_level() {
+    for far in [20.0, -300.0] {
+        let (mut s, clip, rate) = music(1.0, false);
+        let start = item(&s, clip).start;
+        for (seconds, value) in [(1, -6.0), (3, -9.0)] {
+            let time = start.0 + seconds * filmcraft_time::TICKS_PER_SECOND;
+            s.execute("effects.addKeyframe", level(clip, json!({"time": time, "value": value}))).unwrap();
+        }
+        let seq = s.state.active_sequence.unwrap();
+        let (_, it) = std::sync::Arc::make_mut(&mut s.project).sequence_mut(seq).unwrap().find_item_mut(clip).unwrap();
+        it.effect_mut("volume").unwrap().param_mut("level").unwrap().keyframes[0].value = ParamValue::Float(far);
+        let (was, steps) = (keys(&s, clip), s.history.undo.len());
+        let (from, frame) = (was[0].0, rate.frame_duration());
+        let to = |n: i64| Tick(from.0 + n * frame.0);
+
+        s.execute("effects.moveKeyframe", level(clip, json!({"mediaTime": from.0, "to": to(1).0, "value": far}))).unwrap();
+        assert_eq!(keys(&s, clip), [(to(1), far), was[1]], "{far}: in time only");
+        s.undo();
+
+        // one drag: in time, then to a level of its own, then back to the level it had
+        for (i, value) in [far, 5.0, far].into_iter().enumerate() {
+            let n = i as i64;
+            let step = json!({"mediaTime": to(n).0, "to": to(n + 1).0, "value": value, "merge": "drag", "begin": i == 0});
+            s.execute("effects.moveKeyframe", level(clip, step)).unwrap();
+            assert_eq!(keys(&s, clip), [(to(n + 1), value), was[1]], "{far}: update {i}");
+        }
+        assert_eq!(s.history.undo.len(), steps + 1);
+        s.undo();
+        assert_eq!(keys(&s, clip), was);
+
+        // the level of a keyframe is no leave for another keyframe, nor for a level still further out
+        for (at, value) in [(from, far * 1.5), (was[1].0, far)] {
+            let refused = s.execute("effects.moveKeyframe", level(clip, json!({"mediaTime": at.0, "to": at.0 + frame.0, "value": value})));
+            assert!(refused.expect_err("out of range").to_string().contains("must be between"));
+        }
+        assert_eq!(keys(&s, clip), was, "{far}");
+    }
+}
+
 /// The numbers of a mask have a range too, and both commands refuse one outside it; the path has none.
 #[test]
 fn a_masks_numbers_are_not_set_outside_their_range() {
