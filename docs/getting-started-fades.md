@@ -127,7 +127,7 @@ automation pass or change the Audio Track Mixer's automation mode for this exerc
 7. Choose **File ▸ Save** when you are happy with the result. Use **Edit ▸ Undo** to reverse
    a keyframe addition or a completed drag.
 
-With the Selection Tool, you can also **Ctrl-click** the line on Windows/Linux or **Cmd-click**
+With the Selection Tool, you can also **Alt-click** the line on Windows/Linux or **Option-click**
 it on macOS to add a keyframe. Click an empty part of the line: adding at an existing
 keyframe's time can remove that keyframe. A plain click selects the clip; dragging the line
 changes its level. Dragging the line between two keyframes adjusts both surrounding points,
@@ -197,7 +197,7 @@ proposed corner handles in your current installation.
 | Fade a picture in / out | Drag **Cross Dissolve** to a free left / right video edge. |
 | Dissolve between shots | Drag **Cross Dissolve** to their shared cut on one video track. |
 | Set a transition's length | Double-click its block → **Set Transition Duration**, or edit **Duration** in Effect Controls. |
-| Add a clip Volume keyframe | **Pen Tool** click, or **Ctrl-click** (Windows/Linux) / **Cmd-click** (macOS), on the Volume line. |
+| Add a clip Volume keyframe | **Pen Tool** click, or **Alt-click** (Windows/Linux) / **Option-click** (macOS), on the Volume line. |
 | Change an audio fade's length / level | Drag its Volume diamond horizontally / vertically. |
 | Remove a Volume keyframe | Right-click its Timeline diamond → **Delete**. |
 | Undo the last edit | **Edit ▸ Undo**: **Ctrl+Z** (Windows/Linux) / **Cmd+Z** (macOS). |
