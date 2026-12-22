@@ -475,6 +475,60 @@ fn a_double_click_at_the_frame_of_a_keyframe_changes_that_one() {
     }
 }
 
+/// The value graph shows more than the parameter takes when its curve goes past the range. A double-click up there
+/// stores nothing, at the frame of a keyframe or between two.
+#[test]
+fn a_double_click_above_the_range_changes_nothing() {
+    let (mut d, clip) = Driver::demo();
+    let middle = d.harness.state().session.sequence_rate().snap(Tick::from_seconds_f64(1.8)).seconds();
+    d.exec("effects.select", json!({"clip": clip, "effect": "opacity"}));
+    for (at, value) in [(0.6, 90.0), (middle, 30.0), (3.0, 95.0)] {
+        let time = Tick::from_seconds_f64(at).0;
+        d.exec("effects.setParam", json!({"clip": clip, "effect": "opacity", "param": "opacity", "time": time, "value": value, "keyframe": true}));
+    }
+    let opacity = |d: &Driver| d.item(clip).effect("opacity").unwrap().param("opacity").unwrap().clone();
+    let keys = opacity(&d).key_times();
+    // a limb that carries the curve far past 100
+    let handle = json!({"side": "out", "length": Tick::from_seconds_f64(0.5).0, "slope": 900.0});
+    d.exec("effects.setInterpolation", json!({"clip": clip, "effect": "opacity", "param": "opacity", "mediaTime": keys[0].0, "interpolation": "bezier"}));
+    d.exec("effects.setKeyframe", json!({"clip": clip, "effect": "opacity", "param": "opacity", "mediaTime": keys[0].0, "handle": handle}));
+    d.click("effectControls.opacity.opacity.graphs");
+    let graph = "effectControls.opacity.graph";
+    d.reveal(graph);
+    let (before, undo) = (opacity(&d), d.undo_len());
+    let shown = d.harness.state().ui.graph_ranges.values().map(|r| r.high).fold(0.0, f64::max);
+    assert!(shown > 120.0, "the premise: the graph shows more than 100, {shown}");
+    let id = format!("{graph}.keyframe.{}", keys[1].0);
+    let x = d.rect(&id).center().x;
+    d.double_click(graph, x, 0.97);
+    assert_eq!(opacity(&d), before);
+    assert_eq!(d.undo_len(), undo);
+    assert!(d.harness.state().ui.status.contains("must be between"), "it says why: {}", d.harness.state().ui.status);
+}
+
+/// A double-click in the graph of a point changes the coordinate that was clicked. The other one keeps the value of the
+/// keyframe itself, not the one on the frame beside it.
+#[test]
+fn a_double_click_in_the_graph_of_a_point_leaves_the_other_coordinate() {
+    for beside in [-0.004, 0.004] {
+        let (mut d, clip) = Driver::demo();
+        let middle = d.harness.state().session.sequence_rate().snap(Tick::from_seconds_f64(1.8)).seconds() + beside;
+        d.animate_at(clip, "anchor", &[(1.7, json!([800.0, 100.0])), (middle, json!([900.0, 200.0])), (1.9, json!([850.0, 20.0]))]);
+        d.click("effectControls.motion.anchor.graphs");
+        let graph = "effectControls.anchor.graph";
+        d.reveal(graph);
+        let before = d.param(clip, "anchor");
+        let id = d.part(clip, "anchor", graph, "keyframe");
+        let x = d.rect(&id).center().x;
+        d.double_click(graph, x, 0.7);
+        let after = d.param(clip, "anchor");
+        assert_eq!(after.key_times(), before.key_times(), "{beside}: {}", d.harness.state().ui.status);
+        let (was, now) = (before.keyframes[1].value.as_vec2().unwrap(), after.keyframes[1].value.as_vec2().unwrap());
+        assert_ne!(now.x, was.x, "{beside}: the clicked one: {}", d.harness.state().ui.status);
+        assert_eq!(now.y, was.y, "{beside}: the other one");
+    }
+}
+
 /// Between two keyframes a curve can go below what the parameter takes: the field shows what the picture has.
 #[test]
 fn the_field_of_a_parameter_shows_what_the_picture_has() {

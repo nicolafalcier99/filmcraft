@@ -368,8 +368,8 @@ pub(super) fn move_values(app: &mut FilmcraftApp, event: &DragEvent<GraphKeyMove
 /// A double-click on the value graph's empty plot adds a keyframe there, or sets the one at that frame: on a frame
 /// inside the clip, so the keyframe navigator reaches it, or on an audio sample for an audio clip while Edit Audio
 /// Between Frames is on. The keyframe at that frame can stand beside it and stays at its own time. A point is one
-/// keyframe: the curve nearer the pointer takes the pointer's value, the other coordinate keeps the value sampled at that
-/// time.
+/// keyframe: the curve nearer the pointer takes the pointer's value, the other coordinate keeps the value the changed
+/// keyframe has, or for a new one the value sampled at that time.
 fn insert_on_double_click(
     app: &mut FilmcraftApp,
     ui: &egui::Ui,
@@ -406,16 +406,19 @@ fn insert_on_double_click(
     }
     let Some((_, param)) = super::shown_param(e, mask, pd.id) else { return };
     let here = if samples.is_none() { it.key_clock(timeline, rate).here(&param) } else { None };
-    // Sampled where the command stores the keyframe.
-    let mut sampled = components(&param.value_at(it.effect_time_at(timeline)));
+    // The curves where the pointer is, and what the command starts from: the keyframe it changes, which can stand beside
+    // the frame with another value, or the curves where it stores a new one.
+    let sampled = components(&param.value_at(it.effect_time_at(timeline)));
+    let own = here.and_then(|media| param.keyframes.iter().find(|k| k.time == media));
+    let mut set = own.map_or_else(|| sampled.clone(), |key| components(&key.value));
     let value = match sampled.len() {
         0 | 1 => json!(v_of(pos.y)),
-        _ if sampled.iter().all(|v| v.is_finite()) => {
+        _ if sampled.iter().chain(&set).all(|v| v.is_finite()) => {
             let nearest = sampled.iter().enumerate().min_by(|(_, a), (_, b)| (y_of(**a) - pos.y).abs().total_cmp(&(y_of(**b) - pos.y).abs())).map(|(i, _)| i);
-            if let Some(slot) = nearest.and_then(|i| sampled.get_mut(i)) {
+            if let Some(slot) = nearest.and_then(|i| set.get_mut(i)) {
                 *slot = v_of(pos.y);
             }
-            json!(sampled)
+            json!(set)
         }
         // An automatic (NaN) coordinate has no JSON form: the keyframe takes the sampled point.
         _ => {
@@ -429,7 +432,7 @@ fn insert_on_double_click(
             return;
         }
     };
-    // Insert or update: both commands check the parameter's hard range.
+    // Insert or update: both commands refuse a number outside the hard range of a parameter with one number.
     let mut body = params_of(at);
     body["value"] = value;
     let command = match here {

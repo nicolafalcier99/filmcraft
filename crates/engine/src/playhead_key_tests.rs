@@ -397,3 +397,25 @@ fn held_corner_radius() -> (Session, Spot, Tick) {
     s.execute("playhead.set", json!({"time": frame.0})).unwrap();
     (s, spot, frame)
 }
+
+/// The range that a new value is held to counts for a keyframe set anew, alone or as one of several.
+#[test]
+fn a_keyframe_is_not_set_outside_the_range() {
+    let (mut s, spot, _) = keyed(false, "motion", "scale", Some([json!(40.0), json!(80.0)]), false);
+    let def = filmcraft_project::find_effect("motion").unwrap().param("scale").unwrap();
+    let (min, max) = def.range().expect("premise: a range");
+    let (was, steps) = (spot.read(&s), s.history.undo.len());
+    let [a, b] = was.key_times()[..] else { panic!("premise") };
+    for value in [max + 1.0, min - 1.0] {
+        let one = s.execute("effects.setKeyframe", spot.on(json!({"mediaTime": a.0, "value": value})));
+        let message = one.expect_err("out of range").to_string();
+        assert!(message.contains("must be between"), "{message}");
+        let several = json!([{"mediaTime": a.0, "value": 50.0}, {"mediaTime": b.0, "value": value}]);
+        assert!(s.execute("effects.setKeyframe", spot.on(json!({"keys": several}))).is_err());
+        let moved = spot.on(json!({"mediaTime": a.0, "to": a.0 + 1, "value": value}));
+        assert!(s.execute("effects.moveKeyframe", moved).is_err(), "nor by a move that brings a value");
+    }
+    assert_eq!((spot.read(&s), s.history.undo.len()), (was, steps), "none of them changed anything");
+    s.execute("effects.setKeyframe", spot.on(json!({"mediaTime": a.0, "value": max}))).unwrap();
+    assert_eq!(spot.read(&s).keyframes[0].value, ParamValue::Float(max));
+}

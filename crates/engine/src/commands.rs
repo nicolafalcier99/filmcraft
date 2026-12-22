@@ -5309,6 +5309,16 @@ fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
             blur.set_by_hand(e, index, &pid);
         }
         let no_key = || bad("keyframe", "no keyframe at that time");
+        // `v` as a value of the kind of `like`, refused outside the range
+        let allowed = |like: &ParamValue, v: &Value| {
+            let v = json_to_param(like, v).ok_or_else(|| bad("keyframe", "value has the wrong type"))?;
+            match (range, &v) {
+                (Some((min, max)), ParamValue::Float(x)) if !(min..=max).contains(x) => {
+                    Err(bad("keyframe", format!("`{pid}` must be between {min} and {max}, got {x}")))
+                }
+                _ => Ok(v),
+            }
+        };
         let mask = u64_p(p, "mask").map(|m| m as usize);
         let def = crate::param_target::def(e, mask, &pid);
         crate::param_target::edit(e, mask, &pid, |prm| match op {
@@ -5325,13 +5335,7 @@ fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
                     let value = p.get("value");
                     let interp = str_p(p, "interp").map(parse_interpolation);
                     if let Some(v) = value {
-                        let v = json_to_param(&prm.value, v).ok_or_else(|| bad("keyframe", "value has the wrong type"))?;
-                        if let (Some((min, max)), ParamValue::Float(x)) = (range, &v)
-                            && !(min..=max).contains(x)
-                        {
-                            return Err(bad("keyframe", format!("`{pid}` must be between {min} and {max}, got {x}")));
-                        }
-                        prm.put_keyframe(mt_now, v);
+                        prm.put_keyframe(mt_now, allowed(&prm.value, v)?);
                     }
                     if let Some(interp) = interp {
                         prm.interpolate_at(&[mt_now], interp);
@@ -5351,7 +5355,7 @@ fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
                 if prm.has_keyframe_at(from) {
                     prm.move_keyframe(from, to);
                     if let Some(v) = p.get("value") {
-                        prm.set_at(to, json_to_param(&prm.value, v).ok_or_else(|| bad("keyframe", "value has the wrong type"))?);
+                        prm.set_at(to, allowed(&prm.value, v)?);
                     }
                 }
                 Ok(())
@@ -5363,7 +5367,7 @@ fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
                         return Err(no_key());
                     }
                     if let Some(v) = p.get("value") {
-                        prm.set_at(at, json_to_param(&prm.value, v).ok_or_else(|| bad("keyframe", "value has the wrong type"))?);
+                        prm.set_at(at, allowed(&prm.value, v)?);
                     }
                     for k in prm.lanes_mut().iter_mut().flat_map(|lane| &mut lane.keyframes).filter(|k| k.time == at) {
                         if let Some(x) = f64_p(p, "inInfluence") {
