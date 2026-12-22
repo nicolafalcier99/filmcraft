@@ -35,12 +35,10 @@ pub fn gain_at(it: &TrackItem, t: Tick) -> f32 {
 /// without keyframes is one gain for the whole clip.
 pub fn waveform_gain(it: &TrackItem) -> impl Fn(Tick) -> f32 + '_ {
     let volume = it.effect("volume").filter(|e| e.enabled && !e.param("bypass").and_then(|p| p.value.as_bool()).unwrap_or(false));
-    let animated = volume.and_then(|e| e.param("level")).filter(|level| !level.keyframes.is_empty());
-    let steady = match (volume, animated) {
-        (None, _) => 1.0,
-        (Some(e), _) => filmcraft_render::audio::db_to_gain(e.f64_at("level", it.source_time_at(it.start))),
-    };
-    move |t| animated.map_or(steady, |level| filmcraft_render::audio::db_to_gain(level.f64_at(it.source_time_at(t))))
+    let gain = |e: &filmcraft_project::EffectInstance, t| filmcraft_render::audio::db_to_gain(e.f64_at("level", it.source_time_at(t)));
+    let animated = volume.filter(|e| e.param("level").is_some_and(Param::is_animated));
+    let steady = volume.map_or(1.0, |e| gain(e, it.start));
+    move |t| animated.map_or(steady, |e| gain(e, t))
 }
 
 /// Timeline time of media time `m`, the inverse of [`TrackItem::moving_source_time_at`].
@@ -306,6 +304,12 @@ mod tests {
         level.put_keyframe(Tick(2_500), filmcraft_project::ParamValue::Float(0.0));
         same(&it, "a level with keyframes");
         assert_ne!(gain_at(&it, times[0]), gain_at(&it, times[3]), "the premise: the level changes over the clip");
+        // a curve that rises past the highest level the clip can play at
+        let level = it.effect_mut("volume").and_then(|e| e.param_mut("level")).unwrap();
+        level.set_interpolation(0, filmcraft_project::Interpolation::Bezier);
+        assert!(level.move_handle(0, filmcraft_project::HandleSide::Out, Tick(1_500), 3e10, Default::default()));
+        assert!(times.iter().any(|t| level_at(&it, *t) > 15.0), "the premise: {:?}", times.map(|t| level_at(&it, t)));
+        same(&it, "a curve past the range");
         it.effect_mut("volume").unwrap().param_mut("bypass").unwrap().value = filmcraft_project::ParamValue::Bool(true);
         same(&it, "bypassed");
     }

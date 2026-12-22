@@ -412,6 +412,10 @@ fn what_is_kept_from_a_curve_is_the_value_it_showed() {
         let handle = json!({"mediaTime": first.0, "handle": {"side": "out", "length": seconds(0.5).0, "slope": -400.0}});
         s.execute("effects.setKeyframe", on(handle)).unwrap();
         assert!(read(&s).f64_at(mt) < -20.0, "{param}: the curve itself dips");
+        if mask {
+            let list = s.execute("masks.list", json!({})).unwrap();
+            assert_eq!(list["masks"][0][param], 0.0, "{list}");
+        }
         let index = item(&s, clip).effects.iter().position(|e| e.effect == effect).unwrap();
         let still = crate::presets::capture(item(&s, clip), &[index], "Still", "", None, mt, (1920, 1080)).effects.remove(0);
         let kept = if mask { still.masks[0].param(param) } else { still.param(param) }.unwrap().clone();

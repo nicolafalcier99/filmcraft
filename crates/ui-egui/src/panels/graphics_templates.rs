@@ -302,7 +302,7 @@ pub(crate) fn template_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip:
                     };
                     let label = crate::i18n::I18N.t(crate::i18n::lang(), &control.name).to_string();
                     let id = format!("gfxTemplates.control.{}", control.id);
-                    let current = effect.params.get(&control.param).map(|param| param.value_at(mt));
+                    let current = effect.value_at(&control.param, mt);
                     macro_rules! send {
                     ($event:expr, $value:expr) => {{
                         let params = json!({"clip": clip.0, "control": control.id, "value": $value});

@@ -254,8 +254,8 @@ fn control_value(it: &TrackItem, c: &TemplateControl, mt: Tick) -> Value {
     if c.param == "enabled" {
         return json!(e.enabled);
     }
-    let Some(prm) = e.params.get(&c.param) else { return Value::Null };
-    match prm.value_at(mt) {
+    let Some(value) = e.value_at(&c.param, mt) else { return Value::Null };
+    match value {
         ParamValue::Text(t) if c.kind == ControlKind::Font => {
             let style = match e.params.get("font_style").map(|p| p.value_at(mt)) {
                 Some(ParamValue::Text(s)) => s,

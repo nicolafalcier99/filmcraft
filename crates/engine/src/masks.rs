@@ -580,6 +580,11 @@ fn list(s: &mut Session, p: &Value) -> Result<Value> {
                 continue;
             }
             let mt = it.effect_time_at(ph.clamp(it.start, it.end() - Tick(1)));
+            // what the panel and the picture have: inside the range the parameter takes
+            let shown = |id: &str, p: &filmcraft_project::Param| {
+                let value = p.f64_at(mt);
+                filmcraft_project::mask::mask_param_defs().iter().find(|d| d.id == id).map_or(value, |d| d.in_range(p, value))
+            };
             for (ei, e) in it.effects.iter().enumerate() {
                 for (mi, m) in e.masks.iter().enumerate() {
                     out.push(json!({
@@ -591,9 +596,9 @@ fn list(s: &mut Session, p: &Value) -> Result<Value> {
                         "mode": m.mode.label(),
                         "inverted": m.inverted,
                         "trackMethod": m.track_method.label(),
-                        "feather": m.feather.f64_at(mt),
-                        "opacity": m.opacity.f64_at(mt),
-                        "expansion": m.expansion.f64_at(mt),
+                        "feather": shown("feather", &m.feather),
+                        "opacity": shown("opacity", &m.opacity),
+                        "expansion": shown("expansion", &m.expansion),
                         "path": path_to_json(&m.path_at(mt)),
                         "pathKeyframes": m.path.keyframes.iter().map(|k| k.time.0).collect::<Vec<_>>(),
                         "selected": s.state.selected_mask == Some(MaskSel { clip: it.id, effect: ei, mask: mi }),

@@ -31,7 +31,7 @@ use filmcraft_project::graphic_design::{CharStyle, char_style_at, range_styles};
 // ---------------------------------------------------------------------------------------------
 
 fn pv(e: &EffectInstance, id: &str, mt: Tick) -> ParamValue {
-    e.params.get(id).map(|p| p.value_at(mt)).or_else(|| e.def().and_then(|d| d.param(id)).map(|d| d.default.clone())).unwrap_or(ParamValue::Float(0.0))
+    e.value_at(id, mt).or_else(|| e.def().and_then(|d| d.param(id)).map(|d| d.default.clone())).unwrap_or(ParamValue::Float(0.0))
 }
 
 /// `#rrggbb`, or `#rrggbbaa` when `with_alpha` and the colour is not fully opaque.

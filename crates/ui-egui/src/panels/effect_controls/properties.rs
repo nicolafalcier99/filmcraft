@@ -151,7 +151,7 @@ fn apply_with(app: &mut FilmcraftApp, event: &EditEvent<Option<f64>>, clip: Clip
 /// The labelled row of `prop` at media time `mt`, with its keyframe navigator when `nav`.
 fn row(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &TrackItem, mt: Tick, prop: Prop<'_>, nav: bool) {
     let Prop { effect, param, label, .. } = prop;
-    let value = it.effect(effect).and_then(|e| e.param(param)).map(|p| p.value_at(mt)).unwrap_or(ParamValue::Float(0.0));
+    let value = it.effect(effect).and_then(|e| e.value_at(param, mt)).unwrap_or(ParamValue::Float(0.0));
     // Rows are ruled apart, as the timeline's tracks are.
     Divider::horizontal().show(ui);
     // The body and the trailing navigator run one after the other, each borrowing the app in turn.

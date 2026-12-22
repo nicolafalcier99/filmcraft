@@ -41,7 +41,7 @@ impl FormOwner for TextPropsForm {
 
 /// Open the text properties for a graphic layer at the playhead.
 pub(crate) fn open(app: &mut FilmcraftApp, ctx: &egui::Context, clip: u64, layer: usize, e: &EffectInstance, mt: Tick) {
-    let value = |id: &str| e.params.get(id).map(|p| p.value_at(mt)).or_else(|| e.def().and_then(|d| d.param(id)).map(|d| d.default.clone()));
+    let value = |id: &str| e.value_at(id, mt).or_else(|| e.def().and_then(|d| d.param(id)).map(|d| d.default.clone()));
     let vertical = value("vertical").and_then(|v| v.as_bool()).unwrap_or(false);
     let paragraph = value("box_width").and_then(|v| v.as_f64()).unwrap_or(0.0) > 0.0 && !vertical;
     let ligatures = value("ligatures").and_then(|v| v.as_bool()).unwrap_or(false);

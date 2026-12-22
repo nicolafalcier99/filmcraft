@@ -429,7 +429,7 @@ fn param_slider(
     let Some(pd) = e.def().and_then(|d| d.param(id)) else { return Rect::NOTHING };
     let filmcraft_project::ParamKind::Float { min, max, soft_min, soft_max, decimals, .. } = pd.kind else { return Rect::NOTHING };
     let default = pd.default.as_f64().unwrap_or(0.0);
-    let value = e.param(id).map(|p| p.f64_at(mt)).unwrap_or(default);
+    let value = e.f64_at(id, mt);
     let stops: Vec<DataColor> = match grad {
         Some(Ramp::Temp) => {
             (0..=24).map(|i| DataColor::new(lerp_col(Color32::from_rgb(70, 120, 230), Color32::from_rgb(240, 150, 50), i as f32 / 24.0))).collect()
@@ -559,7 +559,7 @@ fn balance_wheel(ui: &mut egui::Ui, app: &mut FilmcraftApp, effect: (&EffectInst
     let (clip, idx) = target;
     let offset = e.param(id).map(|p| p.vec2_at(mt)).unwrap_or_default();
     let offset = [offset.x, offset.y];
-    let lightness = e.param(lid).map(|p| p.f64_at(mt)).unwrap_or(0.0);
+    let lightness = e.f64_at(lid, mt);
     let output =
         BalanceWheel::new(label.to_string(), Bind::given(offset).reset([0.0, 0.0])).lightness(Bind::given(lightness).reset(0.0), -100.0..=100.0).show(ui);
     for event in &output.offset.events {
