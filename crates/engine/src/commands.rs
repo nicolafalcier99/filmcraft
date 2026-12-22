@@ -1766,6 +1766,38 @@ pub(crate) fn held_already(s: &Session, path: &str) -> Option<Value> {
     Some(json!({"path": path, "item": item.0, "bin": s.project.root.parent_of(item).map(|bin| bin.0)}))
 }
 
+/// Under `skipImported`, whether the file at `path` is held already; the item holding it is then added to `already`.
+fn leave_out_held(s: &Session, path: &str, skip_imported: bool, already: &mut Vec<Value>) -> bool {
+    let held = skip_imported.then(|| held_already(s, path)).flatten();
+    let found = held.is_some();
+    already.extend(held);
+    found
+}
+
+/// An import that brought nothing in and has something to say fails with it.
+fn nothing_imported(ids: &[u64], sequences: &[Value], reports: &[Value], errors: &[String]) -> Result<()> {
+    if ids.is_empty() && sequences.is_empty() && reports.is_empty() && !errors.is_empty() {
+        return Err(EngineError::Other(errors.join("; ")));
+    }
+    Ok(())
+}
+
+/// Settings ▸ Media Analysis & Transcription ▸ Automatically transcribe clips, for the items an import added.
+fn transcribe_imported(s: &mut Session, ids: &[u64], errors: &mut Vec<String>) {
+    let ma = &s.prefs.media_analysis;
+    if ma.auto_transcribe && ma.auto_transcribe_scope == "allImported" && !ids.is_empty() {
+        let audio: Vec<u64> = ids.iter().copied().filter(|i| s.project.item(ItemId(*i)).is_some_and(|it| it.has_audio())).collect();
+        if !audio.is_empty() {
+            // without speech-to-text the setting can't act: say so instead of importing
+            // silently untranscribed (#89)
+            let r = crate::transcript::can_transcribe(s).map_err(EngineError::Other).and_then(|()| s.execute("transcript.generate", json!({"items": audio})));
+            if let Err(e) = r {
+                errors.push(format!("transcription: {e}"));
+            }
+        }
+    }
+}
+
 /// `file.import`'s work on `paths`, with the ingest and transcription they start.
 fn import_paths(
     s: &mut Session,
@@ -1788,6 +1820,12 @@ fn import_paths(
     let skip_imported = p.get("skipImported").and_then(Value::as_bool).unwrap_or(false);
     let mut already = Vec::new();
     for path in paths {
+        // A Craft Link file is one item, so one held already is left out; an EffectCraft project
+        // lists compositions and is asked for each time.
+        let craftlink = std::path::Path::new(&path).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("craftlink"));
+        if craftlink && leave_out_held(s, &path, skip_imported, &mut already) {
+            continue;
+        }
         // Craft Link's files go their own way; why one was not linked is reported with its path, as
         // for any other file.
         if let Some((linked, failed)) = import_craft_link(s, &path, bin) {
@@ -1807,9 +1845,12 @@ fn import_paths(
             continue;
         }
         // So does a timeline document or a caption file: neither is a frame.
-        if (as_sequence && !crate::media_browser::is_document(&path)) || (detect && detect_image_sequence(s, &path)) {
-            let imported = import_image_sequence_at_rate(s, &path, bin, image_sequence_rate);
-            match imported {
+        let detected = detect && detect_image_sequence(s, &path);
+        if detected && leave_out_held(s, &path, skip_imported, &mut already) {
+            continue;
+        }
+        if (as_sequence && !crate::media_browser::is_document(&path)) || detected {
+            match import_image_sequence_at_rate(s, &path, bin, image_sequence_rate) {
                 Ok((id, frames, missing)) => {
                     ids.push(id.0);
                     image_sequences.push(json!({"item": id.0, "frames": frames, "missing": missing}));
@@ -1818,8 +1859,7 @@ fn import_paths(
             }
             continue;
         }
-        if skip_imported && let Some(item) = held_already(s, &path) {
-            already.push(item);
+        if leave_out_held(s, &path, skip_imported, &mut already) {
             continue;
         }
         // Media files through the host's reader (no whole-file read) when it has one.
