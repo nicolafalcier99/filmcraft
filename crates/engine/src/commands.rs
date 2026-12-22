@@ -4482,7 +4482,7 @@ fn build() -> Vec<CommandSpec> {
             "Set Effect Parameter",
             [],
             None,
-            r##"{"clip":id,"effect":"motion"|index,"param":str (`position.x` or `position.y` is one coordinate of a point: its first edit gives an animated X and Y keyframes of their own),"mask":n?,"value":num|[x,y]|"#rrggbb"|bool|path|"option name" (a choice takes its index or its name),"time":ticks? (where the keyframe goes when the parameter is animated, kept there even outside the clip; default: the playhead, pinned to the clip, or the keyframe that stands on its frame, less than half a frame away; a parameter that is not animated gets a new static value whatever the time),"keyframe":bool? (true: write a keyframe at `time` and animate the parameter),"fromShown":bool? (true: `value` is where a drag or a step takes what the playhead shows; a keyframe on the playhead's frame but at another time then changes its own value by as much, instead of getting `value`; with `merge` counted from the start of the undo step, so each update of a drag gives where the drag is by now),"interp":"linear|bezier|autoBezier|continuousBezier|hold|easeIn|easeOut"? (new keys only),"merge":bool|key?,"begin":bool?}"##,
+            r##"{"clip":id,"effect":"motion"|index,"param":str (`position.x` or `position.y` is one coordinate of a point: its first edit gives an animated X and Y keyframes of their own),"mask":n?,"value":num|[x,y]|"#rrggbb"|bool|path|"option name" (a choice takes its index or its name),"time":ticks? (where the keyframe goes when the parameter is animated, kept there even outside the clip; default: the playhead, pinned to the clip, or the keyframe that belongs to its frame: the nearest frame, the later one half-way, and inside the clip never a frame off the clip; a parameter that is not animated gets a new static value whatever the time),"keyframe":bool? (true: write a keyframe at `time` and animate the parameter),"fromShown":bool? (true: `value` is where a drag or a step takes what the playhead shows; a keyframe on the playhead's frame but at another time then changes its own value by as much, instead of getting `value`; with `merge` counted from the start of the undo step, so each update of a drag gives where the drag is by now),"interp":"linear|bezier|autoBezier|continuousBezier|hold|easeIn|easeOut"? (new keys only),"merge":bool|key?,"begin":bool?}"##,
             has_seq,
             |s, p| {
                 let c = clip_p(p, "clip").ok_or_else(|| bad("effects.setParam", "need `clip`"))?;
@@ -4571,8 +4571,7 @@ fn build() -> Vec<CommandSpec> {
                         // Stabilize press analyses again
                         e.analysis = None;
                     }
-                    // the parameter's definition (a mask's own parameters have none)
-                    let def = if mask_arg.is_none() { e.def().and_then(|d| d.param(&pid)) } else { None };
+                    let def = crate::param_target::def(e, mask_arg, &pid);
                     // a choice takes its option name as well as its index, as transition parameters do
                     let val = match (def.map(|d| &d.kind), &val) {
                         (Some(filmcraft_project::ParamKind::Choice(opts)), Value::String(name)) => {
@@ -5296,8 +5295,6 @@ fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
             _ => None,
         };
         let (index, e) = index.and_then(|i| Some((i, it.effects.get_mut(i)?))).ok_or_else(|| bad("keyframe", "no such effect"))?;
-        // the parameter's hard range, as `effects.setParam` checks it (a mask's own parameters have no definition)
-        let range = if p.get("mask").is_none_or(Value::is_null) { e.def().and_then(|d| d.param(&pid)).and_then(ParamDef::range) } else { None };
         if p.get("mask").is_none_or(Value::is_null) {
             // a parameter the instance does not store starts from its default, as `effects.toggleAnimation` has it
             if op == "add"
@@ -5308,6 +5305,10 @@ fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
             }
             blur.set_by_hand(e, index, &pid);
         }
+        let mask = u64_p(p, "mask").map(|m| m as usize);
+        let def = crate::param_target::def(e, mask, &pid);
+        // the parameter's hard range, as `effects.setParam` checks it
+        let range = def.and_then(ParamDef::range);
         let no_key = || bad("keyframe", "no keyframe at that time");
         // `v` as a value of the kind of `like`, refused outside the range
         let allowed = |like: &ParamValue, v: &Value| {
@@ -5319,8 +5320,6 @@ fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
                 _ => Ok(v),
             }
         };
-        let mask = u64_p(p, "mask").map(|m| m as usize);
-        let def = crate::param_target::def(e, mask, &pid);
         crate::param_target::edit(e, mask, &pid, |prm| match op {
             "add" => {
                 // toggle: remove the keyframe on the playhead's frame, else add one

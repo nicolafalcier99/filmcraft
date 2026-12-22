@@ -291,7 +291,8 @@ fn apply_props(
         }
         let prm = param_entry(e, id).ok_or_else(|| bad("graphics.set", format!("no property `{k}`")))?;
         let pv = to_param(&prm.value, id, v).ok_or_else(|| bad("graphics.set", format!("`{k}`: value has the wrong type")))?;
-        let old = prm.value_at(mt);
+        // what the new text goes on from: a later update of a step from what the one before it wrote
+        let old = prm.value_at(if start.is_some() { time(prm) } else { mt });
         if let Some(start) = start.and_then(|e| e.param(id)) {
             prm.rewind_beside(start, mt, time);
         }

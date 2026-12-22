@@ -1,4 +1,4 @@
-//! The keyframe on the playhead's frame: the nearest one less than half a frame away, whichever side of it.
+//! The keyframe on the playhead's frame: the nearest of those that belong to it, whichever side of it.
 use crate::Session;
 use filmcraft_project::{ClipId, Param, ParamValue, TrackItem};
 use filmcraft_time::{FrameRate, Tick};
@@ -310,6 +310,73 @@ fn a_drag_moves_the_key_by_its_way_and_a_typed_coordinate_leaves_the_other_one()
     assert_eq!(spot.read(&s).keyframes[0].value, ParamValue::Float(100.0));
 }
 
+/// A field of one coordinate gives the other one, through its whole drag, as it was shown when the drag began. The
+/// keyframe beside the frame keeps its own, also where slopes make the way to it depend on both.
+#[test]
+fn a_drag_of_one_coordinate_never_moves_the_other_one() {
+    for (on_title, effect) in [(false, "motion"), (true, "graphic_text")] {
+        for (i, sloped) in [(0, true), (1, true), (0, false)] {
+            let what = format!("{effect}, coordinate {i}, slopes {sloped}");
+            let (mut s, spot, frame) = keyed(on_title, effect, "position", Some([json!([400.0, 200.0]), json!([800.0, 400.0])]), false);
+            s.edit_sequence("test", |q, _, _| {
+                let it = q.find_item_mut(spot.clip).unwrap().1;
+                let early = it.effect_time_at(frame) - Tick(filmcraft_time::TICKS_PER_SECOND / 2);
+                let prm = it.effects[spot.effect].param_mut("position").unwrap();
+                prm.put_keyframe(early, ParamValue::Vec2(filmcraft_geom::Vec2::new(0.0, 0.0)));
+                if sloped {
+                    prm.set_interpolations(&[0, 1], filmcraft_project::Interpolation::Bezier);
+                }
+                Ok(())
+            })
+            .unwrap();
+            let own = |s: &Session| {
+                let v = spot.read(s).keyframes[1].value.as_vec2().unwrap();
+                [v.x, v.y]
+            };
+            let shown = spot.read(&s).vec2_at(item(&s, spot.clip).effect_time_at(frame));
+            let (was, steps) = (own(&s), s.history.undo.len());
+            assert_ne!([shown.x, shown.y], was, "the premise, {what}");
+            for update in 0..30 {
+                let mut value = [shown.x, shown.y];
+                value[i] += f64::from(update);
+                let mut p = if on_title {
+                    json!({"clip": spot.clip.0, "layer": 0, "props": {"position": value}, "merge": true})
+                } else {
+                    spot.on(json!({"value": value, "merge": true}))
+                };
+                p["begin"] = json!(update == 0);
+                s.execute(if on_title { "graphics.set" } else { "effects.setParam" }, p).unwrap();
+                assert_eq!(own(&s)[1 - i], was[1 - i], "{what}, update {update}");
+                assert!(update == 0 || own(&s)[i] == value[i], "{what}, update {update}");
+            }
+            assert_eq!(s.history.undo.len(), steps + 1, "{what}");
+        }
+    }
+}
+
+/// Text typed into the keyframe beside the frame, a letter at a time: the letters that were there keep their styles.
+#[test]
+fn typing_into_the_key_beside_the_frame_keeps_the_styles_on_their_letters() {
+    let (mut s, spot, _) = keyed(true, "graphic_text", "text", Some([json!("Later"), json!("Last")]), false);
+    s.edit_sequence("test", |q, _, _| {
+        let it = q.find_item_mut(spot.clip).unwrap().1;
+        let prm = it.effects[spot.effect].param_mut("text").unwrap();
+        let first = prm.keyframes[0].time - Tick(filmcraft_time::TICKS_PER_SECOND / 4);
+        prm.put_keyframe(first, ParamValue::Text("Old".into()));
+        Ok(())
+    })
+    .unwrap();
+    // the last letter of what is shown
+    s.execute("graphics.setCharStyle", json!({"clip": spot.clip.0, "layer": 0, "start": 2, "end": 3, "style": {"bold": true}})).unwrap();
+    for (i, text) in ["xOld", "xyOld", "xyzOld"].into_iter().enumerate() {
+        s.execute("graphics.setText", json!({"clip": spot.clip.0, "layer": 0, "text": text, "merge": "typing", "begin": i == 0})).unwrap();
+        assert_eq!(spot.read(&s).keyframes[1].value, ParamValue::Text(text.into()));
+        let runs = &item(&s, spot.clip).effects[spot.effect].layer.as_ref().unwrap().runs;
+        let bold: Vec<bool> = (0..text.len()).map(|at| filmcraft_project::graphic_design::char_style_at(runs, at).faux_bold == Some(true)).collect();
+        assert_eq!(bold, (0..text.len()).map(|at| at == text.len() - 1).collect::<Vec<_>>(), "{text}: {runs:?}");
+    }
+}
+
 /// Without any time the kind of keyframe changes on the playhead's frame, where the button finds it.
 #[test]
 fn the_kind_of_the_key_beside_the_frame_changes_without_a_time() {
@@ -418,4 +485,40 @@ fn a_keyframe_is_not_set_outside_the_range() {
     assert_eq!((spot.read(&s), s.history.undo.len()), (was, steps), "none of them changed anything");
     s.execute("effects.setKeyframe", spot.on(json!({"mediaTime": a.0, "value": max}))).unwrap();
     assert_eq!(spot.read(&s).keyframes[0].value, ParamValue::Float(max));
+}
+
+/// The numbers of a mask have a range too, and both commands refuse one outside it; the path has none.
+#[test]
+fn a_masks_numbers_are_not_set_outside_their_range() {
+    for (param, outside) in [("opacity", [150.0, -1.0]), ("feather", [10_001.0, -1.0]), ("expansion", [10_001.0, -10_001.0])] {
+        let (mut s, spot, _) = keyed(false, "opacity", if param == "opacity" { "feather" } else { param }, Some([json!(40.0), json!(80.0)]), false);
+        let spot = Spot { param, mask: true, ..spot };
+        if param == "opacity" {
+            s.execute("effects.addKeyframe", spot.on(json!({}))).unwrap();
+        }
+        let (was, steps) = (spot.read(&s), s.history.undo.len());
+        let key = was.key_times()[0].0;
+        for value in outside {
+            for (command, more) in [
+                ("effects.setParam", json!({"value": value})),
+                ("effects.setParam", json!({"value": value, "keyframe": true, "time": 0})),
+                ("effects.setKeyframe", json!({"mediaTime": key, "value": value})),
+            ] {
+                let refused = s.execute(command, spot.on(more)).expect_err(command).to_string();
+                assert!(refused.contains("must be between"), "{command} {param} {value}: {refused}");
+            }
+        }
+        assert_eq!((spot.read(&s), s.history.undo.len()), (was, steps), "{param}: none of them changed anything");
+        s.execute("effects.setKeyframe", spot.on(json!({"mediaTime": key, "value": 60.0}))).unwrap();
+        assert_eq!(spot.read(&s).keyframes[0].value, ParamValue::Float(60.0), "{param}");
+    }
+    let (mut s, spot, _) = keyed(false, "opacity", "path", None, false);
+    let path = |x: f64| json!({"closed": true, "vertices": [{"p": [x, 0.0]}, {"p": [x + 50.0, 0.0]}, {"p": [x, 50.0]}]});
+    let key = spot.read(&s).key_times()[0].0;
+    for (command, more, x) in [("effects.setParam", json!({}), 10.0), ("effects.setKeyframe", json!({"mediaTime": key}), 20.0)] {
+        let mut p = spot.on(more);
+        p["value"] = path(x);
+        s.execute(command, p).unwrap();
+        assert_eq!(spot.read(&s).keyframes[0].value.as_path().unwrap().vertices[0].p.x, x, "{command}");
+    }
 }
