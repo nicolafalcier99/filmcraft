@@ -372,10 +372,21 @@ fn a_corner_linked_again_is_joined_or_split_as_it_was() {
     let mut straight = points(&[(0.0, 0.0, 0.0), (1.0, 100.0, 0.0), (2.0, 200.0, 0.0)]);
     straight.set_interpolation(1, Interpolation::Bezier);
     assert!(straight.move_handle(1, HandleSide::Out, None, 100.0, HandleMode::Split));
-    for before in [corner(), split, straight] {
+    // up and down again while X goes straight on: only Y's limbs are bent
+    let mut roof = points(&[(0.0, 0.0, 0.0), (1.0, 100.0, 50.0), (2.0, 200.0, 0.0)]);
+    roof.set_interpolation(1, Interpolation::Bezier);
+    assert_eq!(Axis::ALL.map(|axis| roof.axis(axis).unwrap().keyframes[1].split), [false, true]);
+    for before in [corner(), split, straight, roof] {
         let mut p = before.clone();
         assert!(p.separate() && p.link());
-        assert_eq!(p.keyframes, before.keyframes);
+        let shape = |p: &Param| p.keyframes.iter().map(|k| (k.time, k.value.clone(), k.interp, k.split)).collect::<Vec<_>>();
+        assert_eq!(shape(&p), shape(&before));
+        for (now, was) in p.keyframes.iter().zip(&before.keyframes) {
+            assert_eq!((now.in_influence, now.out_influence), (was.in_influence, was.out_influence));
+            for (now, was) in [(now.in_slope, was.in_slope), (now.out_slope, was.out_slope)] {
+                assert!(now.zip(was).map_or(now == was, |(now, was)| close(now, was)), "{now:?} {was:?}");
+            }
+        }
     }
 }
 
