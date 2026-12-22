@@ -166,24 +166,41 @@ fn source_size(s: &Session, clip: ClipId) -> (f64, f64) {
     (w as f64, h as f64)
 }
 
+/// When an edit of a mask happens: at an explicit time, or in the keyframe on the playhead's frame.
+struct MaskTime<'a> {
+    media: Tick,
+    clock: Option<&'a filmcraft_project::KeyClock<'a>>,
+}
+
+impl MaskTime<'_> {
+    fn time_in(&self, param: &filmcraft_project::Param) -> Tick {
+        self.clock.and_then(|clock| clock.here(param)).unwrap_or(self.media)
+    }
+}
+
 /// Run `f` on the addressed mask as one undoable edit. `f` gets the mask and the clip (media) time
 /// of the edit.
-fn edit_mask<R>(s: &mut Session, p: &Value, label: &str, f: impl FnOnce(&mut Mask, Tick) -> Result<R>) -> Result<R> {
+fn edit_mask<R>(s: &mut Session, p: &Value, label: &str, f: impl FnOnce(&mut Mask, MaskTime) -> Result<R>) -> Result<R> {
     let clip = target_clip(s, p)?;
     let sel = s.state.selected_mask;
-    let ph = time_p(s, p, "").unwrap_or(s.playhead());
+    let explicit = time_p(s, p, "");
+    let ph = explicit.unwrap_or(s.playhead());
+    let rate = s.sequence_rate();
     let eff = p.get("effect").cloned();
     let mask_i = u64_p(p, "mask").map(|m| m as usize).or(sel.filter(|x| x.clip == clip).map(|x| x.mask));
     let seq_id = s.state.active_sequence.ok_or(EngineError::NoSequence)?;
     let body = move |pr: &mut filmcraft_project::Project, _: &mut crate::EditorState| -> Result<R> {
         let q = pr.sequence_mut(seq_id).ok_or(EngineError::NoSequence)?;
         let (_, it) = q.find_item_mut(clip).ok_or(filmcraft_edit::EditError::NoItem(clip))?;
-        let mt = it.effect_time_at(ph.clamp(it.start, it.end() - Tick(1)));
+        let media = it.effect_time_at(ph.clamp(it.start, it.end() - Tick(1)));
+        let placed = it.clone();
+        let clock = placed.key_clock(ph, rate);
+        let at = MaskTime { media, clock: explicit.is_none().then_some(&clock) };
         let ei = effect_index(&it.effects, eff.as_ref(), sel, clip).ok_or_else(|| bad(label, "no such effect on clip"))?;
         let e = &mut it.effects[ei];
         let mi = mask_i.ok_or_else(|| bad(label, "need `mask`"))?;
         let m = e.masks.get_mut(mi).ok_or_else(|| bad(label, format!("no mask {mi}")))?;
-        f(m, mt)
+        f(m, at)
     };
     if bool_p(p, "begin").unwrap_or(false) {
         s.history.merge_key = None;
@@ -289,7 +306,8 @@ fn set(s: &mut Session, p: &Value) -> Result<Value> {
     let name = str_p(p, "name").map(str::to_string);
     let inverted = bool_p(p, "inverted");
     let nums: Vec<(&str, f64)> = ["feather", "opacity", "expansion"].into_iter().filter_map(|k| f64_p(p, k).map(|v| (k, v))).collect();
-    edit_mask(s, p, "Change Mask", move |m, t| {
+    edit_mask(s, p, "Change Mask", move |m, at| {
+        let t = at.time_in(&m.path);
         if let Some(n) = name {
             m.name = n;
         }
@@ -309,7 +327,7 @@ fn set(s: &mut Session, p: &Value) -> Result<Value> {
                 _ => v,
             };
             if let Some(prm) = m.param_mut(k) {
-                prm.set_at(t, ParamValue::Float(v));
+                prm.set_at(at.time_in(prm), ParamValue::Float(v));
             }
         }
         if let Some(path) = path {
@@ -332,7 +350,8 @@ fn move_vertex(s: &mut Session, p: &Value) -> Result<Value> {
     if to.is_none() && delta.is_none() {
         return Err(bad("masks.moveVertex", "need `to` or `delta`"));
     }
-    edit_mask(s, p, "Move Mask Vertex", move |m, t| {
+    edit_mask(s, p, "Move Mask Vertex", move |m, at| {
+        let t = at.time_in(&m.path);
         let mut path = m.path_at(t);
         let v = path.vertices.get_mut(vi).ok_or_else(|| bad("masks.moveVertex", format!("no vertex {vi}")))?;
         match handle.as_str() {
@@ -377,7 +396,8 @@ fn move_vertices(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad(ID, "`vertices` moves points by `delta`"));
     }
     let d = p.get("delta").and_then(pt).ok_or_else(|| bad(ID, "need `delta`"))?;
-    edit_mask(s, p, "Move Mask Vertex", move |m, t| {
+    edit_mask(s, p, "Move Mask Vertex", move |m, at| {
+        let t = at.time_in(&m.path);
         let mut path = m.path_at(t);
         for &vi in &only {
             let v = path.vertices.get_mut(vi).ok_or_else(|| bad(ID, format!("no vertex {vi}")))?;
@@ -391,7 +411,8 @@ fn move_vertices(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn translate(s: &mut Session, p: &Value) -> Result<Value> {
     let d = p.get("delta").and_then(pt).ok_or_else(|| bad("masks.translate", "need `delta`"))?;
-    edit_mask(s, p, "Move Mask", move |m, t| {
+    edit_mask(s, p, "Move Mask", move |m, at| {
+        let t = at.time_in(&m.path);
         let path = m.path_at(t).transformed(&Affine::translate(d.x, d.y));
         set_path_at(m, t, path);
         Ok(())
@@ -402,7 +423,8 @@ fn translate(s: &mut Session, p: &Value) -> Result<Value> {
 fn add_vertex(s: &mut Session, p: &Value) -> Result<Value> {
     let after = u64_p(p, "after").ok_or_else(|| bad("masks.addVertex", "need `after`"))? as usize;
     let at = p.get("at").and_then(pt).ok_or_else(|| bad("masks.addVertex", "need `at`"))?;
-    edit_mask(s, p, "Add Mask Vertex", move |m, t| {
+    edit_mask(s, p, "Add Mask Vertex", move |m, when| {
+        let t = when.time_in(&m.path);
         let n = m.path_at(t).vertices.len();
         // clamp against the length before any insertion, so the index stays valid in the grown path
         let i = (after + 1).min(n);
@@ -440,7 +462,8 @@ fn add_vertex(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn remove_vertex(s: &mut Session, p: &Value) -> Result<Value> {
     let vi = u64_p(p, "vertex").ok_or_else(|| bad("masks.removeVertex", "need `vertex`"))? as usize;
-    edit_mask(s, p, "Delete Mask Vertex", move |m, t| {
+    edit_mask(s, p, "Delete Mask Vertex", move |m, at| {
+        let t = at.time_in(&m.path);
         if m.path_at(t).len() <= 3 {
             return Err(bad("masks.removeVertex", "a mask keeps at least 3 vertices"));
         }
@@ -469,7 +492,8 @@ fn drop_all(m: &mut Mask, _t: Tick, f: impl Fn(&mut MaskPath)) {
 
 fn toggle_smooth(s: &mut Session, p: &Value) -> Result<Value> {
     let vi = u64_p(p, "vertex").ok_or_else(|| bad("masks.toggleVertexSmooth", "need `vertex`"))? as usize;
-    edit_mask(s, p, "Convert Mask Vertex", move |m, t| {
+    edit_mask(s, p, "Convert Mask Vertex", move |m, at| {
+        let t = at.time_in(&m.path);
         let mut path = m.path_at(t);
         let n = path.vertices.len();
         if vi >= n {
@@ -511,7 +535,8 @@ fn round_corners(s: &mut Session, p: &Value) -> Result<Value> {
             Some(out)
         }
     };
-    let rounded = edit_mask(s, p, "Round Mask Corners", move |m, t| {
+    let rounded = edit_mask(s, p, "Round Mask Corners", move |m, at| {
+        let t = at.time_in(&m.path);
         let mut corners = m.path_at(t).roundable_corners();
         if let Some(only) = &only {
             corners.retain(|i| only.binary_search(i).is_ok());

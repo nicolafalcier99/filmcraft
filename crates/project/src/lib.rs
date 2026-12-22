@@ -16,6 +16,7 @@ pub mod find;
 pub mod graphic;
 pub mod graphic_design;
 pub mod gtemplate;
+mod key_clock;
 pub mod keyframe;
 mod marker_color;
 pub use marker_color::HexColor;
@@ -41,6 +42,7 @@ pub use effect::{EffectDef, EffectInstance, EffectKind, ParamDef, ParamKind, eff
 pub use essential::{AudioType, EssentialSound};
 pub use find::{FindOp, FindQuery, FindRow, SearchBin};
 pub use graphic_design::{CharStyle, GraphicMeta, LayerExtra, Pin, PinTarget, Roll, RollMode, SourceGraphic, StyleRun};
+pub use key_clock::KeyClock;
 pub use keyframe::{Axis, HandleMode, HandleSide, Interpolation, Keyframe, Limb, Param, ParamValue};
 pub use mask::{Mask, MaskMode, MaskPath, MaskVertex, TrackMethod};
 pub use mixer::{AutomationMode, InputMap, MixerStrip, TrackSend};

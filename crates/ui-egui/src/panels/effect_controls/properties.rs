@@ -29,7 +29,7 @@ fn command(app: &mut FilmcraftApp, name: &str, params: serde_json::Value) -> boo
     }
 }
 
-fn properties_nav(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &TrackItem, mt: Tick, effect: &str, param: &str) {
+fn properties_nav(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &TrackItem, effect: &str, param: &str) {
     let p = it.effect(effect).and_then(|e| e.param(param));
     let nav = p.map(|p| super::key_nav(app, it, p));
     let previous = nav.as_ref().and_then(|nav| nav.previous);
@@ -55,11 +55,8 @@ fn properties_nav(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &
         if it.effect(effect).is_none() && !command(app, "effects.apply", json!({"clips": [clip.0], "effect": effect})) {
             return;
         }
-        // a key between frames is on the playhead's frame but not at its time: delete it by its own time
-        match here.filter(|&k| k != mt) {
-            Some(k) => command(app, "effects.deleteKeyframe", json!({"clip": clip.0, "effect": effect, "param": param, "mediaTime": k.0})),
-            None => command(app, "effects.addKeyframe", json!({"clip": clip.0, "effect": effect, "param": param})),
-        };
+        // the command finds the key on the playhead's frame itself
+        command(app, "effects.addKeyframe", json!({"clip": clip.0, "effect": effect, "param": param}));
     }
 }
 
@@ -162,7 +159,7 @@ fn row(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &TrackItem, 
     let mut field = Field::new(label.to_string());
     if nav {
         // The keyframe navigator at the row's end, so the navigators of a section stand in one column.
-        field = field.trailing(|ui, _| properties_nav(&mut app.borrow_mut(), ui, clip, it, mt, effect, param));
+        field = field.trailing(|ui, _| properties_nav(&mut app.borrow_mut(), ui, clip, it, effect, param));
     }
     field.show(ui, |ui, _| {
         Row::new().show(ui, |ui, _| {

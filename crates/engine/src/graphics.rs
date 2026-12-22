@@ -11,7 +11,7 @@ use filmcraft_geom::Vec2;
 use filmcraft_project::graphic::{
     self, LayerContent, SHAPE_OPTS, ensure_layer_uids, eval_layer, layer_display_name, layer_indices, new_shape_layer, new_text_layer,
 };
-use filmcraft_project::{ClipId, EffectInstance, ItemId, ItemKind, Label, Param, ParamValue, Sequence, TrackKind};
+use filmcraft_project::{ClipId, EffectInstance, ItemId, ItemKind, KeyClock, Label, Param, ParamValue, Sequence, TrackKind};
 use filmcraft_render::graphic_clip::{item_layer_specs, layer_local_bounds, layer_quad, text_layout};
 use filmcraft_time::{Tick, TimeRange};
 use serde_json::{Value, json};
@@ -248,13 +248,21 @@ fn param_entry<'a>(e: &'a mut EffectInstance, id: &str) -> Option<&'a mut Param>
     e.params.get_mut(id)
 }
 
-/// Set properties `props` on layer `e` (keyframe-aware at media time `mt`). Changing the text
+/// Set properties `props` on layer `e` (keyframe-aware at media time `mt`, or at the keyframe on the playhead's frame of
+/// `clock`). Changing the text
 /// keeps per-character styles on their characters.
 ///
 /// With `keyframe`, each property gets a keyframe at `mt` (it becomes animated, the same as
 /// `effects.setParam` with `keyframe: true`) instead of changing its static value when it is not
 /// animated yet; the result lists each such property's keyframe count (#1877).
-fn apply_props(e: &mut EffectInstance, props: &serde_json::Map<String, Value>, mt: Tick, keyframe: bool) -> Result<Vec<(String, usize)>> {
+fn apply_props(
+    e: &mut EffectInstance,
+    props: &serde_json::Map<String, Value>,
+    mt: Tick,
+    clock: Option<&KeyClock>,
+    keyframe: bool,
+) -> Result<Vec<(String, usize)>> {
+    let time = |lane: &Param| clock.and_then(|clock| clock.here(lane)).unwrap_or(mt);
     let mut counts = Vec::new();
     for (k, v) in props {
         if k == "enabled" {
@@ -269,10 +277,10 @@ fn apply_props(e: &mut EffectInstance, props: &serde_json::Map<String, Value>, m
         let pv = to_param(&prm.value, id, v).ok_or_else(|| bad("graphics.set", format!("`{k}`: value has the wrong type")))?;
         let old = prm.value_at(mt);
         if keyframe {
-            prm.put_keyframe(mt, pv.clone());
+            prm.put_keyframe(time(prm), pv.clone());
             counts.push((k.clone(), prm.key_times().len()));
         } else {
-            prm.set_at(mt, pv.clone());
+            prm.set_each_at(mt, pv.clone(), time);
         }
         if let (ParamValue::Text(a), ParamValue::Text(b), "text") = (&old, &pv, id)
             && let Some(x) = e.layer.as_mut()
@@ -283,7 +291,7 @@ fn apply_props(e: &mut EffectInstance, props: &serde_json::Map<String, Value>, m
     Ok(counts)
 }
 
-/// Set properties `props` on a layer (keyframe-aware at time `tl`). Changing the text keeps
+/// Set properties `props` on a layer (keyframe-aware at time `tl`; `None`: the playhead). Changing the text keeps
 /// per-character styles on their characters. `merge` folds consecutive calls with the same key
 /// into one undo step (a drag is one undoable change, like `effects.setParam`).
 pub(crate) fn set_props(
@@ -291,7 +299,7 @@ pub(crate) fn set_props(
     clip: ClipId,
     eidx: usize,
     props: &serde_json::Map<String, Value>,
-    tl: Tick,
+    tl: Option<Tick>,
     label: &str,
     merge: Option<&str>,
 ) -> Result<()> {
@@ -306,7 +314,7 @@ pub(crate) fn set_props_keyed(
     clip: ClipId,
     eidx: usize,
     props: &serde_json::Map<String, Value>,
-    tl: Tick,
+    tl: Option<Tick>,
     label: &str,
     merge: Option<&str>,
     keyframe: bool,
@@ -321,19 +329,22 @@ fn set_props_on(
     s: &mut Session,
     targets: &[(ClipId, usize)],
     props: &serde_json::Map<String, Value>,
-    tl: Tick,
+    tl: Option<Tick>,
     label: &str,
     merge: Option<&str>,
     keyframe: bool,
 ) -> Result<Vec<(String, usize)>> {
     let props = props.clone();
     let mut counts = Vec::new();
+    let (playhead, rate) = (s.playhead(), s.sequence_rate());
     s.edit_sequence_as(label, merge, |q, _, _| {
         for (i, &(clip, eidx)) in targets.iter().enumerate() {
             let (_, it) = q.find_item_mut(clip).ok_or(filmcraft_edit::EditError::NoItem(clip))?;
-            let mt = it.source_time_at(tl.clamp(it.start, it.end() - Tick(1)));
+            let mt = it.source_time_at(tl.unwrap_or(playhead).clamp(it.start, it.end() - Tick(1)));
+            let placed = it.clone();
+            let clock = placed.key_clock(playhead, rate);
             let e = it.effects.get_mut(eidx).ok_or_else(|| bad("graphics.set", "no such layer"))?;
-            let c = apply_props(e, &props, mt, keyframe)?;
+            let c = apply_props(e, &props, mt, tl.is_none().then_some(&clock), keyframe)?;
             if i == 0 {
                 counts = c;
             }
@@ -362,7 +373,7 @@ fn set_text_type(s: &mut Session, p: &Value) -> Result<Value> {
         Some(ItemKind::Graphic { width, height, .. }) => (*width, *height),
         _ => (seq.settings.width, seq.settings.height),
     };
-    let ph = s.playhead();
+    let (ph, rate) = (s.playhead(), s.sequence_rate());
     let mt = it.source_time_at(ph.clamp(it.start, it.end() - Tick(1)));
     let spec = it.effects.get(ei).and_then(|e| eval_layer(e, mt, size)).ok_or_else(|| bad(ID, "no such layer"))?;
     let LayerContent::Text(tp) = &spec.content else { return Err(bad(ID, "not a text layer")) };
@@ -410,8 +421,10 @@ fn set_text_type(s: &mut Session, p: &Value) -> Result<Value> {
     };
     s.edit_sequence("Text Layer Type", |q, _, _| {
         let (_, it) = q.find_item_mut(clip).ok_or(filmcraft_edit::EditError::NoItem(clip))?;
+        let placed = it.clone();
+        let clock = placed.key_clock(ph, rate);
         let e = it.effects.get_mut(ei).ok_or_else(|| bad(ID, "no such layer"))?;
-        apply_props(e, &props, mt, false)?;
+        apply_props(e, &props, mt, Some(&clock), false)?;
         if let Some(a) = param_entry(e, "anchor") {
             a.map_values(|v| match v.as_vec2() {
                 Some(a) => ParamValue::Vec2(Vec2::new(a.x + shift.0 as f64, a.y + shift.1 as f64)),
@@ -526,10 +539,12 @@ fn layers_p(s: &Session, clip: ClipId, p: &Value) -> Result<Vec<usize>> {
 }
 
 pub(crate) fn move_layers(s: &mut Session, clip: ClipId, moves: Vec<(usize, Vec2)>, label: &str) -> Result<()> {
-    let tl = s.playhead();
+    let (tl, rate) = (s.playhead(), s.sequence_rate());
     s.edit_sequence(label, |q, _, _| {
         let (_, it) = q.find_item_mut(clip).ok_or(filmcraft_edit::EditError::NoItem(clip))?;
         let mt = it.source_time_at(tl.clamp(it.start, it.end() - Tick(1)));
+        let placed = it.clone();
+        let clock = placed.key_clock(tl, rate);
         // how far each moving layer goes, by uid, before anything changes
         let deltas: Vec<(u64, f64, f64)> = moves
             .iter()
@@ -544,7 +559,7 @@ pub(crate) fn move_layers(s: &mut Session, clip: ClipId, moves: Vec<(usize, Vec2
             let Some(e) = it.effects.get_mut(*ei) else { continue };
             let Some(prm) = e.params.get_mut("position") else { continue };
             let old = prm.value_at(mt).as_vec2().unwrap_or(*pos);
-            prm.set_at(mt, ParamValue::Vec2(*pos));
+            prm.set_each_at(mt, ParamValue::Vec2(*pos), |lane| clock.here(lane).unwrap_or(mt));
             // a pinned layer keeps following its target from its new place: its offsets change
             // by how much further it moved than its target (when both move, by
             // the same delta (a drag) nothing changes; by different ones (Align, Distribute),
@@ -644,12 +659,15 @@ fn align_clips(s: &mut Session, clips: &[ClipId], how: &str, mode: AlignTo) -> R
         };
         moves.extend(clips.get(*i).map(|c| (*c, Vec2::new(pos.x + dx, pos.y + dy))));
     }
+    let rate = s.sequence_rate();
     s.edit_sequence("Align Clips", |q, _, _| {
         for (c, pos) in &moves {
             let Some((_, it)) = q.find_item_mut(*c) else { continue };
             let mt = at(it);
+            let placed = it.clone();
+            let clock = placed.key_clock(t, rate);
             if let Some(prm) = it.effects.iter_mut().find(|e| e.effect == "motion").and_then(|e| e.params.get_mut("position")) {
-                prm.set_at(mt, ParamValue::Vec2(*pos));
+                prm.set_each_at(mt, ParamValue::Vec2(*pos), |lane| clock.here(lane).unwrap_or(mt));
             }
         }
         Ok(())
@@ -1089,7 +1107,7 @@ pub fn commands() -> Vec<CommandSpec> {
                 if shape == "polygon"
                     && let Some(n) = f64_p(p, "sides")
                 {
-                    apply_props(&mut layer, &serde_json::Map::from_iter([("sides".into(), json!(n))]), Tick::ZERO, false)?;
+                    apply_props(&mut layer, &serde_json::Map::from_iter([("sides".into(), json!(n))]), Tick::ZERO, None, false)?;
                 }
                 let into = u64_p(p, "clip").map(ClipId).filter(|c| s.active_sequence().is_some_and(|q| is_graphic(s, q, *c)));
                 let (clip, layer_i) = match into {
@@ -1114,8 +1132,7 @@ pub fn commands() -> Vec<CommandSpec> {
             }
             let mut props = serde_json::Map::new();
             props.insert("text".into(), Value::String(text));
-            let ph = s.playhead();
-            set_props(s, clip, ei, &props, ph, "Edit Text", Some(merge.as_str()))?;
+            set_props(s, clip, ei, &props, None, "Edit Text", Some(merge.as_str()))?;
             Ok(Value::Null)
         }),
         spec(
@@ -1141,7 +1158,7 @@ pub fn commands() -> Vec<CommandSpec> {
                 };
                 let targets = clips.iter().map(|&c| layer_effect_index(s, c, p).map(|(_, ei)| (c, ei))).collect::<Result<Vec<_>>>()?;
                 let props = p.get("props").and_then(Value::as_object).ok_or_else(|| bad("graphics.set", "need `props`"))?.clone();
-                let tl = time_p(s, p, "").unwrap_or_else(|| s.playhead());
+                let tl = time_p(s, p, "");
                 // `merge`: a drag of a property is one undo step; `begin` starts a new one (#201)
                 let key = targets.iter().map(|(c, ei)| format!("{}:{ei}", c.0)).collect::<Vec<_>>().join(",");
                 let merge = merge_key_p(p, || format!("graphics.set:{key}"));

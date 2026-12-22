@@ -41,8 +41,7 @@ pub(crate) fn list_width(requested: f32, width: f32) -> f32 {
 
 /// Timeline time at which the clip shows media time `m` (where a keyframe sits in the sequence).
 pub(crate) fn timeline_time_of(it: &TrackItem, m: Tick) -> Tick {
-    let offset = if it.reverse { it.source_out() - m - Tick(1) } else { m - it.source_in };
-    it.start + Tick((offset.0 as f64 / it.speed.abs().max(1e-6)).round() as i64)
+    it.timeline_time_of(m)
 }
 
 #[cfg(test)]
@@ -85,35 +84,12 @@ pub(crate) struct KeyNav {
     pub(crate) here: Option<Tick>,
 }
 
-/// Whether the key of `it` at media time `k` stands on frame `frame`: at the media time the clip shows there, or between
-/// it and the next frame's. An audio clip moved by part of a frame puts its keys between frames, where the playhead,
-/// which stands on frames, never is.
-fn stands_on(it: &TrackItem, rate: FrameRate, frame: i64, k: Tick) -> bool {
-    let mt = effect_time_now(it, rate.tick_of(frame), rate);
-    // the media time at the next frame: before `mt` in a reversed clip, `mt` itself in a held frame or past the clip
-    let after = effect_time_now(it, rate.tick_of(frame.saturating_add(1)), rate);
-    k == mt || (k > mt.min(after) && k < mt.max(after))
-}
-
-/// The frame the key of `it` at media time `k` stands on, where Next and Previous put the playhead. Its time in the
-/// sequence is worked back from its media time, rounded: on a slowed clip that can come out a tick before the frame the
-/// key was made on, so the frame beside it is taken when the key stands there. A key off the clip stands on none of its
-/// frames and keeps the frame its time falls in.
-fn key_frame(it: &TrackItem, rate: FrameRate, k: Tick) -> i64 {
-    let frame = rate.frame_at(timeline_time_of(it, k));
-    [frame, frame.saturating_add(1), frame.saturating_sub(1)].into_iter().find(|&f| stands_on(it, rate, f, k)).unwrap_or(frame)
-}
-
-/// The keys of `p` on `it` around the playhead. Next and Previous step by the keys' frames, in the order the lane draws
-/// them (a reversed clip's last media time first), so each press reaches the next key and goes on from it.
+/// The keys of `p` on `it` around the playhead, by the rule the commands follow ([`filmcraft_project::KeyClock`]). Next
+/// and Previous step by the keys' frames, in the order the lane draws them (a reversed clip's last media time first), so
+/// each press reaches the next key and goes on from it.
 pub(crate) fn key_nav(app: &FilmcraftApp, it: &TrackItem, p: &Param) -> KeyNav {
-    let (ph, rate) = (app.session.playhead(), app.session.sequence_rate());
-    let (now, mt) = (rate.frame_at(ph), effect_time_now(it, ph, rate));
-    let here = p.keyframes.iter().map(|k| k.time).filter(|&k| stands_on(it, rate, now, k)).min_by_key(|&k| (k - mt).abs());
-    let frames = || p.keyframes.iter().map(|k| key_frame(it, rate, k.time));
-    let previous = frames().filter(|&f| f < now).max().map(|f| rate.tick_of(f));
-    let next = frames().filter(|&f| f > now).min().map(|f| rate.tick_of(f));
-    KeyNav { previous, next, here }
+    let clock = it.key_clock(app.session.playhead(), app.session.sequence_rate());
+    KeyNav { previous: clock.previous(p), next: clock.next(p), here: clock.here(p) }
 }
 
 /// Edit ▸ Select All (⌘A) with Effect Controls focused selects every keyframe the panel shows
@@ -988,6 +964,60 @@ mod uniform_scale_tests {
         // Transform (`gpufx`, `vfx::distort`): the stored value, missing or non-boolean = off
         for ((case, it), render) in variants(transform).into_iter().zip([true, false, false]) {
             assert_eq!(keys::uniform_scale_ignores(&it, &it.effects[transform], "scale_width", mt), render, "transform ({case})");
+        }
+    }
+}
+
+#[cfg(test)]
+mod key_nav_tests {
+    use super::*;
+
+    /// A key belongs to the frame nearest to it: the diamond is filled there, and stepping reaches every such frame.
+    #[test]
+    fn stepping_through_keys_beside_frames_reaches_each_of_their_frames() {
+        for (speed, reverse) in [(1.0, false), (1.0, true), (0.5, false), (2.0, true)] {
+            let mut s = filmcraft_engine::Session::default();
+            s.execute("file.openDemoProject", json!({})).unwrap();
+            let rate = s.sequence_rate();
+            let q = s.active_sequence().unwrap();
+            let clip = q.audio_tracks.iter().flat_map(|t| &t.items).find(|it| it.name == "Ambient_Score.wav").unwrap().id;
+            s.edit_sequence("test speed", |q, _, _| {
+                let it = q.find_item_mut(clip).unwrap().1;
+                (it.speed, it.reverse) = (speed, reverse);
+                Ok(())
+            })
+            .unwrap();
+            let it = s.active_sequence().unwrap().find_item(clip).unwrap().1.clone();
+            let near = Tick::from_seconds_f64(0.004);
+            let first = rate.frame_at(it.start);
+            let at = |frame: i64| rate.tick_of(first + frame);
+            // beside the first and the last frame, 4 ms before and after a frame, one frame apart, and two in one frame
+            let last = rate.frame_at(it.end() - Tick(1)) - first;
+            let times = [at(0) + near, at(10) - near, at(20) + near, at(21) + near, at(30) - near, at(30) + near, at(last) - near];
+            for t in times {
+                s.execute("effects.addKeyframe", json!({"clip": clip.0, "effect": "volume", "param": "level", "time": t.0})).unwrap();
+            }
+            s.execute("playhead.set", json!({"time": at(0).0})).unwrap();
+            let mut app = FilmcraftApp::new(s, &egui::Context::default());
+            let nav = |app: &FilmcraftApp| {
+                let it = app.session.active_sequence().unwrap().find_item(clip).unwrap().1;
+                key_nav(app, it, it.effect("volume").unwrap().param("level").unwrap())
+            };
+            let frames = [0, 10, 20, 21, 30, last];
+            let mut go = |steps: &[i64], next: bool| {
+                for (i, &frame) in steps.iter().enumerate() {
+                    assert_eq!(app.session.playhead(), at(frame), "speed {speed} reverse {reverse} next {next}");
+                    let step = nav(&app);
+                    assert!(step.here.is_some(), "the diamond is filled at {frame}, speed {speed} reverse {reverse}");
+                    let to = if next { step.next } else { step.previous };
+                    assert_eq!(to.is_some(), i + 1 < steps.len());
+                    if let Some(to) = to {
+                        app.session.execute("playhead.set", json!({"time": to.0})).unwrap();
+                    }
+                }
+            };
+            go(&frames, true);
+            go(&frames.iter().rev().copied().collect::<Vec<_>>(), false);
         }
     }
 }

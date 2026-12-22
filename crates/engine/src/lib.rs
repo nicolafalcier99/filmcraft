@@ -1984,6 +1984,8 @@ mod paste_media_tests;
 #[cfg(test)]
 mod place_items_tests;
 #[cfg(test)]
+mod playhead_key_tests;
+#[cfg(test)]
 mod plugins_tests;
 #[cfg(test)]
 mod presets_tests;

@@ -263,16 +263,22 @@ impl Param {
 
     /// Set a value at `t`: updates the static value, or adds/replaces a keyframe when animated.
     pub fn set_at(&mut self, t: Tick, value: ParamValue) {
+        self.set_each_at(t, value, |_| t);
+    }
+
+    /// [`Self::set_at`] of a value seen at `shown`, in the keyframe `time` picks: X and Y can have one at other times.
+    pub fn set_each_at(&mut self, shown: Tick, value: ParamValue, time: impl Fn(&Param) -> Tick) {
         if self.is_separated() {
             let Some(point) = value.as_vec2() else { return };
             for (lane, v) in self.lanes_mut().iter_mut().zip([point.x, point.y]) {
                 // a coordinate that stays gets no keyframe of its own
-                if lane.scalar_at(t) != v {
-                    lane.set_at(t, ParamValue::Float(v));
+                if lane.scalar_at(shown) != v {
+                    lane.set_at(time(lane), ParamValue::Float(v));
                 }
             }
             return;
         }
+        let t = time(self);
         if self.keyframes.is_empty() {
             self.value = value;
             return;

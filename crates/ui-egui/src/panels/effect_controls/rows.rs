@@ -245,7 +245,6 @@ pub(crate) fn effect_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipI
 /// Runs the row events of `out` (twirl, gate, stopwatch, navigator, reset) on `clip`.
 pub(crate) fn handle_events(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &TrackItem, out: &PropertyRowsOutput, build: &RowsBuild) {
     effect_menu(app, ui, clip, it, out, build);
-    let mt = super::effect_time_now(it, app.session.playhead(), app.session.sequence_rate());
     for event in &out.items.events {
         let CollectionEvent::Item(key, event) = event else { continue };
         let Some(pos) = build.infos.iter().position(|row| row.key == *key) else { continue };
@@ -311,14 +310,8 @@ pub(crate) fn handle_events(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: Cli
                         let at = nav.and_then(|nav| if matches!(event, RowEvent::Previous) { nav.previous } else { nav.next });
                         at.map(|at| ("playhead.set", json!({"time": at.0})))
                     }
-                    // a key between frames is on the playhead's frame but not at its time: delete it by its own time
-                    RowEvent::ToggleKey => match p.and_then(|p| super::key_nav(app, it, p).here).filter(|&k| k != mt) {
-                        Some(k) => {
-                            args["mediaTime"] = json!(k.0);
-                            Some(("effects.deleteKeyframe", args))
-                        }
-                        None => Some(("effects.addKeyframe", args)),
-                    },
+                    // the command finds the key on the playhead's frame itself
+                    RowEvent::ToggleKey => Some(("effects.addKeyframe", args)),
                     RowEvent::Reset | RowEvent::LabelDoubleClicked if mask.is_none() => Some(("effects.resetParam", args)),
                     RowEvent::Pressed if mask.is_none() => Some(("effects.select", json!({"clip": clip.0, "effect": idx}))),
                     _ => None,
