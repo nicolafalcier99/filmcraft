@@ -11,6 +11,7 @@ use filmcraft_time::Tick;
 
 fn cx(px_scale: f32) -> FxCtx<'static> {
     FxCtx {
+        speed: 1.0,
         t: Tick::ZERO,
         px_scale,
         mask_scale: px_scale,

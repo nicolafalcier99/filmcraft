@@ -11,6 +11,7 @@ fn render_noise(effect_id: &str, rate: FrameRate, frame: i64, amount: f64) -> Ve
     effect.param_mut("amount").unwrap().value = ParamValue::Float(amount);
     let tick = rate.tick_of(frame);
     let context = FxCtx {
+        speed: 1.0,
         t: tick,
         px_scale: 1.0,
         mask_scale: 1.0,

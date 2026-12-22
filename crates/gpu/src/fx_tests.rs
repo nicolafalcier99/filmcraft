@@ -25,6 +25,7 @@ const FLIPS: f64 = 0.01;
 
 fn cx(t: Tick, px_scale: f32) -> FxCtx<'static> {
     FxCtx {
+        speed: 1.0,
         t,
         px_scale,
         mask_scale: px_scale,
