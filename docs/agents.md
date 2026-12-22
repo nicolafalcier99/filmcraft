@@ -140,6 +140,24 @@ is, to find it again. An explicit `time` keeps its place, outside the clip too, 
 only the playhead (when no `time` is given) is held to the clip's last tick. `effects.deleteKeyframe`
 returns `{"removed": true}` or `{"removed": false}` (no keyframe sat exactly at `mediaTime`).
 
+A keyframe belongs to the frame nearest to it, measured in the sequence's time; one exactly between two frames belongs
+to the later one. Without a `time`, `effects.setParam` and `effects.addKeyframe` work on the keyframe of the playhead's
+frame: `setParam` changes its value and leaves it where it is, `addKeyframe` removes it. Where several share the frame it
+is the one nearest to the playhead. With an explicit `time` only a keyframe at exactly that time counts, so keyframes can
+stand closer together than a frame.
+
+`effects.setKeyframe` shapes the curve at a keyframe. Its `handle` is one limb: `side` (`in` or `out`, in media time),
+`length` (media ticks), `slope` (the parameter's unit per second of media; for a point the speed along its path, never
+below 0) and `mode`. `keep` (the default) moves both limbs of a joined keyframe in one straight line and one limb of a
+split one, `split` moves that limb alone and leaves the keyframe split, `join` puts both back in one line. A limb is never
+longer than the gap to the next keyframe. `effects.setInterpolation` with `bezier` makes the curve flow through the
+keyframe without going past its neighbours.
+
+X and Y of a point such as Motion's `position` are the parameters `position.x` and `position.y` in the keyframe commands.
+The first edit of one of them gives each its own keyframes, in the same undo step and without changing the move.
+`effects.linkCoordinates` (`{"clip": id, "effect": n, "param": "position"}`) puts them back on one set; where the two had
+differently shaped curves, the move between keyframes is the nearest one curve can make.
+
 `motion` has two parameters a clip stores only once they are set: `motion_blur` (bool, off) and `shutter_angle`
 (0 to 360, 180). With the setting `timeline.motionBlurOnKeyframes` on (the default), the edit that makes a clip's
 Motion or a Transform effect move also turns its blur on, at `timeline.motionBlurAngle`; a blur that was set to
