@@ -64,6 +64,8 @@ struct Ctx<'a> {
     now: Moment,
     /// Characters selected with the Type tool in this layer: character properties apply to them.
     range: Option<(usize, usize)>,
+    /// The number of characters that can be selected ([`graphic::styled_chars`]).
+    chars: usize,
     /// A colour well's picker stays open after this pass: the user edits in it, and it keeps the keyboard.
     picker_open: bool,
 }
@@ -143,7 +145,7 @@ impl Ctx<'_> {
     /// The character overrides of each character of the Type-tool selection (empty without one).
     fn selected(&self) -> Vec<CharStyle> {
         let (Some((a, b)), Some(x)) = (self.range, self.e.layer.as_ref()) else { return Vec::new() };
-        range_styles(&x.runs, graphic::text_chars(self.e, self.mt), a, b)
+        range_styles(&x.runs, self.chars, a, b)
     }
     /// Whether the Style row's button for the boolean property `id` (bold, italic, underline,
     /// strikethrough) is on. With a Type-tool selection it is on only when every selected
@@ -271,7 +273,7 @@ impl Ctx<'_> {
                         .automation_key(format!("graphics.prop.{id}.{axis}"))
                         .show(ui);
                     for event in out.edit.events {
-                        let other = other_coordinate(ui.ctx(), control, &event, other);
+                        let other = other_coordinate(ui.ctx(), control, &event, other, self.now.1);
                         let as_point = |value: Option<f64>| {
                             let value = value.unwrap_or(current);
                             if axis == "x" { json!([value, other]) } else { json!([other, value]) }
@@ -581,8 +583,9 @@ pub fn properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                     let e = &it.effects[idx[l]];
                     // a Type-tool selection in this layer: character properties apply to the selected characters
                     let range = session::selection(app, clip.0, l);
+                    let chars = graphic::styled_chars(e, &it.key_clock(ph, app.session.sequence_rate()), mt);
                     let mut cx =
-                        Ctx { clip, layer: l, eidx: idx[l], e, mt, actions: Vec::new(), edits: Vec::new(), now: moment(app), range, picker_open: false };
+                        Ctx { clip, layer: l, eidx: idx[l], e, mt, actions: Vec::new(), edits: Vec::new(), now: moment(app), range, chars, picker_open: false };
                     crate::panels::graphics_templates::responsive_position(app, ui, clip, &it, l);
                     // ---- align and transform
                     show_section(ui, app, "Align and Transform", |ui| {
@@ -974,6 +977,7 @@ mod tests {
             edits: Vec::new(),
             now: Moment::default(),
             range,
+            chars: 11,
             picker_open: false,
         };
         // "Drive" selected: its own colour, size and bold

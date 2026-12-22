@@ -96,7 +96,8 @@ fn number(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &TrackIte
     let mut applied = it.effect(effect).is_some();
     for event in &out.edit.events {
         let v = event.value().copied().flatten().unwrap_or(value);
-        let other = other.map(|(half, seen)| (half, crate::value_edit::other_coordinate(ui.ctx(), id, event, seen)));
+        let playhead = app.session.playhead();
+        let other = other.map(|(half, seen)| (half, crate::value_edit::other_coordinate(ui.ctx(), id, event, seen, playhead)));
         let value = match other {
             Some((0, y)) => json!([v, y]),
             Some((_, x)) => json!([x, v]),

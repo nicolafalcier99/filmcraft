@@ -215,9 +215,22 @@ pub(super) fn audio_channels(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"items": out}))
 }
 
-/// The metadata field in which Modify Timecode keeps the file's own start beside the one the user
-/// set, for its reset and for what must tell the two apart (a proxy's timecode track).
+/// The metadata entry of an item whose start timecode Modify Timecode has set: the file's own ([`timecode_entry`]), which
+/// Reset goes back to. It also tells the two apart where the file's own is needed (a proxy's timecode track).
 pub(crate) const FILE_TC: &str = "File Timecode";
+
+/// A file's start timecode as [`FILE_TC`] keeps it: in frames, or "none" for a file without one.
+pub(crate) fn timecode_entry(file: Option<i64>) -> String {
+    file.map_or_else(|| "none".into(), |frame| frame.to_string())
+}
+
+/// The start timecode of the file of `it`, also while Modify Timecode has set another.
+pub(crate) fn file_timecode(it: &filmcraft_project::ProjectItem) -> Option<i64> {
+    match it.metadata.get(FILE_TC) {
+        Some(file) => file.parse().ok(),
+        None => it.as_media()?.info.start_timecode,
+    }
+}
 
 pub(super) fn modify_timecode(s: &mut Session, p: &Value) -> Result<Value> {
     let item = item_p(p, "item")
@@ -251,7 +264,7 @@ pub(super) fn modify_timecode(s: &mut Session, p: &Value) -> Result<Value> {
                 m.info.start_timecode = orig.parse::<i64>().ok();
             }
         } else if let Some(f) = frame {
-            it.metadata.entry(FILE_TC.to_string()).or_insert_with(|| cur.map(|c| c.to_string()).unwrap_or_else(|| "none".into()));
+            it.metadata.entry(FILE_TC.to_string()).or_insert_with(|| timecode_entry(cur));
             if let Some(m) = it.as_media_mut() {
                 m.info.start_timecode = Some(f);
             }

@@ -560,6 +560,10 @@ fn apply(s: &mut Session, plans: Vec<Plan>, align_timecode: bool, confirmed_item
                     rescale_anchors(proj, p.item, from, to);
                 }
                 proj.resolve_placed_anchors(|source| source.id == p.item);
+                // Its start timecode is the file's own too, no longer one set with Modify Timecode.
+                if let Some(it) = proj.item_mut(p.item) {
+                    it.metadata.remove(crate::clip_ops::FILE_TC);
+                }
             }
         }
         for (seq, clip, effect) in &stabilizers {

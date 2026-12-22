@@ -250,9 +250,11 @@ fn param_entry<'a>(e: &'a mut EffectInstance, id: &str) -> Option<&'a mut Param>
 
 /// How [`apply_props`] writes a property.
 #[derive(Clone, Copy, PartialEq)]
-pub(crate) enum Write {
+pub(crate) enum Write<'a> {
     /// The value goes into the animated property's keyframe, or is its static value.
     Value,
+    /// [`Write::Value`] of a text that was made from this one: the per-character styles stand on its characters.
+    TextFrom(&'a str),
     /// [`Write::Value`] of what a drag or a step takes the shown value to: a keyframe on the playhead's frame but at
     /// another time changes its own value by as much ([`Param::change_each_at`]).
     FromShown,
@@ -274,7 +276,7 @@ fn apply_props(
     props: &serde_json::Map<String, Value>,
     mt: Tick,
     clock: Option<&KeyClock>,
-    write: Write,
+    write: Write<'_>,
     start: Option<&EffectInstance>,
 ) -> Result<Vec<(String, usize)>> {
     let time = |lane: &Param| clock.and_then(|clock| clock.here(lane)).unwrap_or(mt);
@@ -292,7 +294,10 @@ fn apply_props(
         let prm = param_entry(e, id).ok_or_else(|| bad("graphics.set", format!("no property `{k}`")))?;
         let pv = to_param(&prm.value, id, v).ok_or_else(|| bad("graphics.set", format!("`{k}`: value has the wrong type")))?;
         // what the new text goes on from: a later update of a step from what the one before it wrote
-        let old = prm.value_at(if start.is_some() { time(prm) } else { mt });
+        let old = match write {
+            Write::TextFrom(text) => ParamValue::Text(text.to_owned()),
+            _ => prm.value_at(if start.is_some() { time(prm) } else { mt }),
+        };
         if let Some(start) = start.and_then(|e| e.param(id)) {
             prm.rewind_beside(start, mt, time);
         }
@@ -305,7 +310,7 @@ fn apply_props(
                 let shown = def.map_or_else(|| prm.value_at(mt), |d| d.value_at(prm, mt));
                 prm.change_each_at(mt, &shown, pv.clone(), def.and_then(filmcraft_project::ParamDef::range), time);
             }
-            Write::Value => prm.set_each_at(mt, pv.clone(), time),
+            Write::Value | Write::TextFrom(_) => prm.set_each_at(mt, pv.clone(), time),
         }
         if let (ParamValue::Text(a), ParamValue::Text(b), "text") = (&old, &pv, id)
             && let Some(x) = e.layer.as_mut()
@@ -341,7 +346,7 @@ fn set_props_on(
     tl: Option<Tick>,
     label: &str,
     merge: Option<&str>,
-    write: Write,
+    write: Write<'_>,
 ) -> Result<Vec<(String, usize)>> {
     let props = props.clone();
     let mut counts = Vec::new();
@@ -1139,24 +1144,33 @@ pub fn commands() -> Vec<CommandSpec> {
                 Ok(json!({"clip": clip.0, "layer": layer_i}))
             },
         ),
-        spec("graphics.setText", "Edit Text", &[], None, r#"{"clip":id?,"layer":n|name?,"text":str,"merge":bool|key?,"begin":bool?}"#, has_graphic, |s, p| {
-            let clip = target_clip(s, p).ok_or_else(|| bad("graphics.setText", "no graphic clip"))?;
-            let (layer, ei) = layer_effect_index(s, clip, p)?;
-            let text = str_p(p, "text").ok_or_else(|| bad("graphics.setText", "need `text`"))?.to_string();
-            // A key names one gesture. Without one, a typing session is a change with `merge: false`
-            // (or none) followed by changes with `merge: true`: all of it is one undo step.
-            let merge = match p.get("merge") {
-                Some(Value::String(key)) => format!("graphics.setText:{}:{key}", clip.0),
-                _ => format!("graphics.setText:{}:{layer}", clip.0),
-            };
-            if bool_p(p, "begin").unwrap_or(false) || !matches!(p.get("merge"), Some(Value::String(_) | Value::Bool(true))) {
-                s.history.merge_key = None;
-            }
-            let mut props = serde_json::Map::new();
-            props.insert("text".into(), Value::String(text));
-            set_props(s, clip, ei, &props, None, "Edit Text", Some(merge.as_str()))?;
-            Ok(Value::Null)
-        }),
+        spec(
+            "graphics.setText",
+            "Edit Text",
+            &[],
+            None,
+            r#"{"clip":id?,"layer":n|name?,"text":str,"from":str? (the text this one was made from, default the one the playhead shows or the step wrote last: per-character styles stay on its characters),"merge":bool|key?,"begin":bool?}"#,
+            has_graphic,
+            |s, p| {
+                let clip = target_clip(s, p).ok_or_else(|| bad("graphics.setText", "no graphic clip"))?;
+                let (layer, ei) = layer_effect_index(s, clip, p)?;
+                let text = str_p(p, "text").ok_or_else(|| bad("graphics.setText", "need `text`"))?.to_string();
+                // A key names one gesture. Without one, a typing session is a change with `merge: false`
+                // (or none) followed by changes with `merge: true`: all of it is one undo step.
+                let merge = match p.get("merge") {
+                    Some(Value::String(key)) => format!("graphics.setText:{}:{key}", clip.0),
+                    _ => format!("graphics.setText:{}:{layer}", clip.0),
+                };
+                if bool_p(p, "begin").unwrap_or(false) || !matches!(p.get("merge"), Some(Value::String(_) | Value::Bool(true))) {
+                    s.history.merge_key = None;
+                }
+                let mut props = serde_json::Map::new();
+                props.insert("text".into(), Value::String(text));
+                let write = str_p(p, "from").map_or(Write::Value, Write::TextFrom);
+                set_props_on(s, &[(clip, ei)], &props, None, "Edit Text", Some(merge.as_str()), write)?;
+                Ok(Value::Null)
+            },
+        ),
         spec(
             "graphics.set",
             "Set Graphic Properties",

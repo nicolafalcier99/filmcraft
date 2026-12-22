@@ -377,6 +377,40 @@ fn typing_into_the_key_beside_the_frame_keeps_the_styles_on_their_letters() {
     }
 }
 
+/// The text of the keyframe beside the frame can be longer than the one shown: its letters take styles too, and none is
+/// cut off by a style for others. Typing that goes on after another edit says what text it goes on from.
+#[test]
+fn styles_count_in_the_text_of_the_key_beside_the_frame() {
+    let (mut s, spot, _) = keyed(true, "graphic_text", "text", Some([json!("Later"), json!("Last")]), false);
+    s.edit_sequence("test", |q, _, _| {
+        let it = q.find_item_mut(spot.clip).unwrap().1;
+        let prm = it.effects[spot.effect].param_mut("text").unwrap();
+        let first = prm.keyframes[0].time - Tick(filmcraft_time::TICKS_PER_SECOND / 4);
+        prm.put_keyframe(first, ParamValue::Text("Old".into()));
+        Ok(())
+    })
+    .unwrap();
+    let on = |more: Value| {
+        let mut p = json!({"clip": spot.clip.0, "layer": 0});
+        p.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        p
+    };
+    let bold = |s: &Session| -> Vec<(usize, usize)> {
+        let runs = item(s, spot.clip).effects[spot.effect].layer.as_ref().map_or(Vec::new(), |x| x.runs.clone());
+        runs.iter().filter(|r| r.style.faux_bold == Some(true)).map(|r| (r.start, r.end)).collect()
+    };
+    s.execute("graphics.setCharStyle", on(json!({"start": 4, "end": 5, "style": {"bold": true}}))).unwrap();
+    assert_eq!(bold(&s), [(4, 5)]);
+    s.execute("graphics.setCharStyle", on(json!({"start": 0, "end": 1, "style": {"italic": true}}))).unwrap();
+    assert_eq!(bold(&s), [(4, 5)], "a style for the first letter leaves the last one");
+    assert!(s.execute("graphics.setCharStyle", on(json!({"start": 5, "end": 9, "style": {"bold": true}}))).is_err(), "past both texts");
+    s.execute("graphics.setText", on(json!({"text": "xLater", "from": "Later"}))).unwrap();
+    assert_eq!(bold(&s), [(5, 6)]);
+    s.execute("graphics.set", on(json!({"props": {"fill_color": "#ff0000"}}))).unwrap();
+    s.execute("graphics.setText", on(json!({"text": "xyLater", "from": "xLater", "merge": "typing"}))).unwrap();
+    assert_eq!(bold(&s), [(6, 7)]);
+}
+
 /// Without any time the kind of keyframe changes on the playhead's frame, where the button finds it.
 #[test]
 fn the_kind_of_the_key_beside_the_frame_changes_without_a_time() {
@@ -485,6 +519,48 @@ fn a_keyframe_is_not_set_outside_the_range() {
     assert_eq!((spot.read(&s), s.history.undo.len()), (was, steps), "none of them changed anything");
     s.execute("effects.setKeyframe", spot.on(json!({"mediaTime": a.0, "value": max}))).unwrap();
     assert_eq!(spot.read(&s).keyframes[0].value, ParamValue::Float(max));
+}
+
+/// An imported timeline can carry a level Volume does not take from anyone: 20 dB, or -300 dB. Such a keyframe moves in
+/// time and keeps its level, also when the same drag changed the level before; a new level past the range is refused.
+#[test]
+fn a_keyframe_past_the_range_moves_in_time_and_keeps_its_level() {
+    for far in [20.0, -300.0] {
+        let (mut s, clip, rate) = music(1.0, false);
+        let start = item(&s, clip).start;
+        for (seconds, value) in [(1, -6.0), (3, -9.0)] {
+            let time = start.0 + seconds * filmcraft_time::TICKS_PER_SECOND;
+            s.execute("effects.addKeyframe", level(clip, json!({"time": time, "value": value}))).unwrap();
+        }
+        let seq = s.state.active_sequence.unwrap();
+        let (_, it) = std::sync::Arc::make_mut(&mut s.project).sequence_mut(seq).unwrap().find_item_mut(clip).unwrap();
+        it.effect_mut("volume").unwrap().param_mut("level").unwrap().keyframes[0].value = ParamValue::Float(far);
+        let (was, steps) = (keys(&s, clip), s.history.undo.len());
+        let (from, frame) = (was[0].0, rate.frame_duration());
+        let to = |n: i64| Tick(from.0 + n * frame.0);
+
+        s.execute("effects.moveKeyframe", level(clip, json!({"mediaTime": from.0, "to": to(1).0, "value": far}))).unwrap();
+        assert_eq!(keys(&s, clip), [(to(1), far), was[1]], "{far}: in time only");
+        s.undo();
+
+        // one drag: in time, then to a level of its own, then back to the level it had
+        for (i, value) in [far, 5.0, far].into_iter().enumerate() {
+            let n = i as i64;
+            let step = json!({"mediaTime": to(n).0, "to": to(n + 1).0, "value": value, "merge": "drag", "begin": i == 0});
+            s.execute("effects.moveKeyframe", level(clip, step)).unwrap();
+            assert_eq!(keys(&s, clip), [(to(n + 1), value), was[1]], "{far}: update {i}");
+        }
+        assert_eq!(s.history.undo.len(), steps + 1);
+        s.undo();
+        assert_eq!(keys(&s, clip), was);
+
+        // the level of a keyframe is no leave for another keyframe, nor for a level still further out
+        for (at, value) in [(from, far * 1.5), (was[1].0, far)] {
+            let refused = s.execute("effects.moveKeyframe", level(clip, json!({"mediaTime": at.0, "to": at.0 + frame.0, "value": value})));
+            assert!(refused.expect_err("out of range").to_string().contains("must be between"));
+        }
+        assert_eq!(keys(&s, clip), was, "{far}");
+    }
 }
 
 /// The numbers of a mask have a range too, and both commands refuse one outside it; the path has none.

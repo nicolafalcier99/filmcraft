@@ -18,7 +18,8 @@
 //! the file before is stale, [`MediaClip::proxy_is_stale`]), whose identity, taken from the file
 //! that open held and not from a second look at its path, relinking compares against; the media pool swaps in the new
 //! source (the old one still indexes the file as it was), and the view is refreshed without an
-//! undo step or modifying a clean project ([`Session::bump_view`]): the file changed, not the edit.
+//! undo step or modifying a clean project ([`Session::bump_view`]): the file changed, not the edit. A
+//! start timecode set with Modify Timecode is an edit, and stays.
 //!
 //! Each look compares a path's file with the stamp the last look saw, and with what each item on
 //! the path records of the file the path's latest read names (an import, a link, the record a
@@ -70,6 +71,7 @@ use filmcraft_media::MediaInfo;
 use filmcraft_project::{FileRecord, ItemId, ItemKind, MediaIdentity, MediaRef, Project};
 use serde_json::{Value, json};
 
+use crate::clip_ops::{FILE_TC, file_timecode, timecode_entry};
 use crate::media_pool::{Identify, OfflineChange};
 use crate::{MediaPool, Result, Services, Session};
 
@@ -383,10 +385,15 @@ pub(crate) fn refresh_changed(s: &mut Session, _: &Value) -> Result<Value> {
 
 /// Gives `item` what a read of its file found beside its record: the `info`, the `identity` where the read could take one,
 /// and the name of a composition renamed in EffectCraft, which the item and its clips follow unless the user named them.
+/// A start timecode set with Modify Timecode stays: the file's goes where Reset finds it ([`FILE_TC`]).
 /// Whether it renamed the item.
-fn take_facts(p: &mut Project, item: ItemId, info: MediaInfo, identity: Option<MediaIdentity>) -> bool {
+fn take_facts(p: &mut Project, item: ItemId, mut info: MediaInfo, identity: Option<MediaIdentity>) -> bool {
     let Some(it) = p.item_mut(item) else { return false };
+    let set_by_hand = it.metadata.get_mut(FILE_TC).map(|file| *file = timecode_entry(info.start_timecode)).is_some();
     let Some(m) = it.as_media_mut() else { return false };
+    if set_by_hand {
+        info.start_timecode = m.info.start_timecode;
+    }
     let was = std::mem::replace(&mut m.info, info);
     if identity.is_some() {
         m.identity = identity;
@@ -796,14 +803,17 @@ impl Session {
     ///
     /// The read that gave an item of `previous`, the project before the history change, its record also gave it the
     /// file's info and identity, and a linked composition's new name to the item and its clips: with the record the item
-    /// brought back takes those too. A name the item has from someone's hand stays, as when the file is read.
+    /// brought back takes those too. A name or a start timecode the item has from someone's hand stays, as when the file
+    /// is read.
     pub(crate) fn take_latest_reads(&mut self, previous: &Project) {
         let newer = self.newer_reads(|_| true);
         for (id, read) in &newer {
-            let Some(known) = previous.item(*id).and_then(|it| it.as_media()).filter(|m| m.last_read.as_ref() == Some(read)) else { continue };
+            let Some(before) = previous.item(*id) else { continue };
+            let Some(known) = before.as_media().filter(|m| m.last_read.as_ref() == Some(read)) else { continue };
             // another file of the same item (a link taken back) has facts of its own
             if self.project.item(*id).and_then(|it| it.as_media()).is_some_and(|m| m.media == known.media) {
-                take_facts(Arc::make_mut(&mut self.project), *id, known.info.clone(), known.identity);
+                let info = MediaInfo { start_timecode: file_timecode(before), ..known.info.clone() };
+                take_facts(Arc::make_mut(&mut self.project), *id, info, known.identity);
             }
         }
         self.take_records(newer);
