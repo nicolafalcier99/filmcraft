@@ -1,0 +1,397 @@
+//! Headless UI tests of waveforms that show a clip's sound after its audio effects (View ▸ Show Effects in Audio
+//! Waveforms), on generated tones: what is painted, that it is what the mixer plays, and how many times a sound is read.
+//!
+//! With `FILMCRAFT_UI_SHOTS=<dir>` the tests also render the UI with wgpu and write PNGs there.
+
+use crate::support::{Drive, Launch, builder, driver, egui_rect, save_shot, with_shots};
+use filmcraft_engine::Session;
+use filmcraft_project::{ClipId, TrackItem};
+use filmcraft_time::TICKS_PER_SECOND;
+use serde_json::{Value, json};
+
+driver!(Driver);
+
+const SR: usize = 48_000;
+
+fn tone(i: usize, hz: f64) -> f32 {
+    ((i as f64 * hz / SR as f64 * std::f64::consts::TAU).sin() * 0.5) as f32
+}
+
+fn ticks(seconds: f64) -> i64 {
+    (seconds * TICKS_PER_SECOND as f64) as i64
+}
+
+/// The loudest of a list of peaks.
+fn loudest(peaks: &[(f32, f32)]) -> f32 {
+    peaks.iter().fold(0.0, |m, (lo, hi)| m.max(lo.abs()).max(hi.abs()))
+}
+
+impl Driver {
+    /// An empty 25 fps sequence with a sound of `seconds`, sample `i` being `sound(i)`, imported; the sound's item.
+    fn with_sound(dir: &tempfile::TempDir, seconds: f64, sound: impl Fn(usize) -> f32) -> (Self, Value) {
+        let path = dir.path().join("sound.wav");
+        // both channels, sample by sample
+        let samples: Vec<f32> = (0..(seconds * SR as f64) as usize).map(sound).flat_map(|v| [v, v]).collect();
+        std::fs::write(&path, filmcraft_engine::previews::write_wav_f32(&samples, SR as u32)).unwrap();
+        let mut session = Session::default();
+        session.execute("file.newSequence", json!({"fps": 25, "width": 640, "height": 360})).unwrap();
+        let mut d = Self::open(session, with_shots(builder().with_size(egui::vec2(1600.0, 1100.0)).with_step_dt(1.0 / 60.0)));
+        let item = d.exec("file.import", json!({"paths": [path]}))["items"][0].clone();
+        d.ok("ui.set", json!({"timeline": {"audioTrackHeight": 120.0}}));
+        (d, item)
+    }
+
+    /// Puts the sound on `track` at `at` seconds and gives its clip.
+    fn place(&mut self, item: &Value, track: &str, at: f64) -> u64 {
+        self.exec("timeline.place", json!({"item": item, "track": track, "time": ticks(at)}));
+        self.frames(1);
+        let seq = self.app().session.active_sequence().unwrap();
+        seq.audio_tracks.iter().flat_map(|t| &t.items).filter(|it| it.start.0 == ticks(at)).map(|it| it.id.0).max().expect("the clip")
+    }
+
+    /// Shows `seconds` of the timeline from `start`, across most of the panel.
+    fn view(&mut self, start: f64, seconds: f64) {
+        self.ok("ui.set", json!({"timeline": {"pps": 700.0 / seconds, "scroll": start}}));
+        self.frames(3);
+    }
+
+    fn apply(&mut self, clip: u64, effect: &str, params: &[(&str, f64)]) {
+        self.exec("effects.apply", json!({"clips": [clip], "effect": effect}));
+        for (param, value) in params {
+            self.set(clip, effect, param, *value);
+        }
+    }
+
+    fn set(&mut self, clip: u64, effect: &str, param: &str, value: f64) {
+        self.exec("effects.setParam", json!({"clip": clip, "effect": effect, "param": param, "value": value}));
+    }
+
+    fn item(&self, clip: u64) -> TrackItem {
+        self.harness.state().session.active_sequence().unwrap().find_item(ClipId(clip)).unwrap().1.clone()
+    }
+
+    fn jobs(&self) -> u64 {
+        self.harness.state().tl.peaks.effect_jobs()
+    }
+
+    /// The peaks on show of `clip` after its effects.
+    fn wave(&self, clip: u64) -> Option<Vec<(f32, f32)>> {
+        self.harness.state().tl.peaks.effect_peaks(ClipId(clip)).map(|p| p.to_vec())
+    }
+
+    /// The waveform painted on `clip`: for each column its x from the clip's left edge, how high it is and where its
+    /// middle lies, both as shares of the clip's height (the waveforms are centred).
+    fn painted(&mut self, clip: u64) -> Vec<(f32, f32, f32)> {
+        fn walk(shape: &egui::Shape, within: egui::Rect, out: &mut Vec<(f32, f32, f32)>) {
+            match shape {
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, within, out)),
+                egui::Shape::Mesh(mesh) if mesh.vertices.len() > 20 => {
+                    let columns = mesh.vertices.as_chunks::<2>().0.iter().map(|[a, b]| (a.pos, b.pos));
+                    if columns.clone().all(|(a, b)| a.x == b.x && within.y_range().expand(1.0).contains(a.y) && within.y_range().expand(1.0).contains(b.y)) {
+                        out.extend(
+                            columns
+                                .filter(|(a, _)| within.x_range().contains(a.x))
+                                .map(|(a, b)| (a.x - within.left(), (b.y - a.y) / within.height(), (a.y + b.y) / 2.0 / within.height())),
+                        );
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.frames(1);
+        let id = format!("timeline.clip.{clip}");
+        let shown = self.element_rect(&id).unwrap_or_else(|| panic!("no {id}"));
+        let within = egui_rect(shown);
+        let mut out = Vec::new();
+        self.harness.output().shapes.iter().for_each(|c| walk(&c.shape, within, &mut out));
+        out
+    }
+
+    /// The highest painted column between the shares `from` and `to` of what is painted.
+    fn height(&mut self, clip: u64, from: f32, to: f32) -> f32 {
+        let columns = self.painted(clip);
+        let n = columns.len() as f32;
+        columns[(n * from) as usize..(n * to) as usize].iter().fold(0.0, |m, c| m.max(c.1))
+    }
+
+    /// How far the middles of the painted columns lie apart: the height of a line through samples.
+    fn swing(&mut self, clip: u64) -> f32 {
+        let (low, high) = self.painted(clip).iter().fold((f32::MAX, f32::MIN), |(l, h), c| (l.min(c.2), h.max(c.2)));
+        (high - low).max(0.0)
+    }
+
+    /// Waits until nothing is waiting to be made for the clips on show: the change settled and its job ended.
+    fn settle(&mut self) {
+        self.frames(20);
+        self.wait_until("the waves to be made", |d| d.harness.state().tl.peaks.effects_settled());
+        self.frames(2);
+    }
+}
+
+#[test]
+fn a_low_pass_lowers_the_wave_of_a_high_tone_and_not_of_a_low_one() {
+    for (hz, name) in [(8_000.0, "high"), (100.0, "low")] {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut d, item) = Driver::with_sound(&dir, 4.0, |i| tone(i, hz));
+        let clip = d.place(&item, "A1", 0.0);
+        d.view(0.0, 5.0);
+        d.wait_until("the source's waveform", |d| d.height(clip, 0.2, 0.8) > 0.2);
+        let dry = d.height(clip, 0.2, 0.8);
+        assert_eq!(d.jobs(), 0, "a clip without effects sends no job");
+        d.apply(clip, "lowpass", &[("cutoff", 600.0)]);
+        d.wait_until("the wave after the effect", |d| d.wave(clip).is_some());
+        d.settle();
+        let wet = d.height(clip, 0.2, 0.8);
+        if name == "low" {
+            assert!((wet - dry).abs() < 0.03 * dry, "a 100 Hz tone passes: {dry} became {wet}");
+            continue;
+        }
+        assert!(wet < 0.2 * dry, "an 8 kHz tone is nearly gone: {dry} became {wet}");
+        // bypassed, on again, with the View switch off, and removed
+        let at = d.item(clip).effects.iter().position(|e| e.effect == "lowpass").unwrap();
+        d.exec("effects.toggleEnabled", json!({"clip": clip, "index": at}));
+        assert!((d.height(clip, 0.2, 0.8) - dry).abs() < 1e-3, "bypassed");
+        d.exec("effects.toggleEnabled", json!({"clip": clip, "index": at}));
+        d.settle();
+        assert!((d.height(clip, 0.2, 0.8) - wet).abs() < 1e-3, "on again");
+        d.menu("view.effectsInAudioWaveforms");
+        assert!((d.height(clip, 0.2, 0.8) - dry).abs() < 1e-3, "View ▸ Show Effects in Audio Waveforms off");
+        d.menu("view.effectsInAudioWaveforms");
+        assert!((d.height(clip, 0.2, 0.8) - wet).abs() < 1e-3, "and on");
+        d.exec("effects.remove", json!({"clip": clip, "index": at}));
+        assert!((d.height(clip, 0.2, 0.8) - dry).abs() < 1e-3, "removed");
+    }
+}
+
+/// The wave is the peaks of the sequence's mix at the clip, within a thousandth of full scale.
+#[test]
+fn the_wave_is_the_peaks_of_what_the_mixer_plays() {
+    let dir = tempfile::tempdir().unwrap();
+    // a tone that swells, over a hiss
+    let (mut d, item) = Driver::with_sound(&dir, 6.0, |i| tone(i, 220.0) * ((i % 30_000) as f32 / 30_000.0) + tone(i * i % 48_000, 3_000.0) * 0.1);
+    let clip = d.place(&item, "A1", 1.0);
+    d.exec("timeline.trim", json!({"clip": clip, "edge": "in", "mode": "regular", "deltaFrames": 20}));
+    d.apply(clip, "dynamics", &[("threshold", -30.0), ("ratio", 6.0)]);
+    d.apply(clip, "studio_reverb", &[]);
+    d.apply(clip, "hard_limiter", &[("max", -8.0)]);
+    d.view(0.0, 8.0);
+    d.settle();
+    let wave = d.wave(clip).expect("a wave");
+    let it = d.item(clip);
+    let session = &d.app().session;
+    let provider = session.media.provider(session.project.clone(), session.services.clone());
+    let first = it.start.to_units_floor(SR as i64);
+    let count = it.end().to_units_floor(SR as i64) - first;
+    let played = filmcraft_render::audio::mix_sequence(&session.project, session.active_sequence().unwrap(), first, count as usize, &provider);
+    assert_eq!(wave.len(), (count as usize).div_ceil(256), "the clip's length, no tail");
+    assert!(loudest(&wave) > 0.05);
+    for (k, (lo, hi)) in wave.iter().enumerate() {
+        let of = |c: &Vec<f32>| c[k * 256..((k + 1) * 256).min(c.len())].iter().fold((0f32, 0f32), |(l, h), v| (l.min(*v), h.max(*v)));
+        let (l, r) = (of(&played.channels[0]), of(&played.channels[1]));
+        let want = ((l.0 + r.0) / 2.0, (l.1 + r.1) / 2.0);
+        assert!((lo - want.0).abs() < 1e-3 && (hi - want.1).abs() < 1e-3, "peak {k}: {:?}, played {want:?}", (lo, hi));
+    }
+}
+
+/// A click stays where it is in the clip, whatever the clip's trim, speed and direction, through an effect that hands
+/// its sound out late.
+#[test]
+fn a_click_stays_in_place_on_trimmed_reversed_and_retimed_clips() {
+    for (speed, reverse, trim) in [(100, false, 0), (100, false, 15), (100, true, 15), (50, false, 0), (200, false, 15), (200, true, 0)] {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut d, item) = Driver::with_sound(&dir, 4.0, |i| if i / 960 == 65 { tone(i, 1_000.0) * 1.6 } else { 0.0 });
+        let clip = d.place(&item, "A1", 1.0);
+        if trim > 0 {
+            d.exec("timeline.trim", json!({"clip": clip, "edge": "in", "mode": "regular", "deltaFrames": trim}));
+        }
+        if speed != 100 || reverse {
+            d.exec("clip.speedDuration", json!({"clips": [clip], "speed": speed, "reverse": reverse, "ripple": false}));
+        }
+        d.view(0.0, 10.0);
+        let click = |d: &mut Driver| {
+            let columns = d.painted(clip);
+            let top = columns.iter().fold(0.0f32, |m, c| m.max(c.1));
+            let loud: Vec<f32> = columns.iter().filter(|c| c.1 > top / 2.0).map(|c| c.0).collect();
+            (top, (loud[0] + loud[loud.len() - 1]) / 2.0)
+        };
+        d.wait_until("the source's waveform", |d| !d.painted(clip).is_empty() && click(d).0 > 0.3);
+        let dry = click(&mut d);
+        d.apply(clip, "fft_filter", &[]);
+        d.apply(clip, "hard_limiter", &[("max", -12.0)]);
+        d.settle();
+        assert!(d.wave(clip).is_some(), "the premise: the wave is of the effects");
+        let wet = click(&mut d);
+        assert!(wet.0 > 0.1 && wet.0 < 0.7 * dry.0, "the limiter shows: {dry:?} became {wet:?}");
+        assert!((wet.1 - dry.1).abs() <= 2.0, "speed {speed}, reversed {reverse}, trimmed {trim}: at {} without effects, {} with", dry.1, wet.1);
+    }
+}
+
+#[test]
+fn a_keyframed_effect_shows_along_the_clip() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut d, item) = Driver::with_sound(&dir, 4.0, |i| tone(i, 6_000.0));
+    let clip = d.place(&item, "A1", 0.0);
+    d.view(0.0, 5.0);
+    d.apply(clip, "lowpass", &[]);
+    for (at, hz) in [(0.0, 18_000.0), (3.0, 200.0)] {
+        d.exec("effects.setParam", json!({"clip": clip, "effect": "lowpass", "param": "cutoff", "value": hz, "keyframe": true, "time": ticks(at)}));
+    }
+    d.settle();
+    let (start, end) = (d.height(clip, 0.05, 0.15), d.height(clip, 0.85, 0.95));
+    assert!(start > 0.3 && end < 0.1, "open at the start ({start}), closed at the end ({end})");
+}
+
+/// A value dragged through many steps is read once, when it comes to rest; the wave before it stays on show meanwhile. A
+/// drag of Volume reads nothing and shows at once.
+#[test]
+fn a_drag_of_a_value_makes_one_wave_and_a_drag_of_volume_none() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut d, item) = Driver::with_sound(&dir, 4.0, |i| tone(i, 2_000.0));
+    let clip = d.place(&item, "A1", 0.0);
+    d.view(0.0, 5.0);
+    d.apply(clip, "lowpass", &[("cutoff", 10_000.0)]);
+    d.settle();
+    let (jobs, before) = (d.jobs(), d.wave(clip).expect("a wave"));
+    for step in 0..100 {
+        d.set(clip, "lowpass", "cutoff", 10_000.0 - 98.0 * f64::from(step));
+        d.frames(1);
+        assert_eq!(d.wave(clip).as_ref(), Some(&before), "the wave stays on show");
+    }
+    assert_eq!(d.jobs(), jobs, "nothing is read while the value moves");
+    d.settle();
+    assert_eq!(d.jobs(), jobs + 1);
+    let filtered = d.wave(clip).unwrap();
+    assert!(loudest(&filtered[50..]) < 0.5 * loudest(&before[50..]));
+    let high = d.height(clip, 0.2, 0.8);
+    for step in 1..=30 {
+        d.set(clip, "volume", "level", -0.4 * f64::from(step));
+        let now = d.height(clip, 0.2, 0.8);
+        let want = high * 10f32.powf(-0.4 * step as f32 / 20.0);
+        assert!((now - want).abs() < 0.01 + 0.03 * want, "step {step}: {now}, not {want}");
+    }
+    d.settle();
+    assert_eq!(d.jobs(), jobs + 1, "Volume reads no sound");
+}
+
+/// Only the clips in sight are read.
+#[test]
+fn a_clip_out_of_sight_is_not_read_until_it_is_shown() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut d, item) = Driver::with_sound(&dir, 4.0, |i| tone(i, 2_000.0));
+    d.view(0.0, 5.0);
+    let near = d.place(&item, "A1", 0.0);
+    let far = d.place(&item, "A1", 300.0);
+    for clip in [near, far] {
+        d.apply(clip, "distortion", &[]);
+    }
+    d.settle();
+    assert!(d.wave(near).is_some() && d.wave(far).is_none());
+    let jobs = d.jobs();
+    d.view(299.0, 5.0);
+    d.settle();
+    assert!(d.wave(far).is_some(), "shown, it is read");
+    assert_eq!(d.jobs(), jobs + 1);
+}
+
+/// Cut in two, both parts show the sound after the effect from the first frame on.
+#[test]
+fn both_parts_of_a_cut_clip_keep_the_wave() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut d, item) = Driver::with_sound(&dir, 4.0, |i| tone(i, 8_000.0));
+    let clip = d.place(&item, "A1", 0.0);
+    d.view(0.0, 5.0);
+    d.apply(clip, "lowpass", &[("cutoff", 600.0)]);
+    d.settle();
+    let wet = d.height(clip, 0.2, 0.8);
+    d.exec("timeline.razor", json!({"clip": clip, "time": ticks(2.0)}));
+    let parts: Vec<u64> = d.app().session.active_sequence().unwrap().audio_tracks.iter().flat_map(|t| &t.items).map(|it| it.id.0).collect();
+    assert_eq!(parts.len(), 2);
+    for part in parts {
+        let now = d.height(part, 0.2, 0.8);
+        assert!((now - wet).abs() < 0.05, "part {part}: {now}, not {wet}");
+    }
+}
+
+/// Zoomed in until the samples themselves are drawn, the wave is still the sound after the effects, as high as its peaks
+/// showed it, and the samples lie where the mixer plays them.
+#[test]
+fn at_a_close_zoom_the_samples_are_those_after_the_effects() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut d, item) = Driver::with_sound(&dir, 6.0, |i| tone(i, 1_000.0));
+    let clip = d.place(&item, "A1", 0.0);
+    d.view(0.0, 8.0);
+    d.apply(clip, "lowpass", &[("cutoff", 500.0)]);
+    d.settle();
+    let far = d.height(clip, 0.4, 0.6);
+    d.view(3.0, 0.08);
+    // a line through the samples swings about the middle of the clip, where the peaks make a band that lies on it
+    d.wait_until("the samples", |d| d.swing(clip) > 0.5 * far);
+    let near = d.swing(clip);
+    assert!((near - far).abs() < 0.15 * far, "as high as from afar: {near}, not {far}");
+    d.menu("view.effectsInAudioWaveforms");
+    d.wait_until("the source's samples", |d| d.swing(clip) > 2.0 * far);
+    d.menu("view.effectsInAudioWaveforms");
+    assert!((d.swing(clip) - near).abs() < 1e-3, "and back");
+}
+
+/// The switch is on at first and in a set-up saved before it was there, and one that was turned off stays off.
+#[test]
+fn the_switch_is_kept_and_on_in_older_settings() {
+    use filmcraft_ui_egui::state::TimelineSetup;
+    let mut d = Driver::demo();
+    let checked = |d: &mut Driver| {
+        let menus = d.ok("ui.menu.list", json!({}));
+        let entry = menus.as_array().unwrap().iter().find(|m| m["id"] == "view.effectsInAudioWaveforms").expect("in the menus").clone();
+        assert_eq!(entry["path"], json!(["View"]));
+        entry["checked"].clone()
+    };
+    assert_eq!(checked(&mut d), true);
+    d.menu("view.effectsInAudioWaveforms");
+    assert_eq!(checked(&mut d), false);
+    let ui = &d.app().ui;
+    let off = TimelineSetup::of(&ui.timeline, &ui.extras);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(TimelineSetup::FILE);
+    off.save(&path).unwrap();
+    let shown = |setup: TimelineSetup| {
+        let (mut view, mut extras) = Default::default();
+        setup.show(&mut view, &mut extras);
+        extras.effects_in_waveforms
+    };
+    assert!(!shown(TimelineSetup::load(&path)), "off stays off");
+    let mut older: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert!(older.as_object_mut().unwrap().remove("effectsInWaveforms").is_some(), "the premise: it is in the file");
+    std::fs::write(&path, older.to_string()).unwrap();
+    assert!(shown(TimelineSetup::load(&path)), "an older file has it on");
+}
+
+/// Pictures of a clip dry, with a low-pass and with a compressor, at three zooms.
+#[test]
+fn pictures_of_a_clip_with_and_without_effects() {
+    if crate::support::shots_dir().is_none() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    // a voice-like sound: words of a low tone with a bright one over them, louder and quieter
+    let word = |i: usize| ((i as f32 / 9_000.0).sin().max(0.0)) * (0.25 + 0.75 * ((i / 56_549) % 3) as f32 / 2.0);
+    let (mut d, item) = Driver::with_sound(&dir, 12.0, |i| word(i) * (tone(i, 180.0) * 0.8 + tone(i, 5_000.0) * 1.0));
+    let clip = d.place(&item, "A1", 0.0);
+    for (name, effect, params) in [
+        ("1-dry", None, vec![]),
+        ("2-low-pass", Some("lowpass"), vec![("cutoff", 500.0)]),
+        ("3-compressor", Some("dynamics"), vec![("threshold", -24.0), ("ratio", 4.0)]),
+    ] {
+        if let Some(effect) = effect {
+            d.apply(clip, effect, &params);
+        }
+        for (zoom, start, seconds) in [("whole", 0.0, 13.0), ("close", 2.65, 0.05)] {
+            d.view(start, seconds);
+            d.settle();
+            save_shot(&mut d, 30, &format!("{name}-{zoom}.png"));
+        }
+        if let Some(effect) = effect {
+            let at = d.item(clip).effects.iter().position(|e| e.effect == effect).unwrap();
+            d.exec("effects.remove", json!({"clip": clip, "index": at}));
+        }
+    }
+}

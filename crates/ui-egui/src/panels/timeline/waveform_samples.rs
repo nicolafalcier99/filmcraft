@@ -8,7 +8,11 @@ use std::ops::RangeInclusive;
 use std::sync::Mutex;
 
 use craft::host::queue::Priority;
+use filmcraft_project::ClipId;
+use filmcraft_render::clip_sound::ClipSound;
+use filmcraft_time::Tick;
 
+use super::effect_waves::Shown;
 use super::waveforms::{Lane, Repaint};
 use super::{FilmcraftApp, ItemId, PeakKey};
 
@@ -16,13 +20,33 @@ use super::{FilmcraftApp, ItemId, PeakKey};
 pub(super) const CLOSE: f64 = 128.0 / 48_000.0;
 /// Samples of a channel in one block.
 const BLOCK: i64 = 32_768;
+/// Samples of a channel a block is read with: its own and the next block's first.
+const FRAMES: usize = BLOCK as usize + 1;
 /// The most bytes of samples kept, besides those the last passes showed.
 const BUDGET: usize = 128 << 20;
 /// Passes after which a block nothing asked for again counts as out of sight.
 const STALE: u64 = 8;
 
-/// A block of samples: the stream, the content of a nested sequence's sound (0 for media), and the block's index.
-type BlockKey = (PeakKey, u64, i64);
+/// What the samples are of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Stream {
+    /// An audio stream of an item.
+    Item(PeakKey),
+    /// The sound of a clip of the item after its audio effects, counted from the clip's start.
+    Clip(ClipId, ItemId),
+}
+
+impl Stream {
+    fn item(self) -> ItemId {
+        match self {
+            Stream::Item((item, _)) | Stream::Clip(_, item) => item,
+        }
+    }
+}
+
+/// A block of samples: what it is of, the content of that sound (a nested sequence's or a clip's key, a file's
+/// generation), and the block's index.
+type BlockKey = (Stream, u64, i64);
 
 /// The channels of one block, each with the next block's first sample at its end, so a line runs on between blocks. No
 /// channels when the read failed.
@@ -41,7 +65,7 @@ pub(super) struct SampleCache {
 #[derive(Clone, Copy)]
 pub(super) struct Samples<'a> {
     cache: &'a SampleCache,
-    stream: PeakKey,
+    stream: Stream,
     content: u64,
     rate: f64,
 }
@@ -83,14 +107,14 @@ impl SampleCache {
     /// Drops one item's samples and the reads still under way.
     pub(super) fn forget(&mut self, item: ItemId) {
         if let Some(queue) = self.lane.existing() {
-            queue.reprioritize(|key, priority| (key.0.0 != item).then_some(priority));
+            queue.reprioritize(|key, priority| (key.0.item() != item).then_some(priority));
             while let Some(done) = queue.try_recv() {
-                if done.key.0.0 != item {
+                if done.key.0.item() != item {
                     self.shown.insert(done.key, done.result);
                 }
             }
         }
-        self.shown.retain(|key, _| key.0.0 != item);
+        self.shown.retain(|key, _| key.0.item() != item);
     }
 
     /// The samples of audio stream `stream` of `item`, reading in the background those of `seconds` (media time) that
@@ -99,45 +123,78 @@ impl SampleCache {
         let project = &app.session.project;
         let sequence = project.sequence(item);
         let (stream, content, rate, duration) = match sequence {
-            Some(seq) => ((item, 0), app.tl.peaks.sequence_content(app, item), seq.settings.sample_rate, seq.duration()),
+            Some(seq) => (0, app.tl.peaks.sequence_content(app, item), seq.settings.sample_rate, seq.duration()),
             None => {
                 let media = project.resolve_media(item)?.1;
                 // a file read again after it changed, or relinked, is another sound: its blocks are read again
-                ((item, stream), app.tl.peaks.source_generation(app, item), media.info.audio_streams.get(stream)?.sample_rate, media.info.duration)
+                (stream, app.tl.peaks.source_generation(app, item), media.info.audio_streams.get(stream)?.sample_rate, media.info.duration)
             }
         };
-        let samples = Samples { cache: self, stream, content, rate: f64::from(rate.max(1)) };
+        let samples = Samples { cache: self, stream: Stream::Item((item, stream)), content, rate: f64::from(rate.max(1)) };
+        self.fetch(ctx, samples, duration, seconds, |start| -> Option<BlockJob> {
+            if sequence.is_some() {
+                let project = project.clone();
+                let provider = app.session.media.provider(project.clone(), app.session.services.clone());
+                return Some(Box::new(move || {
+                    let seq = project.sequence(item)?;
+                    Some(filmcraft_render::audio::mix_sequence(&project, seq, start, FRAMES, &provider).channels)
+                }));
+            }
+            let src = app.session.source(item)?;
+            Some(Box::new(move || src.audio_stream(stream, start, FRAMES, rate).map(|buf| buf.channels).ok()))
+        })?;
+        Some(samples)
+    }
+
+    /// The samples of a clip's sound after its audio effects, `effects` being the wave on show of it, reading in the
+    /// background those of `seconds` (from the clip's start) that are not here yet. A wave that is not of the clip as it is
+    /// now has no way to read more of its sound: what is not here is drawn from its peaks until the new wave is shown.
+    pub(super) fn request_clip(&self, app: &FilmcraftApp, ctx: &egui::Context, effects: Shown<'_>, seconds: RangeInclusive<f64>) -> Option<Samples<'_>> {
+        let wave = effects.wave;
+        let clip = wave.clip.id;
+        let samples = Samples { cache: self, stream: Stream::Clip(clip, wave.clip.item), content: wave.key, rate: f64::from(wave.rate) };
+        self.fetch(ctx, samples, wave.clip.duration, seconds, |start| -> Option<BlockJob> {
+            let sequence = app.session.state.active_sequence.filter(|_| effects.current)?;
+            let project = app.session.project.clone();
+            let provider = app.session.media.provider(project.clone(), app.session.services.clone());
+            Some(Box::new(move || ClipSound::of(&project, sequence, clip, &provider)?.read(start, FRAMES)))
+        })?;
+        Some(samples)
+    }
+
+    /// Reads in the background the blocks of `samples`, a sound `duration` long, that hold `seconds` of it and are not here
+    /// yet; `read` gives the job that reads [`FRAMES`] samples from the one it is given.
+    fn fetch(
+        &self,
+        ctx: &egui::Context,
+        samples: Samples<'_>,
+        duration: Tick,
+        seconds: RangeInclusive<f64>,
+        read: impl Fn(i64) -> Option<BlockJob>,
+    ) -> Option<()> {
         let queue = self.lane.existing()?;
         let block_of = |s: f64| (s * samples.rate) as i64 / BLOCK;
         let last = block_of(duration.seconds());
         for index in block_of(seconds.start().max(0.0))..=block_of(seconds.end().max(0.0)).min(last) {
-            let key = (stream, content, index);
+            let key = (samples.stream, samples.content, index);
             self.asked.lock().unwrap_or_else(|e| e.into_inner()).insert(key, self.pass);
             if self.shown.contains_key(&key) || queue.contains(&key) {
                 continue;
             }
-            let (start, frames) = (index * BLOCK, BLOCK as usize + 1);
-            let wake = Repaint::of(ctx);
-            if sequence.is_some() {
-                let project = project.clone();
-                let provider = app.session.media.provider(project.clone(), app.session.services.clone());
+            if let Some(job) = read(index * BLOCK) {
+                let wake = Repaint::of(ctx);
                 queue.submit(key, Priority::VISIBLE, move |_| {
                     let _wake = wake;
-                    project
-                        .sequence(item)
-                        .map(|seq| filmcraft_render::audio::mix_sequence(&project, seq, start, frames, &provider).channels)
-                        .unwrap_or_default()
-                });
-            } else if let Some(src) = app.session.source(item) {
-                queue.submit(key, Priority::VISIBLE, move |_| {
-                    let _wake = wake;
-                    src.audio_stream(stream.1, start, frames, rate).map(|buf| buf.channels).unwrap_or_default()
+                    job().unwrap_or_default()
                 });
             }
         }
-        Some(samples)
+        Some(())
     }
 }
+
+/// Reads one block; `None` when it cannot.
+type BlockJob = Box<dyn FnOnce() -> Option<Block> + Send>;
 
 fn bytes_of(block: &Block) -> usize {
     block.iter().map(|channel| size_of_val(&channel[..])).sum()
@@ -182,7 +239,7 @@ impl Samples<'_> {
 mod tests {
     use super::*;
 
-    const STREAM: PeakKey = (ItemId(3), 0);
+    const STREAM: Stream = Stream::Item((ItemId(3), 0));
 
     /// A cache holding `blocks` blocks of a mono or stereo sound at 48 kHz, sample `i` of channel `c` being
     /// `sound(c, i)`.

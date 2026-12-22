@@ -1,0 +1,302 @@
+//! The waveforms of clips whose audio effects change their sound: the peaks of what the mixer plays of the clip
+//! ([`ClipSound`]), made in the background.
+//!
+//! A clip gets one when the painter shows it, and a new one when its sound changes; the old one stays on show until the
+//! new one is ready, and the source's own waveform while there is none. A change is waited out for [`SETTLE`] first, so a
+//! value dragged through a hundred steps makes one new wave, not a hundred. Volume is no part of the sound here: the mixer applies
+//! it after the effects, and the painter multiplies it in.
+
+use std::collections::HashMap;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+use craft::host::queue::Priority;
+use filmcraft_project::{ClipId, TrackItem};
+use filmcraft_render::clip_sound::{ClipSound, sound_key};
+use filmcraft_time::Tick;
+
+use super::waveforms::{Lane, Peaks, Repaint, grid_peaks};
+use super::{FilmcraftApp, ItemId};
+
+/// Seconds a clip's sound stays as it is before its wave is made again.
+const SETTLE: f64 = 0.25;
+/// Waves made at once: each reads and processes a whole clip, and playback needs the processor too.
+const LANES: usize = 2;
+/// Passes after which a clip nothing painted again counts as out of sight and its job ends: about a second, so a
+/// scroll past a clip and back does not start a long one again.
+const GONE: u64 = 60;
+/// The most bytes of peaks kept, besides those of the clips on show.
+const BUDGET: usize = 64 << 20;
+
+/// The sound of one clip after its effects, as peaks.
+pub(super) struct Wave {
+    /// What the sound was made from.
+    pub(super) key: u64,
+    /// The clip as it was then.
+    pub(super) clip: TrackItem,
+    /// The rate its samples are counted at.
+    pub(super) rate: u32,
+    pub(super) peaks: Peaks,
+}
+
+impl Wave {
+    /// How far into the wave's sound (seconds) clip `it` is at timeline time `t`: where the wave has the same moment of the
+    /// media, so a wave made before a trim or a new speed still lies on the sound.
+    pub(super) fn position(&self, it: &TrackItem, t: Tick) -> f64 {
+        let made = &self.clip;
+        if (made.source_in, made.duration, made.reverse) == (it.source_in, it.duration, it.reverse) && made.speed == it.speed {
+            return (t - it.start).seconds();
+        }
+        let at = it.source_time_at(t);
+        let into = if made.reverse { made.source_out() - at } else { at - made.source_in };
+        into.seconds() / made.speed.abs().max(1e-6)
+    }
+
+    /// Whether some of the span between the positions `from` and `to` lies in the wave's sound.
+    pub(super) fn covers(&self, from: f64, to: f64) -> bool {
+        from.max(to) > 0.0 && from.min(to) < self.clip.duration.seconds()
+    }
+
+    /// Whether the wave has the sound of `it`, a clip without a wave of its own yet: it was cut or copied from the
+    /// wave's clip.
+    fn has_sound_of(&self, it: &TrackItem) -> bool {
+        let made = &self.clip;
+        let (from, to) = (it.source_in, it.source_out());
+        (made.item, made.audio_stream, made.reverse) == (it.item, it.audio_stream, it.reverse)
+            && made.source_in <= from
+            && to <= made.source_out() + Tick(1)
+            && made.effects == it.effects
+    }
+}
+
+/// The wave to paint of a clip, and whether it is of the clip's sound as it is now.
+#[derive(Clone, Copy)]
+pub(super) struct Shown<'a> {
+    pub(super) wave: &'a Wave,
+    pub(super) current: bool,
+}
+
+/// What is known of a clip that was painted.
+struct Watch {
+    item: ItemId,
+    /// The session revision `sound` was worked out for: working it out goes through every effect value.
+    revision: u64,
+    sound: u64,
+    /// The key of the clip's sound now, and the time it has been that since.
+    key: u64,
+    since: f64,
+    /// The key a job was sent for. It stays when the job fails, so a clip that cannot be read is not tried every pass.
+    sent: Option<u64>,
+    /// The pass it was last painted in.
+    asked: u64,
+}
+
+/// The waves of the Timeline's clips with effects.
+#[derive(Default)]
+pub(super) struct EffectWaves {
+    shown: HashMap<ClipId, Wave>,
+    watched: Mutex<HashMap<ClipId, Watch>>,
+    pass: u64,
+    sent: AtomicU64,
+    lane: Lane<ClipId, Option<Wave>>,
+}
+
+impl EffectWaves {
+    /// Takes the finished waves, ends the jobs of clips out of sight, and over the budget drops the waves out of sight.
+    /// Once per pass before the Timeline is shown.
+    pub(super) fn pump(&mut self, ctx: &egui::Context) {
+        self.pump_to(ctx, BUDGET);
+    }
+
+    fn pump_to(&mut self, ctx: &egui::Context, budget: usize) {
+        self.pass += 1;
+        let EffectWaves { shown, watched, pass, lane, .. } = self;
+        let Some(queue) = lane.ready_with(ctx, LANES) else { return };
+        // without threads (wasm32) the queue runs nothing by itself: one job a pass
+        #[cfg(target_arch = "wasm32")]
+        queue.run_inline(1);
+        let watched = watched.get_mut().unwrap_or_else(|e| e.into_inner());
+        watched.retain(|_, watch| *pass - watch.asked <= GONE);
+        queue.reprioritize(|clip, priority| watched.contains_key(clip).then_some(priority));
+        while let Some(done) = queue.try_recv() {
+            if let Some(wave) = done.result {
+                shown.insert(done.key, wave);
+            }
+        }
+        let mut bytes = shown.values().map(|wave| wave.peaks.bytes()).sum::<usize>();
+        if bytes > budget {
+            shown.retain(|clip, wave| {
+                let keep = bytes <= budget || watched.contains_key(clip);
+                if !keep {
+                    bytes -= wave.peaks.bytes();
+                }
+                keep
+            });
+        }
+    }
+
+    /// Drops the waves of the clips of `item` and the jobs that make them.
+    pub(super) fn forget(&mut self, item: ItemId) {
+        let watched = self.watched.get_mut().unwrap_or_else(|e| e.into_inner());
+        if let Some(queue) = self.lane.existing() {
+            queue.reprioritize(|clip, priority| watched.get(clip).is_none_or(|watch| watch.item != item).then_some(priority));
+            while let Some(done) = queue.try_recv() {
+                if let Some(wave) = done.result {
+                    self.shown.insert(done.key, wave);
+                }
+            }
+        }
+        self.shown.retain(|_, wave| wave.clip.item != item);
+        watched.retain(|_, watch| watch.item != item);
+    }
+
+    /// The peaks on show of `clip` after its effects.
+    pub(super) fn peaks(&self, clip: ClipId) -> Option<&Peaks> {
+        self.shown.get(&clip).map(|wave| &wave.peaks)
+    }
+
+    /// How many jobs were sent.
+    pub(super) fn sent(&self) -> u64 {
+        self.sent.load(Ordering::Relaxed)
+    }
+
+    /// Whether no clip in sight waits for a wave: each was sent for, and no job is left.
+    pub(super) fn settled(&self) -> bool {
+        let watched = self.watched.lock().unwrap_or_else(|e| e.into_inner());
+        let shown = |clip: &ClipId, key: u64| self.shown.get(clip).is_some_and(|wave| wave.key == key);
+        self.lane.idle() && watched.iter().all(|(clip, watch)| watch.sent == Some(watch.key) || shown(clip, watch.key))
+    }
+
+    /// The wave to paint of `it`, a clip of `sequence` with effects that shape its sound, sending the job that makes a new
+    /// one when its sound changed and has settled. `ctx` is what the finished job wakes.
+    pub(super) fn request(&self, app: &FilmcraftApp, ctx: &egui::Context, sequence: ItemId, it: &TrackItem) -> Option<Shown<'_>> {
+        let queue = self.lane.existing()?;
+        let project = &app.session.project;
+        let (now, revision) = (ctx.input(|i| i.time), app.session.revision);
+        let mut watched = self.watched.lock().unwrap_or_else(|e| e.into_inner());
+        let known = watched.get(&it.id).filter(|watch| watch.revision == revision).map(|watch| watch.sound);
+        let sound = known.or_else(|| sound_key(project, sequence, it.id))?;
+        let nested = project.sequence(it.item).is_some();
+        let inside = if nested { app.tl.peaks.sequence_content(app, it.item) } else { app.tl.peaks.source_generation(app, it.item) };
+        let key = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            (sound, inside).hash(&mut h);
+            h.finish()
+        };
+        // a clip seen for the first time has nothing to wait out
+        let watch = watched.entry(it.id).or_insert(Watch { item: it.item, revision, sound, key, since: f64::NEG_INFINITY, sent: None, asked: self.pass });
+        (watch.revision, watch.sound, watch.asked) = (revision, sound, self.pass);
+        if watch.key != key {
+            (watch.key, watch.since) = (key, now);
+            // the job on its way makes a sound the clip no longer has
+            if watch.sent.take().is_some() {
+                queue.reprioritize(|clip, priority| (*clip != it.id).then_some(priority));
+            }
+        }
+        let have = self.shown.get(&it.id).or_else(|| self.shown.values().find(|wave| wave.has_sound_of(it)));
+        let shown = have.map(|wave| Shown { wave, current: wave.key == key && wave.clip.id == it.id });
+        if shown.is_some_and(|shown| shown.current) || watch.sent == Some(key) {
+            return shown;
+        }
+        let left = watch.since + SETTLE - now;
+        if left > 0.0 {
+            ctx.request_repaint_after(Duration::from_secs_f64(left));
+            return shown;
+        }
+        // No source: try again on a later pass.
+        if !nested && app.session.source(it.item).is_none() {
+            return shown;
+        }
+        watch.sent = Some(key);
+        self.sent.fetch_add(1, Ordering::Relaxed);
+        let (project, clip) = (project.clone(), it.clone());
+        let provider = app.session.media.provider(project.clone(), app.session.services.clone());
+        let wake = Repaint::of(ctx);
+        // of the clips in sight the short ones first, so a long recording does not keep the others waiting
+        let minutes = (it.duration.seconds() / 60.0).clamp(0.0, 90.0) as u32;
+        queue.submit(it.id, Priority(Priority::VISIBLE.0 - minutes), move |cancel| {
+            let _wake = wake;
+            let mut sound = ClipSound::of(&project, sequence, clip.id, &provider)?;
+            let rate = sound.sample_rate();
+            let list = grid_peaks(rate, sound.len(), |start, n| if cancel.is_cancelled() { None } else { sound.read(start, n) })?;
+            Some(Wave { key, clip, rate, peaks: Peaks::new(list, 0) })
+        });
+        shown
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use filmcraft_time::TICKS_PER_SECOND;
+
+    fn seconds(s: f64) -> Tick {
+        Tick((s * TICKS_PER_SECOND as f64) as i64)
+    }
+
+    /// An audio clip of the demo, 4 s of its media from 10 s in, at 20 s.
+    fn clip() -> TrackItem {
+        let mut session = filmcraft_engine::Session::default();
+        session.execute("file.openDemoProject", serde_json::json!({})).unwrap();
+        let mut it = session.active_sequence().and_then(|q| q.audio_tracks.iter().flat_map(|t| &t.items).next()).cloned().expect("an audio clip");
+        (it.start, it.source_in, it.duration) = (seconds(20.0), seconds(10.0), seconds(4.0));
+        it
+    }
+
+    fn wave(clip: TrackItem, peaks: usize) -> Wave {
+        Wave { key: 1, clip, rate: 48_000, peaks: Peaks::new(vec![(-0.5, 0.5); peaks], 0) }
+    }
+
+    /// While a clip is trimmed, moved or played at another speed and its new wave is not there yet, the old one lies on
+    /// the same moments of the media; where it has none, it says so.
+    #[test]
+    fn an_older_wave_lies_on_the_same_media() {
+        for reverse in [false, true] {
+            for speed in [1.0, 2.0] {
+                let mut made = clip();
+                (made.reverse, made.speed) = (reverse, speed);
+                let wave = wave(made.clone(), 750);
+                let mut now = made.clone();
+                now.start = seconds(50.0);
+                assert!((wave.position(&now, seconds(51.0)) - 1.0).abs() < 1e-6, "moved");
+                // the first second cut off, and another half second added at the end
+                (now.start, now.duration) = (seconds(21.0), seconds(3.5));
+                now.source_in = made.source_in + if reverse { seconds(-0.5 * speed) } else { seconds(speed) };
+                for (at, want) in [(21.0, 1.0), (23.0, 3.0), (24.2, 4.2)] {
+                    let got = wave.position(&now, seconds(at));
+                    assert!((got - want).abs() < 1e-5, "at {at}: {got}, not {want} (reversed {reverse}, speed {speed})");
+                }
+                assert!(wave.covers(3.9, 4.1) && !wave.covers(4.1, 4.3) && !wave.covers(-0.2, -0.1));
+                // half as fast over the same media
+                let mut slower = made.clone();
+                (slower.speed, slower.duration) = (speed / 2.0, seconds(8.0));
+                let got = wave.position(&slower, seconds(24.0));
+                assert!((got - 2.0).abs() < 1e-5, "slower: {got}");
+            }
+        }
+    }
+
+    /// Over the budget the waves out of sight go; those on show stay, however much they take.
+    #[test]
+    fn waves_out_of_sight_are_dropped_over_the_budget() {
+        let ctx = egui::Context::default();
+        craft::host::Host::builder(craft::host::AppInfo { id: "filmcraft", name: "FilmCraft", version: "0" })
+            .jobs(std::sync::Arc::new(craft::host::InlineJobs))
+            .install(&ctx);
+        let mut waves = EffectWaves::default();
+        let it = clip();
+        for id in 0..4 {
+            waves.shown.insert(ClipId(id), wave(TrackItem { id: ClipId(id), ..it.clone() }, 1_000));
+        }
+        let one = waves.shown[&ClipId(0)].peaks.bytes();
+        let watch = Watch { item: it.item, revision: 0, sound: 0, key: 1, since: 0.0, sent: None, asked: 1 };
+        waves.watched.get_mut().unwrap().insert(ClipId(2), watch);
+        waves.pump_to(&ctx, 2 * one);
+        assert_eq!(waves.shown.len(), 2);
+        assert!(waves.shown.contains_key(&ClipId(2)), "the one on show stays");
+        waves.pump_to(&ctx, 0);
+        assert_eq!(waves.shown.keys().copied().collect::<Vec<_>>(), [ClipId(2)]);
+    }
+}
