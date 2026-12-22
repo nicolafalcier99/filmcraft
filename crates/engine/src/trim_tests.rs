@@ -1117,3 +1117,24 @@ fn an_overwrite_trim_counts_only_the_media_a_clip_can_reach() {
         }
     }
 }
+
+#[test]
+fn extending_a_sound_edge_between_frames_keeps_later_pictures_on_frames() {
+    let (mut s, clips) = linked_cut();
+    let rate = s.sequence_rate();
+    let sound = clips[0].1;
+    s.edit_sequence("setup", |q, _, _| {
+        q.video_tracks[0].items.remove(0);
+        let a = &mut q.audio_tracks[0].items[0];
+        a.duration = Tick(rate.frame_duration().0 * 304 / 10);
+        a.link = None;
+        Ok(())
+    })
+    .unwrap();
+    s.execute("trim.selectEditPoint", json!({"clip": sound.0, "edge": "out", "kind": "ripple"})).unwrap();
+    s.set_playhead(rate.tick_of(40));
+    s.execute("trim.extendToPlayhead", json!({})).unwrap();
+    let start = s.active_sequence().unwrap().video_tracks[0].items[0].start;
+    assert!(start > rate.tick_of(48), "the picture after the sound moved right");
+    assert_eq!(rate.snap(start), start);
+}

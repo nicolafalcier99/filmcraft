@@ -2361,13 +2361,11 @@ pub(crate) fn place_item(s: &mut Session, placement: ItemPlacement<'_>) -> Resul
         let mut next = p.next_id;
         let seq = p.sequence_mut(seq_id).ok_or(EngineError::NoSequence)?;
         let mut ctx = edit::EditCtx { next_id: &mut next, media_duration: &durations, media_start: &starts, min_duration: min };
-        let span = placements.iter().map(|x| x.1.start).min().zip(placements.iter().map(|x| x.1.end()).max());
+        // the gap an insert opens, which the markers move by as the clips do
+        let (gap_at, gap) = edit::insert_gap(seq, &placements);
         let ids = if insert { edit::insert(seq, placements, &mut ctx)? } else { edit::overwrite(seq, placements, &mut ctx)? };
-        if insert
-            && st.ripple_sequence_markers
-            && let Some((a, b)) = span
-        {
-            crate::sequence_tools::ripple_markers(&mut seq.markers, a, b - a);
+        if insert && st.ripple_sequence_markers {
+            crate::sequence_tools::ripple_markers(&mut seq.markers, gap_at, gap);
         }
         p.next_id = next;
         st.selection = ids.clone();
@@ -3083,10 +3081,11 @@ fn build() -> Vec<CommandSpec> {
                         continue;
                     }
                     let start = live.iter().map(|(_, s, _)| *s).min().unwrap_or(ph);
-                    edit::ripple_trim_group(q, &ids, Edge::In, head, ctx)?;
+                    // less than the head asked for when a partner's media or length stops it
+                    let cut = edit::ripple_trim_group(q, &ids, Edge::In, head, ctx)?;
                     if st.ripple_sequence_markers {
-                        // the head [start, start + head) closes: later markers move back by it
-                        crate::sequence_tools::ripple_markers(&mut q.markers, start + head, Tick::ZERO - head);
+                        // the head [start, start + cut) closes: later markers move back by it
+                        crate::sequence_tools::ripple_markers(&mut q.markers, start + cut, Tick::ZERO - cut);
                     }
                 }
                 Ok(())
@@ -5891,7 +5890,7 @@ fn copy_selection(s: &mut Session) {
 /// Where the clipboard's offsets count from: the earliest copied start, floored to a sequence
 /// frame when the copy holds video. An audio clip may start between frames (Edit Audio Between
 /// Frames); counting from its edge would paste the video between frames too.
-fn clipboard_origin(q: &filmcraft_project::Sequence, min: Tick, video: bool) -> Tick {
+pub(crate) fn clipboard_origin(q: &filmcraft_project::Sequence, min: Tick, video: bool) -> Tick {
     if video { q.settings.frame_rate.snap(min) } else { min }
 }
 
@@ -6000,6 +5999,7 @@ fn paste(s: &mut Session, insert: bool) -> Result<Value> {
             placements.push((t.id, it));
         }
         let end = placements.iter().map(|p| p.1.end()).max().unwrap_or(at);
+        let (gap_at, gap) = edit::insert_gap(q, &placements);
         let ids = if insert { edit::insert(q, placements, ctx)? } else { edit::overwrite(q, placements, ctx)? };
         // the copied transitions go onto the pasted clips, on the track those clips landed on
         for (_, _, x) in &transitions {
@@ -6015,7 +6015,7 @@ fn paste(s: &mut Session, insert: bool) -> Result<Value> {
             t.sort();
         }
         if insert && st.ripple_sequence_markers {
-            crate::sequence_tools::ripple_markers(&mut q.markers, at, end - at);
+            crate::sequence_tools::ripple_markers(&mut q.markers, gap_at, gap);
         }
         for m in &markers {
             q.markers.push(Marker { id: MarkerId(ctx.alloc()), start: m.start + at, ..m.clone() });
@@ -6067,8 +6067,15 @@ fn nest(s: &mut Session, p: &Value) -> Result<Value> {
     if items.is_empty() {
         return Err(EngineError::Other("nothing selected".into()));
     }
-    let start = items.iter().map(|i| i.2.start).min().unwrap_or_default();
-    let end = items.iter().map(|i| i.2.end()).max().unwrap_or_default();
+    // The nest is placed on whole frames when it holds a picture, also when a sound that starts or
+    // ends between two frames reaches furthest; that sound keeps its offset inside the nest.
+    let picture = items.iter().any(|i| i.0 == TrackKind::Video);
+    let start = clipboard_origin(&q, items.iter().map(|i| i.2.start).min().unwrap_or_default(), picture);
+    let mut end = items.iter().map(|i| i.2.end()).max().unwrap_or_default();
+    let rate = q.settings.frame_rate;
+    if picture && rate.snap(end) != end {
+        end = rate.tick_of(rate.frame_at(end).saturating_add(1));
+    }
     let span = TimeRange::new(start, end - start);
     let tracks_of = |kind: TrackKind| -> Vec<usize> {
         let mut v: Vec<usize> = items.iter().filter(|i| i.0 == kind).map(|i| i.1).collect();

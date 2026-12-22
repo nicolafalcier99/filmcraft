@@ -402,14 +402,8 @@ pub fn insert(seq: &mut Sequence, placements: Vec<(TrackId, TrackItem)>, ctx: &m
             return Err(EditError::Locked);
         }
     }
-    let start = placements.iter().map(|p| p.1.start).min().unwrap_or_default();
-    let stop = placements.iter().map(|p| p.1.end()).max().unwrap_or_default();
     let targets: Vec<TrackId> = placements.iter().map(|p| p.0).collect();
-    // Audio may start or end between two frames; a gap that opens on a video track covers whole
-    // frames so later video stays on the frame grid (the audio keeps less than a frame of silence).
-    let on_video = seq.video_tracks.iter().any(|t| !t.locked && (targets.contains(&t.id) || t.sync_lock));
-    let (at, stop) = if on_video { whole_frames(seq.settings.frame_rate, start, stop) } else { (start, stop) };
-    let dur = stop - at;
+    let (at, dur) = insert_gap(seq, &placements);
     let mut links = HashMap::new();
     for t in seq.all_tracks_mut() {
         if !t.locked && (targets.contains(&t.id) || t.sync_lock) {
@@ -426,6 +420,17 @@ pub fn insert(seq: &mut Sequence, placements: Vec<(TrackId, TrackItem)>, ctx: &m
         place(t, item);
     }
     Ok(ids)
+}
+
+/// The gap [`insert`] opens for `placements`: where it starts and how long it is. Audio may start
+/// or end between two frames; a gap that opens on a video track covers whole frames so later video
+/// stays on the frame grid (the audio keeps less than a frame of silence).
+pub fn insert_gap(seq: &Sequence, placements: &[(TrackId, TrackItem)]) -> (Tick, Tick) {
+    let start = placements.iter().map(|p| p.1.start).min().unwrap_or_default();
+    let stop = placements.iter().map(|p| p.1.end()).max().unwrap_or_default();
+    let on_video = seq.video_tracks.iter().any(|t| !t.locked && (t.sync_lock || placements.iter().any(|p| p.0 == t.id)));
+    let (at, stop) = if on_video { whole_frames(seq.settings.frame_rate, start, stop) } else { (start, stop) };
+    (at, stop - at)
 }
 
 /// The whole frames that cover `start..stop`: `start` down and `stop` up to a frame boundary.
@@ -1012,18 +1017,43 @@ fn captions_follow_speed(seq: &mut Sequence, spans: &[(Tick, Tick, Tick)], shift
     }
 }
 
+/// The delta of a ripple trim on the frames: cut toward zero to whole frames when it trims a
+/// picture (`picture`) or moves one, or a caption. A picture moves when it starts at or after the
+/// shift origin of its track (`rippling`), or reaches past it and is linked to a clip that shifts
+/// (`links`); a caption when it ends after `cut`. Sound alone keeps the delta as it is.
+fn ripple_on_frames(seq: &Sequence, rippling: &[(TrackId, Tick)], links: &[u64], cut: Tick, picture: bool, d: Tick) -> Tick {
+    let frame = seq.settings.frame_rate.frame_duration();
+    if frame <= Tick::ZERO {
+        return d;
+    }
+    let moves_picture = || {
+        rippling.iter().any(|&(tid, from)| {
+            let follows = |i: &TrackItem| i.end() > from && i.link.is_some_and(|l| links.contains(&l));
+            seq.track(tid).is_some_and(|t| t.kind != TrackKind::Audio && t.items.iter().any(|i| i.start >= from || follows(i)))
+        })
+    };
+    let moves_caption = || seq.caption_tracks.iter().filter(|c| !c.locked && c.sync_lock).any(|c| c.captions.iter().any(|x| x.end() > cut));
+    if picture || moves_picture() || moves_caption() { Tick(d.0 / frame.0 * frame.0) } else { d }
+}
+
 /// Trim one edge of an item (Selection-tool edge drag = Regular; Ripple tool = Ripple).
 /// Linked partners should be trimmed by the caller with the same delta.
 pub fn trim(seq: &mut Sequence, clip: ClipId, edge: Edge, mode: TrimMode, delta: Tick, ctx: &mut EditCtx) -> Result<Tick> {
     unlocked_track(seq, clip)?;
-    let d = clamp_trim(seq, clip, edge, mode, delta, ctx)?;
-    if d == Tick::ZERO {
-        return Ok(d);
-    }
+    let mut d = clamp_trim(seq, clip, edge, mode, delta, ctx)?;
     let (tid, it) = seq.find_item(clip).ok_or(EditError::NoItem(clip))?;
     let old_end = it.end();
     let old_start = it.start;
     let own_link = it.link;
+    if mode == TrimMode::Ripple {
+        let (from, cut) = if edge == Edge::In { (old_start + Tick(1), old_start) } else { (old_end, old_end) };
+        let rippling: Vec<(TrackId, Tick)> = seq.all_tracks().filter(|t| !t.locked && (t.id == tid || t.sync_lock)).map(|t| (t.id, from)).collect();
+        let picture = seq.track(tid).is_some_and(|t| t.kind != TrackKind::Audio);
+        d = ripple_on_frames(seq, &rippling, &[], cut, picture, d);
+    }
+    if d == Tick::ZERO {
+        return Ok(d);
+    }
     let mut work = seq.clone();
     if mode == TrimMode::Overwrite {
         let frame = work.settings.frame_rate.frame_duration();
@@ -1171,19 +1201,14 @@ pub fn ripple_trim_group(seq: &mut Sequence, clips: &[ClipId], edge: Edge, delta
             d = x;
         }
     }
-    if d == Tick::ZERO {
-        return Ok(d);
-    }
-    let mut work = seq.clone();
     // track → shift origin for the members on it
     let mut origins: Vec<(TrackId, Tick)> = Vec::new();
     for c in clips {
-        let (tid, it) = work.find_item_mut(*c).ok_or(EditError::NoItem(*c))?;
+        let (tid, it) = seq.find_item(*c).ok_or(EditError::NoItem(*c))?;
         let from = match edge {
             Edge::In => it.start + Tick(1),
             Edge::Out => it.end(),
         };
-        move_edge(it, edge, d, false);
         if !origins.iter().any(|(t, _)| *t == tid) {
             origins.push((tid, from));
         }
@@ -1196,9 +1221,8 @@ pub fn ripple_trim_group(seq: &mut Sequence, clips: &[ClipId], edge: Edge, delta
         let (tid, _) = seq.find_item(first).ok_or(EditError::NoItem(first))?;
         origins.iter().find(|(t, _)| *t == tid).map(|o| o.1).unwrap_or_default()
     };
-    let shift = if edge == Edge::In { -d } else { d };
     // where the shift starts on each track that ripples: the members' tracks and the sync-locked ones
-    let rippling: Vec<(TrackId, Tick, bool)> = work
+    let rippling: Vec<(TrackId, Tick, bool)> = seq
         .all_tracks()
         .filter(|tr| !tr.locked)
         .filter_map(|tr| match origins.iter().find(|(t, _)| *t == tr.id) {
@@ -1210,12 +1234,26 @@ pub fn ripple_trim_group(seq: &mut Sequence, clips: &[ClipId], edge: Edge, delta
     // past it (its sound leads the cut). It follows the clip it is linked to, or the two would
     // drift apart.
     // (the trimmed clips' own partners are trimmed, or left alone, by the caller: they never follow)
-    let own_links: Vec<u64> = clips.iter().filter_map(|c| work.find_item(*c).and_then(|(_, i)| i.link)).collect();
+    let own_links: Vec<u64> = clips.iter().filter_map(|c| seq.find_item(*c).and_then(|(_, i)| i.link)).collect();
     let mut shifting_links: Vec<u64> = Vec::new();
     for (tid, from, _) in &rippling {
-        let Some(tr) = work.track(*tid) else { continue };
+        let Some(tr) = seq.track(*tid) else { continue };
         let later = tr.items.iter().filter(|i| !clips.contains(&i.id) && i.start >= *from);
         shifting_links.extend(later.filter_map(|i| i.link).filter(|l| !own_links.contains(l)));
+    }
+    // the delta stays on the frames when the ripple trims or moves a picture or a caption
+    let picture = clips.iter().any(|c| seq.find_item(*c).and_then(|(t, _)| seq.track(t)).is_some_and(|t| t.kind != TrackKind::Audio));
+    let starts: Vec<(TrackId, Tick)> = rippling.iter().map(|r| (r.0, r.1)).collect();
+    let cut = if edge == Edge::In { main_from - Tick(1) } else { main_from };
+    d = ripple_on_frames(seq, &starts, &shifting_links, cut, picture, d);
+    if d == Tick::ZERO {
+        return Ok(d);
+    }
+    let shift = if edge == Edge::In { -d } else { d };
+    let mut work = seq.clone();
+    for c in clips {
+        let (_, it) = work.find_item_mut(*c).ok_or(EditError::NoItem(*c))?;
+        move_edge(it, edge, d, false);
     }
     // every linked clip: its link, and where it is and ends
     let linked: Vec<(u64, ClipId, Tick)> = work.all_tracks().flat_map(|tr| tr.items.iter().filter_map(|i| i.link.map(|l| (l, i.id, i.end())))).collect();
@@ -1258,7 +1296,7 @@ pub fn ripple_trim_group(seq: &mut Sequence, clips: &[ClipId], edge: Edge, delta
             return Err(EditError::SyncLockConflict(track_label(seq, tr.id)));
         }
     }
-    captions_follow_ripple(&mut work, edge, if edge == Edge::In { main_from - Tick(1) } else { main_from }, shift, ctx);
+    captions_follow_ripple(&mut work, edge, cut, shift, ctx);
     transitions_follow_cuts(seq, &mut work);
     work.check().map_err(EditError::Other)?;
     *seq = work;

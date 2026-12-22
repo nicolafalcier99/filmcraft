@@ -523,3 +523,44 @@ fn make_subsequence_loads_the_new_sequence_in_the_source_monitor() {
     assert!(s.state.selection.contains(&ClipId(v)));
     assert!(s.drain_events().iter().any(|e| matches!(e, Event::OpenSource(i) if *i == sub)));
 }
+
+/// A picture at frame 12 and, unlinked, a sound that starts and ends between two frames around it,
+/// both selected.
+fn sound_before_picture() -> (Session, Tick) {
+    let mut s = demo();
+    s.execute("file.newSequence", json!({"name": "Between", "video": 1, "audio": 1})).unwrap();
+    let rate = s.sequence_rate();
+    let item = s.project.items.values().find(|i| i.has_video() && i.has_audio() && i.as_media().is_some()).unwrap().id;
+    s.execute("timeline.place", json!({"item": item.0, "frame": 0, "duration": rate.tick_of(40).0})).unwrap();
+    let part = Tick(rate.frame_duration().0 * 4 / 10);
+    s.edit_sequence("setup", |q, _, _| {
+        let v = &mut q.video_tracks[0].items[0];
+        (v.start, v.link) = (rate.tick_of(12), None);
+        let a = &mut q.audio_tracks[0].items[0];
+        (a.start, a.duration, a.link) = (rate.tick_of(10) + part, rate.tick_of(48), None);
+        Ok(())
+    })
+    .unwrap();
+    let q = s.active_sequence().unwrap();
+    let clips = [q.video_tracks[0].items[0].id.0, q.audio_tracks[0].items[0].id.0];
+    s.execute("timeline.select", json!({"clips": clips})).unwrap();
+    (s, part)
+}
+
+#[test]
+fn nest_and_make_subsequence_keep_pictures_on_frames_after_a_sound_between_frames() {
+    for command in ["clip.nest", "sequence.makeSubsequence"] {
+        let (mut s, part) = sound_before_picture();
+        let rate = s.sequence_rate();
+        let r = s.execute(command, json!({})).unwrap();
+        let inner = ItemId(r["sequence"].as_u64().unwrap());
+        let q = s.project.sequence(inner).unwrap();
+        assert_eq!(q.video_tracks[0].items[0].start, rate.tick_of(2), "{command}");
+        assert_eq!(q.audio_tracks[0].items[0].start, part, "{command}: the sound keeps its offset");
+        if command == "clip.nest" {
+            let nest = &s.active_sequence().unwrap().video_tracks[0].items[0];
+            assert_eq!(nest.start, rate.tick_of(10));
+            assert_eq!(rate.snap(nest.end()), nest.end(), "the nest ends on a frame");
+        }
+    }
+}

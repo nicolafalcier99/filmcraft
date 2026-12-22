@@ -41,6 +41,7 @@ use filmcraft_time::Tick;
 use serde_json::{Value, json};
 
 use crate::commands::{CommandSpec, always, bad, has_selection, has_seq, item_p, slip_together, time_p, with_links};
+use crate::rolls::RollLimits;
 use crate::{EngineError, Result, Session};
 
 type Run = fn(&mut Session, &Value) -> Result<Value>;
@@ -205,7 +206,10 @@ fn extend_edit(s: &mut Session, next: bool) -> Result<Value> {
         for (l, r, d) in &ops {
             match (l, r) {
                 (Some(l), Some(r)) => {
-                    edit::roll(q, *l, *r, *d, ctx)?;
+                    // as `timeline.roll` limits it: media that ends between two frames stops a
+                    // picture cut on the frame inside it
+                    let d = RollLimits::new(q, false).clamp(&[(*l, *r)], *d, ctx)?;
+                    edit::roll(q, *l, *r, d, ctx)?;
                 }
                 (Some(l), None) => {
                     edit::trim(q, *l, edit::Edge::Out, edit::TrimMode::Regular, *d, ctx)?;
@@ -228,8 +232,16 @@ fn nudge_time(s: &mut Session, frames: i64) -> Result<Value> {
     let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
     let items: Vec<(ClipId, TrackId, Tick)> = clips.iter().filter_map(|c| seq.find_item(*c).map(|(t, i)| (*c, t, i.start))).collect();
     let min_start = items.iter().map(|m| m.2).min().unwrap_or_default();
-    // never past the sequence start
-    let d = d.max(-min_start);
+    // never past the sequence start; a sound between two frames that stops there must not take a
+    // picture off them
+    let asked = d;
+    let mut d = d.max(-min_start);
+    let picture = items.iter().find(|m| seq.track(m.1).is_some_and(|t| t.kind != TrackKind::Audio));
+    if d != asked
+        && let Some(&(_, _, at)) = picture
+    {
+        d = edit::whole_frames_from(s.sequence_rate(), at, d);
+    }
     if d == Tick::ZERO {
         return Ok(json!({"delta": 0}));
     }

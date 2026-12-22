@@ -1184,3 +1184,31 @@ fn reveal_nested_and_join_through_edits_are_enabled_only_when_they_can_act() {
     s.execute("sequence.joinThroughEdits", json!({})).unwrap();
     assert!(!s.is_enabled("sequence.joinThroughEdits"), "all joined");
 }
+
+#[test]
+fn a_paste_insert_of_sound_between_frames_moves_markers_with_the_pictures() {
+    let (mut s, item) = fresh();
+    let sound = place(&mut s, item, "V1", 0, 0, 48)[1];
+    let picture = place(&mut s, item, "V1", 100, 0, 48)[0];
+    let length = Tick(s.sequence_rate().frame_duration().0 * 104 / 10);
+    s.edit_sequence("setup", |q, _, _| {
+        q.video_tracks[0].items.retain(|i| i.id.0 == picture);
+        q.audio_tracks[0].items.retain(|i| i.id.0 == sound);
+        for i in q.video_tracks[0].items.iter_mut().chain(q.audio_tracks[0].items.iter_mut()) {
+            i.link = None;
+        }
+        q.audio_tracks[0].items[0].duration = length;
+        Ok(())
+    })
+    .unwrap();
+    s.execute("markers.add", json!({"frame": 100})).unwrap();
+    s.execute("markers.rippleSequenceMarkers", json!({})).unwrap();
+    s.execute("timeline.select", json!({"clips": [sound]})).unwrap();
+    s.execute("edit.copy", json!({})).unwrap();
+    s.execute("playhead.set", json!({"frame": 20})).unwrap();
+    s.execute("edit.pasteInsert", json!({})).unwrap();
+    let q = s.active_sequence().unwrap();
+    let start = q.video_tracks[0].items[0].start;
+    assert!(start > f(&s, 100), "the picture moved right");
+    assert_eq!(q.markers[0].start, start, "the marker stays on the picture");
+}

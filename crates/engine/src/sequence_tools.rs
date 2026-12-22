@@ -591,7 +591,11 @@ fn make_subsequence(s: &mut Session, p: &Value) -> Result<Value> {
     if items.is_empty() {
         return Err(EngineError::Other("there are no clips between In and Out on the targeted tracks".into()));
     }
-    let offset = range.map(|r| r.start).unwrap_or_else(|| items.iter().map(|i| i.2.start).min().unwrap_or_default());
+    // from a selection, a sound that starts between two frames must not take the pictures off them
+    let offset = range.map(|r| r.start).unwrap_or_else(|| {
+        let first = items.iter().map(|i| i.2.start).min().unwrap_or_default();
+        crate::commands::clipboard_origin(&q, first, items.iter().any(|i| i.0 == TrackKind::Video))
+    });
     let name = match str_p(p, "name") {
         Some(n) => n.to_string(),
         None => (1..)
@@ -747,7 +751,6 @@ pub(crate) fn place_sequence_clips(s: &mut Session, placement: crate::commands::
             dest.insert((is_audio, lane), id);
         }
         let placements: Vec<(TrackId, TrackItem)> = placed.into_iter().filter_map(|(k, lane, it)| Some((*dest.get(&(audio(k), lane))?, it))).collect();
-        let span = placements.iter().map(|x| x.1.start).min().zip(placements.iter().map(|x| x.1.end()).max());
         let snapshot = std::sync::Arc::new(p.clone());
         let snap = snapshot.clone();
         let durations = move |id: ItemId| crate::media_duration(&snapshot, &media, id);
@@ -756,6 +759,8 @@ pub(crate) fn place_sequence_clips(s: &mut Session, placement: crate::commands::
         let seq = p.sequence_mut(seq_id).ok_or(EngineError::NoSequence)?;
         let min = seq.settings.frame_rate.frame_duration();
         let mut ctx = edit::EditCtx { next_id: &mut next, media_duration: &durations, media_start: &starts, min_duration: min };
+        // the gap an insert opens, which the markers move by as the clips do
+        let (gap_at, gap) = edit::insert_gap(seq, &placements);
         let new = if insert { edit::insert(seq, placements, &mut ctx)? } else { edit::overwrite(seq, placements, &mut ctx)? };
         for (kind, lane, t) in transitions {
             if let Some(tr) = dest.get(&(audio(kind), lane)).and_then(|id| seq.track_mut(*id)) {
@@ -766,11 +771,8 @@ pub(crate) fn place_sequence_clips(s: &mut Session, placement: crate::commands::
             tr.sort();
         }
         seq.check().map_err(EngineError::Other)?;
-        if insert
-            && st.ripple_sequence_markers
-            && let Some((a, b)) = span
-        {
-            ripple_markers(&mut seq.markers, a, b - a);
+        if insert && st.ripple_sequence_markers {
+            ripple_markers(&mut seq.markers, gap_at, gap);
         }
         p.next_id = next;
         st.selection = new.clone();

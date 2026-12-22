@@ -2164,3 +2164,27 @@ fn an_in_trim_of_sound_shorter_than_a_frame_with_no_head_moves_nothing() {
         assert_eq!((d, &fx.seq), (Tick::ZERO, &before), "{mode:?}");
     }
 }
+
+#[test]
+fn a_ripple_of_sound_stopped_between_frames_keeps_later_pictures_on_frames() {
+    for grouped in [true, false] {
+        let mut fx = Fx::new();
+        let (v, a) = (fx.v(0), fx.a(0));
+        let sound = fx.put(a, 0, 20, 0);
+        let picture = fx.put(v, 20, 10, 0);
+        // the sound's media ends 5.4 frames after its Out point
+        let tail = Tick(f(1).0 * 54 / 10);
+        fx.seq.find_item_mut(sound).unwrap().1.source_in = f(1000) - f(20) - tail;
+        let mut n = fx.next;
+        let mut ctx = Fx::ctx(&mut n);
+        let d = if grouped {
+            ripple_trim_group(&mut fx.seq, &[sound], Edge::Out, f(10), &mut ctx).unwrap()
+        } else {
+            trim(&mut fx.seq, sound, Edge::Out, TrimMode::Ripple, f(10), &mut ctx).unwrap()
+        };
+        let start = fx.seq.find_item(picture).unwrap().1.start;
+        assert_eq!(R.snap(start), start, "grouped={grouped}");
+        assert!(d > Tick::ZERO && d <= tail, "grouped={grouped}: {d:?}");
+        assert_eq!(start, f(20) + d, "grouped={grouped}");
+    }
+}
