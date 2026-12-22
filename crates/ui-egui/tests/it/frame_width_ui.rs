@@ -4,7 +4,11 @@
 //!
 //! With `FILMCRAFT_UI_SHOTS=<dir>` the tests also render the UI with wgpu and write PNGs there.
 
-use crate::support::{Drive, Launch, builder, demo_session, driver, save_shot, with_shots};
+use crate::support::{Drive, Launch, builder, demo_session, driver, pointer_drag_by, save_shot, with_shots};
+use craft::behavior::dock::{Action, DockEdge, DockPlacement, Layout, Node, SplitSize, Target};
+use craft::behavior::flow::Axis;
+use egui_kittest::kittest::Queryable as _;
+use filmcraft_ui_egui::dock::PanelKind;
 use serde_json::{Value, json};
 
 const COMMAND: &str = "window.maximizeFrameWidth";
@@ -40,6 +44,32 @@ impl Driver {
         self.frames(3);
         r
     }
+
+    /// What automation reads: the focused panel, the maximized one, and whether that is across the width only.
+    fn state(&mut self) -> Value {
+        let s = self.ok("ui.docking", json!({}));
+        json!([s["focused"], s["maximized"], s["maximizedWidth"]])
+    }
+
+    /// The first clip of V1.
+    fn first_clip(&mut self) -> u64 {
+        self.app().session.active_sequence().expect("sequence").video_tracks[0].items[0].id.0
+    }
+
+    /// Backtick with `held`, as a keyboard sends it: each modifier change its own event.
+    fn press_backtick(&mut self, held: egui::Modifiers) {
+        let events = &mut self.harness.input_mut().events;
+        let key = |pressed| egui::Event::Key { key: egui::Key::Backtick, physical_key: Some(egui::Key::Backtick), pressed, repeat: false, modifiers: held };
+        events.push(egui::Event::ModifiersChanged(held));
+        events.push(key(true));
+        // Shift turns the key into a tilde, which arrives as text too
+        if held == egui::Modifiers::SHIFT {
+            events.push(egui::Event::Text("~".into()));
+        }
+        events.push(key(false));
+        events.push(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+        self.frames(3);
+    }
 }
 
 /// The Timeline takes the whole width and keeps its height: the monitors above it stay, the panels beside it step
@@ -59,10 +89,12 @@ fn the_frame_in_focus_takes_the_whole_width_and_keeps_its_height() {
     assert!((wide[1] - before[1]).abs() < 1.0, "the Timeline keeps its top edge: {before:?} then {wide:?}");
     assert_eq!(d.tab("Project"), None, "the panel beside the Timeline steps aside");
     assert_eq!(d.tab("Program"), program, "the monitor above the Timeline stays where it was");
+    assert_eq!(d.state(), json!(["Timeline", "Timeline", true]), "automation reads the width maximize");
 
     d.toggle(COMMAND);
     assert_eq!(d.timeline(), before, "the same command restores the layout");
     assert_eq!(d.tab("Project"), project, "the Project panel is back where it was");
+    assert_eq!(d.state(), json!(["Timeline", null, false]), "and leaves neither a maximized frame nor the width mode");
 }
 
 /// Maximize Frame and the width command are one state: each takes over from the other, and each restores its own.
@@ -98,38 +130,105 @@ fn the_width_command_has_a_menu_row_and_a_key() {
     assert_eq!(d.timeline(), before, "{key} again restores it");
 }
 
-/// Shift+` pressed three times with the pointer in the Timeline: widen, restore, widen the Timeline again. The third
-/// press used to widen the panel on the Timeline's left: restoring moved the focus there. The keys go in as a keyboard
-/// sends them (Backtick with Shift, typing "~").
+/// Shift+` pressed three times with a Timeline clip in focus: widen, restore, widen the Timeline again. The third
+/// press used to widen the panel on the Timeline's left: restoring moved the focus there.
 #[test]
 fn shift_backtick_three_times_widens_the_timeline_again() {
     let mut d = Driver::demo();
-    let first = d.app().session.active_sequence().expect("sequence").video_tracks[0].items[0].id.0;
-    d.ok("ui.click", json!({"id": format!("timeline.clip.{first}")}));
+    let first = d.first_clip();
+    d.click(&format!("timeline.clip.{first}"));
     d.frames(3);
     let before = d.timeline();
-    let press = |d: &mut Driver| {
-        let shift = egui::Modifiers::SHIFT;
-        let events = &mut d.harness.input_mut().events;
-        events.push(egui::Event::ModifiersChanged(shift));
-        events.push(egui::Event::Key { key: egui::Key::Backtick, physical_key: Some(egui::Key::Backtick), pressed: true, repeat: false, modifiers: shift });
-        events.push(egui::Event::Text("~".into()));
-        events.push(egui::Event::Key { key: egui::Key::Backtick, physical_key: Some(egui::Key::Backtick), pressed: false, repeat: false, modifiers: shift });
-        events.push(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
-        d.frames(3);
-    };
-    let state = |d: &mut Driver| {
-        let s = d.ok("ui.docking", json!({}));
-        (s["focused"].clone(), s["maximized"].clone(), s["maximizedWidth"].clone())
-    };
-    press(&mut d);
-    assert!(d.timeline()[0] < 40.0, "the first press widens the Timeline: {:?}", state(&mut d));
-    press(&mut d);
+    let held = egui::Modifiers::SHIFT;
+    d.press_backtick(held);
+    assert!(d.timeline()[0] < 40.0, "the first press widens the Timeline: {}", d.state());
+    d.press_backtick(held);
     assert_eq!(d.timeline(), before, "the second press restores it");
-    press(&mut d);
-    let now = state(&mut d);
-    assert!(d.timeline()[0] < 40.0, "the third press widens the Timeline again: {now:?}");
-    assert!(d.tab("Project").is_none(), "and not the panel beside it: {now:?}");
+    d.press_backtick(held);
+    let now = d.state();
+    assert!(d.timeline()[0] < 40.0, "the third press widens the Timeline again: {now}");
+    assert!(d.tab("Project").is_none(), "and not the panel beside it: {now}");
+}
+
+/// The keys of the whole maximize, pressed three times with a Timeline clip in focus, act on the Timeline each time.
+#[test]
+fn the_maximize_keys_three_times_maximize_the_timeline_again() {
+    for held in [egui::Modifiers { alt: true, shift: true, ..egui::Modifiers::NONE }, egui::Modifiers::NONE] {
+        let mut d = Driver::demo();
+        let first = d.first_clip();
+        d.click(&format!("timeline.clip.{first}"));
+        d.frames(3);
+        for maximized in [json!("Timeline"), Value::Null, json!("Timeline")] {
+            d.press_backtick(held);
+            assert_eq!(d.state(), json!(["Timeline", maximized, false]), "{held:?}");
+        }
+    }
+}
+
+/// The panel menu's Maximize Frame and Restore Frame leave the focus on the Timeline too.
+#[test]
+fn the_panel_menu_maximizes_and_restores_with_the_timeline_in_focus() {
+    let mut d = Driver::demo();
+    let first = d.first_clip();
+    d.click(&format!("timeline.clip.{first}"));
+    d.frames(3);
+    for maximized in [json!("Timeline"), Value::Null, json!("Timeline")] {
+        d.click("panel.menu.Timeline");
+        d.click("panel.menu.Timeline.maximize");
+        d.frames(3);
+        assert_eq!(d.state(), json!(["Timeline", maximized, false]));
+    }
+}
+
+/// `panel` names the frame to widen; one that names no panel is an error that changes nothing, not the frame in focus.
+#[test]
+fn the_width_command_takes_a_panel_and_refuses_an_unknown_one() {
+    let mut d = Driver::demo();
+    let before = d.ok("ui.docking", json!({}));
+    for panel in [json!("Timelin"), json!(5)] {
+        let reply = d.call("ui.menu.invoke", json!({"id": COMMAND, "params": {"panel": panel}}));
+        assert_eq!(reply["ok"], false, "{panel}: {reply}");
+        d.frames(3);
+        assert_eq!(d.ok("ui.docking", json!({})), before, "{panel} changes nothing");
+    }
+    d.ok("ui.menu.invoke", json!({"id": COMMAND, "params": {"panel": "Program"}}));
+    d.frames(3);
+    assert_eq!(d.state(), json!(["Program", "Program", true]), "the named frame, not the Timeline in focus");
+}
+
+/// Opening a clip in Source ends a width maximize only when it hides Source: the monitors above a widened Timeline
+/// stay on screen, the ones beside a widened Program monitor do not.
+#[test]
+fn opening_a_clip_in_source_ends_only_a_width_maximize_that_hides_it() {
+    for (panel, after) in [("Timeline", json!(["Source", "Timeline", true])), ("Program", json!(["Source", null, false]))] {
+        let mut d = Driver::demo();
+        let clip = d.first_clip();
+        d.ok("ui.menu.invoke", json!({"id": COMMAND, "params": {"panel": panel}}));
+        d.frames(3);
+        assert_eq!(d.state(), json!([panel, panel, true]));
+        d.exec("source.open", json!({"clip": clip}));
+        d.frames(3);
+        assert_eq!(d.state(), after, "{panel} was widened");
+        assert!(d.has("panel.Source"), "Source shows over a widened {panel}");
+    }
+}
+
+/// A floating window stays while a frame is widened; only the docked panels beside the frame step aside.
+#[test]
+fn a_floating_window_stays_while_a_frame_is_widened() {
+    let mut d = Driver::demo();
+    d.ok("ui.panel.show", json!({"panel": "Info"}));
+    d.ok("ui.menu.invoke", json!({"id": "window.floatPanel", "params": {"panel": "Info"}}));
+    d.ok("ui.panel.show", json!({"panel": "Timeline"}));
+    d.frames(3);
+    let layout = d.app().ui.dock.clone();
+    assert!(layout.floating.len() == 1 && d.has("panel.Info") && d.tab("Project").is_some());
+    d.toggle(COMMAND);
+    assert!(d.has("panel.Info"), "the floating Info stays");
+    assert_eq!(d.tab("Project"), None, "the panel beside the Timeline steps aside");
+    d.toggle(COMMAND);
+    assert!(d.has("panel.Info") && d.tab("Project").is_some());
+    assert_eq!(d.app().ui.dock, layout, "restored, the layout is as it was");
 }
 
 /// The key is the user's to change: Edit ▸ Keyboard Shortcuts finds the command by its name, records a new key on
@@ -182,4 +281,100 @@ fn a_width_maximize_ended_another_way_leaves_no_width_mode() {
         assert_eq!(state["maximized"], Value::Null, "{end}: {state}");
         assert_eq!(state["maximizedWidth"], false, "{end} ends the width mode too: {state}");
     }
+}
+
+/// The demo project with a saved layout that holds a dock: columns side by side, each with its own fixed width. The
+/// Timeline's column, with Info below it, is left of Project's, which is at the window's right edge.
+fn in_a_dock_column() -> (Driver, Layout<PanelKind>) {
+    let mut d = Driver::demo();
+    let tabs = |panel| Node::tabs(vec![panel], 0);
+    let columns = Node::split(Axis::X, SplitSize::Ratio(0.5), tabs(PanelKind::Project), tabs(PanelKind::Timeline));
+    let mut layout = Layout::new(Some(Node::split(Axis::X, SplitSize::Ratio(0.5), tabs(PanelKind::Program), columns)), Vec::new());
+    for action in [
+        Action::move_group(PanelKind::Project, Target::new_dock(DockEdge::End)),
+        Action::move_group(PanelKind::Timeline, Target::at(PanelKind::Project, DockPlacement::column(true))),
+        Action::open_at(PanelKind::Info, PanelKind::Timeline, DockPlacement::group(true, None)),
+    ] {
+        layout.apply(action).unwrap();
+    }
+    d.app().ui.dock = layout.clone();
+    d.frames(3);
+    d.ok("ui.panel.show", json!({"panel": "Timeline"}));
+    d.frames(3);
+    (d, layout)
+}
+
+/// The right end of the Timeline's first track: how far its frame reaches.
+fn reach(d: &mut Driver) -> f32 {
+    let track = d.ok("ui.elements", json!({"prefix": "timeline.track.V1"}))[0]["rect"].clone();
+    track[0].as_f64().zip(track[2].as_f64()).map(|(left, width)| left + width).expect("the Timeline shows its tracks") as f32
+}
+
+/// A frame of a dock's column takes the whole width too: the other columns step aside, its own column grows, and the
+/// group below it in that column stays.
+#[test]
+fn a_frame_in_a_dock_column_takes_the_whole_width() {
+    let (mut d, layout) = in_a_dock_column();
+    let before = d.timeline();
+    let (project, info) = (d.tab("Project").expect("Project is in the column at the window's edge"), d.tab("Info"));
+    assert!(before[0] < project[0] && info.is_some(), "the Timeline's column is beside Project's, with Info below: {before:?} {project:?} {info:?}");
+    assert!(reach(&mut d) < project[0], "the Timeline ends before Project's column");
+
+    d.toggle(COMMAND);
+    save_shot(&mut d, 6, "frame-width-dock-column.png");
+    assert!(d.tab("Project").is_none() && d.tab("Program").is_none(), "the panels beside the Timeline step aside");
+    assert!(d.tab("Info").is_some(), "the group below it stays");
+    let wide = d.timeline();
+    assert!(wide[0] < 40.0 && reach(&mut d) > project[0], "the Timeline takes the window's width: {wide:?} to {}", reach(&mut d));
+
+    d.toggle(COMMAND);
+    assert_eq!((d.timeline(), d.tab("Project")), (before, Some(project)), "the same command restores the layout");
+    assert_eq!(d.app().ui.dock, layout, "and the column keeps its own width");
+}
+
+/// The edge of a widened column has nothing to give the width to: dragging it leaves the column as wide as the window, and
+/// the width the column had comes back on restore.
+#[test]
+fn dragging_the_edge_of_a_widened_column_keeps_its_own_width() {
+    let (mut d, layout) = in_a_dock_column();
+    let before = d.timeline();
+    d.toggle(COMMAND);
+    let wide = d.timeline();
+    let [left, top, width, height] = d.element("dock.columnEdge.Timeline").expect("the column's edge");
+    pointer_drag_by(&mut d, egui::pos2(left + width / 2.0, top + height / 2.0), 200.0, 0.0, 5, 3);
+    assert_eq!(d.timeline(), wide, "the column stays as wide as the window");
+    assert_eq!(d.app().ui.dock, layout, "the layout keeps the column's own width");
+    d.toggle(COMMAND);
+    assert_eq!(d.timeline(), before, "which comes back on restore");
+    // the same drag resizes the column once it is not widened
+    let [left, top, width, height] = d.element("dock.columnEdge.Timeline").expect("the column's edge");
+    pointer_drag_by(&mut d, egui::pos2(left + width / 2.0, top + height / 2.0), -100.0, 0.0, 5, 3);
+    assert!(d.timeline()[0] < before[0] - 50.0, "{before:?} then {:?}", d.timeline());
+}
+
+/// A column collapsed to icons shows expanded while its frame is widened and is icons again after the restore.
+/// Collapsing a widened column ends the width maximize, so it never reports one over a strip of icons.
+#[test]
+fn a_collapsed_column_expands_while_widened_and_collapsing_it_ends_the_mode() {
+    let (mut d, _) = in_a_dock_column();
+    let edge = d.tab("Project").expect("Project's column")[0];
+    d.app().apply_dock(Action::set_iconic(PanelKind::Timeline, true)).unwrap();
+    d.frames(3);
+    let collapsed = d.app().ui.dock.clone();
+    assert!(d.ok("ui.elements", json!({"prefix": "timeline.track.V1"})).as_array().unwrap().is_empty(), "the column is icons");
+
+    d.app().ui.focused = PanelKind::Timeline;
+    d.toggle(COMMAND);
+    assert!(d.timeline()[0] < 40.0 && reach(&mut d) > edge, "the Timeline shows and takes the window's width");
+    d.toggle(COMMAND);
+    assert_eq!(d.app().ui.dock, collapsed, "restored, the column is icons again");
+    assert!(d.tab("Project").is_some(), "beside the other columns");
+
+    d.app().ui.focused = PanelKind::Timeline;
+    d.toggle(COMMAND);
+    d.harness.get_by_label("Collapse column to icons").click();
+    d.frames(3);
+    let state = d.ok("ui.docking", json!({}));
+    assert_eq!((&state["maximized"], &state["maximizedWidth"]), (&Value::Null, &json!(false)), "collapsing the column ends the mode");
+    assert!(d.tab("Project").is_some() && d.app().ui.dock == collapsed, "the other columns are back beside its icons");
 }
