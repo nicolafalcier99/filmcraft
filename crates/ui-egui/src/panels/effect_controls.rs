@@ -644,6 +644,43 @@ mod graph_drag_tests {
         assert_eq!(after[1], second);
     }
 
+    /// The setting that blurs new moves judges keys moved together by the clip before and after all of them, not by the
+    /// states between one key and the next.
+    #[test]
+    fn keys_moved_together_are_one_change_for_the_motion_blur_setting() {
+        // still before and after; moving before and after, with equal values once only the first key is moved; and one
+        // key of two, which begins a move
+        for (values, moved, delta, want, blurred) in [
+            ([100.0, 100.0], 2, 10.0, [110.0, 110.0], false),
+            ([100.0, 120.0], 2, 20.0, [120.0, 140.0], false),
+            ([100.0, 100.0], 1, 10.0, [110.0, 100.0], true),
+        ] {
+            let mut session = filmcraft_engine::Session::default();
+            session.execute("file.openDemoProject", json!({})).unwrap();
+            let seq = session.state.active_sequence.unwrap();
+            let clip = session.active_sequence().unwrap().video_tracks[0].items[0].id;
+            let item = std::sync::Arc::make_mut(&mut session.project).sequence_mut(seq).unwrap().find_item_mut(clip).unwrap().1;
+            let time = |part: i64| item.source_in + Tick(item.duration.0 / 4 * part);
+            let keyframes = vec![Keyframe::new(time(1), ParamValue::Float(values[0])), Keyframe::new(time(3), ParamValue::Float(values[1]))];
+            let index = item.effects.iter().position(|effect| effect.effect == "motion").unwrap();
+            item.effects[index].params.insert("scale".into(), Param { value: ParamValue::Float(values[0]), keyframes });
+            let item = item.clone();
+            let mut app = FilmcraftApp::new(session, &egui::Context::default());
+            let (steps, before) = (app.session.history.undo.len(), app.session.project.clone());
+            let effect = &item.effects[index];
+            let at = ParamAt { clip, it: &item, idx: index, e: effect, mask: None, pd: effect.def().unwrap().param("scale").unwrap() };
+            graphs::move_values(&mut app, at, &effect.params["scale"].keyframes.iter().take(moved).collect::<Vec<_>>(), 0, delta);
+            let motion = app.session.active_sequence().unwrap().find_item(clip).unwrap().1.effects[index].clone();
+            assert_eq!(motion.params["scale"].keyframes.iter().map(|k| k.value.as_f64().unwrap()).collect::<Vec<_>>(), want);
+            for param in [filmcraft_project::effect::MOTION_BLUR, filmcraft_project::effect::SHUTTER_ANGLE] {
+                assert_eq!(motion.param(param).is_some(), blurred, "{param} after {moved} of {values:?} moved by {delta}");
+            }
+            assert_eq!(app.session.history.undo.len(), steps + 1);
+            app.session.undo();
+            assert_eq!(app.session.project, before, "one undo takes it all back");
+        }
+    }
+
     /// A double-click on the empty value graph keys the parameter there; a scalar takes the pointer's value.
     #[test]
     fn a_double_click_on_the_value_graph_adds_a_keyframe() {
