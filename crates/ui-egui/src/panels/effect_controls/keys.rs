@@ -91,7 +91,7 @@ fn keyframe_exists(it: &TrackItem, k: &KeyframeRef) -> bool {
 }
 
 fn keyframe_disabled(it: &TrackItem, k: &KeyframeRef, ph: Tick, rate: FrameRate) -> bool {
-    k.mask.is_none() && it.effects.get(k.effect).is_some_and(|e| uniform_scale_ignores(it, e, &k.param, super::effect_time_now(it, ph, rate)))
+    k.mask.is_none() && it.effects.get(k.effect).is_some_and(|e| row_ignored(it, e, &k.param, super::effect_time_now(it, ph, rate)))
 }
 
 /// Removes keys that no longer exist or cannot be selected on the displayed clips.
@@ -210,8 +210,14 @@ pub(crate) fn key_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, opener: &egui:
     });
 }
 
+/// Whether the parameter does nothing as the effect is set now, so that its row is disabled and its keys are left alone:
+/// Scale Width under Uniform Scale, or the angle of a closed shutter.
+pub(crate) fn row_ignored(it: &TrackItem, e: &EffectInstance, param: &str, mt: Tick) -> bool {
+    uniform_scale_ignores(it, e, param, mt) || closed_shutter_ignores(e, param)
+}
+
 /// Whether a shutter angle does nothing because its shutter is switched off: Motion's.
-pub(crate) fn closed_shutter_ignores(e: &EffectInstance, param: &str) -> bool {
+fn closed_shutter_ignores(e: &EffectInstance, param: &str) -> bool {
     use filmcraft_project::effect::{MOTION_BLUR, SHUTTER_ANGLE};
     e.effect == "motion" && param == SHUTTER_ANGLE && !e.param(MOTION_BLUR).and_then(|p| p.value.as_bool()).unwrap_or(false)
 }

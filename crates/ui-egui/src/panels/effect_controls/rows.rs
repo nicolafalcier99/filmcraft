@@ -103,7 +103,7 @@ pub(crate) fn param_row(app: &mut FilmcraftApp, b: &mut RowsBuild, at: ParamAt<'
     let pkey = mask.map_or_else(|| super::row_id(pd.id).into_owned(), |m| format!("mask{m}.{}", pd.id));
     let graph = graph_key(clip, idx, &pkey);
     let graphable = is_graphable(&param.value);
-    let enabled = mask.is_some() || !super::keys::uniform_scale_ignores(it, e, pd.id, mt) && !super::keys::closed_shutter_ignores(e, pd.id);
+    let enabled = mask.is_some() || !super::keys::row_ignored(it, e, pd.id, mt);
     let animated = param.is_animated();
     // the arrow of a Position opens the rows of its X and Y, and while they are linked the curve of its speed
     let axes = mask.is_none() && pd.id == "position" && pd.animatable && matches!(param.value, ParamValue::Vec2(_));

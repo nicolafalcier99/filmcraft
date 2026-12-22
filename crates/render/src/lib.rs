@@ -583,6 +583,11 @@ pub(crate) fn item_layer(
     item_layer_ex(project, seq, item, t, opts, sources, LayerWant { tc, allow_region: false }).map(|l| l.into_full(w, h))
 }
 
+/// The effects drawn on `item`'s picture before Motion places it, in their order: neither intrinsic nor graphic layers.
+pub(crate) fn standard_effects(item: &TrackItem) -> impl Iterator<Item = &filmcraft_project::EffectInstance> {
+    item.effects.iter().filter(|e| e.def().is_some_and(|d| !d.intrinsic) && !filmcraft_project::graphic::is_layer(e))
+}
+
 /// Whether a placement matrix leaves the layer exactly where it is.
 fn identity_placement(m: &Affine) -> bool {
     (m.a - 1.0).abs() < 1e-9 && (m.d - 1.0).abs() < 1e-9 && m.b == 0.0 && m.c == 0.0 && m.e.abs() < 1e-9 && m.f.abs() < 1e-9
@@ -626,12 +631,12 @@ pub(crate) fn item_layer_ex(
     let pi = project.item(item.item)?;
     if matches!(pi.kind, ItemKind::Graphic { .. }) && !(item.has_opacity_masks() || opts.effects && item.has_standard_effects()) {
         // vectors straight to the output: no resampling, crisp at any Motion scale
-        let draw = |m: &Affine, canvas: &mut Image| graphic_clip::render_graphic(item, mt, src_size, m, canvas);
         let canvas = match &shutter {
-            Some(shutter) => shutter.place_drawn(w, h, draw),
+            Some(shutter) => shutter.place_drawn(w, h, |m, w, h| graphic_clip::render_graphic_tight(item, mt, src_size, m, w, h)),
             None => {
                 let mut canvas = Image::new(w, h);
-                draw(&Affine::scale(opts.scale as f64, opts.scale as f64).then_apply(&motion), &mut canvas);
+                let m = Affine::scale(opts.scale as f64, opts.scale as f64).then_apply(&motion);
+                graphic_clip::render_graphic(item, mt, src_size, &m, &mut canvas);
                 canvas
             }
         };
@@ -670,8 +675,9 @@ pub(crate) fn item_layer_ex(
     // media; a stored width far off the file's (a damaged or crafted project) must not blow them up.
     let mask_scale = px_scale;
     let px_scale = px_scale.min(MAX_EFFECT_PX_SCALE);
-    if opts.effects {
-        let env = vfx::ItemEnv { project, seq, item, t, opts, sources, want, layer_size: (layer.w, layer.h), layer_to_output: m, tc };
+    // Draws one effect on `img`, whose pixels `to_output` maps to the output's.
+    let draw = |img: &mut Image, to_output: Affine, layer_size: (usize, usize), e: &filmcraft_project::EffectInstance| {
+        let env = vfx::ItemEnv { project, seq, item, t, opts, sources, want, layer_size, layer_to_output: to_output, tc };
         let cx = effects::FxCtx {
             t: mt,
             px_scale,
@@ -685,19 +691,31 @@ pub(crate) fn item_layer_ex(
             speed: item.effect_speed(),
             working: seq.settings.color.working,
         };
-        for e in item.effects.iter().filter(|e| e.def().is_some_and(|d| !d.intrinsic) && !filmcraft_project::graphic::is_layer(e)) {
+        mask::apply_effect(img, e, &cx);
+    };
+    // cuts by another track, which stay where they are while Motion's shutter blurs the clip
+    let cuts = shutter.as_ref().map_or(&[][..], motion_blur::Shutter::cuts);
+    if opts.effects {
+        let layer_size = (layer.w, layer.h);
+        for e in standard_effects(item).filter(|e| !cuts.iter().any(|c| std::ptr::eq(*c, *e))) {
             if filmcraft_media::cancel::cancelled() {
                 return None;
             }
-            mask::apply_effect(&mut layer, e, &cx);
+            draw(&mut layer, m, layer_size, e);
         }
     }
     mask::apply_opacity_masks(&mut layer, item, mt, mask_scale);
-    let placed = match &shutter {
+    let mut placed = match &shutter {
         Some(shutter) => shutter.place(&layer, w, h),
         None if layer.w == w && layer.h == h && identity_placement(&m) => layer,
         None => layer.transformed(w, h, &m),
     };
+    for e in cuts {
+        if filmcraft_media::cancel::cancelled() {
+            return None;
+        }
+        draw(&mut placed, Affine::IDENTITY, (w, h), e);
+    }
     let (op, bl) = opacity_blend(item, mt);
     Some(Layer::Full { image: placed, opacity: op, blend: bl, opaque: false })
 }

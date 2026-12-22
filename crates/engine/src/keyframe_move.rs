@@ -1,14 +1,14 @@
 //! Atomic edits of keys across effect/mask parameters: movement, where the common timeline delta
 //! keeps relative timing intact, including at the clip boundaries, and interpolation. Selection
 //! itself is a UI concern.
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use filmcraft_project::{Axis, ClipId, Keyframe, Param, Sequence, TrackItem};
 use filmcraft_time::Tick;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::{Result, Session, commands::bad};
+use crate::{Result, Session, commands::bad, motion_blur};
 
 const COMMAND: &str = "effects.moveKeyframes";
 const MAX_KEYS: usize = 4096;
@@ -56,6 +56,24 @@ fn lanes_of(sequence: &Sequence, keys: &[Key], command: &str) -> Result<BTreeMap
         }
     }
     Ok(lanes)
+}
+
+/// Run `change` on `sequence`, and switch the motion blur on in each of `clips` that it makes move.
+fn blur_new_moves<R>(
+    sequence: &mut Sequence,
+    clips: impl IntoIterator<Item = u64>,
+    angle: Option<f64>,
+    change: impl FnOnce(&mut Sequence) -> Result<R>,
+) -> Result<R> {
+    let clips: BTreeSet<ClipId> = clips.into_iter().map(ClipId).collect();
+    let before: Vec<(ClipId, Vec<bool>)> = clips.into_iter().filter_map(|c| Some((c, motion_blur::moving(sequence.find_item(c)?.1)))).collect();
+    let done = change(sequence)?;
+    for (clip, moved) in &before {
+        if let Some((_, it)) = sequence.find_item_mut(*clip) {
+            motion_blur::switch_on_new_moves(it, moved, angle);
+        }
+    }
+    Ok(done)
 }
 
 fn direction(it: &TrackItem) -> f64 {
@@ -124,25 +142,28 @@ pub(crate) fn move_many(s: &mut Session, p: &Value) -> Result<Value> {
         }
     }
     let action = if copy { "Copy Keyframes" } else { "Move Keyframes" };
+    let blur_angle = motion_blur::angle_for_new_moves(s);
     s.edit_sequence(action, |sequence, _, _| {
-        for (lane, moved) in lanes {
-            edit_lane(sequence, &lane, COMMAND, |param| {
-                let to: HashSet<_> = moved.iter().map(|(_, k)| k.time).collect();
-                if copy {
-                    // When copying, keep originals intact and overwrite any colliding keyframes at destination.
-                    param.keyframes.retain(|k| !to.contains(&k.time));
-                } else {
-                    let from: HashSet<_> = moved.iter().map(|(t, _)| *t).collect();
-                    // Remove all originals before inserting any destination: selected keys can move into
-                    // each other's old positions without overwriting a key still waiting to be moved.
-                    param.keyframes.retain(|k| !from.contains(&k.time) && !to.contains(&k.time));
-                }
-                param.keyframes.extend(moved.into_iter().map(|(_, k)| k));
-                param.keyframes.sort_by_key(|k| k.time);
-                Ok(())
-            })?;
-        }
-        Ok(())
+        blur_new_moves(sequence, keys.iter().map(|k| k.clip), blur_angle, |sequence| {
+            for (lane, moved) in lanes {
+                edit_lane(sequence, &lane, COMMAND, |param| {
+                    let to: HashSet<_> = moved.iter().map(|(_, k)| k.time).collect();
+                    if copy {
+                        // When copying, keep originals intact and overwrite any colliding keyframes at destination.
+                        param.keyframes.retain(|k| !to.contains(&k.time));
+                    } else {
+                        let from: HashSet<_> = moved.iter().map(|(t, _)| *t).collect();
+                        // Remove all originals before inserting any destination: selected keys can move into
+                        // each other's old positions without overwriting a key still waiting to be moved.
+                        param.keyframes.retain(|k| !from.contains(&k.time) && !to.contains(&k.time));
+                    }
+                    param.keyframes.extend(moved.into_iter().map(|(_, k)| k));
+                    param.keyframes.sort_by_key(|k| k.time);
+                    Ok(())
+                })?;
+            }
+            Ok(())
+        })
     })?;
     Ok(json!({"delta":delta,"keyframes":keys}))
 }
@@ -157,14 +178,17 @@ pub(crate) fn interpolate_many(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let keys: Vec<Key> = serde_json::from_value(Value::Array(raw.clone())).map_err(|_| bad(SET, "invalid keyframe reference"))?;
     let kind = crate::commands::interpolation_p(p);
+    let blur_angle = motion_blur::angle_for_new_moves(s);
     s.edit_sequence("Keyframe Interpolation", |sequence, _, _| {
-        for (lane, times) in lanes_of(sequence, &keys, SET)? {
-            edit_lane(sequence, &lane, SET, |param| {
-                param.interpolate_at(&times, kind);
-                Ok(())
-            })?;
-        }
-        Ok(())
+        blur_new_moves(sequence, keys.iter().map(|k| k.clip), blur_angle, |sequence| {
+            for (lane, times) in lanes_of(sequence, &keys, SET)? {
+                edit_lane(sequence, &lane, SET, |param| {
+                    param.interpolate_at(&times, kind);
+                    Ok(())
+                })?;
+            }
+            Ok(())
+        })
     })?;
     Ok(Value::Null)
 }
@@ -181,16 +205,19 @@ pub(crate) fn delete_many(s: &mut Session, p: &Value) -> Result<Value> {
     if keys.iter().any(|key| key.param.len() > 256 || !unique.insert(key.clone())) {
         return Err(bad(DELETE, "duplicate or invalid keyframe reference"));
     }
+    let blur_angle = motion_blur::angle_for_new_moves(s);
     s.edit_sequence("Delete Keyframes", |sequence, _, _| {
-        for (lane, times) in lanes_of(sequence, &keys, DELETE)? {
-            edit_lane(sequence, &lane, DELETE, |param| {
-                for t in times {
-                    param.remove_keyframe_at(t);
-                }
-                Ok(())
-            })?;
-        }
-        Ok(())
+        blur_new_moves(sequence, keys.iter().map(|k| k.clip), blur_angle, |sequence| {
+            for (lane, times) in lanes_of(sequence, &keys, DELETE)? {
+                edit_lane(sequence, &lane, DELETE, |param| {
+                    for t in times {
+                        param.remove_keyframe_at(t);
+                    }
+                    Ok(())
+                })?;
+            }
+            Ok(())
+        })
     })?;
     Ok(json!({"removed": keys.len()}))
 }

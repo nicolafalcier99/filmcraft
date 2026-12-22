@@ -538,17 +538,20 @@ fn nudge_object(s: &mut Session, dx: f64, dy: f64) -> Result<Value> {
         return Err(EngineError::Other("select a video clip or a graphic".into()));
     }
     let (tl, rate) = (s.playhead(), s.sequence_rate());
+    let blur_angle = crate::motion_blur::angle_for_new_moves(s);
     s.edit_sequence("Nudge", |q, _, _| {
         for c in &clips {
             let Some((_, it)) = q.find_item_mut(*c) else { continue };
             let mt = it.source_time_at(tl.clamp(it.start, it.end() - Tick(1)));
             let placed = it.clone();
             let clock = placed.key_clock(tl, rate);
+            let moved = crate::motion_blur::moving(it);
             if let Some(p) = it.effect_mut("motion").and_then(|e| e.param_mut("position"))
                 && let Some(v) = shift(&p.value_at(mt))
             {
                 p.set_each_at(mt, v, |lane| clock.here(lane).unwrap_or(mt));
             }
+            crate::motion_blur::switch_on_new_moves(it, &moved, blur_angle);
         }
         Ok(())
     })?;

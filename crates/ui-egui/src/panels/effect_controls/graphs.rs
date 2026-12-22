@@ -67,8 +67,11 @@ fn follow<V>(app: &mut FilmcraftApp, event: &DragEvent<V>, param: &Param, edits:
     }
     if !edits.is_empty() && drag.as_ref().is_none_or(|drag| drag.edits != edits) {
         let result = app.session.edit_group("Edit Keyframe", |session| {
-            for params in &edits {
-                session.execute("effects.setKeyframe", params.clone())?;
+            for (i, params) in edits.iter().enumerate() {
+                // one run, so that what looks at the whole gesture (the motion blur of new moves) sees it from its start
+                let mut params = params.clone();
+                (params["merge"], params["begin"]) = (json!(true), json!(i == 0));
+                session.execute("effects.setKeyframe", params)?;
             }
             Ok(())
         });
@@ -290,41 +293,14 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, cell: Cell, at: Pa
     if let Some(change) = &output.selection {
         keys::select(app, change, &refs);
     }
-    let edit = |time: Tick, name: &str, value: Value| {
-        let mut params = setter(clip, idx, pd, mask, time);
-        params[name] = value;
-        params
-    };
-    // The selected keys move together.
     if let Some(event) = &output.keys_moved {
-        follow(app, event, param, |param, moved: &GraphKeyMove| {
-            let mut edits = Vec::new();
-            for (i, key) in param.keyframes.iter().enumerate().filter(|(i, _)| ids.get(*i).is_some_and(|id| selected.contains(id))) {
-                if speed {
-                    // joined limbs have one speed, and moving the one moves both
-                    for (side, limb) in limbs(param, i).take(if key.split { 2 } else { 1 }) {
-                        let side = if side == MediaSide::Out { "out" } else { "in" };
-                        let slope = (limb.slope + moved.delta_value).max(0.0);
-                        edits.push(edit(key.time, "handle", json!({"side": side, "length": limb.length.0, "slope": slope})));
-                    }
-                    continue;
-                }
-                let mut values = components(&key.value);
-                if let Some(value) = values.get_mut(moved.curve as usize) {
-                    *value += moved.delta_value;
-                    if let ParamKind::Float { min, max, .. } = pd.kind {
-                        *value = (*value).clamp(min, max);
-                    }
-                    edits.push(edit(key.time, "value", if values.len() == 1 { json!(values[0]) } else { json!(values) }));
-                }
-            }
-            edits
-        });
+        let moved: Vec<usize> = (0..param.keyframes.len()).filter(|i| ids.get(*i).is_some_and(|id| selected.contains(id))).collect();
+        move_values(app, event, at, &moved, speed);
     }
     if let Some(event) = &output.handle_moved {
         follow(app, event, param, |param, moved: &HandleMove| {
             let key = ids.iter().position(|id| *id == moved.key).and_then(|i| param.keyframes.get(i));
-            let edits = key.map(|key| edit(key.time, "handle", limb_edit(it, key, key.value.as_f64().unwrap_or(0.0), moved, speed)));
+            let edits = key.map(|key| edit(at, key.time, "handle", limb_edit(it, key, key.value.as_f64().unwrap_or(0.0), moved, speed)));
             edits.into_iter().collect()
         });
     }
@@ -333,6 +309,42 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, cell: Cell, at: Pa
     {
         keys::key_menu(app, ui, &output.response, &refs[i], param.keyframes[i].interp);
     }
+}
+
+/// The parameters of `effects.setKeyframe` that set `name` of the keyframe at `time` of the parameter `at`.
+fn edit(at: ParamAt<'_>, time: Tick, name: &str, value: Value) -> Value {
+    let mut params = setter(at.clip, at.idx, at.pd, at.mask, time);
+    params[name] = value;
+    params
+}
+
+/// Moves the keyframes at the places `keys` of the parameter `at` together, as `event` of a drag says: their values on
+/// one curve, or on the velocity graph (`speed`) their speed.
+pub(super) fn move_values(app: &mut FilmcraftApp, event: &DragEvent<GraphKeyMove>, at: ParamAt<'_>, keys: &[usize], speed: bool) {
+    let Some((_, param)) = super::shown_param(at.e, at.mask, at.pd.id) else { return };
+    follow(app, event, param.as_ref(), |param, moved: &GraphKeyMove| {
+        let mut edits = Vec::new();
+        for (i, key) in keys.iter().filter_map(|i| Some((*i, param.keyframes.get(*i)?))) {
+            if speed {
+                // joined limbs have one speed, and moving the one moves both
+                for (side, limb) in limbs(param, i).take(if key.split { 2 } else { 1 }) {
+                    let side = if side == MediaSide::Out { "out" } else { "in" };
+                    let slope = (limb.slope + moved.delta_value).max(0.0);
+                    edits.push(edit(at, key.time, "handle", json!({"side": side, "length": limb.length.0, "slope": slope})));
+                }
+                continue;
+            }
+            let mut values = components(&key.value);
+            if let Some(value) = values.get_mut(moved.curve as usize) {
+                *value += moved.delta_value;
+                if let ParamKind::Float { min, max, .. } = at.pd.kind {
+                    *value = (*value).clamp(min, max);
+                }
+                edits.push(edit(at, key.time, "value", if values.len() == 1 { json!(values[0]) } else { json!(values) }));
+            }
+        }
+        edits
+    });
 }
 
 /// A double-click on the value graph's empty plot adds a keyframe there, or sets the one at that frame: on a frame
