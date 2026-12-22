@@ -78,11 +78,16 @@ impl Session {
     /// Where the peaks of audio stream `stream` of `item` may be cached: `None` without a media
     /// cache folder, for a file without a modification time or a known identity, and for an item
     /// whose sound is not read from its own original file (a generator, a nested sequence, offline
-    /// media, or one that plays a proxy). `source` is the item's source the sound is read from.
+    /// media, one that plays a proxy, or a linked composition). `source` is the item's source the sound is read from.
     pub fn peak_request(&self, item: ItemId, stream: usize, source: &SharedSource) -> Option<Request> {
         let cache = self.media_cache_dir()?;
         let (root, media, _) = self.project.resolve_media(item)?;
-        let MediaRef::File { .. } = &media.media else { return None };
+        let MediaRef::File { path } = &media.media else { return None };
+        // a Craft Link file stays as it is when the composition it names is saved: nothing kept by
+        // the file's own stamp and identity could be told from the sound before the save
+        if filmcraft_link::watch::is_link_file(Path::new(path)) {
+            return None;
+        }
         if media.offline || (self.media.use_proxies() && media.proxy.is_some() && !media.proxy_is_stale()) {
             return None;
         }

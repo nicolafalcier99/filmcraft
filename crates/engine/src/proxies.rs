@@ -152,8 +152,7 @@ fn transcode_with_file(
     let rate = clip.frame_rate();
     // The timecode is the opened file's, as the pictures are: the stored one may be of a file that
     // another has replaced since. A start set with Modify Timecode stays, counted at the clip's
-    // rate, as it was typed. `FILE_TC` alone doesn't tell: it outlives a relink or a read anew,
-    // which puts the file's own start back.
+    // rate, as it was typed. `FILE_TC` alone doesn't tell: the start set may be the file's own.
     let by_hand = source.metadata.contains_key(crate::clip_ops::FILE_TC) && info.start_timecode != src.info().start_timecode;
     let (timed, timed_rate) = if by_hand { (info, rate) } else { (src.info(), src.info().frame_rate()) };
     let (file_start, drop_frame) = (timed.start_timecode, timed.drop_frame_timecode);

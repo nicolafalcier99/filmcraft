@@ -2,7 +2,9 @@
 
 use filmcraft_media::generators::GeneratorSource;
 use filmcraft_media::{DemoScene, Generator, MediaSource};
-use filmcraft_project::{ClipId, ItemId, ItemKind, Label, MediaClip, MediaRef, ParamValue, Project, SequenceSettings, TrackKind, find_effect};
+use filmcraft_project::{
+    ClipId, FileRecord, FileStamp, ItemId, ItemKind, Label, MediaClip, MediaRef, ParamValue, Project, SequenceSettings, TrackKind, find_effect,
+};
 use filmcraft_time::{FrameRate, TICKS_PER_SECOND, Tick, TimeRange};
 
 use crate::preview::{Need, Segment, audio_segments, effect_cost_ms, segment_at, video_segments};
@@ -851,5 +853,27 @@ fn with_ducking_the_music_segments_hash_depends_on_the_distance_to_the_voice() {
         // move only the last piece
         p.sequence_mut(seq).unwrap().audio_tracks[1].items[1].start = r.tick_of(72);
         assert_eq!(hashes(&p)[2] != before[2], ducked, "a moved piece (ducked {ducked})");
+    }
+}
+
+/// A save in the other application moves only the stamp a linked composition was last read with: the link file and its
+/// identity stay. Any other file's stamp is not part of what its previews are rendered from.
+#[test]
+fn a_preview_of_a_linked_composition_follows_the_stamp_of_its_last_read() {
+    for (file, follows) in [("/p/Intro.craftlink", true), ("/p/Intro.CRAFTLINK", true), ("/p/Intro.mov", false)] {
+        let (mut p, _, ocean, seq) = setup();
+        let media = |p: &mut Project, stamp: Option<u64>| {
+            let m = p.item_mut(ocean).and_then(|i| i.as_media_mut()).unwrap();
+            m.media = MediaRef::File { path: file.into() };
+            m.last_read = stamp.map(|size| FileRecord { file: file.into(), stamp: Some(FileStamp { size, modified: 1 }), identity: None });
+        };
+        media(&mut p, Some(1));
+        place(&mut p, seq, 0, ocean, 0, 24);
+        let hashes = |p: &Project| video_segments(p, seq).into_iter().map(|g| g.hash).collect::<Vec<_>>();
+        let first = hashes(&p);
+        media(&mut p, Some(2));
+        assert_eq!(hashes(&p) != first, follows, "{file}: saved again");
+        media(&mut p, Some(1));
+        assert_eq!(hashes(&p), first, "{file}: the same read, the same previews");
     }
 }

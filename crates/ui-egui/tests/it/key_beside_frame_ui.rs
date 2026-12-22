@@ -496,8 +496,10 @@ fn a_drag_of_x_leaves_the_keyframes_of_y_while_the_playhead_moves() {
         let (from, frame) = (d.grab(control), d.harness.state().session.sequence_rate().frame_duration());
         d.push(egui::Event::PointerMoved(from));
         d.button(from, true);
-        for i in 1..=6 {
-            d.push(egui::Event::PointerMoved(from + control.by * (i as f32 / 6.0)));
+        let mut system = crate::support::SystemPointer::at(from);
+        for _ in 0..6 {
+            system.hand(&mut d, control.by / 6.0);
+            system.frame(&mut d);
             let next = d.harness.state().session.playhead() + frame;
             d.app().session.set_playhead(next);
             d.frames(1);

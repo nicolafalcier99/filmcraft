@@ -716,11 +716,13 @@ fn start_export(
     let id = job.id;
     // Export always renders full-resolution media, whatever the proxy toggle says, from its own
     // copies of the files so the monitors keep their decoders.
-    let provider = s.media.full_res_provider(project.clone(), s.services.clone()).own_sources().recording();
+    let provider = s.media.full_res_provider(project.clone(), s.services.clone()).own_sources().recording().stop_on_failed_links(job.progress.clone());
     let (prog, res) = (job.progress.clone(), job.result.clone());
     let offline = s.export_offline.entry(id).or_default().clone();
     if cfg!(target_arch = "wasm32") && !wait && filmcraft_export::stepped(format) {
         // No threads: the host advances the export between UI frames (`Session::pump_jobs`).
+        // Only the web build comes here, and it starts no other application, so a linked
+        // composition is offline there from the start: no read of one can fail on the way.
         let mut exporter = filmcraft_export::Exporter::new(project, seq, &settings, &prog).map_err(|e| EngineError::Other(e.to_string()))?;
         exporter.set_batch(1);
         s.jobs.push(job);
@@ -730,6 +732,14 @@ fn start_export(
     let run = move || {
         let r = filmcraft_export::on_own_threads(settings.max_threads, || filmcraft_export::export(&project, seq, &settings, &provider, &prog))
             .map_err(|e| e.to_string());
+        let r = match provider.link_failure() {
+            // the provider set the cancel flag to stop the exporter: nobody cancelled the job
+            Some(why) => {
+                prog.cancel.store(false, Ordering::Relaxed);
+                Err(why)
+            }
+            None => r,
+        };
         if r.is_ok() {
             sidecar.path = None;
         }

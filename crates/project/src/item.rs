@@ -260,8 +260,12 @@ impl MediaClip {
     /// What the clip's media shows and plays depends on of the clip ([`MediaContent`]). Every
     /// field is named, so a new one has to be put in or left out here.
     pub fn content(&self) -> MediaContent<'_> {
-        let MediaClip { media, info, interpret, mark_in: _, mark_out: _, markers: _, offline, proxy: _, proxy_made_from: _, identity, last_read: _ } = self;
-        MediaContent { media, info, interpret, offline: *offline, identity: identity.as_ref() }
+        let MediaClip { media, info, interpret, mark_in: _, mark_out: _, markers: _, offline, proxy: _, proxy_made_from: _, identity, last_read } = self;
+        // A Craft Link file stays as it is while the project it names is saved: only the stamp of
+        // its last read, which has the project's folded in, tells one save from the next.
+        let link = matches!(media, MediaRef::File { path } if std::path::Path::new(path).extension().is_some_and(|x| x.eq_ignore_ascii_case("craftlink")));
+        let link_stamp = last_read.as_ref().filter(|_| link).and_then(|read| read.stamp);
+        MediaContent { media, info, interpret, offline: *offline, identity: identity.as_ref(), link_stamp }
     }
 }
 
@@ -277,6 +281,10 @@ pub struct MediaContent<'a> {
     pub interpret: &'a Interpretation,
     pub offline: bool,
     pub identity: Option<&'a MediaIdentity>,
+    /// For a Craft Link file alone, the stamp of its last read. Left out otherwise, so the keys of
+    /// all other media are what they were.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub link_stamp: Option<FileStamp>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

@@ -1150,12 +1150,12 @@ impl MediaPool {
 
     /// A render-side provider bound to a project snapshot (proxies when enabled).
     pub fn provider(self: &Arc<Self>, project: Arc<Project>, services: Arc<dyn Services>) -> PoolProvider {
-        PoolProvider { pool: self.clone(), as_of: self.last_change(), project, services, full_res: false, used: None, own: None }
+        PoolProvider { pool: self.clone(), as_of: self.last_change(), project, services, full_res: false, used: None, own: None, links: None }
     }
 
     /// A provider that always reads full-resolution media (export).
     pub fn full_res_provider(self: &Arc<Self>, project: Arc<Project>, services: Arc<dyn Services>) -> PoolProvider {
-        PoolProvider { pool: self.clone(), as_of: self.last_change(), project, services, full_res: true, used: None, own: None }
+        PoolProvider { pool: self.clone(), as_of: self.last_change(), project, services, full_res: true, used: None, own: None, links: None }
     }
 }
 
@@ -1185,6 +1185,67 @@ pub struct PoolProvider {
     used: Option<Mutex<BTreeMap<ItemId, Option<OfflineStatus>>>>,
     /// Per media item, its own copy or None to share the pool's source ([`PoolProvider::own_sources`]).
     own: Option<Mutex<HashMap<ItemId, Option<OwnCopy>>>>,
+    /// Where a failed read of a linked composition is kept ([`PoolProvider::stop_on_failed_links`]).
+    links: Option<Arc<LinkWatch>>,
+}
+
+/// The first failed read of a linked composition by a job, which stops it: the renderer draws
+/// nothing for a frame or a stretch of sound it couldn't read, so the job would go on and report
+/// a file with the composition missing as made.
+struct LinkWatch {
+    progress: Arc<filmcraft_export::Progress>,
+    failed: Mutex<Option<String>>,
+}
+
+/// A linked composition's source as a job that [`LinkWatch`]es it reads it.
+struct WatchedLink {
+    inner: SharedSource,
+    name: String,
+    watch: Arc<LinkWatch>,
+}
+
+impl WatchedLink {
+    /// `read`, kept when it failed: not data still on its way, and not after the job was
+    /// cancelled.
+    fn keep<T>(&self, read: filmcraft_media::Result<T>) -> filmcraft_media::Result<T> {
+        if let Err(e @ (MediaError::Io(_) | MediaError::Decode(_) | MediaError::Offline(_))) = &read
+            && !filmcraft_media::pending::is_set()
+        {
+            let mut failed = self.watch.failed.lock().unwrap_or_else(PoisonError::into_inner);
+            if failed.is_none() && !self.watch.progress.cancel.load(Ordering::Relaxed) {
+                *failed = Some(format!("the linked composition {} could not be read: {e}", self.name));
+                self.watch.progress.cancel.store(true, Ordering::Relaxed);
+            }
+        }
+        read
+    }
+}
+
+impl MediaSource for WatchedLink {
+    fn info(&self) -> &MediaInfo {
+        self.inner.info()
+    }
+    fn video_frame(&self, req: FrameRequest) -> filmcraft_media::Result<Arc<VideoFrame>> {
+        self.keep(self.inner.video_frame(req))
+    }
+    fn video_frame_unturned(&self, req: FrameRequest) -> filmcraft_media::Result<(Arc<VideoFrame>, u8)> {
+        self.keep(self.inner.video_frame_unturned(req))
+    }
+    fn audio(&self, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<AudioBuffer> {
+        self.keep(self.inner.audio(start, frames, sample_rate))
+    }
+    fn audio_stream(&self, stream: usize, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<AudioBuffer> {
+        self.keep(self.inner.audio_stream(stream, start, frames, sample_rate))
+    }
+    fn audio_info(&self) -> Option<&filmcraft_media::AudioStreamInfo> {
+        self.inner.audio_info()
+    }
+    fn is_offline_slate(&self) -> bool {
+        self.inner.is_offline_slate()
+    }
+    fn still_orientation(&self) -> image::metadata::Orientation {
+        self.inner.still_orientation()
+    }
 }
 
 impl PoolProvider {
@@ -1194,6 +1255,32 @@ impl PoolProvider {
     pub fn own_sources(mut self) -> Self {
         self.own = self.full_res.then(Mutex::default);
         self
+    }
+
+    /// This provider, for the job `progress` counts: the first frame or sound of a linked
+    /// composition it fails to read sets the job's cancel flag and is kept
+    /// ([`PoolProvider::link_failure`]). A link that is offline when first asked for shows its
+    /// slate and is reported as offline, as any media is.
+    pub fn stop_on_failed_links(mut self, progress: Arc<filmcraft_export::Progress>) -> Self {
+        self.links = Some(Arc::new(LinkWatch { progress, failed: Mutex::new(None) }));
+        self
+    }
+
+    /// Why this provider stopped its job ([`PoolProvider::stop_on_failed_links`]), if it did.
+    pub fn link_failure(&self) -> Option<String> {
+        self.links.as_ref()?.failed.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    /// `source`, `media`'s, watched when it reads a linked composition.
+    fn watched(&self, media: ItemId, source: SharedSource) -> SharedSource {
+        let Some(watch) = &self.links else { return source };
+        let Some(item) = self.project.item(media) else { return source };
+        let linked =
+            item.as_media().is_some_and(|m| matches!(&m.media, MediaRef::File { path } if filmcraft_link::watch::is_link_file(std::path::Path::new(path))));
+        if !linked || source.is_offline_slate() {
+            return source;
+        }
+        Arc::new(WatchedLink { inner: source, name: item.name.clone(), watch: watch.clone() })
     }
 
     /// This provider, remembering the items it is asked for so [`PoolProvider::offline_used`] can
@@ -1272,7 +1359,10 @@ impl filmcraft_render::SourceProvider for PoolProvider {
                 *seen = self.pool.offline_status(media);
             }
         }
-        src
+        match media {
+            Some(media) => src.map(|src| self.watched(media, src)),
+            None => src,
+        }
     }
 }
 
@@ -1483,7 +1573,8 @@ impl MediaSource for UnsupportedAsSlate {
 /// in a row (an eighth of a second at 24 fps) mean the file itself is damaged.
 pub const DAMAGED_AFTER: u32 = 3;
 
-/// See [`MediaPool::monitor_source`]. Counts `Decode` / `Io` failures per item; a successful frame
+/// See [`MediaPool::monitor_source`]. Counts `Decode` / `Io` / `Offline` failures per item (a
+/// linked composition whose application can't be started any more answers `Offline`); a successful frame
 /// resets the count. Data still on its way (the web build's pending reads, see
 /// [`filmcraft_media::pending`]) neither counts nor resets, and cancellation, absent video and
 /// unsupported frames (already the slate, #762) pass through.
@@ -1506,7 +1597,7 @@ impl MediaSource for DamagedAsSlate {
                 failures.remove(&self.item);
                 Ok(f)
             }
-            Err(MediaError::Decode(_) | MediaError::Io(_)) if !filmcraft_media::pending::is_set() => {
+            Err(MediaError::Decode(_) | MediaError::Io(_) | MediaError::Offline(_)) if !filmcraft_media::pending::is_set() => {
                 let n = failures.entry(self.item).or_insert(0);
                 *n = n.saturating_add(1);
                 if *n >= DAMAGED_AFTER {
@@ -1820,6 +1911,7 @@ mod tests {
     const LOADING: u8 = 3;
     const CANCELLED: u8 = 4;
     const NO_VIDEO: u8 = 5;
+    const GONE: u8 = 6;
     impl Flaky {
         fn set(&self, mode: u8) {
             self.1.store(mode, Ordering::Relaxed);
@@ -1840,6 +1932,7 @@ mod tests {
                     MediaError::Decode("still decoding".into())
                 }
                 CANCELLED => MediaError::Cancelled,
+                GONE => MediaError::Offline("the application is gone".into()),
                 _ => MediaError::NoStream("video"),
             })
         }
@@ -1870,7 +1963,7 @@ mod tests {
         let (pool, item, src) = flaky();
         let name = src.info().name.clone();
         let mon = pool.monitor_source(item, src.clone());
-        for mode in [DAMAGED, IO] {
+        for mode in [DAMAGED, IO, GONE] {
             src.set(mode);
             for _ in 1..DAMAGED_AFTER {
                 assert!(frame(&mon).is_err(), "a transient failure stays as it was");

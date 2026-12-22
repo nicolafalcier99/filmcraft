@@ -10,10 +10,7 @@ background.
 Every action is an engine command (`link.*`), so the CLI, the control channel and MCP agents can do what
 the menus do.
 
-**How to read this page.** It was written from the source before the feature was built or run for the
-first time. A line marked **planned** describes something the code does not do yet. Everything else is in
-the source, but see [What is in the tree](#what-is-in-the-tree) at the end: it says what was only written
-and what was proven by a build.
+A list of the files that make up the feature is at the end: [What is in the tree](#what-is-in-the-tree).
 
 ## What you do
 
@@ -42,14 +39,17 @@ Save in EffectCraft. Nothing else is needed: no export, no re-import.
 - While FilmCraft asks the item for pictures (playing, scrubbing, drawing thumbnails), it looks at the
   EffectCraft project file at most every quarter of a second. After a save it throws away the pictures it
   kept and asks EffectCraft for new ones.
-- The media watcher (Settings ▸ Media ▸ Automatically refresh growing files) treats a save of the
-  EffectCraft project as a change of the linked item: at its next look (every *Refresh growing files every*
-  seconds, and when the window comes back to the front) the item takes the composition's new size, rate and
-  length. `media.refreshChanged` does that look on the spot.
+- While the project holds a linked item, the window also looks at the link files every two seconds and
+  when it comes back to the front, with Settings ▸ Media ▸ Automatically refresh growing files on or off.
+  A save of the EffectCraft project is a change of the linked item: it takes the composition's new size,
+  rate and length, and its rendered previews are stale. A renamed composition renames the item and its
+  clips, unless you named them. A start timecode set with Modify Timecode stays until its Reset. The
+  changed link is opened on a background thread, so a busy EffectCraft does not hold up the window.
+- `media.refreshChanged` does that look on the spot, and waits for it.
 - **File ▸ Craft Link ▸ Refresh Linked Compositions** (`link.refresh`) opens every linked item again now.
   It is not an undo step.
-- **planned:** a faster look at the link files alone, every second or two. The engine has it
-  (`Session::start_link_scan`); nothing calls it yet.
+- FilmCraft keeps no waveform and no transcript of a linked item in the media cache on disk: they would be
+  of the composition as it was before a save.
 
 ### Edit Original
 
@@ -62,15 +62,15 @@ Nothing in the FilmCraft project changes.
   there. A link file that names anything else (a program, a script) is refused, and nothing is started.
 - On macOS it starts a new EffectCraft with the project (`open -n -a`), also when EffectCraft is already
   running.
-- **planned:** the same item in the clip and bin context menus.
+- **Edit Original** is also in the context menu of a clip in the timeline and of an item in the bin.
 - Edit ▸ Edit Original (⌘E, `edit.editOriginal`), the command for media files, does the same for a linked
   item: when the selection (or its `items`) holds one, it hands the first linked item to
   `link.editOriginal` and opens nothing else of the selection. Without a linked item it works as before.
 
 ### Replace With EffectCraft Composition
 
-Select video clips in the timeline and choose **Clip ▸ Replace With EffectCraft Composition**
-(`link.replaceWithComposition`). FilmCraft has EffectCraft write a new project with one composition:
+Select video clips in the timeline and choose **Clip ▸ Replace With EffectCraft Composition**, also in the
+clip's context menu (`link.replaceWithComposition`). FilmCraft has EffectCraft write a new project with one composition:
 
 - the sequence's frame size and frame rate, as long as the selection;
 - one layer per clip, at the same time and in the same stacking order, pointing at the clip's whole media
@@ -94,9 +94,18 @@ after Undo, and also when the timeline change fails: the error then says where t
 
 ### A FilmCraft sequence in EffectCraft
 
-This is done in EffectCraft (File ▸ Craft Link ▸ Import FilmCraft Sequence… there; see EffectCraft's own
-`docs/craft-link.md`). FilmCraft has no menu item for it. EffectCraft starts FilmCraft in the background
-(`FilmCraft --link-serve`, or `filmcraft-cli link-serve`), and that helper answers with:
+In EffectCraft, choose File ▸ Craft Link ▸ Import FilmCraft Sequence… (see EffectCraft's own
+`docs/craft-link.md`), or hand a sequence over from FilmCraft. Save the FilmCraft project first:
+EffectCraft reads the saved file. Then, with sequences selected in the Project panel or a bin:
+
+- **Edit ▸ Copy as Craft Link** (`link.copySequence`), or ⌘C there, writes one `.craftlink` file per
+  sequence into the `Craft Link` folder beside the project and puts the files on the system clipboard, to
+  paste in EffectCraft or Finder.
+- **Drag the sequences out of the window** onto EffectCraft or Finder (macOS only for now; elsewhere the
+  status line says to use Copy as Craft Link).
+
+EffectCraft starts FilmCraft in the background (`FilmCraft --link-serve`, or `filmcraft-cli link-serve`),
+and that helper answers with:
 
 - **the list of sequences** of the project, by item id and name. Merged clips are not listed; multi-camera
   source sequences are.
@@ -110,6 +119,13 @@ writes no settings, checks for no update and opens no window, so you can have th
 FilmCraft. It reads the project file again when FilmCraft saves it; a file that is being written at that
 moment is tried again for up to two seconds, then the last good read is used. It keeps at most 4 projects
 loaded.
+
+### Paste and drop
+
+Files copied in Finder or EffectCraft paste into FilmCraft, and files dropped on it work the same way: a
+`.craftlink` imports as media, and an `.ecproj` opens the list of its compositions. Pasted with the
+Timeline focused, or dropped on it, what is chosen is placed there too. A paste leaves out the link files
+of FilmCraft's own sequences, since FilmCraft cannot link to itself.
 
 ## Link files
 
@@ -148,7 +164,11 @@ My Film/
 - The `.fcproj` format is unchanged. The bin item is an ordinary media item whose file is the `.craftlink`.
   A FilmCraft without Craft Link opens such a project, shows these items as media it cannot read, and
   saves the project unchanged.
-- A proxy made for a linked item is not used; the link itself plays.
+- A proxy made for a linked item plays only until a save of the EffectCraft project is seen: it is then
+  stale, and the link itself plays.
+- **File ▸ Project Manager** (collect) writes each link file anew for its new folder, so the copy leads to
+  the same EffectCraft project. That project is not collected, and the job says so. Consolidate and
+  Transcode renders the used part of a linked item into a movie.
 
 ## How EffectCraft is found
 
@@ -215,8 +235,11 @@ the cause, **Refresh Linked Compositions** opens the items again.
 - **Sound** of a linked item is stereo.
 - **Not linked:** a composition larger than 16384 pixels on a side, faster than 1000 frames a second,
   longer than 24 hours, or with no frames.
-- **Export.** An export reads the linked item like any media. Nothing stops a save in EffectCraft from
-  landing in the middle of an export; don't save there while FilmCraft exports.
+- **Export.** An export reads the linked item like any media. When a frame or a piece of sound of it
+  cannot be read on the way (EffectCraft's helper fails), the export stops and fails, naming the item. An
+  item that is offline from the start is exported as the media-offline slate and reported as offline.
+  Nothing stops a save in EffectCraft from landing in the middle of an export; don't save there while
+  FilmCraft exports.
 - **Desktop only.** The web build cannot start another program; there the commands are disabled and say so.
 
 ## Commands
@@ -227,6 +250,7 @@ the cause, **Refresh Linked Compositions** opens the items again.
 |---|---|---|---|
 | `link.importComposition` | File ▸ Craft Link ▸ Import EffectCraft Composition… | `project` (full path of an `.ecproj`), `targets` (list of composition ids, or names where no id matches) or `target` (one of them); all compositions when both are absent; `bin` (bin id; the root when absent) | `items` (new item ids), `existing` (items that already link a chosen composition), `files` (link files of the new items), `folder`, `project`, `stamp`, `errors` |
 | `link.listTargets` | (query) | `project` | `targets`: each with `id`, `name`, `width`, `height`, `frameRate` (`num`, `den`), `frames`, `hasAlpha`, `audio` (`sampleRate`, `channels`) when it has sound; `stamp` (`size`, `mtimeNs`) of the project file; `app`, `project` |
+| `link.copySequence` | Edit ▸ Copy as Craft Link | `items` (sequence item ids; the sequences selected in the Project panel when absent) | `files`, `sequences`, `written`, `folder`, `project`, `unsaved`, `errors`. The clipboard is not touched. |
 | `link.refresh` | File ▸ Craft Link ▸ Refresh Linked Compositions | none | `refreshed` (item ids), `errors`. Fails when no item could be opened. |
 | `link.status` | (query) | `hello` (default `true`; `false` only looks for EffectCraft and starts nothing) | `app`, `name`, `found`, `ready`, `expectedProtocol` always; `program`, `args` when found; `protocol`, `version` when it answered; `error` when not |
 | `link.editOriginal` | File ▸ Craft Link ▸ Edit Original | `clip` (a timeline clip id) or `item` (a bin item id); the selection when neither is given; `dryRun` (answer what would open, start nothing) | `opened`: each with `item`, `linkFile`, `app`, `appName`, `project`, `target`, `name`, `with` (the application started); `launched` |
@@ -259,23 +283,20 @@ link.refresh         {}
 
 ## What is in the tree
 
-Written when this page was (2026-12-16), before any build, and checked against the source once more at
-01:32 that night: "written" means the source file exists and nothing more; "wired" means the source of the
-application calls it. Nothing here was compiled or run. Whoever builds the feature corrects this table.
-
-| Part | Where | State |
-|---|---|---|
-| `link.importComposition`, `link.listTargets`, `link.refresh`, `link.status` | `crates/engine/src/craft_link.rs` | written, not built |
-| `link.editOriginal` | `crates/engine/src/craft_link_open.rs` | written, not built |
-| `link.replaceWithComposition` | `crates/engine/src/craft_link_replace.rs` | written, not built |
-| The setting and the label default | `crates/engine/src/craft_link_settings.rs`, `settings/schema.rs` | written, not built; wired: the session hands the setting to the search (`CraftLinkPrefs::apply`) when it loads its settings and when they change (`crates/engine/src/lib.rs`) |
-| The import dialog | `crates/ui-egui/src/panels/craft_link.rs` | written, not built; not wired into the menus yet. Until it is, the menu item answers "need `project`", and an `.ecproj` picked in File ▸ Import… or dropped links every composition of the project with no list to tick |
-| `.ecproj` in File ▸ Import and drops | `crates/ui-egui/src/app/files.rs`, `app/input.rs`, `crates/engine/src/commands.rs` | written, not built |
-| A link file as a media source | `crates/link/src/source.rs`; `MediaPool::register_path_opener` | written, not built; wired: every media pool starts with the opener (`MediaPool::default`), so the window, `filmcraft-cli` and sessions without a window all have it |
-| A save seen by the media watcher | `crates/link/src/watch.rs`, `crates/engine/src/media_watch.rs` | written, not built |
-| The helper (`--link-serve`, `link-serve`) | `crates/link-host`, `apps/filmcraft/src/link_serve.rs`, `apps/filmcraft-cli/src/link_serve.rs` | written, not built; wired: both `main`s ask `link_serve::wanted` before anything else and then run the helper |
-| The protocol, link files, the search, the helper process | `crates/craft-link` (the same source as EffectCraft's) | written, not built; FilmCraft's copy matched EffectCraft's file for file when this was checked |
-| The link scan every second or two; Edit Original in context menus | | planned |
+| Part | Where |
+|---|---|
+| `link.importComposition`, `link.listTargets`, `link.refresh`, `link.status` | `crates/engine/src/craft_link.rs` |
+| `link.editOriginal` | `crates/engine/src/craft_link_open.rs` |
+| `link.replaceWithComposition` | `crates/engine/src/craft_link_replace.rs` |
+| `link.copySequence` | `crates/engine/src/craft_link_copy.rs` |
+| The setting and the label default | `crates/engine/src/craft_link_settings.rs`, `settings/schema.rs` |
+| The import dialog | `crates/ui-egui/src/panels/craft_link.rs` |
+| Copy, paste and drag out | `crates/ui-egui/src/craft_link_copy.rs`, `craft_link_clipboard.rs`, `craft_link_drag.rs`; `apps/filmcraft/src/drag_out.rs` |
+| `.ecproj` in File ▸ Import and drops | `crates/ui-egui/src/app/files.rs`, `app/input.rs`, `panels/timeline/drops.rs`, `crates/engine/src/commands.rs` |
+| A link file as a media source | `crates/link/src/source.rs`; every media pool starts with its opener (`MediaPool::default`) |
+| A save seen by the media watch | `crates/link/src/watch.rs`, `crates/engine/src/media_watch.rs` |
+| The helper (`--link-serve`, `link-serve`) | `crates/link-host`, `apps/filmcraft/src/link_serve.rs`, `apps/filmcraft-cli/src/link_serve.rs` |
+| The protocol, link files, the search, the helper process | `crates/craft-link` (the same source as EffectCraft's) |
 
 The protocol itself (messages, framing, timeouts) is described in EffectCraft's `docs/craft-link.md`; both
 applications build the same `crates/craft-link`.

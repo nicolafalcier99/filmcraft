@@ -402,6 +402,18 @@ with its `name` when the item still exists. Unrenderable and empty bins return a
 filmcraft-cli --project cuts.fcproj exec export.queue.addBin bin=14 path=renders preset="Apple ProRes 422 HQ" start=true wait=true
 ```
 
+### Craft Link commands
+
+A linked item is an EffectCraft composition used as media, with no render in between ([craft-link.md](craft-link.md) has
+the parameters and answers):
+
+- `link.status` says whether EffectCraft was found and answers; `link.listTargets` (`project`) lists the compositions of
+  an `.ecproj`.
+- `link.importComposition` links compositions into the bin; `link.refresh` opens every linked item again.
+- `link.editOriginal` opens a linked item's project in EffectCraft (`dryRun` only says what it would open).
+- `link.replaceWithComposition` turns the selected clips into one linked composition.
+- `link.copySequence` writes the `.craftlink` files of sequences, for EffectCraft to use as footage.
+
 ## 2. Control channel
 
 `filmcraft --control 9886` (or `FILMCRAFT_CONTROL_PORT=9886`) listens on `127.0.0.1` only. Send one

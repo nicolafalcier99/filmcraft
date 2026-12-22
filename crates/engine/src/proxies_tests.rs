@@ -3076,10 +3076,10 @@ fn a_proxy_made_while_a_replacements_read_is_held_carries_the_replacements_start
 }
 
 /// A proxy carries the start Modify Timecode set, counted at the rate the footage is interpreted
-/// at, as it was typed. Once the file is read anew, which puts the file's own start back, a proxy
-/// carries that one, counted at the file's rate and carried over to the footage's.
+/// at, as it was typed. A read of the file anew leaves it. Reset goes back to the file's own start,
+/// and a proxy then carries that one, counted at the file's rate and carried over to the footage's.
 #[test]
-fn a_proxy_carries_a_start_modify_timecode_set_until_the_file_is_read_anew() {
+fn a_proxy_carries_a_start_modify_timecode_set_until_its_reset() {
     use filmcraft_time::FrameRate;
     let root = temp_root("proxy-modified-start");
     let a = root.join("a.mxf");
@@ -3101,9 +3101,11 @@ fn a_proxy_carries_a_start_modify_timecode_set_until_the_file_is_read_anew() {
     let later = std::time::SystemTime::now() + std::time::Duration::from_secs(2);
     std::fs::File::options().write(true).open(&a).unwrap().set_modified(later).unwrap();
     s.execute("media.refreshChanged", json!({})).unwrap();
+    assert_eq!(proxy_start(&mut s), Some((62 * 60 + 3) * 25 + 4), "the start the user set outlives the read");
+
+    s.execute("clip.modifyTimecode", json!({"item": item.0, "reset": true})).unwrap();
     let it = s.project.item(item).unwrap();
     assert_eq!(it.as_media().unwrap().info.start_timecode, Some(86_400), "the file's own start is back");
-    assert!(it.metadata.contains_key(crate::clip_ops::FILE_TC), "what Modify Timecode noted is still there");
     assert_eq!(proxy_start(&mut s), Some(90_000), "one hour, the file's own start, at 25 fps");
 }
 

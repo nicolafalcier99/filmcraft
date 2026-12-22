@@ -621,6 +621,9 @@ impl eframe::App for FilmcraftApp {
         // Flush the recovery journal and stop the auto-save worker; a session with nothing unsaved
         // removes its journal, one with unsaved changes keeps it for the next launch.
         self.session.shutdown();
+        // A hung EffectCraft helper does not end by itself when its input closes. Here and not in the session's
+        // shutdown: every session of the process shares the helpers.
+        craft_link::client::shutdown_all();
         // An update waiting for the exit starts its install helper now.
         crate::updates_ui::exiting(self);
         // The one path macOS has: its quit ends the process after this, before `run_native`

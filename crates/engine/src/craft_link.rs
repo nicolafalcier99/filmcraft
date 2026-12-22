@@ -378,28 +378,23 @@ fn refresh(s: &mut Session, _: &Value) -> Result<Value> {
         }
     }
     let mut refreshed: Vec<ItemId> = Vec::new();
-    let mut renames: Vec<(ItemId, String, String)> = Vec::new();
+    let mut renamed = false;
     if !fresh.is_empty() {
         let project = Arc::make_mut(&mut s.project);
         for (id, path, src, record) in fresh {
-            let Some(it) = project.item_mut(id) else { continue };
-            // the composition renamed in EffectCraft: the item follows, unless the user named it
-            let new_name = it.as_media().and_then(|m| renamed(&it.name, &path, &m.info.name, &src.info().name));
-            let Some(m) = it.as_media_mut() else { continue };
-            m.info = src.info().clone();
+            // as the media watcher takes a read: a start set with Modify Timecode stays, and a
+            // composition renamed in EffectCraft takes its item along, unless the user named it
+            renamed |= crate::media_watch::take_facts(project, id, src.info().clone(), record.identity);
+            let Some(m) = project.item_mut(id).and_then(|it| it.as_media_mut()) else { continue };
             m.last_read = Some(record);
-            if let Some(name) = new_name {
-                renames.push((id, std::mem::replace(&mut it.name, name.clone()), name));
-            }
             s.media.insert_reopened_file(id, &path, src, None);
+            // the same path holds new sound: a transcription under way is not of it
+            *s.media_revisions.entry(id).or_default() += 1;
             refreshed.push(id);
-        }
-        for (id, was, name) in &renames {
-            rename_clips(project, *id, was, name);
         }
         s.note_reads(&refreshed);
     }
-    if !renames.is_empty() {
+    if renamed {
         // a name Nick sees and saves: the project changed
         s.bump();
     }

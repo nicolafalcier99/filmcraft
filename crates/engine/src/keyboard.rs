@@ -685,9 +685,10 @@ fn export_frame(s: &mut Session, p: &Value) -> Result<Value> {
             candidate.ok_or_else(|| bad("file.exportFrame", "choose a path: all default still names already exist"))?
         }
     };
-    let provider = s.media.full_res_provider(s.project.clone(), s.services.clone());
+    // a linked composition that stops answering draws nothing: fail instead of writing the rest
+    let pool = s.media.full_res_provider(s.project.clone(), s.services.clone()).stop_on_failed_links(Default::default());
     // a written picture: from exact decoders only, like an export's
-    let provider = filmcraft_render::ExactSources(&provider);
+    let provider = filmcraft_render::ExactSources(&pool);
     // On the web a frame can still be decoding (WebCodecs) or its bytes loading (Blob reads): the
     // render then leaves that clip out, so saving it would pass a blank or partial picture off as
     // the requested frame (#228). Report it instead and write nothing; a later call succeeds.
@@ -698,6 +699,9 @@ fn export_frame(s: &mut Session, p: &Value) -> Result<Value> {
         let opts = filmcraft_render::RenderOptions { scale: 1.0, captions: true, ..Default::default() };
         Some(filmcraft_render::render_sequence(&s.project, target.item, target.time, opts, &provider))
     };
+    if let Some(why) = pool.link_failure() {
+        return Err(EngineError::Other(why));
+    }
     if filmcraft_media::pending::take() {
         return Err(EngineError::Other("the frame is still loading; export it again in a moment".into()));
     }
