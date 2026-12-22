@@ -274,7 +274,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             "Turn On Motion Blur for Animated Clips",
             &["Clip", "Video Options"],
             None,
-            r#"{"clips":[id]?,"angle":0..360?} (Motion and Transform of the clips whose keyframes move them; without `clips` the selected ones, or the whole sequence where nothing is selected. A clip whose blur was switched off by hand is only changed when it is selected or named. `angle`: the shutter angle, default the one in Settings › Timeline)"#,
+            r#"{"clips":[id]?,"angle":0..360?} (Motion and Transform of the clips whose keyframes move them; without `clips` the selected ones, or the whole sequence where nothing is selected, apart from its locked tracks. A clip whose blur was switched off by hand is only changed when it is selected or named; one whose blur is on already keeps its angle and counts as unchanged. `angle`: the shutter angle for the clips it switches on; without it they keep the one they were given, or get the one in Settings › Timeline)"#,
             has_seq,
             crate::motion_blur::switch_on_animated,
         ),

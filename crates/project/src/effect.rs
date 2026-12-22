@@ -88,6 +88,8 @@ pub struct EffectDef {
 pub const MOTION_BLUR: &str = "motion_blur";
 /// The degrees the shutter of that blur is open for, 180 being half a frame of the sequence. Transform has its own.
 pub const SHUTTER_ANGLE: &str = "shutter_angle";
+/// A shutter of Motion this many degrees open or less is closed.
+pub const SHUTTER_CLOSED: f64 = 0.5;
 /// Kept in a Transform whose own shutter someone switched off. Its switch is always stored, so without this an off one
 /// looks like one nobody touched. No definition has it: nothing draws or shows it.
 pub const SHUTTER_OFF_BY_HAND: &str = "shutter_off_by_hand";
@@ -228,14 +230,37 @@ impl EffectInstance {
         self.params.get(id).map(|p| p.vec2_at(t)).unwrap_or_default()
     }
     /// Whether keyframes of Motion or Transform move the picture: a parameter that places it goes from one value to
-    /// another. False for every other effect.
+    /// another. A held keyframe goes nowhere: it jumps ([`Self::jumps`]). False for every other effect.
     pub fn moves(&self) -> bool {
+        self.placings().any(|k| k[0].interp != crate::Interpolation::Hold)
+    }
+    /// The media times at which the picture jumps to another place: those of the keyframes after a held one with another
+    /// value.
+    pub fn jumps(&self) -> impl Iterator<Item = filmcraft_time::Tick> + '_ {
+        self.placings().filter(|k| k[0].interp == crate::Interpolation::Hold).map(|k| k[1].time)
+    }
+    /// Whether this Motion draws a shutter anywhere in its clip: its blur is switched on, the shutter opens, and
+    /// keyframes move the picture ([`Self::moves`]). False for every other effect.
+    pub fn motion_blurs(&self) -> bool {
+        let on = || self.param(MOTION_BLUR).and_then(|p| p.value.as_bool()).unwrap_or(false);
+        let is_open = |v: f64| v > SHUTTER_CLOSED;
+        let opens = || {
+            let keyed = self.param(SHUTTER_ANGLE).is_some_and(|a| a.keyframes.iter().any(|k| k.value.as_f64().is_some_and(is_open)));
+            keyed || is_open(self.f64_at(SHUTTER_ANGLE, filmcraft_time::Tick::ZERO))
+        };
+        self.effect == "motion" && self.enabled && on() && self.moves() && opens()
+    }
+    /// The neighbouring keyframes of Motion or Transform that place the picture differently. Scale Width places nothing
+    /// while Uniform Scale is on; not stored, that is on in Motion and off in Transform, as the renderer reads it.
+    fn placings(&self) -> impl Iterator<Item = &[crate::Keyframe]> + '_ {
         let places: &[&str] = match self.effect.as_str() {
             "motion" => &["position", "scale", "scale_width", "rotation", "anchor"],
             "transform" => &["anchor", "position", "scale_height", "scale_width", "skew", "skew_axis", "rotation"],
-            _ => return false,
+            _ => &[],
         };
-        places.iter().filter_map(|id| self.params.get(*id)).any(|p| p.keyframes.windows(2).any(|k| k[0].value != k[1].value))
+        let uniform = self.param("uniform_scale").and_then(|p| p.value.as_bool()).unwrap_or(self.effect == "motion");
+        let places = places.iter().filter(move |id| !(uniform && **id == "scale_width"));
+        places.filter_map(|id| self.params.get(*id)).flat_map(|p| p.keyframes.windows(2)).filter(|k| k[0].value != k[1].value)
     }
     pub fn is_animated(&self) -> bool {
         self.params.values().any(Param::is_animated) || self.masks.iter().any(Mask::is_animated)
@@ -1079,6 +1104,37 @@ mod tests {
         assert!(!keyed("motion", "scale", &[100.0, 100.0]), "so do two of the same value");
         assert!(!keyed("transform", "opacity", &[0.0, 100.0]), "a fade is no move");
         assert!(!keyed("gaussian_blur", "blurriness", &[0.0, 100.0]));
+        // a held keyframe jumps to the next, one before or after it can still move
+        let mut e = find_effect("motion").unwrap().instance();
+        for (i, v) in [100.0, 120.0, 150.0].into_iter().enumerate() {
+            e.param_mut("scale").unwrap().put_keyframe(Tick(i as i64), ParamValue::Float(v));
+        }
+        e.param_mut("scale").unwrap().keyframes[0].interp = crate::Interpolation::Hold;
+        assert!(e.moves());
+        e.param_mut("scale").unwrap().keyframes[1].interp = crate::Interpolation::Hold;
+        assert!(!e.moves());
+    }
+
+    #[test]
+    fn scale_width_places_nothing_while_uniform_scale_is_on() {
+        use filmcraft_time::Tick;
+        for (id, missing) in [("motion", true), ("transform", false)] {
+            let mut e = find_effect(id).unwrap().instance();
+            let width = e.param_mut("scale_width").unwrap();
+            for (i, v) in [100.0, 150.0, 200.0].into_iter().enumerate() {
+                width.put_keyframe(Tick(i as i64), ParamValue::Float(v));
+            }
+            width.keyframes[0].interp = crate::Interpolation::Hold;
+            // on, off and not stored, which the renderer reads as on in Motion and as off in Transform
+            for (stored, uniform) in [(Some(true), true), (Some(false), false), (None, missing)] {
+                match stored {
+                    Some(on) => drop(e.params.insert("uniform_scale".into(), Param::new(ParamValue::Bool(on)))),
+                    None => drop(e.params.remove("uniform_scale")),
+                }
+                assert_eq!(e.moves(), !uniform, "{id}, Uniform Scale {stored:?}");
+                assert_eq!(e.jumps().count(), usize::from(!uniform), "{id}, Uniform Scale {stored:?}");
+            }
+        }
     }
 
     #[test]

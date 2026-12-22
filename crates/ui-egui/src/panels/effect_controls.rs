@@ -129,8 +129,8 @@ pub(crate) fn select_all_keyframes(app: &mut FilmcraftApp) -> bool {
         let mt = effect_time_now(&it, ph, rate);
         for (effect, e) in it.effects.iter().enumerate() {
             let key = |param: &str, mask, time| KeyframeRef { clip: clip.0, effect, param: param.to_string(), mask, time };
-            // not a disabled row's (Scale Width while Uniform Scale is on)
-            for (param, p) in e.params.iter().filter(|(param, _)| !keys::uniform_scale_ignores(&it, e, param, mt)) {
+            // not a disabled row's (Scale Width while Uniform Scale is on, Shutter Angle while Motion Blur is off)
+            for (param, p) in e.params.iter().filter(|(param, _)| !keys::row_ignored(&it, e, param, mt)) {
                 keys.extend(p.keyframes.iter().map(|kf| key(param, None, kf.time)));
             }
             for (m, mask) in e.masks.iter().enumerate() {
@@ -644,6 +644,43 @@ mod graph_drag_tests {
         assert_eq!(after[1], second);
     }
 
+    /// The setting that blurs new moves judges keys moved together by the clip before and after all of them, not by the
+    /// states between one key and the next.
+    #[test]
+    fn keys_moved_together_are_one_change_for_the_motion_blur_setting() {
+        // still before and after; moving before and after, with equal values once only the first key is moved; and one
+        // key of two, which begins a move
+        for (values, moved, delta, want, blurred) in [
+            ([100.0, 100.0], 2, 10.0, [110.0, 110.0], false),
+            ([100.0, 120.0], 2, 20.0, [120.0, 140.0], false),
+            ([100.0, 100.0], 1, 10.0, [110.0, 100.0], true),
+        ] {
+            let mut session = filmcraft_engine::Session::default();
+            session.execute("file.openDemoProject", json!({})).unwrap();
+            let seq = session.state.active_sequence.unwrap();
+            let clip = session.active_sequence().unwrap().video_tracks[0].items[0].id;
+            let item = std::sync::Arc::make_mut(&mut session.project).sequence_mut(seq).unwrap().find_item_mut(clip).unwrap().1;
+            let time = |part: i64| item.source_in + Tick(item.duration.0 / 4 * part);
+            let keyframes = vec![Keyframe::new(time(1), ParamValue::Float(values[0])), Keyframe::new(time(3), ParamValue::Float(values[1]))];
+            let index = item.effects.iter().position(|effect| effect.effect == "motion").unwrap();
+            item.effects[index].params.insert("scale".into(), Param { value: ParamValue::Float(values[0]), keyframes });
+            let item = item.clone();
+            let mut app = FilmcraftApp::new(session, &egui::Context::default());
+            let (steps, before) = (app.session.history.undo.len(), app.session.project.clone());
+            let effect = &item.effects[index];
+            let at = ParamAt { clip, it: &item, idx: index, e: effect, mask: None, pd: effect.def().unwrap().param("scale").unwrap() };
+            graphs::move_values(&mut app, at, &effect.params["scale"].keyframes.iter().take(moved).collect::<Vec<_>>(), 0, delta);
+            let motion = app.session.active_sequence().unwrap().find_item(clip).unwrap().1.effects[index].clone();
+            assert_eq!(motion.params["scale"].keyframes.iter().map(|k| k.value.as_f64().unwrap()).collect::<Vec<_>>(), want);
+            for param in [filmcraft_project::effect::MOTION_BLUR, filmcraft_project::effect::SHUTTER_ANGLE] {
+                assert_eq!(motion.param(param).is_some(), blurred, "{param} after {moved} of {values:?} moved by {delta}");
+            }
+            assert_eq!(app.session.history.undo.len(), steps + 1);
+            app.session.undo();
+            assert_eq!(app.session.project, before, "one undo takes it all back");
+        }
+    }
+
     /// A double-click on the empty value graph keys the parameter there; a scalar takes the pointer's value.
     #[test]
     fn a_double_click_on_the_value_graph_adds_a_keyframe() {
@@ -916,6 +953,42 @@ mod uniform_scale_tests {
         assert!(app.ui.keyframe_selection.is_empty());
         app.session.undo();
         assert_eq!(times(&app, "scale"), scale);
+    }
+
+    /// Motion's Shutter Angle while Motion Blur is off: its row is disabled, so its keys are left alone too.
+    #[test]
+    fn shutter_angle_keyframes_are_left_alone_while_motion_blur_is_off() {
+        let mut session = filmcraft_engine::Session::default();
+        session.execute("file.openDemoProject", json!({})).unwrap();
+        let clip = session.active_sequence().unwrap().video_tracks[0].items[0].id;
+        let switch = |on: bool| json!({"clip": clip.0, "effect": "motion", "param": "motion_blur", "value": on});
+        for param in ["scale", "shutter_angle"] {
+            session.execute("effects.addKeyframe", json!({"clip": clip.0, "effect": "motion", "param": param})).unwrap();
+        }
+        session.execute("effects.setParam", switch(true)).unwrap();
+        session.execute("timeline.select", json!({"clips": [clip.0]})).unwrap();
+        let mut app = FilmcraftApp::new(session, &egui::Context::default());
+        app.ui.focused = crate::dock::PanelKind::EffectControls;
+        assert!(select_all_keyframes(&mut app));
+        let refs = app.ui.keyframe_selection.clone();
+        assert!(refs.iter().any(|k| k.param == "shutter_angle"), "it is on");
+        app.session.execute("effects.setParam", switch(false)).unwrap();
+        let times = |app: &FilmcraftApp, param: &str| {
+            let it = app.session.active_sequence().unwrap().find_item(clip).unwrap().1;
+            it.effect("motion").unwrap().params[param].keyframes.iter().map(|key| key.time).collect::<Vec<_>>()
+        };
+        let angle = times(&app, "shutter_angle");
+        let mut events = craft::timeline::ui::KeyEvents::default();
+        events.delete = true;
+        // selected while it was on
+        keys::apply(&mut app, &events, &refs, false);
+        assert!(times(&app, "scale").is_empty());
+        assert_eq!(times(&app, "shutter_angle"), angle);
+        // and by Select All now
+        app.session.undo();
+        assert!(select_all_keyframes(&mut app));
+        assert!(app.ui.keyframe_selection.iter().any(|k| k.param == "scale"));
+        assert!(app.ui.keyframe_selection.iter().all(|k| k.param != "shutter_angle"));
     }
 
     /// Whether the render ignores the Scale Width of effect `idx` of `it` at media time `mt`: the

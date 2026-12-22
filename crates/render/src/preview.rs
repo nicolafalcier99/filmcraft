@@ -344,8 +344,12 @@ fn hash_item(h: &mut Fnv128, project: &Project, it: &TrackItem, origin: Tick, ki
     if !c.effects.iter().any(|e| e.effect == "clip_name") {
         c.name.clear();
     }
+    // a note for the editor, which nothing draws
+    for e in &mut c.effects {
+        e.params.remove(filmcraft_project::effect::SHUTTER_OFF_BY_HAND);
+    }
     let blurs = kind == TrackKind::Video && crate::motion_blur::blurs(it);
-    // a Motion shutter that draws nothing leaves the picture and its name as they are without one
+    // a Motion shutter that is off, closed or over no move leaves the picture and its name as they are without one
     if !blurs && let Some(m) = c.effect_mut("motion") {
         let def = m.def();
         m.params.retain(|id, _| !def.is_some_and(|d| d.optional(id)));
@@ -547,10 +551,7 @@ fn decode_cost_ms(project: &Project, id: ItemId, depth: u32, loads: &ShutterLoad
 const MOTION_SAMPLE_MS: f64 = 0.7;
 
 fn item_fx_cost(project: &Project, it: &TrackItem, px: f64, seq: &Sequence, loads: &ShutterLoads) -> f64 {
-    let blur = match it.effect("motion").filter(|_| crate::motion_blur::blurs(it)) {
-        Some(m) => loads.of(m, || motion_shutter_load(project, it, m, seq)) * MOTION_SAMPLE_MS * px,
-        None => 0.0,
-    };
+    let blur = motion_shutter_load(project, it, seq, loads) * MOTION_SAMPLE_MS * px;
     let effects: f64 = it
         .effects
         .iter()
@@ -560,11 +561,14 @@ fn item_fx_cost(project: &Project, it: &TrackItem, px: f64, seq: &Sequence, load
     blur + effects
 }
 
-/// The most samples the shutter of a clip's Motion takes at the times [`shutter_load`] looks at.
-fn motion_shutter_load(project: &Project, it: &TrackItem, motion: &filmcraft_project::EffectInstance, seq: &Sequence) -> f64 {
+/// The most samples the shutter of a clip's Motion takes at the times [`shutter_load`] looks at: 0 where it draws none.
+fn motion_shutter_load(project: &Project, it: &TrackItem, seq: &Sequence, loads: &ShutterLoads) -> f64 {
+    let Some(motion) = it.effect("motion").filter(|_| crate::motion_blur::blurs(it)) else { return 0.0 };
     let samples = |t: Tick| crate::motion_blur::Shutter::new(project, seq, it, t, crate::RenderOptions::default()).map_or(0, |s| s.samples());
-    let even = (0..=8).map(|i| it.start + Tick((it.duration.0 as f64 * f64::from(i) / 8.0) as i64));
-    even.chain(keyframe_frames(it, motion, seq.settings.frame_rate)).map(samples).max().unwrap_or(0) as f64
+    loads.of(motion, || {
+        let even = (0..=8).map(|i| it.start + Tick((it.duration.0 as f64 * f64::from(i) / 8.0) as i64));
+        even.chain(keyframe_frames(it, motion, seq.settings.frame_rate)).map(samples).max().unwrap_or(0) as f64
+    })
 }
 
 /// The [`shutter_load`] of each effect met while one sequence's segments are cut. A load is the same for every segment
@@ -665,8 +669,8 @@ fn keyframe_frames(it: &TrackItem, e: &filmcraft_project::EffectInstance, rate: 
     frames.into_iter().step_by(every).map(|f| rate.tick_of(f)).collect()
 }
 
-fn cpu_layer(project: &Project, it: &TrackItem) -> bool {
-    if crate::motion_blur::blurs(it) {
+fn cpu_layer(project: &Project, seq: &Sequence, it: &TrackItem, loads: &ShutterLoads) -> bool {
+    if motion_shutter_load(project, it, seq, loads) > 0.0 {
         return true;
     }
     let fx = it.effects.iter().any(|e| e.enabled && e.def().is_some_and(|d| !d.intrinsic)) || it.has_opacity_masks();
@@ -680,7 +684,7 @@ fn layer_cost(project: &Project, seq: &Sequence, it: &TrackItem, px: f64, force_
         return 10.0 * px + item_fx_cost(project, it, px, seq, loads);
     }
     let decode = decode_cost_ms(project, it.item, 0, loads);
-    let path = if force_cpu || cpu_layer(project, it) { 10.0 * px } else { 0.5 };
+    let path = if force_cpu || cpu_layer(project, seq, it, loads) { 10.0 * px } else { 0.5 };
     decode + path + item_fx_cost(project, it, px, seq, loads)
 }
 

@@ -3,7 +3,7 @@
 use craft::timeline::ui::{Cell, DragEvent, GraphCurve, GraphEditor, GraphKey, GraphLayout, GraphMode, GraphRange, GraphScale, HandleSide, KeyframeId};
 use craft::ui::contract::{Bind, Props as _, Show as _};
 use craft::ui::runtime::env::Env;
-use filmcraft_project::{ClipId, Interpolation, ParamDef, ParamKind, ParamValue};
+use filmcraft_project::{ClipId, Interpolation, Keyframe, ParamDef, ParamKind, ParamValue};
 use filmcraft_time::{TICKS_PER_SECOND, Tick};
 use serde_json::{Value, json};
 
@@ -189,32 +189,9 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, cell: Cell, at: Pa
     if let Some(change) = &output.selection {
         keys::select(app, change, &refs);
     }
-    // The selected keys move together in one edit group: one undo step for the gesture.
     if let Some(DragEvent::Commit(moved) | DragEvent::Set(moved)) = &output.keys_moved {
-        let mut edits = Vec::new();
-        for key in param.keyframes.iter().enumerate().filter(|(i, _)| selected.contains(&ids[*i])).map(|(_, key)| key) {
-            let mut values = components(&key.value);
-            if let Some(value) = values.get_mut(moved.curve as usize) {
-                *value += moved.delta_value;
-                if let ParamKind::Float { min, max, .. } = pd.kind {
-                    *value = (*value).clamp(min, max);
-                }
-                let mut params = setter(clip, idx, pd, mask, key.time);
-                params["value"] = if values.len() == 1 { json!(values[0]) } else { json!(values) };
-                edits.push(params);
-            }
-        }
-        if !edits.is_empty() {
-            let result = app.session.edit_group("Keyframe", |session| {
-                for params in edits {
-                    session.execute("effects.setKeyframe", params)?;
-                }
-                Ok(())
-            });
-            if let Err(error) = result {
-                app.ui.status = error.to_string();
-            }
-        }
+        let keys: Vec<_> = param.keyframes.iter().enumerate().filter(|(i, _)| selected.contains(&ids[*i])).map(|(_, key)| key).collect();
+        move_values(app, at, &keys, moved.curve as usize, moved.delta_value);
     }
     if let Some(DragEvent::Commit(moved)) = &output.handle_moved
         && let Some(i) = ids.iter().position(|id| *id == moved.key)
@@ -233,6 +210,39 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, cell: Cell, at: Pa
         && let Some(i) = ids.iter().position(|key| *key == id)
     {
         keys::key_menu(app, ui, &output.response, &refs[i], param.keyframes[i].interp);
+    }
+}
+
+/// Moves the values of `keys` of the parameter `at` by `delta` on one `curve`, together: one undo step for the gesture.
+pub(super) fn move_values(app: &mut FilmcraftApp, at: ParamAt<'_>, keys: &[&Keyframe], curve: usize, delta: f64) {
+    let ParamAt { clip, idx, mask, pd, .. } = at;
+    let mut edits = Vec::new();
+    for key in keys {
+        let mut values = components(&key.value);
+        if let Some(value) = values.get_mut(curve) {
+            *value += delta;
+            if let ParamKind::Float { min, max, .. } = pd.kind {
+                *value = (*value).clamp(min, max);
+            }
+            let mut params = setter(clip, idx, pd, mask, key.time);
+            params["value"] = if values.len() == 1 { json!(values[0]) } else { json!(values) };
+            // one run, so that what looks at the whole gesture (the motion blur of new moves) sees it from its start
+            params["merge"] = json!(true);
+            params["begin"] = json!(edits.is_empty());
+            edits.push(params);
+        }
+    }
+    if edits.is_empty() {
+        return;
+    }
+    let result = app.session.edit_group("Keyframe", |session| {
+        for params in edits {
+            session.execute("effects.setKeyframe", params)?;
+        }
+        Ok(())
+    });
+    if let Err(error) = result {
+        app.ui.status = error.to_string();
     }
 }
 

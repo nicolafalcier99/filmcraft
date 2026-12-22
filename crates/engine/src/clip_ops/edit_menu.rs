@@ -303,6 +303,12 @@ pub(super) fn paste_attributes(s: &mut Session, p: &Value) -> Result<Value> {
     let src_a = s.state.clipboard.iter().find(|c| c.0 == TrackKind::Audio).map(|c| c.2.clone());
     let targets = with_links(s, &clips_p(s, p));
     let (frame, sizes) = clip_sizes(s, &targets)?;
+    // a paste that brings Motion's switch looks like its source; one that brings only its keyframes makes a new move
+    let brings_moves_only = |(def, part): &(&filmcraft_project::EffectDef, Part)| match part {
+        Part::Params(ids) => def.id == "motion" && !ids.iter().any(|id| id == filmcraft_project::effect::MOTION_BLUR),
+        Part::Whole => false,
+    };
+    let blur_angle = crate::motion_blur::angle_for_new_moves(s).filter(|_| sel.intrinsic.iter().any(brings_moves_only));
     let n = s.edit_sequence("Paste Attributes", |q, ctx, _| {
         let mut n = 0;
         for c in &targets {
@@ -317,6 +323,8 @@ pub(super) fn paste_attributes(s: &mut Session, p: &Value) -> Result<Value> {
                 retime_effect(&mut e, src, &before, scale);
                 put_attributes(dst, e, part, || fresh_effect(def, frame, sizes.get(c).copied().unwrap_or(frame)));
             }
+            // before the copied effects are added: those keep the shutter they had
+            crate::motion_blur::switch_on_new_moves(dst, &crate::motion_blur::moving(&before), blur_angle);
             for e in src.effects.iter().filter(|e| is_attribute_effect(e) && wants_effect(&sel, e)) {
                 let mut e = e.clone();
                 retime_effect(&mut e, src, &before, scale);

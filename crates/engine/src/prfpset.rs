@@ -700,9 +700,11 @@ fn resolve_param(
     // Last resort: a few effects use an unnamed first parameter in Premiere (e.g. Crop's zoom),
     // so fall back to the parameter at the same index only when the names gave us nothing and the
     // effect is small enough that a positional match cannot silently mix up a large parameter list.
+    // Parameters a new instance leaves out are FilmCraft's own additions: they have no such place.
     if key.is_empty()
-        && def.params.len() <= 8
+        && def.params.iter().filter(|p| !def.optional(p.id)).count() <= 8
         && let Some(p) = def.params.get(index)
+        && !def.optional(p.id)
         && !used.contains(p.id)
     {
         return Some(p.id);

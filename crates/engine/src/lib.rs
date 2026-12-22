@@ -385,6 +385,8 @@ pub struct History {
     /// Key of the last [`Session::edit_merged`] step: a continuous gesture (a fader drag) with the
     /// same key folds into that one undo step.
     pub merge_key: Option<String>,
+    /// The motion blur that last step switched on by itself ([`motion_blur::NewMoves`]).
+    pub(crate) blur_switched_on: Vec<(usize, bool)>,
     /// Set while [`Session::one_undo_step`] runs: how many undo steps there were before it. The
     /// first edit after them adds a step, and every later one folds into it.
     one_step_from: Option<usize>,
@@ -1361,11 +1363,15 @@ impl Session {
         Ok(r)
     }
 
+    /// Whether an [`Session::edit_merged`] with this label and key folds into the last undo step.
+    pub(crate) fn joins_last_step(&self, label: &str, key: &str) -> bool {
+        self.history.merge_key.as_deref() == Some(key) && self.history.undo.last().is_some_and(|u| u.0 == label)
+    }
+
     /// Like [`Session::edit`], but consecutive calls with the same `key` (and no other edit in
     /// between) share one undo step: dragging a control is one undoable change.
     pub fn edit_merged<R>(&mut self, label: &str, key: &str, f: impl FnOnce(&mut Project, &mut EditorState) -> Result<R>) -> Result<R> {
-        let merge = self.history.merge_key.as_deref() == Some(key) && self.history.undo.last().is_some_and(|u| u.0 == label);
-        if !merge {
+        if !self.joins_last_step(label, key) {
             let before = Arc::clone(&self.project);
             let r = self.edit(label, f)?;
             // a first call that changed nothing made no step for the next calls to join: they
