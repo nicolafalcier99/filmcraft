@@ -26,6 +26,8 @@ use craft::ui::style::GlyphRole;
 use craft::ui::text::{FieldLook, NumberField as CraftNumberField, TextField};
 use filmcraft_project::graphic_design::{CharStyle, char_style_at, range_styles};
 
+use crate::value_edit::{Moment, given, keep, moment};
+
 // ---------------------------------------------------------------------------------------------
 // Properties / Essential Graphics
 // ---------------------------------------------------------------------------------------------
@@ -57,12 +59,25 @@ struct Ctx<'a> {
     e: &'a EffectInstance,
     mt: Tick,
     actions: Vec<(String, Value)>,
-    edits: Vec<(EditEvent<Value>, String, Value)>,
+    edits: Vec<Edit>,
+    /// Where the project and the playhead stand, for what a dragged control is given ([`given`]).
+    now: Moment,
     /// Characters selected with the Type tool in this layer: character properties apply to them.
     range: Option<(usize, usize)>,
     /// A colour well's picker stays open after this pass: the user edits in it, and it keeps the keyboard.
     picker_open: bool,
 }
+
+/// A command of the panel's controls, run after they are drawn.
+struct Edit {
+    event: EditEvent<Value>,
+    command: String,
+    params: Value,
+    /// Keeps the proposal of a dragged control, after the command.
+    kept: Option<Kept>,
+}
+
+type Kept = Box<dyn FnOnce(&FilmcraftApp, &egui::Context)>;
 
 /// Character properties a Type-tool selection can carry, with their `graphics.setCharStyle` names.
 fn char_style_key(id: &str) -> Option<&'static str> {
@@ -177,7 +192,18 @@ impl Ctx<'_> {
     fn edit(&mut self, id: &str, event: EditEvent<Value>, current: Value) {
         let value = event.value().cloned().unwrap_or(current);
         let (command, params) = self.set(id, value);
-        self.edits.push((event, command, params));
+        self.edits.push(Edit { event, command, params, kept: None });
+    }
+    /// The id a control of `id` keeps its proposals under; `part` is the coordinate of a point.
+    fn control(&self, id: &str, part: &str) -> egui::Id {
+        egui::Id::unique(("graphics property", self.clip.0, self.layer, id, part))
+    }
+    /// [`Self::edit`] of the control `control`, which can be dragged; `value` is the property's value for the control's.
+    fn drag<T: Clone + Send + Sync + 'static>(&mut self, id: &str, control: egui::Id, event: EditEvent<T>, value: impl Fn(T) -> Value, current: Value) {
+        self.edit(id, event.clone().map(value), current);
+        if let Some(edit) = self.edits.last_mut() {
+            edit.kept = Some(Box::new(move |app, ctx| keep(app, ctx, control, &event)));
+        }
     }
     /// Whether `id` animates now, for the stopwatch before its label; `None` for a parameter that shows no stopwatch.
     fn animation(&self, id: &str) -> Option<bool> {
@@ -213,7 +239,8 @@ impl Ctx<'_> {
     fn number_in(&mut self, ui: &mut egui::Ui, label: &str, field: NumericSpec<'_>) {
         let NumericSpec { id, speed, range, decimals, unit } = field;
         let current = self.value(id).as_f64().unwrap_or(0.0);
-        let out = CraftNumberField::new(label.to_owned(), Bind::given(Some(current)))
+        let control = self.control(id, "");
+        let out = CraftNumberField::new(label.to_owned(), Bind::given(given(self.now, ui.ctx(), control, Some(current))))
             .plain_edit(true)
             .look(FieldLook::Inline)
             .fit(craft::ui::text::NumberFit::Value)
@@ -224,7 +251,7 @@ impl Ctx<'_> {
             .automation_key(format!("graphics.prop.{id}"))
             .show(ui);
         for event in out.edit.events {
-            self.edit(id, event.map(|value| json!(value.unwrap_or(current))), json!(current));
+            self.drag(id, control, event, |value| json!(value.unwrap_or(current)), json!(current));
         }
     }
     fn point(&mut self, ui: &mut egui::Ui, label: &str, id: &str) {
@@ -233,7 +260,8 @@ impl Ctx<'_> {
         self.animated_field(label, id, &mut toggled).show(ui, |ui, _| {
             Row::new().show(ui, |ui, _| {
                 for (axis, current, other) in [("x", point.x, point.y), ("y", point.y, point.x)] {
-                    let out = CraftNumberField::new(format!("{label} {axis}"), Bind::given(Some(current)))
+                    let control = self.control(id, axis);
+                    let out = CraftNumberField::new(format!("{label} {axis}"), Bind::given(given(self.now, ui.ctx(), control, Some(current))))
                         .plain_edit(true)
                         .look(FieldLook::Inline)
                         .fit(craft::ui::text::NumberFit::Value)
@@ -247,7 +275,7 @@ impl Ctx<'_> {
                             let value = value.unwrap_or(current);
                             if axis == "x" { json!([value, other]) } else { json!([other, value]) }
                         };
-                        self.edit(id, event.map(as_point), json!([point.x, point.y]));
+                        self.drag(id, control, event, as_point, json!([point.x, point.y]));
                     }
                 }
             });
@@ -289,14 +317,15 @@ impl Ctx<'_> {
         let key = format!("graphics.prop.{id}");
         // The picker in the popover is its own node: under the well's key a click by key could land in it.
         let picker_key = format!("{key}.picker");
-        let out = ColorPopover::new(label.to_owned(), Bind::given(PickedColor::rgb(color)))
+        let control = self.control(id, "");
+        let out = ColorPopover::new(label.to_owned(), Bind::given(given(self.now, vui.ctx(), control, PickedColor::rgb(color))))
             .automation_key(key)
             .picker(move |picker| picker.alpha(alpha).automation_key(picker_key.clone()))
             .show(vui);
         self.picker_open |= out.open;
         let current = json!(color_hex(color.to_rgba().0, alpha));
         for event in out.events {
-            self.edit(id, event.map(|picked| json!(color_hex(picked.color.to_rgba().0, alpha))), current.clone());
+            self.drag(id, control, event, |picked| json!(color_hex(picked.color.to_rgba().0, alpha)), current.clone());
         }
     }
     /// Draw a combo box for a choice parameter, register it for automation and emit the selected
@@ -551,7 +580,8 @@ pub fn properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                     let e = &it.effects[idx[l]];
                     // a Type-tool selection in this layer: character properties apply to the selected characters
                     let range = session::selection(app, clip.0, l);
-                    let mut cx = Ctx { clip, layer: l, eidx: idx[l], e, mt, actions: Vec::new(), edits: Vec::new(), range, picker_open: false };
+                    let mut cx =
+                        Ctx { clip, layer: l, eidx: idx[l], e, mt, actions: Vec::new(), edits: Vec::new(), now: moment(app), range, picker_open: false };
                     crate::panels::graphics_templates::responsive_position(app, ui, clip, &it, l);
                     // ---- align and transform
                     show_section(ui, app, "Align and Transform", |ui| {
@@ -632,7 +662,8 @@ pub fn properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                                         .show(ui);
                                     for event in text.events {
                                         let value = event.value().cloned().unwrap_or_else(|| s.clone());
-                                        cx.edits.push((event.map(Value::from), "graphics.setText".into(), json!({"clip": clip.0, "layer": l, "text": value})));
+                                        let params = json!({"clip": clip.0, "layer": l, "text": value});
+                                        cx.edits.push(Edit { event: event.map(Value::from), command: "graphics.setText".into(), params, kept: None });
                                     }
                                     let family = match cx.value("font") {
                                         ParamValue::Text(f) => f,
@@ -869,7 +900,7 @@ pub fn properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                     // a property change goes to the layer of every clip in the group (#4625); character styles
                     // of a Type-tool selection stay on their own clip
                     if group.len() > 1 {
-                        for (_, command, params) in &mut cx.edits {
+                        for Edit { command, params, .. } in &mut cx.edits {
                             if command == "graphics.set"
                                 && let Some(object) = params.as_object_mut()
                             {
@@ -880,7 +911,7 @@ pub fn properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                     }
                     actions.append(&mut cx.actions);
                     let picker_open = cx.picker_open;
-                    for (event, command, params) in cx.edits {
+                    for Edit { event, command, params, kept } in cx.edits {
                         // A style button pressed on the selected characters leaves the text session going:
                         // the text editor takes the keyboard back, so the selection keeps extending. An open
                         // colour picker keeps it: taking it would close the picker under the user's edit.
@@ -893,6 +924,9 @@ pub fn properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                         }
                         if let Err(error) = crate::value_edit::run(app, &event, &command, params, &format!("graphics:{}:{}", clip.0, l)) {
                             app.ui.status = error;
+                        }
+                        if let Some(kept) = kept {
+                            kept(app, ui.ctx());
                         }
                     }
                 });
@@ -929,7 +963,18 @@ mod tests {
             ..Default::default()
         };
         e.layer = Some(Box::new(LayerExtra { runs: apply_char_style(&[], 11, 6, 11, &red), ..Default::default() }));
-        let cx = |range| Ctx { clip: ClipId(1), layer: 0, eidx: 0, e: &e, mt: Tick(0), actions: Vec::new(), edits: Vec::new(), range, picker_open: false };
+        let cx = |range| Ctx {
+            clip: ClipId(1),
+            layer: 0,
+            eidx: 0,
+            e: &e,
+            mt: Tick(0),
+            actions: Vec::new(),
+            edits: Vec::new(),
+            now: Moment::default(),
+            range,
+            picker_open: false,
+        };
         // "Drive" selected: its own colour, size and bold
         let sel = cx(Some((6, 11)));
         assert_eq!(sel.value("fill_color").as_color(), Some([1.0, 0.0, 0.0, 1.0]));

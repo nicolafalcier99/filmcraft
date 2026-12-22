@@ -76,12 +76,13 @@ struct Prop<'a> {
 /// The field of `prop` showing `value`; `other` is the index and value of the other half of a two-number value.
 fn number(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &TrackItem, prop: Prop<'_>, value: f64, other: Option<(usize, f64)>) {
     let Prop { effect, param, label, range, step, decimals, unit } = prop;
-    let mut shown = Some(value);
     let key = match other {
         Some((0, _)) => format!("properties.{effect}.{param}.value.x"),
         Some(_) => format!("properties.{effect}.{param}.value.y"),
         None => format!("properties.{effect}.{param}.value"),
     };
+    let id = egui::Id::unique((clip.0, &key));
+    let mut shown = crate::value_edit::given(crate::value_edit::moment(app), ui.ctx(), id, Some(value));
     let out = NumberField::new(label.to_string(), Bind::bound(&mut shown))
         .automation_key(key)
         .look(FieldLook::Inline)
@@ -107,11 +108,10 @@ fn number(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &TrackIte
             if !applied {
                 return;
             }
-            continue;
-        }
-        if let Err(error) = crate::value_edit::run(app, event, "effects.setParam", params, &merge) {
+        } else if let Err(error) = crate::value_edit::run(app, event, "effects.setParam", params, &merge) {
             app.ui.status = error;
         }
+        crate::value_edit::keep(app, ui.ctx(), id, event);
     }
 }
 

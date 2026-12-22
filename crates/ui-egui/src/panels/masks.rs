@@ -111,7 +111,9 @@ pub(crate) fn canvas_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         app.ui.mask_vertices = PathSelection::new(Some(key), Vec::new(), None);
     }
     let knots = path.vertices.iter().map(|v| Knot::new(point(v.p), point(v.p + v.t_in), point(v.p + v.t_out), !v.is_corner())).collect();
-    let mut paths = vec![EditPath::new(key, vec![EditSubpath::new(knots, path.closed)]).copies(false)];
+    let paths = vec![EditPath::new(key, vec![EditSubpath::new(knots, path.closed)]).copies(false)];
+    let control = egui::Id::unique(("mask path", key));
+    let mut paths = crate::value_edit::given(crate::value_edit::moment(app), ui.ctx(), control, paths);
     let canvas_rect = ui.max_rect();
     let merge = format!("mask:{}:{}:{}", sel.clip.0, sel.effect, sel.mask);
     let target = json!({"clip": sel.clip.0, "effect": sel.effect, "mask": sel.mask});
@@ -134,14 +136,16 @@ pub(crate) fn canvas_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     if let Some(selection) = out.select {
         app.ui.mask_vertices = selection;
     }
-    for event in out.edit.events {
-        let event = event
+    for proposed in out.edit.events {
+        let event = proposed
+            .clone()
             .map(|paths| paths.first().and_then(|p| p.subpaths.first()).map_or(Value::Null, |sub| filmcraft_engine::masks::path_to_json(&mask_path_of(sub))));
         let mut params = target.clone();
         params["path"] = event.value().filter(|v| !v.is_null()).cloned().unwrap_or_else(|| filmcraft_engine::masks::path_to_json(&path));
         if let Err(err) = crate::value_edit::run(app, &event, "masks.set", params, &merge) {
             app.ui.status = err;
         }
+        crate::value_edit::keep(app, ui.ctx(), control, &proposed);
     }
     if let Some(delete) = out.delete {
         let mut indices: Vec<_> = delete.anchors.iter().filter(|k| k.subpath == 0).map(|k| k.knot).collect();
@@ -186,6 +190,7 @@ pub(crate) fn canvas_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                 OffsetHandle::new(1, tl!("Expansion"), expansion, expansion, OffsetMark::Diamond, OffsetPlace::Bottom),
             ]
         });
+        let mut last = handles.clone();
         let output = OffsetHandles::new(tl!("Mask offsets"), &outline, Bind::bound(&mut handles))
             .automation_key("program.mask")
             .object_transform(to_doc)
@@ -197,11 +202,15 @@ pub(crate) fn canvas_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                 EditEvent::Update { value, .. } => app.offset_drag = Some((merge.clone(), value.clone())),
                 _ => app.offset_drag = None,
             }
-            // Begin carries no value: the gesture starts from the mask's own numbers
-            let value = |key: u64, current: f64| event.value().and_then(|handles| handles.iter().find(|h| h.key == key)).map_or(current, |h| h.value);
+            // Only a handle that moved sets its number: the other one's can have a keyframe beside the playhead's frame,
+            // with a value of its own. Begin carries no value.
             let mut params = target.clone();
-            params["feather"] = json!(value(0, feather));
-            params["expansion"] = json!(value(1, expansion));
+            for (handle, _) in event.value().into_iter().flatten().zip(&last).filter(|(handle, was)| handle.value != was.value) {
+                params[if handle.key == 0 { "feather" } else { "expansion" }] = json!(handle.value);
+            }
+            if let Some(handles) = event.value() {
+                last = handles.clone();
+            }
             if let Err(err) = crate::value_edit::run(app, &event, "masks.set", params, &merge) {
                 app.ui.status = err;
             }

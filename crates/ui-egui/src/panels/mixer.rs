@@ -895,6 +895,12 @@ fn clip_strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, acts: &std::cell::RefCe
     if levels.is_empty() {
         levels = vec![ChannelLevel { level: -90.0, peak: -90.0 }; filmcraft_render::mixer::width_of(tr.channels)];
     }
+    // each control is given its own proposal while it is dragged
+    let control = |part: &str| egui::Id::unique(("clip mixer", clip_id, part));
+    let given = {
+        let (now, ctx) = (crate::value_edit::moment(app), ui.ctx().clone());
+        move |id, seen: f64| crate::value_edit::given(now, &ctx, id, seen)
+    };
     let app = RefCell::new(app);
     // With no clip under the playhead only pan, fader and value are off; mode and the switches stay live.
     let active = clip_id.is_some();
@@ -910,17 +916,17 @@ fn clip_strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, acts: &std::cell::RefCe
                 overrides.values.set(craft::ui::value_drag::DialSize::Small);
             };
             with_env(ui, clip_knob, |ui| {
-                let output = PanKnob::new("Clip pan", Bind::given(pan))
+                let output = PanKnob::new("Clip pan", Bind::given(given(control("pan"), pan)))
                     .decimals(1)
                     .captions_tone(craft::theme::variant::Tone::Accent)
                     .automation_key(format!("{key}.pan"))
                     .show(ui);
                 for event in &output.edit.events {
-                    pan_edit.apply(&mut acts.borrow_mut(), event);
+                    pan_edit.apply(&mut acts.borrow_mut(), (ui.ctx(), control("pan")), event);
                 }
                 if let Some(value) = output.typed {
                     let event = EditEvent::set(Mixed::Same(pan), value, "Clip pan".into(), None);
-                    pan_edit.apply(&mut acts.borrow_mut(), &event);
+                    pan_edit.apply(&mut acts.borrow_mut(), (ui.ctx(), control("pan")), &event);
                 }
             });
         })
@@ -970,9 +976,9 @@ fn clip_strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, acts: &std::cell::RefCe
         .fader_meter(fader_meter(
             |ui| {
                 with_env(ui, live, |ui| {
-                    let output = bare_fader("Clip volume", vol, format!("{key}.fader")).show(ui);
+                    let output = bare_fader("Clip volume", given(control("fader"), vol), format!("{key}.fader")).show(ui);
                     for event in &output.events {
-                        volume_edit.apply(&mut acts.borrow_mut(), event);
+                        volume_edit.apply(&mut acts.borrow_mut(), (ui.ctx(), control("fader")), event);
                     }
                 });
             },
@@ -983,9 +989,9 @@ fn clip_strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, acts: &std::cell::RefCe
         ))
         .value(|ui, _| {
             with_env(ui, live, |ui| {
-                let output = volume_field("Volume", vol, format!("{key}.value")).show(ui);
+                let output = volume_field("Volume", given(control("value"), vol), format!("{key}.value")).show(ui);
                 for event in &output.edit.events {
-                    volume_edit.apply(&mut acts.borrow_mut(), event);
+                    volume_edit.apply(&mut acts.borrow_mut(), (ui.ctx(), control("value")), event);
                 }
             });
         })
@@ -1011,8 +1017,9 @@ struct ClipEdit<'a> {
 }
 
 impl ClipEdit<'_> {
-    /// Queues the commands of one edit event of the clip's volume or pan.
-    fn apply(&self, acts: &mut Actions, event: &craft::behavior::EditEvent<f64>) {
+    /// Queues the commands of one edit event of the clip's volume or pan. `control` is the control it comes from, which
+    /// keeps its proposal while it is dragged.
+    fn apply(&self, acts: &mut Actions, control: (&egui::Context, egui::Id), event: &craft::behavior::EditEvent<f64>) {
         let Self { track, clip, effect, param, current, keyframes, gestures, now } = *self;
         use craft::behavior::EditEvent;
         let Some(clip) = clip else { return };
@@ -1024,11 +1031,12 @@ impl ClipEdit<'_> {
         if !gestures {
             let params = json!({"clip": clip, "effect": effect, "param": param, "value": value, "keyframe": keyframes});
             let merge_key = format!("clipMixer:{clip}:{effect}:{param}");
-            let event = event.clone();
+            let (event, ctx, id) = (event.clone(), control.0.clone(), control.1);
             acts.apply(move |app| {
                 if let Err(error) = crate::value_edit::run(app, &event, "clipMixer.set", params, &merge_key) {
                     app.ui.status = error;
                 }
+                crate::value_edit::keep(app, &ctx, id, &event);
             });
             return;
         }

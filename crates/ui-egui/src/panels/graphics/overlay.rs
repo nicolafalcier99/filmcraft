@@ -15,7 +15,7 @@ use super::text_of;
 use super::{FilmcraftApp, LayerContent, LayerView, Pos2, Rect, Tool, Value, json, pos2, selected_graphic, text_layout};
 use crate::panels::monitor::Which;
 use crate::panels::monitor_view;
-use crate::panels::transform_handles::Proposed;
+use crate::value_edit::{Proposed, moment};
 
 /// `graphics.newText` for the Type tool: point text at `at`, or paragraph text in the box from
 /// `at` to `corner`.
@@ -147,7 +147,7 @@ impl SelectedLayer<'_> {
         let kept: Option<BoxState> = ui.ctx().data(|d| d.get_temp(kept_id));
         let same = |a: Point, b: Point| (a.x - b.x).abs() < 1e-2 && (a.y - b.y).abs() < 1e-2;
         let proposed_id = kept_id.with("proposed");
-        let shown = match (Proposed::held(app, ui, proposed_id), kept) {
+        let shown = match (Proposed::held(moment(app), ui.ctx(), proposed_id), kept) {
             (Some(k), _) => k,
             (_, Some(k)) if k.quad.iter().zip(&built.quad).all(|(a, b)| same(*a, *b)) => k,
             _ => built,
@@ -210,7 +210,7 @@ impl SelectedLayer<'_> {
             if let Err(e) = crate::value_edit::run(app, &event, "graphics.set", params, &merge) {
                 app.ui.status = e;
             }
-            Proposed::keep(app, ui, proposed_id, &event, after);
+            Proposed::keep(app, ui.ctx(), proposed_id, &event, after);
         }
     }
 
@@ -232,7 +232,7 @@ impl SelectedLayer<'_> {
         let kept_id = egui::Id::unique(("graphics-corner-radius", &self.key));
         let kept: Option<(f32, f64)> = ui.ctx().data(|d| d.get_temp(kept_id));
         let proposed_id = kept_id.with("proposed");
-        let shown_radius = match (Proposed::held(app, ui, proposed_id), kept) {
+        let shown_radius = match (Proposed::held(moment(app), ui.ctx(), proposed_id), kept) {
             (Some(screen), _) => screen,
             (_, Some((stored, screen))) if stored == shape.corner_radius => screen,
             _ => radius * unit,
@@ -263,7 +263,7 @@ impl SelectedLayer<'_> {
             if let Err(e) = crate::value_edit::run(app, &event, "graphics.set", params, &merge) {
                 app.ui.status = e;
             }
-            Proposed::keep(app, ui, proposed_id, &event, proposed.unwrap_or(shown_radius));
+            Proposed::keep(app, ui.ctx(), proposed_id, &event, proposed.unwrap_or(shown_radius));
         }
     }
 }

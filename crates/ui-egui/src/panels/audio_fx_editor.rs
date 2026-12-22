@@ -18,6 +18,7 @@ use filmcraft_time::Tick;
 use serde_json::{Value, json};
 
 use crate::FilmcraftApp;
+use crate::value_edit::{Proposed, keep, moment};
 
 /// What an editor window edits.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -93,7 +94,8 @@ struct FxView {
     place: String,
     /// What the view was built from: the document revision, the media time and the live mix's
     /// holds revision (an insert drag moves only the holds).
-    inputs: (u64, Tick, u64),
+    /// The last says whether a dragged control's proposal stands in `inst`.
+    inputs: (u64, Tick, u64, bool),
     /// The curves' revision, bumped whenever `inputs` change.
     revision: u64,
 }
@@ -653,7 +655,18 @@ pub(crate) fn sync(app: &mut FilmcraftApp, ctx: &egui::Context) {
                     }
                 }
             }
-            let inputs = (app.session.revision, mt, app.session.previews.live.revision());
+            // the control a clip's effect is dragged by shows its own proposal
+            let mut held = false;
+            if let FxTarget::Clip { clip, index } = dialog.target {
+                let effect = inst.effect.clone();
+                for param in generic_params(&effect) {
+                    if let Some(value) = Proposed::<f64>::held(moment(app), ctx, control(clip, index, param.id)) {
+                        inst.params.insert(param.id.to_owned(), filmcraft_project::Param::new(ParamValue::Float(value)));
+                        held = true;
+                    }
+                }
+            }
+            let inputs = (app.session.revision, mt, app.session.previews.live.revision(), held);
             let revision = match &dialog.view {
                 Some(last) if last.inputs == inputs => last.revision,
                 Some(last) => last.revision.wrapping_add(1),
@@ -682,6 +695,11 @@ fn follow(app: &FilmcraftApp, dialog: &mut FxEditorDialog) -> bool {
     }
 }
 
+/// The id the control of `param` of effect `index` on `clip` keeps its proposals under.
+fn control(clip: u64, index: usize, param: &str) -> egui::Id {
+    egui::Id::unique(("fx editor", clip, index, param))
+}
+
 /// Every frame: take the editors' reported edits.
 pub(crate) fn poll(app: &mut FilmcraftApp, ctx: &egui::Context) {
     let edits = super::dialogs::host(ctx).with(|host| {
@@ -694,16 +712,16 @@ pub(crate) fn poll(app: &mut FilmcraftApp, ctx: &egui::Context) {
         edits
     });
     for (target, edit) in edits {
-        apply(app, &target, edit);
+        apply(app, ctx, &target, edit);
     }
 }
 
-fn apply(app: &mut FilmcraftApp, target: &FxTarget, edit: FxEdit) {
+fn apply(app: &mut FilmcraftApp, ctx: &egui::Context, target: &FxTarget, edit: FxEdit) {
     use craft::behavior::{EditEvent, Mixed};
 
     let FxEdit { pid, event, lane, boolean, choice, node } = edit;
     if let Some(node) = node {
-        apply_node(app, target, &pid, &event, node);
+        apply_node(app, ctx, target, &pid, &event, node);
         return;
     }
     let value = match &event {
@@ -726,6 +744,7 @@ fn apply(app: &mut FilmcraftApp, target: &FxTarget, edit: FxEdit) {
             if let Err(error) = crate::value_edit::run(app, &event, "effects.setParam", params, &key) {
                 app.ui.status = error;
             }
+            keep(app, ctx, control(*clip, *index, &pid), &event);
         }
         FxTarget::Insert { strip, slot } if lane && !matches!(event, EditEvent::Set { .. }) => {
             let lane = format!("fx.{slot}.{pid}");
@@ -759,7 +778,7 @@ fn apply(app: &mut FilmcraftApp, target: &FxTarget, edit: FxEdit) {
     }
 }
 
-fn apply_node(app: &mut FilmcraftApp, target: &FxTarget, pid: &str, event: &craft::behavior::EditEvent<f64>, node: NodeEdit) {
+fn apply_node(app: &mut FilmcraftApp, ctx: &egui::Context, target: &FxTarget, pid: &str, event: &craft::behavior::EditEvent<f64>, node: NodeEdit) {
     use craft::behavior::{EditEvent, Mixed};
 
     fn value(event: &EditEvent<f64>) -> Option<f64> {
@@ -777,10 +796,10 @@ fn apply_node(app: &mut FilmcraftApp, target: &FxTarget, pid: &str, event: &craf
             if let Err(error) = crate::value_edit::run(app, event, "effects.setParam", params, &merge) {
                 app.ui.status = error;
             }
-            if let Some(gain) = node.gain
-                && let Some(gain_value) = value(&gain)
+            if let Some(gain) = &node.gain
+                && let Some(gain_value) = value(gain)
             {
-                let next = match &gain {
+                let next = match gain {
                     EditEvent::Begin { id, .. } | EditEvent::Update { id, .. } => Some(EditEvent::update(*id, gain_value)),
                     EditEvent::Set { .. } => Some(gain.clone()),
                     _ => None,
@@ -791,6 +810,11 @@ fn apply_node(app: &mut FilmcraftApp, target: &FxTarget, pid: &str, event: &craf
                         app.ui.status = error;
                     }
                 }
+            }
+            // once both are set: a proposal holds from the drag's last edit on
+            keep(app, ctx, control(*clip, *index, pid), event);
+            if let Some(gain) = &node.gain {
+                keep(app, ctx, control(*clip, *index, &gain_pid), gain);
             }
         }
         FxTarget::Insert { strip, slot } => {

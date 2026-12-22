@@ -14,6 +14,7 @@ use filmcraft_time::Tick;
 use serde_json::{Value, json};
 
 use crate::FilmcraftApp;
+use crate::value_edit::{given, keep, moment};
 
 fn selected(app: &FilmcraftApp) -> Option<(ClipId, filmcraft_project::TrackItem)> {
     let seq = app.session.active_sequence()?;
@@ -445,9 +446,11 @@ fn param_slider(
             .collect(),
         None => Vec::new(),
     };
+    let control = egui::Id::unique(("lumetri", clip.0, idx, id));
+    let shown = given(moment(app), ui.ctx(), control, value);
     let Some(output) = Field::new(label.to_string())
         .show(ui, |ui, _| {
-            let mut field = SliderField::new(label.to_string(), Bind::given(value).reset(default), soft_min..=soft_max)
+            let mut field = SliderField::new(label.to_string(), Bind::given(shown).reset(default), soft_min..=soft_max)
                 .select_on_focus()
                 .layout(SliderFieldLayout::Inline)
                 .numeric_range(min..=max)
@@ -480,6 +483,7 @@ fn param_slider(
         if let Err(err) = crate::value_edit::run(app, event, "effects.setParam", json!({"clip": clip.0, "effect": idx, "param": id, "value": value}), &key) {
             app.ui.status = err;
         }
+        keep(app, ui.ctx(), control, event);
     }
     output.edit.response.rect
 }
@@ -560,14 +564,18 @@ fn balance_wheel(ui: &mut egui::Ui, app: &mut FilmcraftApp, effect: (&EffectInst
     let offset = e.param(id).map(|p| p.vec2_at(mt)).unwrap_or_default();
     let offset = [offset.x, offset.y];
     let lightness = e.f64_at(lid, mt);
-    let output =
-        BalanceWheel::new(label.to_string(), Bind::given(offset).reset([0.0, 0.0])).lightness(Bind::given(lightness).reset(0.0), -100.0..=100.0).show(ui);
+    let [offset_id, lightness_id] = [id, lid].map(|id| egui::Id::unique(("lumetri", clip.0, idx, id)));
+    let now = moment(app);
+    let output = BalanceWheel::new(label.to_string(), Bind::given(given(now, ui.ctx(), offset_id, offset)).reset([0.0, 0.0]))
+        .lightness(Bind::given(given(now, ui.ctx(), lightness_id, lightness)).reset(0.0), -100.0..=100.0)
+        .show(ui);
     for event in &output.offset.events {
         let value = event.value().copied().unwrap_or(offset);
         let key = format!("param:{}:{idx}:{id}", clip.0);
         if let Err(err) = crate::value_edit::run(app, event, "effects.setParam", json!({"clip": clip.0, "effect": idx, "param": id, "value": value}), &key) {
             app.ui.status = err;
         }
+        keep(app, ui.ctx(), offset_id, event);
     }
     if let Some(edit) = output.lightness {
         for event in &edit.events {
@@ -577,6 +585,7 @@ fn balance_wheel(ui: &mut egui::Ui, app: &mut FilmcraftApp, effect: (&EffectInst
             {
                 app.ui.status = err;
             }
+            keep(app, ui.ctx(), lightness_id, event);
         }
     }
 }

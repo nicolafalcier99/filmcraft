@@ -45,6 +45,7 @@ mod header_switch_ui;
 mod home_ui;
 mod interchange_export_ui;
 mod interface_zoom_ui;
+mod key_beside_frame_ui;
 mod keyboard_ui;
 mod keyframe_curves_ui;
 mod keyframes_ui;

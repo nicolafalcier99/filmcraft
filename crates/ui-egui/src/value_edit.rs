@@ -1,6 +1,7 @@
 //! Value gestures as undo steps: one gesture is one undo step, however many updates it sends.
 
 use craft::behavior::EditEvent;
+use filmcraft_time::Tick;
 use serde_json::Value;
 
 use crate::FilmcraftApp;
@@ -55,6 +56,62 @@ pub(crate) fn track<V>(app: &mut FilmcraftApp, event: &EditEvent<V>) {
             }
         }
         _ => {}
+    }
+}
+
+/// Where the project and the playhead stand: a proposal holds while both are where its edit left them.
+pub(crate) type Moment = (u64, Tick);
+
+pub(crate) fn moment(app: &FilmcraftApp) -> Moment {
+    (app.session.revision, app.session.playhead())
+}
+
+/// The state a control is given while it is dragged: what the drag proposed, as long as the project and the playhead are
+/// where its last edit left them. A keyframe that stands beside the playhead's frame takes the edit, so what is seen on
+/// the frame can lie a little beside the proposal or stay as it was, and a given state other than the proposal ends a
+/// drag.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Proposed<T> {
+    left: Moment,
+    state: T,
+}
+
+impl<T: Clone + Send + Sync + 'static> Proposed<T> {
+    /// What the drag kept under `id` proposed, while that holds at `now`.
+    pub(crate) fn held(now: Moment, ctx: &egui::Context, id: egui::Id) -> Option<T> {
+        ctx.data(|d| d.get_temp::<Self>(id)).filter(|kept| kept.left == now).map(|kept| kept.state)
+    }
+
+    /// Keeps the `state` that `event` proposes under `id`, after its edit was made; the end of the drag drops it.
+    pub(crate) fn keep<V>(app: &FilmcraftApp, ctx: &egui::Context, id: egui::Id, event: &EditEvent<V>, state: T) {
+        let runs = matches!(event, EditEvent::Begin { .. } | EditEvent::Update { .. });
+        let left = moment(app);
+        ctx.data_mut(|d| {
+            if runs {
+                d.insert_temp(id, Self { left, state });
+            } else {
+                d.remove::<Self>(id);
+            }
+        });
+    }
+}
+
+/// The value to give the control `id`: its own proposal while its drag's edit is the last one ([`Proposed`]), else
+/// `seen`, the value at the playhead.
+pub(crate) fn given<T: Clone + Send + Sync + 'static>(now: Moment, ctx: &egui::Context, id: egui::Id, seen: T) -> T {
+    Proposed::held(now, ctx, id).unwrap_or(seen)
+}
+
+/// Keeps what `event` of the control `id` proposes for [`given`], after its edit was made.
+pub(crate) fn keep<T: Clone + Send + Sync + 'static>(app: &FilmcraftApp, ctx: &egui::Context, id: egui::Id, event: &EditEvent<T>) {
+    let state = match event {
+        EditEvent::Begin { before, .. } => before.same(),
+        _ => event.value(),
+    };
+    if let Some(state) = state {
+        Proposed::keep(app, ctx, id, event, state.clone());
+    } else if event.landed().is_some() || matches!(event, EditEvent::Cancel { .. }) {
+        ctx.data_mut(|d| d.remove::<Proposed<T>>(id));
     }
 }
 

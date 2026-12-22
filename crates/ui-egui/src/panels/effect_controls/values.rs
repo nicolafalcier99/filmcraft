@@ -18,9 +18,10 @@ use filmcraft_project::{ClipId, ParamDef, ParamKind, ParamValue, TransitionId};
 use serde_json::{Value, json};
 
 use crate::FilmcraftApp;
+use crate::value_edit::{given, keep, moment};
 
 /// What a value cell edits: a parameter of an effect (or of one of its masks), or of a transition.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum ParamTarget {
     /// A parameter of effect `idx` on `clip`, or of its mask `mask`.
     Effect {
@@ -72,9 +73,12 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, target: &ParamTarg
         }
         _ => key.clone(),
     };
+    // a control's own proposal while it is dragged, else what is seen
+    let (now, ctx) = (moment(app), ui.ctx().clone());
+    let field = |part: &str| egui::Id::unique(("effect control", *target, pd.id, part));
     match (&pd.kind, value) {
         (ParamKind::Float { min, max, soft_min, soft_max, unit, decimals }, ParamValue::Float(v)) => {
-            let events = NumberField::new(label, Bind::given(Some(*v)))
+            let events = NumberField::new(label, Bind::given(given(now, &ctx, field(""), Some(*v))))
                 .range(*min..=*max)
                 .step(10_f64.powi(-i32::from(*decimals)))
                 .scrub_step(((soft_max - soft_min) / 400.0).max(0.01))
@@ -87,10 +91,10 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, target: &ParamTarg
                 .show(ui)
                 .edit
                 .events;
-            apply(app, target, pd.id, events.filter_map(|v| v.map(|v| json!(v))), json!(v));
+            drag(app, &ctx, field(""), (target, pd.id), events, |v| v.map(|v| json!(v)), json!(v));
         }
         (ParamKind::Angle, ParamValue::Float(v)) => {
-            let events = NumberField::new(label, Bind::given(Some(*v)))
+            let events = NumberField::new(label, Bind::given(given(now, &ctx, field(""), Some(*v))))
                 .range(-36000.0..=36000.0)
                 .step(0.1)
                 .scrub_step(0.5)
@@ -103,12 +107,12 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, target: &ParamTarg
                 .show(ui)
                 .edit
                 .events;
-            apply(app, target, pd.id, events.filter_map(|v| v.map(|v| json!(v))), json!(v));
+            drag(app, &ctx, field(""), (target, pd.id), events, |v| v.map(|v| json!(v)), json!(v));
         }
         (ParamKind::Point, ParamValue::Vec2(p)) => {
             Row::new().show(ui, |ui, _| {
                 for (axis, current, other) in [("x", p.x, p.y), ("y", p.y, p.x)] {
-                    let events = NumberField::new(format!("{label} {axis}"), Bind::given(Some(current)))
+                    let events = NumberField::new(format!("{label} {axis}"), Bind::given(given(now, &ctx, field(axis), Some(current))))
                         .range(-100_000.0..=100_000.0)
                         .step(0.1)
                         .scrub_step(1.0)
@@ -120,7 +124,7 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, target: &ParamTarg
                         .edit
                         .events;
                     let pair = |v| if axis == "x" { json!([v, other]) } else { json!([other, v]) };
-                    apply(app, target, pd.id, events.filter_map(|v| v.map(pair)), json!([p.x, p.y]));
+                    drag(app, &ctx, field(axis), (target, pd.id), events, |v| v.map(pair), json!([p.x, p.y]));
                 }
             });
         }
@@ -160,12 +164,12 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, target: &ParamTarg
             let picker_key = key.clone();
             Row::new().show(ui, |ui, _| {
                 let picker_key = picker_key.clone();
-                let events = ColorPopover::new(label.clone(), Bind::given(color))
+                let events = ColorPopover::new(label.clone(), Bind::given(given(now, &ctx, field("swatch"), color)))
                     .automation_key(format!("{key}.swatch"))
                     .picker(move |p| p.automation_key(picker_key.clone()))
                     .show(ui)
                     .events;
-                apply(app, target, pd.id, events.map(|v| json!([v.color.r, v.color.g, v.color.b, c[3]])), json!(c));
+                drag(app, &ctx, field("swatch"), (target, pd.id), events, |v| Some(json!([v.color.r, v.color.g, v.color.b, c[3]])), json!(c));
                 if let ParamTarget::Effect { clip, idx, mask } = target {
                     let drop_target = crate::state::Eyedropper { clip: clip.0, effect: *idx, param: pd.id.to_owned(), mask: *mask };
                     let armed = app.ui.eyedropper.as_ref() == Some(&drop_target);
@@ -183,21 +187,16 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, target: &ParamTarg
                     }
                 }
                 // The colour's hex digits after the swatch and the eyedropper, as production's colour row.
-                let hex = TextField::hex(label.clone(), Bind::given(Srgba::rgb(c[0], c[1], c[2]).to_rgba()))
+                let hex = TextField::hex(label.clone(), Bind::given(given(now, &ctx, field("hex"), Srgba::rgb(c[0], c[1], c[2]).to_rgba())))
                     .sizing(Sizing::Content)
                     .automation_key(format!("{key}.hex"))
                     .show(ui)
                     .events;
-                apply(
-                    app,
-                    target,
-                    pd.id,
-                    hex.map(|v| {
-                        let s = Srgba::from(v);
-                        json!([s.r, s.g, s.b, c[3]])
-                    }),
-                    json!(c),
-                );
+                let color = |v| {
+                    let s = Srgba::from(v);
+                    Some(json!([s.r, s.g, s.b, c[3]]))
+                };
+                drag(app, &ctx, field("hex"), (target, pd.id), hex, color, json!(c));
             });
         }
         (ParamKind::Path, _) => {
@@ -282,6 +281,24 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, target: &ParamTarg
         _ => {
             Text::new(super::param_text(&app.session.project, pd.id, value)).show(ui);
         }
+    }
+}
+
+/// [`apply`] of the events of the control `id`, which can be dragged: `value` is the parameter's value for the control's,
+/// `None` for one that is no value yet.
+fn drag<T: Clone + Send + Sync + 'static>(
+    app: &mut FilmcraftApp,
+    ctx: &egui::Context,
+    id: egui::Id,
+    (target, param): (&ParamTarget, &str),
+    events: EditEvents<T>,
+    value: impl Fn(T) -> Option<Value>,
+    before: Value,
+) {
+    for event in events {
+        let Some(edit) = event.clone().filter_map(&value) else { continue };
+        apply(app, target, param, edit.into(), before.clone());
+        keep(app, ctx, id, &event);
     }
 }
 
