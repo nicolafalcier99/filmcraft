@@ -28,9 +28,7 @@ fn param_f(e: &EffectInstance, id: &str, t: Tick) -> f64 {
 }
 
 fn set(e: &mut EffectInstance, id: &str, v: ParamValue) {
-    let p = e.params.entry(id.to_string()).or_insert_with(|| Param::new(v.clone()));
-    p.keyframes.clear();
-    p.value = v;
+    e.params.insert(id.to_string(), Param::new(v));
 }
 
 /// `e` with what a table cannot hold switched off; adds what was on to `left_out`.

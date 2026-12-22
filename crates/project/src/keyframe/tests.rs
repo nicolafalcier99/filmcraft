@@ -425,3 +425,22 @@ fn changing_the_speed_keeps_the_shape() {
         }
     }
 }
+
+/// A steep limb can carry the curve past a value the parameter takes; what is drawn and heard stays inside it. A curve
+/// without slopes, and a stored value outside, read as they always did.
+#[test]
+fn a_steep_curve_is_read_inside_the_range_of_its_parameter() {
+    let mut e = crate::find_effect("opacity").unwrap().instance();
+    let mut p = Param::new(ParamValue::Float(20.0));
+    for (s, v) in [(0.0, 20.0), (1.0, 90.0), (2.0, 95.0)] {
+        p.put_keyframe(Tick::from_seconds_f64(s), ParamValue::Float(v));
+    }
+    p.set_interpolation(1, Interpolation::Bezier);
+    assert!(p.move_handle(1, HandleSide::Out, Tick::from_seconds_f64(0.5), 200.0, HandleMode::Split));
+    let peak = |f: &dyn Fn(Tick) -> f64| (0..=100).map(|i| f(Tick::from_seconds_f64(f64::from(i) / 50.0))).fold(0.0, f64::max);
+    assert!(peak(&|t| p.f64_at(t)) > 105.0, "the curve itself goes past 100");
+    e.params.insert("opacity".into(), p);
+    assert_eq!(peak(&|t| e.f64_at("opacity", t)), 100.0);
+    e.params.insert("opacity".into(), Param::new(ParamValue::Float(130.0)));
+    assert_eq!(e.f64_at("opacity", Tick::ZERO), 130.0, "a stored value is left as it is");
+}

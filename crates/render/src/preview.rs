@@ -639,7 +639,7 @@ fn shutter_load(project: &Project, it: &TrackItem, e: &filmcraft_project::Effect
 
 /// The frames of a clip on both sides of each keyframe of `e`, and the one in the middle between two keyframes, where
 /// an eased move is fastest. At most `MOST_KEYFRAME_FRAMES`, spread over them all.
-fn keyframe_frames(it: &TrackItem, e: &filmcraft_project::EffectInstance, rate: FrameRate) -> Vec<Tick> {
+pub(crate) fn keyframe_frames(it: &TrackItem, e: &filmcraft_project::EffectInstance, rate: FrameRate) -> Vec<Tick> {
     const MOST_KEYFRAME_FRAMES: usize = 256;
     let speed = it.speed.abs();
     // the other way round of `TrackItem::effect_time_at`; a held clip shows one time of its effects
@@ -652,7 +652,7 @@ fn keyframe_frames(it: &TrackItem, e: &filmcraft_project::EffectInstance, rate: 
     };
     let mut frames = std::collections::BTreeSet::new();
     for param in e.params.values() {
-        let keys: Vec<Tick> = param.keyframes.iter().map(|k| shown(k.time)).collect();
+        let keys: Vec<Tick> = param.key_times().into_iter().map(shown).collect();
         for &at in &keys {
             let frame = rate.frame_at(at);
             frames.extend([frame, frame + 1]);
@@ -703,7 +703,7 @@ fn estimate_cost(project: &Project, seq: &Sequence, layers: &[Layer], frames: st
     let rate = seq.settings.frame_rate;
     let layered = || crate::plan::layered_at(project, seq, rate.tick_of(frames.start), 1.0, crate::plan::DeviceCaps::ALL);
     let stays = |it: &TrackItem| {
-        let animated = it.effects.iter().any(|e| e.params.values().any(|p| p.keyframes.len() > 1));
+        let animated = it.effects.iter().any(|e| e.params.values().flat_map(|p| p.lanes()).any(|p| p.keyframes.len() > 1));
         !animated || frames.clone().all(|f| crate::plan::adjusts_on_gpu(project, seq, it, rate.tick_of(f)))
     };
     let push = layers.iter().any(|l| matches!(l, Layer::Transition(_, x, ..) if x.effect.effect == "push" && x.effect.f64_at("motion_blur", Tick::ZERO) > 0.0));

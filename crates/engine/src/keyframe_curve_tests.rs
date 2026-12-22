@@ -284,3 +284,23 @@ fn hostile_limbs_are_limited_or_refused() {
     let text = serde_json::to_string(&*s.project).unwrap();
     assert!(serde_json::from_str::<filmcraft_project::Project>(&text).is_ok(), "and it can be opened again");
 }
+
+/// A box over the rows of a linked Position picks each of its keyframes in the row of Position, of X and of Y: they move
+/// and go as one, and X and Y stay linked.
+#[test]
+fn keyframes_picked_in_position_and_in_x_and_y_move_as_one() {
+    let (mut s, clip) = moving();
+    let before = position(&s, clip);
+    let effect = item(&s, clip).effects.iter().position(|e| e.effect == "motion").unwrap();
+    let time = before.keyframes[1].time;
+    let picked: Vec<Value> =
+        ["position", "position.x", "position.y"].iter().map(|param| json!({"clip": clip.0, "effect": effect, "param": param, "time": time.0})).collect();
+    let frame = s.active_sequence().unwrap().settings.frame_rate.frame_duration();
+    let moved = s.execute("effects.moveKeyframes", json!({"keyframes": picked, "delta": frame.0})).unwrap();
+    let after = position(&s, clip);
+    assert!(!after.is_separated());
+    assert_eq!(after.key_times(), [before.keyframes[0].time, time + frame, before.keyframes[2].time]);
+    assert_eq!(moved["keyframes"].as_array().unwrap().len(), 3, "all three stay picked");
+    s.execute("effects.deleteKeyframes", json!({"keyframes": moved["keyframes"]})).unwrap();
+    assert_eq!((position(&s, clip).is_separated(), position(&s, clip).key_times().len()), (false, 2));
+}

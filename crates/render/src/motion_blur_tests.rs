@@ -534,3 +534,32 @@ fn motion_blur_times() {
         println!("scale {scale}: turn of 5 degrees a frame, {n} samples: {ms:.1} ms");
     }
 }
+
+/// A Position whose X and Y have their own keyframes smears like the same move with one set for both: each shutter looks
+/// at the keyframes inside it, and the preview's cost counts the frames beside them.
+#[test]
+fn separated_x_and_y_blur_like_the_same_linked_move() {
+    // out and back within a tenth of a frame, which only the keyframes tell
+    let point = |x: f64| ParamValue::Vec2(Vec2::new(x, 90.0));
+    let near = |tenths: i64| Tick(R.tick_of(10).0 + R.frame_duration().0 * tenths / 100);
+    let linked =
+        Param::animated(point(60.0), vec![Keyframe::new(near(-3), point(60.0)), Keyframe::new(near(1), point(260.0)), Keyframe::new(near(5), point(60.0))]);
+    let mut apart = linked.clone();
+    assert!(apart.separate());
+    let of_transform = |position: &Param| {
+        let (mut s, c) = transform_scene(&[(0, 60.0), (10, 60.0)]);
+        s.clip(c).effects.iter_mut().find(|e| e.effect == "transform").unwrap().params.insert("position".into(), position.clone());
+        s
+    };
+    let of_motion = |position: &Param| {
+        let (mut s, c) = column(20, &[(0, 60.0), (10, 60.0)]);
+        blur(s.clip(c), 180.0);
+        motion(s.clip(c), "position", position.clone());
+        let it = s.clip_ref(c);
+        (preview::keyframe_frames(it, it.effect("motion").unwrap(), R), s)
+    };
+    assert!(largest_difference(&of_transform(&linked).at(10), &of_transform(&apart).at(10)) < 1e-4, "Transform's shutter");
+    let ((frames, linked), (frames_apart, apart)) = (of_motion(&linked), of_motion(&apart));
+    assert!(largest_difference(&linked.at(10), &apart.at(10)) < 1e-4, "Motion's shutter");
+    assert_eq!(frames, frames_apart);
+}

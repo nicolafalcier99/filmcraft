@@ -91,7 +91,7 @@ impl<'a> Shutter<'a> {
         let now = self.item.effect_time_at(self.t);
         let open = self.open * self.item.effect_speed();
         let motion = self.item.effect("motion");
-        motion.into_iter().flat_map(|m| m.params.values()).flat_map(|p| &p.keyframes).map(move |k| (k.time - now).0 as f64 / open)
+        motion.into_iter().flat_map(|m| m.params.values()).flat_map(|p| p.lanes()).flat_map(|p| &p.keyframes).map(move |k| (k.time - now).0 as f64 / open)
     }
 
     /// Where the clip's picture is at `k` of the shutter's time: its full-resolution pixels to output pixels.

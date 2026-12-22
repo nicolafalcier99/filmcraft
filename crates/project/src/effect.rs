@@ -222,7 +222,19 @@ impl EffectInstance {
         self.params.get_mut(id)
     }
     pub fn f64_at(&self, id: &str, t: filmcraft_time::Tick) -> f64 {
-        self.params.get(id).map(|p| p.f64_at(t)).or_else(|| self.def().and_then(|d| d.param(id)).and_then(|p| p.default.as_f64())).unwrap_or(0.0)
+        let at = self.params.get(id).map(|p| self.in_range(id, p, p.f64_at(t)));
+        at.or_else(|| self.def().and_then(|d| d.param(id)).and_then(|p| p.default.as_f64())).unwrap_or(0.0)
+    }
+    /// `value`, read from the curve of `param`, kept inside the range parameter `id` takes: steep limbs can carry a curve
+    /// past it between two keyframes. Without slopes a curve stays between its keyframes, and reads as it is.
+    pub fn in_range(&self, id: &str, param: &Param, value: f64) -> f64 {
+        if !param.lanes().iter().flat_map(|lane| &lane.keyframes).any(|k| k.in_slope.is_some() || k.out_slope.is_some()) {
+            return value;
+        }
+        match self.def().and_then(|d| d.param(id)).map(|d| &d.kind) {
+            Some(ParamKind::Float { min, max, .. }) if min <= max => value.clamp(*min, *max),
+            _ => value,
+        }
     }
     pub fn vec2_at(&self, id: &str, t: filmcraft_time::Tick) -> Vec2 {
         self.params.get(id).map(|p| p.vec2_at(t)).unwrap_or_default()

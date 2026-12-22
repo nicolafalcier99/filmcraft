@@ -289,7 +289,7 @@ pub(crate) fn transform_samples(im: &Image, e: &EffectInstance, cx: &FxCtx) -> u
         return 1;
     }
     let span = transform_span(e, cx);
-    let keys = e.params.values().flat_map(|p| &p.keyframes).map(|k| (k.time - cx.t).seconds() / (span * cx.speed));
+    let keys = e.params.values().flat_map(|p| p.lanes()).flat_map(|p| &p.keyframes).map(|k| (k.time - cx.t).seconds() / (span * cx.speed));
     shutter_samples((im.w as f64, im.h as f64), keys, |k| transform_at(im, e, cx, k)).0
 }
 

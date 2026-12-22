@@ -750,7 +750,7 @@ fn run_inserts(chain: &mut [Box<dyn AudioEffect>], ins: &[Insert], buf: &mut Bus
         .iter()
         .map(|e| {
             !matches!(e.effect.effect.as_str(), "parametric_eq" | "dynamics" | "studio_reverb" | DUCKING_EFFECT)
-                || e.effect.params.values().any(|p| !p.keyframes.is_empty())
+                || e.effect.params.values().any(|p| p.is_animated())
         })
         .collect();
     let mut i = 0usize;
