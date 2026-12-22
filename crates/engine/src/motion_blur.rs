@@ -4,6 +4,8 @@
 //! With Settings ▸ Timeline ▸ "Turn on motion blur for clips I animate" on, the edit that makes a clip's Motion or a
 //! Transform move switches the blur on in the same step. The setting is only read here, while a clip is edited: what
 //! is drawn comes from the clip, so a project looks the same on every machine and old clips stay as they are.
+//! An effect pasted whole, or Motion pasted with Motion Blur among the chosen parameters, is no such edit: its blur is
+//! as in the clip it was copied from, whatever the setting. Pasted keyframes of Motion without its switch are one.
 //! `clip.motionBlurOn` switches it on for clips that already move.
 
 use filmcraft_project::effect::{MOTION_BLUR, SHUTTER_ANGLE, SHUTTER_OFF_BY_HAND};

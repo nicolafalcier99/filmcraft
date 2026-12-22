@@ -302,6 +302,44 @@ fn pasted_and_removed_attributes_take_the_blur_along() {
     assert_eq!(blur(&s, still), (None, None));
 }
 
+/// Paste these Motion parameters of `from`, and its other effects where `effects` is set, onto `to`.
+fn paste_motion(s: &mut Session, from: u64, to: u64, params: &[&str], effects: bool) {
+    s.execute("timeline.select", json!({"clips": [from]})).unwrap();
+    s.execute("edit.copy", json!({})).unwrap();
+    s.execute("timeline.select", json!({"clips": [to]})).unwrap();
+    s.execute("edit.pasteAttributes", json!({"motion": params, "effects": effects})).unwrap();
+}
+
+#[test]
+fn pasted_keyframes_without_the_blur_parameters_turn_the_blur_on() {
+    let (mut s, ids) = moving_clips();
+    let still = still_clips(&s, 1)[0];
+    // a Transform that moves without its shutter comes along as it is
+    s.execute("effects.apply", json!({"clips": [ids[0]], "effect": "transform"})).unwrap();
+    key(&mut s, ids[0], "transform", "rotation", 0.1, json!(0.0));
+    key(&mut s, ids[0], "transform", "rotation", 0.5, json!(45.0));
+    assert!(!transform_shutter(&s, ids[0]).0, "premise");
+    let before = s.project.clone();
+    paste_motion(&mut s, ids[0], still, &["scale"], true);
+    assert!(effect(&s, still, "motion").moves(), "premise");
+    assert_eq!(blur(&s, still), (None, None), "the setting is off");
+    s.undo();
+    set(&mut s, "timeline.motionBlurOnKeyframes", json!(true));
+    set(&mut s, "timeline.motionBlurAngle", json!(90.0));
+    let steps = s.history.undo.len();
+    paste_motion(&mut s, ids[0], still, &["scale"], true);
+    assert_eq!(blur(&s, still), (Some(true), Some(90.0)));
+    assert!(!transform_shutter(&s, still).0, "a copied effect looks like the one it was copied from");
+    assert_eq!(s.history.undo.len(), steps + 1);
+    s.undo();
+    assert_eq!(s.project, before, "one undo takes back the keyframes and the blur");
+    // where it was switched off by hand it stays off
+    s.execute("effects.setParam", json!({"clip": still, "effect": "motion", "param": MOTION_BLUR, "value": false})).unwrap();
+    paste_motion(&mut s, ids[0], still, &["scale"], false);
+    assert!(effect(&s, still, "motion").moves(), "premise");
+    assert_eq!(blur(&s, still), (Some(false), None));
+}
+
 #[test]
 fn a_preset_that_makes_a_clip_move_turns_the_blur_on() {
     let (mut s, ids) = moving_clips();
