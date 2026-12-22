@@ -2,19 +2,22 @@
 //!
 //! Headphones on Bluetooth sleep while nothing plays. The link takes most of a second to wake, and
 //! what is sent meanwhile is lost: a short sound was never heard at all. So a stream on a sleeping
-//! link plays silence for [`WAKE`] before its mixer (and the clock) starts, and once a stream
-//! closes a silent one keeps the link awake for [`KEEP`]. Then the headphones are free again, for
-//! a phone they are also paired with. Other outputs have no [`Link`] and are not touched.
+//! link plays silence for [`WAKE`] before its mixer (and the clock) starts, and once a playback or
+//! scrub stream closes a silent one keeps the link awake for [`KEEP`]. Then the headphones are free
+//! again, for a phone they are also paired with. Other outputs have no [`Gate`] and are not touched.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use filmcraft_engine::settings::AudioHardwarePrefs;
 
 /// The silence a sleeping link is woken with.
-pub(crate) const WAKE: Duration = Duration::from_millis(800);
+const WAKE: Duration = Duration::from_millis(800);
+/// How much longer than [`WAKE`] a stream may take to its first sound before nobody waits for it.
+const WAKE_GRACE: Duration = Duration::from_secs(2);
 /// How long the link stays awake after the last stream on it closed.
 const KEEP: Duration = Duration::from_secs(30);
 /// Without a device callback for this long, the link counts as asleep.
@@ -40,47 +43,59 @@ pub(crate) struct Output {
     pub(crate) uid: String,
 }
 
-/// The state of the Bluetooth link, shared by every stream on it: one stream's sound wakes it for
-/// the next one.
+/// The Bluetooth links of this Mac, shared by every stream: one stream's sound wakes its
+/// headphones for the next one.
 pub(crate) struct Link {
     epoch: Instant,
-    uid: Mutex<String>,
-    /// When the running callbacks began and when the last one was, in µs since `epoch` plus one; 0 = never.
-    since: AtomicU64,
-    last: AtomicU64,
+    headsets: Mutex<HashMap<String, Arc<Headset>>>,
     keeper: Sender<Output>,
 }
 
 impl Link {
-    /// The link, with `open` opening the silent stream (on a thread of its own, which then owns it:
-    /// `cpal::Stream` is `!Send`).
-    pub(crate) fn new<S>(open: impl FnMut(&Output) -> Option<S> + Send + 'static) -> Self {
-        Self::keeping(KEEP, open)
+    /// The links, with `open` opening the silent stream (on a thread of its own, which then owns it:
+    /// `cpal::Stream` is `!Send`) and `alive` telling whether an open one still plays.
+    pub(crate) fn new<S>(open: impl FnMut(&Output) -> Option<S> + Send + 'static, alive: impl Fn(&S) -> bool + Send + 'static) -> Self {
+        Self::keeping(KEEP, open, alive)
     }
 
-    fn keeping<S>(keep: Duration, open: impl FnMut(&Output) -> Option<S> + Send + 'static) -> Self {
+    fn keeping<S>(keep: Duration, open: impl FnMut(&Output) -> Option<S> + Send + 'static, alive: impl Fn(&S) -> bool + Send + 'static) -> Self {
         let (keeper, outputs) = channel();
-        if let Err(e) = std::thread::Builder::new().name("filmcraft-wireless".into()).spawn(move || run_keeper(&outputs, keep, open)) {
+        if let Err(e) = std::thread::Builder::new().name("filmcraft-wireless".into()).spawn(move || run_keeper(&outputs, keep, open, alive)) {
             log::warn!("the thread that keeps wireless headphones awake could not start: {e}");
         }
-        Self { epoch: Instant::now(), uid: Mutex::default(), since: AtomicU64::new(0), last: AtomicU64::new(0), keeper }
+        Self { epoch: Instant::now(), headsets: Mutex::default(), keeper }
     }
 
-    /// A stream opens on the device `uid`: another device than before starts asleep.
-    pub(crate) fn select(&self, uid: &str) {
-        let mut current = self.uid.lock().unwrap_or_else(PoisonError::into_inner);
-        if *current != uid {
-            uid.clone_into(&mut current);
-            self.last.store(0, Ordering::SeqCst);
+    /// The gate of a stream that opens now on the headphones `uid`.
+    pub(crate) fn gate(&self, uid: &str) -> Gate {
+        self.gate_at(uid, self.epoch.elapsed())
+    }
+
+    /// [`gate`](Self::gate) for a stream that opens at `opened` after this link was made.
+    pub(crate) fn gate_at(&self, uid: &str, opened: Duration) -> Gate {
+        let headset = self.headsets.lock().unwrap_or_else(PoisonError::into_inner).entry(uid.to_owned()).or_default().clone();
+        Gate { headset, epoch: self.epoch, opened, started: AtomicBool::new(false) }
+    }
+
+    /// Keep `output` awake for [`KEEP`] from now on.
+    fn hold(&self, output: Output) {
+        if self.keeper.send(output).is_err() {
+            log::warn!("the thread that keeps wireless headphones awake is gone");
         }
     }
+}
 
-    pub(crate) fn now(&self) -> Duration {
-        self.epoch.elapsed()
-    }
+/// What one pair of headphones got from the streams on them.
+#[derive(Default)]
+struct Headset {
+    /// When the running callbacks began and when the last one was, in µs since the link's epoch plus one; 0 = never.
+    since: AtomicU64,
+    last: AtomicU64,
+}
 
+impl Headset {
     /// A device callback runs at `now`. Returns whether the headphones already play what they get.
-    pub(crate) fn tick(&self, now: Duration) -> bool {
+    fn tick(&self, now: Duration) -> bool {
         let at = stamp(now);
         if self.asleep(at) {
             self.since.store(at, Ordering::SeqCst);
@@ -90,7 +105,7 @@ impl Link {
     }
 
     /// Whether sound sent at `now` is heard.
-    pub(crate) fn awake(&self, now: Duration) -> bool {
+    fn awake(&self, now: Duration) -> bool {
         let at = stamp(now);
         !self.asleep(at) && at.saturating_sub(self.since.load(Ordering::SeqCst)) >= micros(WAKE)
     }
@@ -99,12 +114,57 @@ impl Link {
         let last = self.last.load(Ordering::SeqCst);
         last == 0 || at.saturating_sub(last) > micros(GAP)
     }
+}
 
-    /// Keep `output` awake for [`KEEP`] from now on.
-    pub(crate) fn hold(&self, output: Output) {
-        if self.keeper.send(output).is_err() {
-            log::warn!("the thread that keeps wireless headphones awake is gone");
+/// Holds one stream back until its headphones are awake. Only the start waits: once the stream
+/// has started, a late callback never silences it again.
+pub(crate) struct Gate {
+    headset: Arc<Headset>,
+    epoch: Instant,
+    opened: Duration,
+    started: AtomicBool,
+}
+
+impl Gate {
+    pub(crate) fn now(&self) -> Duration {
+        self.epoch.elapsed()
+    }
+
+    /// The stream's callback runs at `now`. Returns whether it plays its sound, not silence.
+    pub(crate) fn tick(&self, now: Duration) -> bool {
+        // the headphones hear of every callback, also of a stream that no longer waits
+        if self.headset.tick(now) {
+            self.started.store(true, Ordering::SeqCst);
         }
+        self.started.load(Ordering::SeqCst)
+    }
+
+    /// Whether the stream still waits for its headphones at `now`. Ends by itself: a device that
+    /// never calls back is left to the UI's stall check.
+    pub(crate) fn waking(&self, now: Duration) -> bool {
+        !self.started.load(Ordering::SeqCst) && !self.headset.awake(now) && now.saturating_sub(self.opened) < WAKE + WAKE_GRACE
+    }
+}
+
+/// An open stream that asks for its Bluetooth headphones to be kept awake when it closes.
+pub(crate) struct Kept<S> {
+    /// The request goes out first, so the silent stream opens while this one still closes.
+    _keep: Option<KeepAwake>,
+    _stream: S,
+}
+
+impl<S> Kept<S> {
+    /// `stream` on `output`, or on an output that needs no waking (`None`).
+    pub(crate) fn new(stream: S, link: &Arc<Link>, output: Option<Output>) -> Self {
+        Self { _keep: output.map(|output| KeepAwake(link.clone(), output)), _stream: stream }
+    }
+}
+
+struct KeepAwake(Arc<Link>, Output);
+
+impl Drop for KeepAwake {
+    fn drop(&mut self) {
+        self.0.hold(self.1.clone());
     }
 }
 
@@ -117,14 +177,14 @@ fn stamp(now: Duration) -> u64 {
 }
 
 /// The keeper thread: owns the silent stream and closes it `keep` after the last request.
-fn run_keeper<S>(outputs: &Receiver<Output>, keep: Duration, mut open: impl FnMut(&Output) -> Option<S>) {
+fn run_keeper<S>(outputs: &Receiver<Output>, keep: Duration, mut open: impl FnMut(&Output) -> Option<S>, alive: impl Fn(&S) -> bool) {
     let mut held: Option<(S, Output)> = None;
     loop {
         let next = if held.is_some() { outputs.recv_timeout(keep) } else { outputs.recv().map_err(RecvTimeoutError::from) };
         match next {
-            Ok(output) if held.as_ref().is_some_and(|(_, current)| *current == output) => {}
+            Ok(output) if held.as_ref().is_some_and(|(stream, current)| *current == output && alive(stream)) => {}
             Ok(output) => {
-                // the old device is let go first
+                // the old device, or a stream that died, is let go first
                 drop(held.take());
                 held = open(&output).map(|stream| (stream, output));
             }
@@ -156,53 +216,130 @@ mod tests {
     }
 
     #[test]
-    fn the_link_wakes_once_and_sleeps_after_a_pause() {
-        let link = Link::new(|_| None::<()>);
-        link.select("a");
-        assert!(!link.awake(ms(0)));
+    fn headphones_wake_once_and_sleep_after_a_pause() {
+        let link = Link::new(|_| None::<()>, |()| true);
+        let gate = |at: u64| link.gate_at("a", ms(at));
+        let first = gate(0);
         for t in (0..800).step_by(10) {
-            assert!(!link.tick(ms(t)), "still waking at {t} ms");
+            assert!(!first.tick(ms(t)), "still waking at {t} ms");
         }
-        assert!(link.tick(ms(800)));
-        // another stream takes over within moments: still awake
-        assert!(link.tick(ms(1_200)));
-        // nothing was sent for longer: asleep, and it has to wake again
-        assert!(!link.awake(ms(2_000)));
-        assert!(!link.tick(ms(2_000)));
-        assert!(!link.tick(ms(2_400)));
-        assert!(link.tick(ms(2_800)));
-        link.select("a");
-        assert!(link.awake(ms(2_800)), "the same headphones");
-        link.select("b");
-        assert!(!link.awake(ms(2_800)), "other headphones are asleep");
+        assert!(first.tick(ms(800)));
+        assert!(gate(1_200).tick(ms(1_200)), "another stream takes over within moments: still awake");
+        // nothing was sent for longer: asleep, and they have to wake again
+        let late = gate(2_000);
+        for t in [2_000, 2_400] {
+            assert!(!late.tick(ms(t)), "waking again at {t} ms");
+        }
+        assert!(late.tick(ms(2_800)));
+        assert!(gate(2_800).tick(ms(2_800)), "the same headphones");
+        assert!(!link.gate_at("b", ms(2_800)).tick(ms(2_800)), "other headphones are asleep");
     }
 
-    struct Silent(Sender<&'static str>);
-
-    impl Drop for Silent {
-        fn drop(&mut self) {
-            let _ = self.0.send("closed");
+    /// The silent stream on the headphones used before still runs when others are chosen.
+    #[test]
+    fn a_stream_on_other_headphones_wakes_only_its_own() {
+        let link = Link::new(|_| None::<()>, |()| true);
+        let old = link.gate_at("a", ms(0));
+        for t in (0..=1_000).step_by(100) {
+            old.tick(ms(t));
         }
+        let new = link.gate_at("b", ms(1_050));
+        assert!(old.tick(ms(1_100)));
+        assert!(!new.tick(ms(1_300)));
+        old.tick(ms(1_400));
+        assert!(!new.tick(ms(1_700)));
+        assert!(!new.tick(ms(2_050)), "750 ms after its first callback the new headphones still wake");
+        assert!(new.tick(ms(2_100)));
     }
 
     #[test]
-    fn a_silent_stream_holds_the_link_for_a_limited_time() {
+    fn waiting_for_headphones_ends_by_itself() {
+        let link = Link::new(|_| None::<()>, |()| true);
+        let silent = link.gate_at("a", ms(100));
+        let limit = ms(100) + WAKE + WAKE_GRACE;
+        assert!(silent.waking(ms(100)), "just opened, no callback yet");
+        assert!(silent.waking(limit - ms(1)));
+        assert!(!silent.waking(limit), "a device that never calls back is not waited for");
+
+        let started = link.gate_at("b", ms(0));
+        started.tick(ms(0));
+        assert!(started.waking(ms(0)));
+        started.tick(ms(400));
+        assert!(started.tick(ms(800)));
+        assert!(!started.waking(ms(800)));
+        assert!(!started.waking(ms(1_500)), "a stream that played does not wait after a gap");
+    }
+
+    /// A stand-in for the silent stream; `true` = it still plays.
+    struct Silent(u32, Arc<AtomicBool>, Sender<(&'static str, u32)>);
+
+    impl Drop for Silent {
+        fn drop(&mut self) {
+            let _ = self.2.send(("closed", self.0));
+        }
+    }
+
+    /// A link whose silent streams report "opened" and "closed" with their number, and the flag
+    /// that says they still play.
+    fn fake_keeper(keep: Duration) -> (Arc<Link>, Receiver<(&'static str, u32)>, Arc<AtomicBool>) {
         let (log, events) = channel();
-        let link = Link::keeping(ms(300), move |_| {
-            let _ = log.send("opened");
-            Some(Silent(log.clone()))
-        });
-        let wait = ms(5_000);
+        let playing = Arc::new(AtomicBool::new(true));
+        let alive = playing.clone();
+        let mut opened = 0;
+        let open = move |_: &Output| {
+            opened += 1;
+            let _ = log.send(("opened", opened));
+            Some(Silent(opened, alive.clone(), log.clone()))
+        };
+        (Arc::new(Link::keeping(keep, open, |s: &Silent| s.1.load(Ordering::SeqCst))), events, playing)
+    }
+
+    const LONG: Duration = Duration::from_secs(60);
+    const WAIT: Duration = Duration::from_secs(5);
+
+    #[test]
+    fn the_same_silent_stream_goes_on_until_another_device_is_asked_for() {
+        let (link, events, _) = fake_keeper(LONG);
         link.hold(output("a"));
         link.hold(output("a"));
-        assert_eq!(events.recv_timeout(wait), Ok("opened"));
-        assert_eq!(events.recv_timeout(wait), Ok("closed"), "the second request opened nothing, and the headphones are let go");
-        link.hold(output("a"));
-        assert_eq!(events.recv_timeout(wait), Ok("opened"));
         link.hold(output("b"));
-        assert_eq!(events.recv_timeout(wait), Ok("closed"), "the old device closes before the new one opens");
-        assert_eq!(events.recv_timeout(wait), Ok("opened"));
+        assert_eq!(events.recv_timeout(WAIT), Ok(("opened", 1)));
+        assert_eq!(events.recv_timeout(WAIT), Ok(("closed", 1)), "the old device closes before the new one opens");
+        assert_eq!(events.recv_timeout(WAIT), Ok(("opened", 2)), "the second request for the first device opened nothing");
         drop(link);
-        assert_eq!(events.recv_timeout(wait), Ok("closed"));
+        assert_eq!(events.recv_timeout(WAIT), Ok(("closed", 2)));
+        assert_eq!(events.recv_timeout(WAIT), Err(RecvTimeoutError::Disconnected));
+    }
+
+    #[test]
+    fn the_headphones_are_let_go_after_a_while() {
+        let (link, events, _) = fake_keeper(ms(50));
+        link.hold(output("a"));
+        assert_eq!(events.recv_timeout(WAIT), Ok(("opened", 1)));
+        assert_eq!(events.recv_timeout(WAIT), Ok(("closed", 1)));
+        link.hold(output("a"));
+        assert_eq!(events.recv_timeout(WAIT), Ok(("opened", 2)), "and are held again by the next request");
+    }
+
+    #[test]
+    fn a_silent_stream_that_died_is_opened_again() {
+        let (link, events, playing) = fake_keeper(LONG);
+        link.hold(output("a"));
+        assert_eq!(events.recv_timeout(WAIT), Ok(("opened", 1)));
+        playing.store(false, Ordering::SeqCst);
+        link.hold(output("a"));
+        assert_eq!(events.recv_timeout(WAIT), Ok(("closed", 1)));
+        assert_eq!(events.recv_timeout(WAIT), Ok(("opened", 2)));
+    }
+
+    #[test]
+    fn a_stream_asks_for_its_headphones_to_stay_awake_when_it_closes() {
+        let (link, events, _) = fake_keeper(LONG);
+        let wired = Kept::new((), &link, None);
+        let wireless = Kept::new((), &link, Some(output("a")));
+        drop(wired);
+        assert!(events.recv_timeout(ms(50)).is_err(), "nothing to keep awake while it is open, nor for a wired output");
+        drop(wireless);
+        assert_eq!(events.recv_timeout(WAIT), Ok(("opened", 1)));
     }
 }

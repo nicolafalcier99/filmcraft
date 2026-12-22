@@ -21,13 +21,13 @@ use filmcraft_engine::settings::AudioHardwarePrefs;
 use filmcraft_ui_egui::scrub::ScrubOut;
 use filmcraft_ui_egui::{AudioDevices, AudioOut};
 
-use crate::wireless::{Link, Output, WAKE, is_bluetooth_uid};
+use crate::wireless::{Gate, Kept, Link, Output, is_bluetooth_uid};
 
 /// The playback mixer callback handed to [`AudioOut::start`].
 type Fill = Box<dyn FnMut(&mut [f32], usize) + Send>;
 
 pub struct CpalOut {
-    stream: Option<cpal::Stream>,
+    stream: Option<Kept<cpal::Stream>>,
     /// The running playback's mixer, shared with the stream so a restarted stream continues it.
     fill: Option<Arc<Mutex<Fill>>>,
     played: Arc<AtomicU64>,
@@ -48,8 +48,8 @@ pub struct CpalOut {
     /// so later lookups (`devices`, `configure`, `start`) reuse it instead of probing every PCM.
     fallback: Mutex<Option<(String, String)>>,
     link: Arc<Link>,
-    /// The Bluetooth output the running stream opened on, and when it did.
-    wireless: Option<(Output, Duration)>,
+    /// What the running stream waits for when it is on a Bluetooth output.
+    gate: Option<Arc<Gate>>,
 }
 
 /// A hardware note for the status bar, translated when it is shown.
@@ -106,7 +106,7 @@ fn stream_for(
     fill: Arc<Mutex<Fill>>,
     played: Arc<AtomicU64>,
     health: Arc<Health>,
-    link: Option<Arc<Link>>,
+    gate: Option<Arc<Gate>>,
 ) -> Result<cpal::Stream, String> {
     let channels = usize::from(config.channels);
     let stream = match format {
@@ -114,21 +114,21 @@ fn stream_for(
             let error_health = health.clone();
             dev.build_output_stream(
                 *config,
-                move |buf: &mut [f32], _| render_awake(link.as_deref(), &fill, buf, channels, &played, &health),
+                move |buf: &mut [f32], _| render_awake(gate.as_deref(), &fill, buf, channels, &played, &health),
                 move |e| stream_error(&error_health, e),
                 None,
             )
         }
-        cpal::SampleFormat::I8 => converted_stream::<i8>(dev, config, fill, played, health, link),
-        cpal::SampleFormat::I16 => converted_stream::<i16>(dev, config, fill, played, health, link),
-        cpal::SampleFormat::I24 => converted_stream::<cpal::I24>(dev, config, fill, played, health, link),
-        cpal::SampleFormat::I32 => converted_stream::<i32>(dev, config, fill, played, health, link),
-        cpal::SampleFormat::I64 => converted_stream::<i64>(dev, config, fill, played, health, link),
-        cpal::SampleFormat::U8 => converted_stream::<u8>(dev, config, fill, played, health, link),
-        cpal::SampleFormat::U16 => converted_stream::<u16>(dev, config, fill, played, health, link),
-        cpal::SampleFormat::U32 => converted_stream::<u32>(dev, config, fill, played, health, link),
-        cpal::SampleFormat::U64 => converted_stream::<u64>(dev, config, fill, played, health, link),
-        cpal::SampleFormat::F64 => converted_stream::<f64>(dev, config, fill, played, health, link),
+        cpal::SampleFormat::I8 => converted_stream::<i8>(dev, config, fill, played, health, gate),
+        cpal::SampleFormat::I16 => converted_stream::<i16>(dev, config, fill, played, health, gate),
+        cpal::SampleFormat::I24 => converted_stream::<cpal::I24>(dev, config, fill, played, health, gate),
+        cpal::SampleFormat::I32 => converted_stream::<i32>(dev, config, fill, played, health, gate),
+        cpal::SampleFormat::I64 => converted_stream::<i64>(dev, config, fill, played, health, gate),
+        cpal::SampleFormat::U8 => converted_stream::<u8>(dev, config, fill, played, health, gate),
+        cpal::SampleFormat::U16 => converted_stream::<u16>(dev, config, fill, played, health, gate),
+        cpal::SampleFormat::U32 => converted_stream::<u32>(dev, config, fill, played, health, gate),
+        cpal::SampleFormat::U64 => converted_stream::<u64>(dev, config, fill, played, health, gate),
+        cpal::SampleFormat::F64 => converted_stream::<f64>(dev, config, fill, played, health, gate),
         other => return Err(format!("unsupported sample format {other:?}")),
     };
     stream.map_err(|e| e.to_string())
@@ -140,7 +140,7 @@ fn converted_stream<T>(
     fill: Arc<Mutex<Fill>>,
     played: Arc<AtomicU64>,
     health: Arc<Health>,
-    link: Option<Arc<Link>>,
+    gate: Option<Arc<Gate>>,
 ) -> Result<cpal::Stream, cpal::Error>
 where
     T: cpal::SizedSample + cpal::FromSample<f32>,
@@ -160,7 +160,7 @@ where
                 return;
             }
             scratch.resize(buf.len(), 0.0);
-            render_awake(link.as_deref(), &fill, &mut scratch, channels, &played, &health);
+            render_awake(gate.as_deref(), &fill, &mut scratch, channels, &played, &health);
             convert_samples(&scratch, buf);
         },
         move |e| stream_error(&error_health, e),
@@ -358,9 +358,9 @@ impl CpalOut {
             fallback,
             link: Arc::new_cyclic(|link| {
                 let link = Weak::clone(link);
-                Link::new(move |output| open_silence(&link, output))
+                Link::new(move |output| open_silence(&link, output), |silent: &Silent| !silent.health.lost.load(Ordering::SeqCst))
             }),
-            wireless: None,
+            gate: None,
         }
     }
 
@@ -400,11 +400,10 @@ impl CpalOut {
             config.buffer_size = cpal::BufferSize::Fixed(self.hw.buffer_size);
         }
         let output = wireless_output(&dev, &self.hw, self.document_rate);
-        let link = output.as_ref().map(|o| select(&self.link, o));
-        self.wireless = output.map(|o| (o, self.link.now()));
-        let stream = stream_for(&dev, &config, cfg.sample_format(), fill, self.played.clone(), self.health.clone(), link)?;
+        self.gate = output.as_ref().map(|o| Arc::new(self.link.gate(&o.uid)));
+        let stream = stream_for(&dev, &config, cfg.sample_format(), fill, self.played.clone(), self.health.clone(), self.gate.clone())?;
         stream.play().map_err(|e| e.to_string())?;
-        self.stream = Some(stream);
+        self.stream = Some(Kept::new(stream, &self.link, output));
         Ok(())
     }
 
@@ -473,10 +472,13 @@ impl Watchdog {
         *self = Self { seen: (0, now), ..Self::default() };
     }
 
-    fn check(&mut self, now: Duration, played: u64, errored: bool, lost: bool) -> Verdict {
+    /// `waking`: the stream plays silence until its headphones wake, so its count stands still.
+    fn check(&mut self, now: Duration, played: u64, errored: bool, lost: bool, waking: bool) -> Verdict {
         if played != self.seen.0 {
             self.seen = (played, now);
             self.pending_error = false;
+        } else if waking {
+            self.seen.1 = now;
         }
         // An error that arrives with the stream still consuming samples is only a hiccup.
         self.pending_error |= errored;
@@ -495,10 +497,15 @@ impl Watchdog {
     }
 }
 
-/// [`render`], after silence for as long as the Bluetooth headphones of `link` still wake up: the
-/// mixer and the clock start with the first sample that is heard.
-fn render_awake(link: Option<&Link>, fill: &Mutex<Fill>, buf: &mut [f32], channels: usize, played: &AtomicU64, health: &Health) {
-    if link.is_some_and(|link| !link.tick(link.now())) {
+/// [`render_at`] the time the callback runs.
+fn render_awake(gate: Option<&Gate>, fill: &Mutex<Fill>, buf: &mut [f32], channels: usize, played: &AtomicU64, health: &Health) {
+    render_at(gate.map(|gate| (gate, gate.now())), fill, buf, channels, played, health);
+}
+
+/// [`render`], after silence for as long as `gate` waits for its Bluetooth headphones at the given
+/// time: the mixer and the clock start with the first sample that is heard.
+fn render_at(gate: Option<(&Gate, Duration)>, fill: &Mutex<Fill>, buf: &mut [f32], channels: usize, played: &AtomicU64, health: &Health) {
+    if gate.is_some_and(|(gate, now)| !gate.tick(now)) {
         buf.fill(0.0);
         return;
     }
@@ -558,21 +565,12 @@ impl AudioOut for CpalOut {
         Ok(self.rate)
     }
     fn stop(&mut self) {
-        if let Some((output, _)) = self.wireless.take()
-            && self.stream.is_some()
-        {
-            self.link.hold(output);
-        }
         self.stream = None;
+        self.gate = None;
         self.fill = None;
     }
     fn waking(&self) -> bool {
-        // bounded: a device that never calls back is left to the UI's stall check
-        self.stream.is_some()
-            && self.wireless.as_ref().is_some_and(|(_, opened)| {
-                let now = self.link.now();
-                !self.link.awake(now) && now.saturating_sub(*opened) < WAKE + WAKE_GRACE
-            })
+        self.stream.is_some() && self.gate.as_ref().is_some_and(|gate| gate.waking(gate.now()))
     }
     fn recover(&mut self) {
         if self.stream.is_none() || self.health.failed.load(Ordering::SeqCst) {
@@ -580,7 +578,8 @@ impl AudioOut for CpalOut {
         }
         let lost = self.health.lost.swap(false, Ordering::SeqCst);
         let errored = self.health.errored.swap(false, Ordering::SeqCst);
-        match self.watchdog.check(self.epoch.elapsed(), self.played.load(Ordering::SeqCst), errored, lost) {
+        let waking = self.waking();
+        match self.watchdog.check(self.epoch.elapsed(), self.played.load(Ordering::SeqCst), errored, lost, waking) {
             Verdict::Healthy => {}
             Verdict::Restart => {
                 log::warn!("the audio output stream {}; restarting it", if lost { "lost its device" } else { "stopped after an error" });
@@ -634,9 +633,6 @@ impl AudioOut for CpalOut {
     }
 }
 
-/// How much longer than [`WAKE`] a Bluetooth output may take to its first callback.
-const WAKE_GRACE: Duration = Duration::from_secs(2);
-
 /// The Bluetooth output `dev` is, if it is one.
 fn wireless_output(dev: &cpal::Device, hw: &AudioHardwarePrefs, document_rate: Option<u32>) -> Option<Output> {
     if !cfg!(target_os = "macos") {
@@ -646,19 +642,19 @@ fn wireless_output(dev: &cpal::Device, hw: &AudioHardwarePrefs, document_rate: O
     is_bluetooth_uid(id.id()).then(|| Output { hw: hw.clone(), document_rate, uid: id.id().to_owned() })
 }
 
-/// The link, set to the device a stream opens on.
-fn select(link: &Arc<Link>, output: &Output) -> Arc<Link> {
-    link.select(&output.uid);
-    link.clone()
+/// The silent stream that keeps Bluetooth headphones awake, and what its device reports.
+struct Silent {
+    _stream: cpal::Stream,
+    health: Arc<Health>,
 }
 
-/// The silent stream that keeps Bluetooth headphones awake; none when they are no longer the output.
-fn open_silence(link: &Weak<Link>, output: &Output) -> Option<cpal::Stream> {
+/// Open the [`Silent`] stream; none when the headphones are no longer the output.
+fn open_silence(link: &Weak<Link>, output: &Output) -> Option<Silent> {
     let silence: Fill = Box::new(|buf, _| buf.fill(0.0));
-    let (stream, _, opened) = open_scrub(&output.hw, output.document_rate, silence, &link.upgrade()?)
+    let opened = open_scrub(&output.hw, output.document_rate, silence, &link.upgrade()?)
         .inspect_err(|e| log::warn!("wireless headphones are not kept awake: {e}"))
         .ok()?;
-    (opened.as_ref() == Some(output)).then_some(stream)
+    (opened.output.as_ref() == Some(output)).then_some(Silent { _stream: opened.stream, health: opened.health })
 }
 
 /// How long the scrub stream stays open after the last grain. A run of scrubs — the usual way of
@@ -696,11 +692,8 @@ impl CpalScrubOut {
     /// The output, sharing the Bluetooth `link` with playback's.
     pub(crate) fn new(hw: &AudioHardwarePrefs, document_rate: Option<u32>, link: Arc<Link>) -> Self {
         let open = move |hw: &AudioHardwarePrefs, document_rate: Option<u32>, fill: Fill| {
-            let (stream, fill, output) = open_scrub(hw, document_rate, fill, &link)?;
-            if let Some(output) = output {
-                link.hold(output);
-            }
-            Ok((stream, fill))
+            let opened = open_scrub(hw, document_rate, fill, &link)?;
+            Ok((Kept::new(opened.stream, &link, opened.output), opened.fill))
         };
         Self::spawn(scrub_rate(hw, document_rate), hw.clone(), document_rate, open)
     }
@@ -816,8 +809,15 @@ fn scrub_rate(hw: &AudioHardwarePrefs, document_rate: Option<u32>) -> u32 {
         .map_or(48_000, |c| c.sample_rate())
 }
 
-/// An open stream, the mixer slot its callback runs, and the Bluetooth output it is on, if it is.
-type Opened = (cpal::Stream, Arc<Mutex<Fill>>, Option<Output>);
+/// A stream [`open_scrub`] opened.
+struct Opened {
+    stream: cpal::Stream,
+    /// The mixer slot its callback runs.
+    fill: Arc<Mutex<Fill>>,
+    health: Arc<Health>,
+    /// The Bluetooth output it is on, if it is.
+    output: Option<Output>,
+}
 
 fn open_scrub(hw: &AudioHardwarePrefs, document_rate: Option<u32>, fill: Fill, link: &Arc<Link>) -> Result<Opened, String> {
     let host = host(&hw.device_class);
@@ -830,11 +830,11 @@ fn open_scrub(hw: &AudioHardwarePrefs, document_rate: Option<u32>, fill: Fill, l
         config.buffer_size = cpal::BufferSize::Fixed(hw.buffer_size);
     }
     let output = wireless_output(&dev, hw, document_rate);
-    let gate = output.as_ref().map(|o| select(link, o));
-    let fill = Arc::new(Mutex::new(fill));
-    let stream = stream_for(&dev, &config, cfg.sample_format(), fill.clone(), Arc::new(AtomicU64::new(0)), Arc::new(Health::default()), gate)?;
+    let gate = output.as_ref().map(|o| Arc::new(link.gate(&o.uid)));
+    let (fill, health) = (Arc::new(Mutex::new(fill)), Arc::new(Health::default()));
+    let stream = stream_for(&dev, &config, cfg.sample_format(), fill.clone(), Arc::new(AtomicU64::new(0)), health.clone(), gate)?;
     stream.play().map_err(|e| e.to_string())?;
-    Ok((stream, fill, output))
+    Ok(Opened { stream, fill, health, output })
 }
 
 #[cfg(test)]
@@ -925,11 +925,12 @@ mod tests {
     }
 
     /// Cold Bluetooth headphones lose what is sent while they wake, so the mixer and the clock
-    /// wait for them; other outputs start with the first callback.
+    /// wait for them, once: a late callback does not silence a stream that already plays. Other
+    /// outputs start with the first callback.
     #[test]
     fn a_short_sound_waits_for_bluetooth_headphones_to_wake() {
-        let link = Link::new(|_| None::<()>);
-        link.select("headphones");
+        let link = Link::new(|_| None::<()>, |()| true);
+        let gate = link.gate_at("headphones", ms(0));
         let (played, health) = (AtomicU64::new(0), Health::default());
         let mut next = 0.0;
         let fill: Mutex<Fill> = Mutex::new(Box::new(move |buf: &mut [f32], _| {
@@ -938,18 +939,17 @@ mod tests {
                 *sample = next;
             }
         }));
-        let mut buf = [9.0_f32; 4];
-        render_awake(Some(&link), &fill, &mut buf, 2, &played, &health);
-        assert_eq!((buf, played.load(Ordering::SeqCst)), ([0.0; 4], 0), "silence, and the clock stands still");
-        let opened = link.now();
-        while !link.tick(link.now()) {
-            std::thread::sleep(ms(20));
+        let render = |at: Option<u64>| {
+            let mut buf = [9.0_f32; 4];
+            render_at(at.map(|t| (&gate, ms(t))), &fill, &mut buf, 2, &played, &health);
+            (buf, played.load(Ordering::SeqCst))
+        };
+        for t in [0, 400, 790] {
+            assert_eq!(render(Some(t)), ([0.0; 4], 0), "silence at {t} ms, and the clock stands still");
         }
-        assert!(link.now() - opened >= WAKE - ms(20));
-        render_awake(Some(&link), &fill, &mut buf, 2, &played, &health);
-        assert_eq!((buf, played.load(Ordering::SeqCst)), ([1.0, 2.0, 3.0, 4.0], 2), "the sound starts at its first sample");
-        render_awake(None, &fill, &mut buf, 2, &played, &health);
-        assert_eq!((buf, played.load(Ordering::SeqCst)), ([5.0, 6.0, 7.0, 8.0], 4), "a wired output never waits");
+        assert_eq!(render(Some(800)), ([1.0, 2.0, 3.0, 4.0], 2), "the sound starts at its first sample");
+        assert_eq!(render(Some(1_400)), ([5.0, 6.0, 7.0, 8.0], 4), "a gap of 600 ms later on ends nothing");
+        assert_eq!(render(None), ([9.0, 10.0, 11.0, 12.0], 6), "a wired output never waits");
     }
 
     /// A stand-in for a device stream that reports when it is dropped. The scrub tests never touch
@@ -1030,10 +1030,10 @@ mod tests {
     fn an_error_while_samples_keep_flowing_is_only_a_hiccup() {
         let mut w = Watchdog::default();
         w.reset(ms(0));
-        assert_eq!(w.check(ms(10), 480, true, false), Verdict::Healthy);
+        assert_eq!(w.check(ms(10), 480, true, false, false), Verdict::Healthy);
         // the stream keeps consuming samples after the error: never restarted
         for (i, t) in (20..2_000).step_by(20).enumerate() {
-            assert_eq!(w.check(ms(t), 480 * (i as u64 + 2), false, false), Verdict::Healthy);
+            assert_eq!(w.check(ms(t), 480 * (i as u64 + 2), false, false, false), Verdict::Healthy);
         }
     }
 
@@ -1041,27 +1041,47 @@ mod tests {
     fn a_stream_that_errors_and_stops_consuming_is_restarted() {
         let mut w = Watchdog::default();
         w.reset(ms(0));
-        assert_eq!(w.check(ms(10), 480, false, false), Verdict::Healthy);
+        assert_eq!(w.check(ms(10), 480, false, false, false), Verdict::Healthy);
         // POLLERR: the backend reports errors and no longer calls back
-        assert_eq!(w.check(ms(20), 480, true, false), Verdict::Healthy);
-        assert_eq!(w.check(ms(200), 480, true, false), Verdict::Healthy);
-        assert_eq!(w.check(ms(310), 480, false, false), Verdict::Restart);
+        assert_eq!(w.check(ms(20), 480, true, false, false), Verdict::Healthy);
+        assert_eq!(w.check(ms(200), 480, true, false, false), Verdict::Healthy);
+        assert_eq!(w.check(ms(310), 480, false, false, false), Verdict::Restart);
         // the restarted stream gets a fresh grace period
-        assert_eq!(w.check(ms(400), 480, false, false), Verdict::Healthy);
+        assert_eq!(w.check(ms(400), 480, false, false, false), Verdict::Healthy);
         // a stall without any reported error is left to the UI's own watchdog
-        assert_eq!(w.check(ms(2_000), 480, false, false), Verdict::Healthy);
+        assert_eq!(w.check(ms(2_000), 480, false, false, false), Verdict::Healthy);
+    }
+
+    /// While the headphones wake, callbacks run but no sample counts as played: an overload the
+    /// device reports then is a hiccup too. A lost device is not waited for.
+    #[test]
+    fn a_stream_that_wakes_its_headphones_is_not_stalled() {
+        let mut w = Watchdog::default();
+        w.reset(ms(0));
+        for t in (0..800).step_by(20) {
+            assert_eq!(w.check(ms(t), 0, t == 100, false, true), Verdict::Healthy, "waking at {t} ms");
+        }
+        assert_eq!(w.check(ms(810), 480, false, false, false), Verdict::Healthy);
+        assert_eq!(w.check(ms(2_000), 480, false, false, false), Verdict::Healthy, "the error is forgotten once samples flow");
+
+        w.reset(ms(0));
+        assert_eq!(w.check(ms(100), 0, false, true, true), Verdict::Restart, "a lost device");
+
+        w.reset(ms(0));
+        assert_eq!(w.check(ms(700), 0, true, false, true), Verdict::Healthy);
+        assert_eq!(w.check(ms(1_100), 0, false, false, false), Verdict::Restart, "no sample came after the wake");
     }
 
     #[test]
     fn a_lost_device_restarts_at_once_and_repeated_failures_give_up() {
         let mut w = Watchdog::default();
         w.reset(ms(0));
-        assert_eq!(w.check(ms(5), 0, false, true), Verdict::Restart);
-        assert_eq!(w.check(ms(10), 0, false, true), Verdict::Restart);
-        assert_eq!(w.check(ms(15), 0, false, true), Verdict::Restart);
-        assert_eq!(w.check(ms(20), 0, false, true), Verdict::GiveUp);
+        assert_eq!(w.check(ms(5), 0, false, true, false), Verdict::Restart);
+        assert_eq!(w.check(ms(10), 0, false, true, false), Verdict::Restart);
+        assert_eq!(w.check(ms(15), 0, false, true, false), Verdict::Restart);
+        assert_eq!(w.check(ms(20), 0, false, true, false), Verdict::GiveUp);
         // sporadic failures far apart keep being recovered
-        assert_eq!(w.check(ms(10_006), 0, false, true), Verdict::Restart);
+        assert_eq!(w.check(ms(10_006), 0, false, true, false), Verdict::Restart);
     }
 
     #[test]
