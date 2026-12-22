@@ -525,6 +525,7 @@ fn commit_clip_value(s: &mut Session, track: TrackId, lane: &str, v: f64, t: Tic
     let v = clamp_lane(lane, v);
     let reads = clip_mode(s, track).reads();
     s.edit_sequence("Audio Clip Mixer", move |q, _, _| {
+        let rate = q.settings.frame_rate;
         let tr = q.mix_track_mut(track).ok_or_else(|| EngineError::Other("no such track".into()))?;
         let idx = match clip {
             Some(id) => tr.items.iter().position(|c| c.id == id),
@@ -534,10 +535,11 @@ fn commit_clip_value(s: &mut Session, track: TrackId, lane: &str, v: f64, t: Tic
             return if clip.is_some() { Ok(()) } else { Err(EngineError::Other("no clip under the playhead".into())) };
         };
         let c = &mut tr.items[idx];
-        let mt = c.source_time_at(t.clamp(c.start, (c.end() - Tick(1)).max(c.start)));
+        let placed = c.clone();
         let p = c.effect_mut(eff).and_then(|e| e.param_mut(par)).ok_or_else(|| EngineError::Other(format!("the clip has no {eff} effect")))?;
         if p.is_animated() && reads {
-            p.put_keyframe(mt, ParamValue::Float(v));
+            // the keyframe on the playhead's frame changes, also when it stands beside the playhead
+            p.put_keyframe(placed.key_clock(t, rate).time_in(p), ParamValue::Float(v));
         } else {
             p.value = ParamValue::Float(v);
         }
@@ -1317,8 +1319,8 @@ fn write_automation(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// Audio Clip Mixer: set the clip's Volume level / Panner balance (or any scalar clip effect
-/// parameter) at the playhead. With `keyframe` (or when already animated) it writes a keyframe at the
-/// playhead. Without `merge` each call is its own undo step; with `merge` (a key, or `true` for the
+/// parameter) at the playhead. With `keyframe` (or when already animated) it writes a keyframe there: the
+/// one on the playhead's frame, or a new one; with a `time`, at that very time. Without `merge` each call is its own undo step; with `merge` (a key, or `true` for the
 /// clip and parameter) the calls of one drag are one step, and `begin` starts a new one.
 fn clip_set(s: &mut Session, p: &Value) -> Result<Value> {
     let clip = filmcraft_project::ClipId(u64_p(p, "clip").ok_or_else(|| bad("clipMixer.set", "need `clip`"))?);
@@ -1326,7 +1328,7 @@ fn clip_set(s: &mut Session, p: &Value) -> Result<Value> {
     let param = str_p(p, "param").unwrap_or("level").to_string();
     let v = f64_p(p, "value").ok_or_else(|| bad("clipMixer.set", "need `value`"))?;
     let kf = bool_p(p, "keyframe").unwrap_or(false);
-    let t = time_p(s, p, "").unwrap_or(s.playhead());
+    let (at, playhead) = (time_p(s, p, ""), s.playhead());
     let seq_id = s.state.active_sequence.ok_or(EngineError::NoSequence)?;
     let merge = match p.get("merge") {
         Some(Value::String(key)) => Some(format!("clipMixer.set:{key}")),
@@ -1337,12 +1339,18 @@ fn clip_set(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let apply = |pr: &mut filmcraft_project::Project, _: &mut crate::EditorState| -> Result<()> {
         let seq = pr.sequence_mut(seq_id).ok_or(EngineError::NoSequence)?;
+        let rate = seq.settings.frame_rate;
         let (_, it) = seq.find_item_mut(clip).ok_or_else(|| bad("clipMixer.set", "no such clip"))?;
-        let mt = it.source_time_at(t.clamp(it.start, it.end()));
+        let placed = it.clone();
         let e = it.effect_mut(&effect).ok_or_else(|| bad("clipMixer.set", format!("the clip has no `{effect}` effect")))?;
         let par = e.param_mut(&param).ok_or_else(|| bad("clipMixer.set", format!("no parameter `{param}`")))?;
         let v = if param == "level" { v.clamp(FADER_MIN_DB, FADER_MAX_DB) } else { v.clamp(-100.0, 100.0) };
         if kf || par.is_animated() {
+            // without a `time` the playhead's frame has the keyframe nearest to it
+            let mt = match at {
+                Some(t) => placed.source_time_at(t.clamp(placed.start, placed.end())),
+                None => placed.key_clock(playhead, rate).time_in(par),
+            };
             par.put_keyframe(mt, ParamValue::Float(v));
         } else {
             par.value = ParamValue::Float(v);

@@ -105,3 +105,33 @@ fn of_two_keys_in_one_frame_the_nearest_counts_and_a_drag_stays_on_it() {
     s.execute("effects.setParam", level(clip, json!({"value": -3.0, "time": frame.0}))).unwrap();
     assert_eq!(keys(&s, clip).len(), 3);
 }
+
+#[test]
+fn the_clip_mixers_fader_changes_the_key_beside_the_playheads_frame() {
+    for before in [true, false] {
+        for gesture in [true, false] {
+            let (mut s, clip, rate) = music(1.0, false);
+            let frame = rate.tick_of(rate.frame_at(item(&s, clip).start) + 20);
+            let at = if before { frame - NEAR } else { frame + NEAR };
+            let far = frame + rate.frame_duration();
+            for (time, value) in [(at, -6.0), (far, -9.0)] {
+                s.execute("effects.addKeyframe", level(clip, json!({"time": time.0, "value": value}))).unwrap();
+            }
+            let was = keys(&s, clip);
+            s.execute("playhead.set", json!({"time": frame.0})).unwrap();
+            let track = s.active_sequence().unwrap().audio_tracks.iter().find(|t| t.items.iter().any(|it| it.id == clip)).unwrap().id;
+            if gesture {
+                s.execute("clipMixer.touch", json!({"track": track.0, "lane": "volume", "value": -20.0, "time": frame.0})).unwrap();
+                s.execute("clipMixer.release", json!({"track": track.0, "lane": "volume", "time": frame.0})).unwrap();
+            } else {
+                s.execute("clipMixer.set", level(clip, json!({"value": -20.0, "keyframe": true}))).unwrap();
+            }
+            assert_eq!(keys(&s, clip), [(was[0].0, -20.0), was[1]], "before {before} gesture {gesture}");
+            if !gesture {
+                // an explicit time is kept to the tick
+                s.execute("clipMixer.set", level(clip, json!({"value": -3.0, "time": frame.0}))).unwrap();
+                assert_eq!(keys(&s, clip).len(), 3, "before {before}");
+            }
+        }
+    }
+}
