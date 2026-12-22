@@ -52,7 +52,7 @@ pub const HASH_VERSION: &str = "filmcraft-preview-v1";
 /// Bump when motion-blurred pictures change. It goes only into the hash of a segment that draws a
 /// shutter, so every other preview stays valid. 2: a real shutter replaced the stack of copies. 3: also in Block
 /// Motion, Motion Camera, Move and Camera Shake. 4: capped samples are spread over the gap between them. 5: Transform's
-/// shutter follows the clip's speed, and Motion has one.
+/// shutter follows the clip's speed, and Motion has one; neither mixes the two sides of a held keyframe.
 const SHUTTER_VERSION: u32 = 5;
 
 /// Multiple of the frame duration a frame may take before a segment is marked red. Playback
@@ -305,6 +305,10 @@ pub fn audio_segments(project: &Project, seq_id: ItemId) -> Vec<AudioSegment> {
                 xc.from = None;
                 xc.to = None;
                 h.json(&("transition", ti, &xc));
+                if x.from.is_none() && x.effect.effect == "exponential_fade" {
+                    // the curve the fade-in has since it mirrors the fade-out: audio rendered before it is not reused
+                    h.json(&"mirrored");
+                }
                 for side in [x.from, x.to] {
                     match side.and_then(|id| tr.item(id)).filter(|i| i.enabled) {
                         Some(it) => {

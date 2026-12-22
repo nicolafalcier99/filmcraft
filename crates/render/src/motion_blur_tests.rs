@@ -648,6 +648,50 @@ fn a_motion_shutter_does_not_mix_the_two_sides_of_a_held_keyframe() {
 }
 
 #[test]
+fn a_transform_shutter_does_not_mix_the_two_sides_of_a_held_keyframe() {
+    let param = |s: &mut Scene, c: ClipId, id: &str, p: Param| {
+        s.clip(c).effect_mut("transform").unwrap().params.insert(id.into(), p);
+    };
+    let shutter = |s: &mut Scene, c: ClipId, on: bool| param(s, c, "shutter_override", Param::new(ParamValue::Bool(on)));
+    let without = |s: &mut Scene, c: ClipId, f: i64| {
+        shutter(s, c, false);
+        let img = s.at(f);
+        shutter(s, c, true);
+        img
+    };
+    // only jumps: every frame is one sharp picture, at any speed and backwards
+    for (speed, reverse) in [(1.0, false), (0.5, false), (2.0, false), (1.0, true)] {
+        let (mut s, c) = transform_scene(&[(0, 100.0)]);
+        param(&mut s, c, "position", held(&[(0, 100.0), (10, 200.0), (20, 60.0)]));
+        param(&mut s, c, "shutter_angle", Param::new(ParamValue::Float(360.0)));
+        (s.clip(c).speed, s.clip(c).reverse) = (speed, reverse);
+        for f in 0..48 {
+            let want = without(&mut s, c, f);
+            assert_eq!(s.at(f).px, want.px, "frame {f}, speed {speed}, reversed: {reverse}");
+        }
+    }
+    // a slide, a stop, a jump at frame 10, a stop, and a slide on: the slides still blur
+    let (mut s, c) = transform_scene(&[(0, 40.0), (6, 100.0), (10, 200.0), (14, 200.0), (20, 260.0)]);
+    s.clip(c).effect_mut("transform").unwrap().param_mut("position").unwrap().keyframes[1].interp = filmcraft_project::Interpolation::Hold;
+    param(&mut s, c, "shutter_angle", Param::new(ParamValue::Float(360.0)));
+    for f in 8..=12 {
+        let want = without(&mut s, c, f);
+        assert_eq!(s.at(f).px, want.px, "frame {f}");
+    }
+    for f in [3, 17] {
+        let plain = without(&mut s, c, f);
+        assert!(largest_difference(&s.at(f), &plain) > 0.1, "frame {f} moves and blurs");
+    }
+    // a slide that begins with the jump: that frame blurs, but shows nothing of the place before
+    let (mut s, c) = transform_scene(&[(0, 60.0), (6, 200.0), (12, 260.0)]);
+    s.clip(c).effect_mut("transform").unwrap().param_mut("position").unwrap().keyframes[0].interp = filmcraft_project::Interpolation::Hold;
+    param(&mut s, c, "shutter_angle", Param::new(ParamValue::Float(360.0)));
+    let (img, plain) = (s.at(6), without(&mut s, c, 6));
+    assert!((0..150).all(|x| img.get(x, 90)[3] < 0.001), "nothing of the place before the jump");
+    assert!(largest_difference(&img, &plain) > 0.1, "the move after the jump blurs");
+}
+
+#[test]
 fn a_move_too_small_to_see_is_drawn_as_without_a_shutter() {
     // 0.4 px a frame while the shutter is open, and just over the limit
     let scene = |to: f64| {

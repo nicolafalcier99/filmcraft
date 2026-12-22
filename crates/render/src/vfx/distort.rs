@@ -248,15 +248,56 @@ pub(crate) struct Placed {
     pub anchor: Vec2,
 }
 
-/// Transform's placement and opacity of `im` at `k` of the shutter's time, −0.5 (open) to 0.5 (close).
-fn transform_at(im: &Image, e: &EffectInstance, cx: &FxCtx, k: f64) -> Placed {
-    let span = transform_span(e, cx);
+/// The part of a shutter on the frame's own side of every jump: the picture jumps at a held keyframe, and that is no
+/// move, so the two places are not mixed.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct OneSide {
+    /// How long the shutter is open for, and from the frame's time to the middle of that: 0 unless a jump cuts one side
+    /// of the shutter off.
+    pub open: f64,
+    pub middle: f64,
+    /// The media times on the frame's side of every jump.
+    pub side: (Tick, Tick),
+}
+
+impl OneSide {
+    /// Of a shutter open for `half` before and after the media time `now`, in a unit of `ticks` ticks, over media that
+    /// passes at `speed` and jumps at `jumps`.
+    pub fn of(half: f64, ticks: f64, now: Tick, speed: f64, jumps: impl Iterator<Item = Tick>) -> Self {
+        let (mut side, mut from, mut to) = ((Tick::MIN, Tick::MAX), -half, half);
+        // media that stands still reaches no jump
+        for jump in jumps.filter(|_| speed != 0.0) {
+            // the value of a keyframe holds from its own time on
+            let last = if jump <= now { jump } else { jump - Tick(1) };
+            if jump <= now {
+                side.0 = side.0.max(last)
+            } else {
+                side.1 = side.1.min(last)
+            }
+            let at = (last - now).0 as f64 / speed / ticks;
+            if (jump <= now) == (speed > 0.0) { from = from.max(at) } else { to = to.min(at) }
+        }
+        Self { open: to - from, middle: (from + to) / 2.0, side }
+    }
+
+    /// A shutter that opens for no time at all: the frame's own moment.
+    const SHUT: Self = Self { open: 0.0, middle: 0.0, side: (Tick::MIN, Tick::MAX) };
+}
+
+/// The part of Transform's shutter on the frame's side of its held keyframes, in seconds.
+fn transform_shutter(e: &EffectInstance, cx: &FxCtx) -> OneSide {
+    OneSide::of(transform_span(e, cx) / 2.0, filmcraft_time::TICKS_PER_SECOND as f64, cx.t, cx.speed, e.jumps())
+}
+
+/// Transform's placement and opacity of `im` at `k` of the time `shutter` is open, −0.5 (open) to 0.5 (close).
+fn transform_at(im: &Image, e: &EffectInstance, cx: &FxCtx, shutter: &OneSide, k: f64) -> Placed {
+    let from_frame = shutter.middle + k * shutter.open;
     let cx2 = FxCtx {
         // the keyframes are in media time, which passes faster or slower than the shutter's on a clip at another speed
-        t: cx.t + Tick::from_seconds_f64(k * span * cx.speed),
+        t: (cx.t + Tick::from_seconds_f64(from_frame * cx.speed)).clamp(shutter.side.0, shutter.side.1),
         px_scale: cx.px_scale,
         mask_scale: cx.mask_scale,
-        seconds: cx.seconds + k * span,
+        seconds: cx.seconds + from_frame,
         timecode: cx.timecode,
         clip_name: cx.clip_name,
         project: cx.project,
@@ -288,9 +329,12 @@ pub(crate) fn transform_samples(im: &Image, e: &EffectInstance, cx: &FxCtx) -> u
     if !bv(e, "shutter_override") || fv(e, "shutter_angle", cx) <= 0.5 {
         return 1;
     }
-    let span = transform_span(e, cx);
-    let keys = e.params.values().flat_map(|p| &p.keyframes).map(|k| (k.time - cx.t).seconds() / (span * cx.speed));
-    shutter_samples((im.w as f64, im.h as f64), keys, |k| transform_at(im, e, cx, k)).0
+    let shutter = transform_shutter(e, cx);
+    if shutter.open * filmcraft_time::TICKS_PER_SECOND as f64 <= 1.0 {
+        return 1;
+    }
+    let keys = e.params.values().flat_map(|p| &p.keyframes).map(|k| ((k.time - cx.t).seconds() / cx.speed - shutter.middle) / shutter.open);
+    shutter_samples((im.w as f64, im.h as f64), keys, |k| transform_at(im, e, cx, &shutter, k)).0
 }
 
 /// The motion-blur samples of a picture of `w` × `h` that `at` places at a share of the shutter's time, −0.5 (open) to
@@ -344,8 +388,10 @@ pub(crate) fn shutter_times(keys: impl Iterator<Item = f64>) -> Vec<f64> {
 /// Transform: affine place, with optional shutter-angle motion blur when the override is on.
 pub fn transform_fx(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     let n = transform_samples(img, e, cx);
+    // a picture that is not blurred is the one of the frame's own time, not of the middle of what a jump leaves
+    let shutter = if n > 1 { transform_shutter(e, cx) } else { OneSide::SHUT };
     motion_blurred(img, n, |im, k| {
-        let Placed { m, opacity, .. } = transform_at(im, e, cx, k);
+        let Placed { m, opacity, .. } = transform_at(im, e, cx, &shutter, k);
         (m, opacity)
     });
 }

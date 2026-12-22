@@ -453,6 +453,40 @@ fn audio_transition_on_a_cut_crossfades_through_the_handles() {
     }
 }
 
+/// A clip that fades in from nothing or out to nothing by itself: the two ends of an Exponential Fade are each other's
+/// mirror image, slow at the silent end. On a cut both clips keep the curves of a crossfade.
+#[test]
+fn an_exponential_fade_is_as_gentle_at_the_start_of_a_clip_as_at_its_end() {
+    let mut r = Rig::new(&[dc1]);
+    let source = r.track(0).items[0].item;
+    let sec = |s: f64| Tick::from_seconds_f64(s);
+    let clip = r.p.make_track_item(source, TrackKind::Audio, Tick::ZERO, TimeRange::new(Tick::ZERO, sec(2.0)), FrameRate::FPS_24).unwrap();
+    let id = clip.id;
+    let fade = |effect: &str, start: f64, from, to| Transition {
+        id: TransitionId(1),
+        effect: filmcraft_project::vtransition::find_transition(effect, filmcraft_project::EffectKind::AudioTransition).unwrap().instance(),
+        start: sec(start),
+        duration: sec(0.5),
+        from,
+        to,
+        align: Default::default(),
+        reverse: false,
+    };
+    r.track(0).items = vec![clip];
+    for (effect, gain) in
+        [("exponential_fade", (|k| k * k * k) as fn(f32) -> f32), ("constant_gain", |k| k), ("constant_power", |k| (k * std::f32::consts::FRAC_PI_2).sin())]
+    {
+        r.track(0).transitions = vec![fade(effect, 0.0, None, Some(id)), fade(effect, 1.5, Some(id), None)];
+        // `part` of the way from the silent end
+        for part in [0.1f32, 0.25, 0.5, 0.75, 0.9] {
+            let at = (part * 24_000.0) as i64;
+            let (starts, ends) = (r.mix(at, 1)[0][0], r.mix(96_000 - at, 1)[0][0]);
+            assert!(close(starts, 0.1 * gain(part), 1e-4), "{effect}, {part} into the clip: {starts}");
+            assert!(close(ends, 0.1 * gain(part), 1e-4), "{effect}, {part} before its end: {ends}");
+        }
+    }
+}
+
 // ------------------------------------------------------------------------------------- 5.1
 
 /// Distinct DC level per source channel: 0.1, 0.2, … (L, R, C, LFE, Ls, Rs for 6-channel sources).

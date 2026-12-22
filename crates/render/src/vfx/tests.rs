@@ -2144,8 +2144,8 @@ fn transform_shutter_averages_a_pattern_finer_than_its_sample_spacing() {
 }
 
 #[test]
-fn transform_shutter_shows_a_jump_as_two_places_not_a_smear() {
-    // The column holds at x = 64, then jumps 100 px in the middle of the shutter: half the time at each place.
+fn transform_shutter_shows_a_jump_at_the_place_of_the_frame_only() {
+    // The column holds at x = 64, then jumps 100 px at the time of the frame, the middle of the shutter.
     let (mut e, img, cx) = sliding_transform();
     set(&mut e, "shutter_override", ParamValue::Bool(true));
     setf(&mut e, "shutter_angle", 360.0);
@@ -2155,11 +2155,11 @@ fn transform_shutter_shows_a_jump_as_two_places_not_a_smear() {
         k
     };
     e.params.get_mut("position").unwrap().keyframes = vec![held(0.0, 128.0), held(1.0 / 24.0, 228.0)];
-    assert_eq!(distort::transform_samples(&img, &e, &cx), crate::transitions::MAX_BLUR_SAMPLES);
+    assert_eq!(distort::transform_samples(&img, &e, &cx), 1, "a jump is no move");
     let out = run("transform", &e, &img, &cx);
     let (before, after, between) = (out.get(64, 16)[0], out.get(164, 16)[0], out.get(114, 16)[0]);
-    assert!(before > 0.3 && after > 0.3, "both places hold the column: {before}, {after}");
-    assert!(between < 0.01, "nothing lies between them: {between}");
+    assert!(after > 0.99, "the column is where the frame has it, whole: {after}");
+    assert!(before < 0.01 && between < 0.01, "nothing before the jump or between: {before}, {between}");
 }
 
 /// Columns one pixel wide, black and white, `w` × `h`.
