@@ -460,3 +460,49 @@ fn cmd_d_on_an_adjustment_layer_fades_its_effects_in_and_out() {
         assert!((0.25..0.75).contains(&k), "halfway through the dissolve the grade is about half on: {k:.3}");
     }
 }
+
+/// `count` adjacent pictures of `frames` frames each, in a new sequence.
+fn short_clips(count: i64, frames: i64) -> (Session, Vec<u64>) {
+    let mut s = Session::default();
+    s.execute("file.newSequence", json!({"name": "Short", "video": 1, "audio": 1})).unwrap();
+    let item = s.execute("file.newBarsAndTone", json!({"seconds": 20.0})).unwrap()["item"].as_u64().unwrap();
+    let rate = s.sequence_rate();
+    for n in 0..count {
+        s.execute("timeline.place", json!({"item": item, "frame": 100 + frames * n, "sourceIn": rate.tick_of(48).0, "duration": rate.tick_of(frames).0}))
+            .unwrap();
+    }
+    let clips = s.active_sequence().unwrap().video_tracks[0].items.iter().map(|c| c.id.0).collect();
+    (s, clips)
+}
+
+fn spans(s: &Session) -> Vec<(Tick, Tick)> {
+    s.active_sequence().unwrap().video_tracks[0].transitions.iter().map(|t| (t.start, t.duration)).collect()
+}
+
+#[test]
+fn transitions_added_together_share_a_short_clip() {
+    let (mut s, clips) = short_clips(1, 40);
+    s.execute("timeline.select", json!({"clips": clips})).unwrap();
+    s.execute("sequence.applyVideoTransition", json!({"frames": 30})).unwrap();
+    let half = s.sequence_rate().tick_of(20);
+    assert_eq!(spans(&s).iter().map(|x| x.1).collect::<Vec<_>>(), vec![half, half]);
+}
+
+#[test]
+fn transitions_added_together_to_a_row_of_short_clips_are_sized_as_one_at_a_time() {
+    // the middle one of three: a crossfade on each of its cuts, too long to share it
+    let (mut s, clips) = short_clips(3, 24);
+    for edge in ["in", "out"] {
+        s.execute("sequence.applyVideoTransition", json!({"clip": clips[1], "edge": edge, "frames": 30})).unwrap();
+    }
+    let one_at_a_time = spans(&s);
+    let (mut s, clips) = short_clips(3, 24);
+    s.execute("timeline.select", json!({"clips": [clips[1]]})).unwrap();
+    s.execute("sequence.applyVideoTransition", json!({"frames": 30})).unwrap();
+    assert_eq!(spans(&s), one_at_a_time);
+    let t = &s.active_sequence().unwrap().video_tracks[0];
+    let cut = t.items[2].start;
+    let last = t.transitions.iter().find(|x| x.to == Some(t.items[2].id)).expect("a crossfade on the second cut");
+    assert_eq!(cut - last.start, last.end() - cut, "centred");
+    assert!(t.transitions.windows(2).all(|w| w[0].end() <= w[1].start), "none cross");
+}

@@ -213,7 +213,17 @@ fn apply_at_edges(s: &mut Session, edges: Vec<(TrackKind, ClipId, &'static str)>
     }
     let ids = s.edit_sequence(label, |q, ctx, _| {
         let mut ids = Vec::new();
-        for (track, tr) in planned {
+        let frame = q.settings.frame_rate.sane().frame_duration();
+        for (track, mut tr) in planned {
+            // planned against the unchanged sequence: size it again beside the ones added before it,
+            // so two on a short clip share it
+            if let Some(on) = q.track(track) {
+                tr = edit::transitions::fit(on, &tr, frame);
+            }
+            if tr.duration < frame {
+                errors.push("no room for a transition at this cut: the clip(s) around it are shorter than a frame".into());
+                continue;
+            }
             match edit::add_transition(q, track, tr, ctx) {
                 Ok(id) => ids.push(json!(id.0)),
                 Err(e) => errors.push(e.to_string()),
