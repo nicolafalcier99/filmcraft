@@ -516,6 +516,33 @@ pub struct TargetingSetup {
     pub audio_dest: Option<usize>,
     pub video_targeted: Vec<usize>,
     pub audio_targeted: Vec<usize>,
+    /// How many video tracks the sequence the setup came from had: the places from there on were never seen, so they
+    /// are targeted. `None` in an older file, which counts up to the highest place it names.
+    pub video_tracks: Option<usize>,
+    /// The same for audio tracks.
+    pub audio_tracks: Option<usize>,
+}
+
+/// What [`Session::apply_targeting_setup`] gave a sequence, while the user has not changed it.
+struct AppliedTargeting {
+    targeting: Targeting,
+    /// The tracks the sequence has had since: one that is not among them is new, and is targeted.
+    tracks: std::collections::BTreeSet<TrackId>,
+}
+
+/// The patch `dest` among `tracks`: one to a track that is gone goes to the first track of its kind, as Delete Tracks
+/// does; an unpatched source stays unpatched.
+fn live_dest(tracks: &[Track], dest: Option<TrackId>) -> Option<TrackId> {
+    dest.and_then(|id| tracks.iter().find(|t| t.id == id).or(tracks.first())).map(|t| t.id)
+}
+
+/// `tg` as it reads on `seq` now, without what it names that is gone.
+fn targeting_on(tg: &Targeting, seq: &Sequence) -> Targeting {
+    Targeting {
+        targeted: seq.all_tracks().map(|t| t.id).filter(|id| tg.targeted.contains(id)).collect(),
+        video_dest: live_dest(&seq.video_tracks, tg.video_dest),
+        audio_dest: live_dest(&seq.audio_tracks, tg.audio_dest),
+    }
 }
 
 /// A gap on one track of the active sequence (see [`EditorState::gap_selection`]).
@@ -732,6 +759,8 @@ pub struct Session {
     #[cfg(not(target_arch = "wasm32"))]
     folder: Option<Box<folder_edit::OpenFolder>>,
     pub state: EditorState,
+    /// The sequences that still have the patching and targeting a remembered setup gave them (this run only).
+    applied_targeting: std::collections::BTreeMap<ItemId, AppliedTargeting>,
     pub media: Arc<MediaPool>,
     pub services: Arc<dyn Services>,
     pub events: Vec<Event>,
@@ -918,6 +947,7 @@ impl Session {
     /// Replacing a document invalidates all outstanding work and its backing revision.
     fn begin_document(&mut self) {
         self.project_instance = Arc::new(());
+        self.applied_targeting.clear();
         self.document_epoch = self.document_epoch.wrapping_add(1);
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -947,6 +977,7 @@ impl Session {
                 default_audio_transition: "constant_power".into(),
                 ..Default::default()
             },
+            applied_targeting: Default::default(),
             media: Arc::new(MediaPool::default()),
             services,
             events: Vec::new(),
@@ -1833,6 +1864,13 @@ impl Session {
         {
             self.state.active_sequence = p.sequences().next().map(|i| i.id);
         }
+        // a patch to a track that an undo took back would otherwise read as unpatched
+        for (id, tg) in &mut self.state.targeting {
+            if let Some(seq) = p.sequence(*id) {
+                tg.video_dest = live_dest(&seq.video_tracks, tg.video_dest);
+                tg.audio_dest = live_dest(&seq.audio_tracks, tg.audio_dest);
+            }
+        }
         self.state.open_sequences.retain(|s| p.sequence(*s).is_some());
         self.state.timeline_views.retain(|s, _| p.sequence(*s).is_some());
         if let Some(s) = self.state.source_item
@@ -1863,6 +1901,7 @@ impl Session {
     }
 
     fn bump(&mut self) {
+        self.follow_applied_targeting();
         self.revision += 1;
         self.events.push(Event::ProjectChanged { revision: self.revision });
     }
@@ -1957,12 +1996,52 @@ impl Session {
             audio_dest: place(&seq.audio_tracks, tg.audio_dest),
             video_targeted: targeted(&seq.video_tracks),
             audio_targeted: targeted(&seq.audio_tracks),
+            video_tracks: Some(seq.video_tracks.len()),
+            audio_tracks: Some(seq.audio_tracks.len()),
         })
+    }
+
+    /// [`Session::targeting_setup`] as the setup to remember: `None` also while the sequence only has what
+    /// [`Session::apply_targeting_setup`] gave it, which may be cut down to the tracks it has.
+    pub fn chosen_targeting_setup(&mut self) -> Option<TargetingSetup> {
+        if self.still_applied_targeting(self.state.active_sequence?) {
+            return None;
+        }
+        self.targeting_setup()
+    }
+
+    /// Whether sequence `id` still has the targeting a setup gave it. While it does, a track new to it is targeted;
+    /// once the user has changed it, it is theirs.
+    fn still_applied_targeting(&mut self, id: ItemId) -> bool {
+        let Some(applied) = self.applied_targeting.get_mut(&id) else { return false };
+        let Some(entry) = self.state.targeting.get_mut(&id) else {
+            self.applied_targeting.remove(&id);
+            return false;
+        };
+        let Some(seq) = self.project.sequence(id) else { return true };
+        if targeting_on(entry, seq) != targeting_on(&applied.targeting, seq) {
+            self.applied_targeting.remove(&id);
+            return false;
+        }
+        for track in seq.all_tracks() {
+            if applied.tracks.insert(track.id) && !entry.targeted.contains(&track.id) {
+                entry.targeted.push(track.id);
+            }
+        }
+        applied.targeting = entry.clone();
+        true
+    }
+
+    fn follow_applied_targeting(&mut self) {
+        let ids: Vec<ItemId> = self.applied_targeting.keys().copied().collect();
+        for id in ids {
+            self.still_applied_targeting(id);
+        }
     }
 
     /// Gives the active sequence `setup`, unless the user has already set its patching and targeting: they win. A
     /// place the sequence has no track at is left out of the targeting, and a patch to one goes to the first track
-    /// of its kind. Nothing in `setup` is trusted (it may come from an edited file). Returns whether it was applied.
+    /// of its kind. A track the setup never knew is targeted. Nothing in `setup` is trusted (it may come from an edited file). Returns whether it was applied.
     pub fn apply_targeting_setup(&mut self, setup: &TargetingSetup) -> bool {
         let Some(id) = self.state.active_sequence else { return false };
         if self.state.targeting.contains_key(&id) {
@@ -1970,14 +2049,22 @@ impl Session {
         }
         let Some(seq) = self.active_sequence() else { return false };
         let dest = |tracks: &[filmcraft_project::Track], place: Option<usize>| place.and_then(|i| tracks.get(i).or(tracks.first())).map(|t| t.id);
-        let targeted = |tracks: &[filmcraft_project::Track], places: &[usize]| -> Vec<TrackId> {
-            tracks.iter().enumerate().filter(|(i, _)| places.contains(i)).map(|(_, t)| t.id).collect()
+        let targeted = |tracks: &[filmcraft_project::Track], places: &[usize], known: Option<usize>, dest: Option<usize>| -> Vec<TrackId> {
+            // an older file has no count: a list that names no place keeps every track off
+            let known = known.unwrap_or_else(|| places.iter().copied().chain(dest).max().map_or(usize::MAX, |i| i.saturating_add(1)));
+            tracks.iter().enumerate().filter(|(i, _)| *i >= known || places.contains(i)).map(|(_, t)| t.id).collect()
         };
         let tg = Targeting {
-            targeted: [targeted(&seq.video_tracks, &setup.video_targeted), targeted(&seq.audio_tracks, &setup.audio_targeted)].concat(),
+            targeted: [
+                targeted(&seq.video_tracks, &setup.video_targeted, setup.video_tracks, setup.video_dest),
+                targeted(&seq.audio_tracks, &setup.audio_targeted, setup.audio_tracks, setup.audio_dest),
+            ]
+            .concat(),
             video_dest: dest(&seq.video_tracks, setup.video_dest),
             audio_dest: dest(&seq.audio_tracks, setup.audio_dest),
         };
+        let tracks = seq.all_tracks().map(|t| t.id).collect();
+        self.applied_targeting.insert(id, AppliedTargeting { targeting: tg.clone(), tracks });
         self.state.targeting.insert(id, tg);
         true
     }

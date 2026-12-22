@@ -152,7 +152,9 @@ impl FilmcraftApp {
     pub(super) fn keep_timeline_setup(&mut self, pointer_down: bool, time: f64, closing: bool) -> Option<f64> {
         let path = |app: &Self| app.session.prefs_path.as_ref().and_then(|p| p.parent()).map(|d| d.join(state::TimelineSetup::FILE));
         if self.timeline_setup.is_none() {
-            let saved = state::TimelineSetup::load(&path(self)?);
+            let file = path(self)?;
+            let saved = state::TimelineSetup::load(&file);
+            self.take_over_boosted_waveforms(&file, &saved);
             saved.show(&mut self.ui.timeline, &mut self.ui.extras);
             self.ui.graph_heights = saved.graph_heights;
             self.timeline_setup = Some(saved);
@@ -165,7 +167,7 @@ impl FilmcraftApp {
             self.session.apply_targeting_setup(patching);
         }
         let mut now = state::TimelineSetup::of(&self.ui.timeline, &self.ui.extras);
-        now.source_patching = self.session.targeting_setup().or(kept);
+        now.source_patching = self.session.chosen_targeting_setup().or(kept);
         now.graph_heights = self.ui.graph_heights;
         let retry = closing && self.timeline_setup_unsaved;
         if pointer_down || (self.timeline_setup.as_ref() == Some(&now) && !retry) {
@@ -182,6 +184,24 @@ impl FilmcraftApp {
         self.timeline_setup = Some(now);
         self.timeline_setup_written = Some(time);
         None
+    }
+
+    /// An earlier version kept Boost Quiet Audio Waveforms in the Timeline's setup file, as `boostedWaveforms`: turned
+    /// on there, it becomes the preference. The file is then written without the name, so this happens once, and only
+    /// after the preference is saved.
+    fn take_over_boosted_waveforms(&mut self, file: &std::path::Path, saved: &state::TimelineSetup) {
+        let on = std::fs::read(file)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+            .is_some_and(|setup| setup["boostedWaveforms"] == true);
+        if !on {
+            return;
+        }
+        let mut prefs = self.session.prefs.clone();
+        prefs.timeline.boost_quiet_waveforms = true;
+        if let Err(e) = self.session.set_prefs(prefs).and_then(|()| saved.save(file)) {
+            self.ui.status = format!("saving the Timeline's setup: {e}");
+        }
     }
 
     /// Every sequence has its own Timeline view (zoom, scroll, track heights), as Premiere's
@@ -258,5 +278,47 @@ mod tests {
         app.session.execute("prefs.set", json!({"key": "appearance.animations", "value": true})).unwrap();
         app.apply_prefs(&ctx);
         assert_eq!(app.theme.shown().motion, Some(MotionChoice::System));
+    }
+
+    fn app_keeping_setup_in(dir: &std::path::Path) -> FilmcraftApp {
+        let mut session = filmcraft_engine::Session::default();
+        session.execute("file.openDemoProject", json!({})).unwrap();
+        session.prefs_path = Some(dir.join("preferences.json"));
+        FilmcraftApp::new(session, &egui::Context::default())
+    }
+
+    /// A sequence with fewer tracks than the remembered setup shows it cut down, and that is not the user's choice.
+    #[test]
+    fn a_smaller_sequence_does_not_overwrite_the_remembered_patching() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = app_keeping_setup_in(dir.path());
+        app.keep_timeline_setup(false, 0.0, false);
+        app.session.execute("file.newSequence", json!({"name": "Mine", "video": 3, "audio": 3})).unwrap();
+        app.session.execute("timeline.setTargeting", json!({"track": "V2", "sourcePatch": true})).unwrap();
+        app.keep_timeline_setup(false, 1.0, false);
+        let chosen = app.session.targeting_setup().unwrap();
+
+        app.session.execute("file.newSequence", json!({"name": "One", "video": 1, "audio": 3})).unwrap();
+        for frame in 2..5 {
+            app.keep_timeline_setup(false, f64::from(frame), false);
+        }
+        app.session.execute("file.newSequence", json!({"name": "Three", "video": 3, "audio": 3})).unwrap();
+        for frame in 5..8 {
+            app.keep_timeline_setup(false, f64::from(frame), false);
+        }
+        assert_eq!(app.session.targeting_setup(), Some(chosen.clone()));
+        let file = crate::state::TimelineSetup::load(&dir.path().join(crate::state::TimelineSetup::FILE));
+        assert_eq!(file.source_patching, Some(chosen));
+    }
+
+    #[test]
+    fn boost_quiet_waveforms_of_an_earlier_version_is_taken_over_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(crate::state::TimelineSetup::FILE);
+        std::fs::write(&file, r#"{"boostedWaveforms": true}"#).unwrap();
+        let mut app = app_keeping_setup_in(dir.path());
+        app.keep_timeline_setup(false, 0.0, false);
+        assert!(app.session.prefs.timeline.boost_quiet_waveforms);
+        assert!(!std::fs::read_to_string(&file).unwrap().contains("boostedWaveforms"), "not taken over again");
     }
 }
