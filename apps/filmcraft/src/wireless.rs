@@ -15,13 +15,13 @@ use std::time::{Duration, Instant};
 use filmcraft_engine::settings::AudioHardwarePrefs;
 
 /// The silence a sleeping link is woken with.
-const WAKE: Duration = Duration::from_millis(800);
+pub(crate) const WAKE: Duration = Duration::from_millis(800);
 /// How much longer than [`WAKE`] a stream may take to its first sound before nobody waits for it.
 const WAKE_GRACE: Duration = Duration::from_secs(2);
 /// How long the link stays awake after the last stream on it closed.
 const KEEP: Duration = Duration::from_secs(30);
 /// Without a device callback for this long, the link counts as asleep.
-const GAP: Duration = Duration::from_millis(500);
+pub(crate) const GAP: Duration = Duration::from_millis(500);
 
 /// Whether a CoreAudio device UID is a Bluetooth output's: the headphones' address, then `:output`
 /// (`AA-BB-CC-DD-EE-FF:output`). cpal does not report the transport type, and asking CoreAudio for
@@ -194,6 +194,14 @@ fn run_keeper<S>(outputs: &Receiver<Output>, keep: Duration, mut open: impl FnMu
     }
 }
 
+/// Times of device callbacks from `from` until just before they have woken the headphones, close
+/// enough together that these do not fall asleep.
+#[cfg(test)]
+pub(crate) fn callbacks_until_awake(from: Duration) -> impl Iterator<Item = Duration> {
+    let last = from + WAKE - Duration::from_millis(1);
+    std::iter::successors(Some(from), |t| Some(*t + GAP / 2)).take_while(move |t| *t < last).chain([last])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -218,21 +226,24 @@ mod tests {
     #[test]
     fn headphones_wake_once_and_sleep_after_a_pause() {
         let link = Link::new(|_| None::<()>, |()| true);
-        let gate = |at: u64| link.gate_at("a", ms(at));
-        let first = gate(0);
-        for t in (0..800).step_by(10) {
-            assert!(!first.tick(ms(t)), "still waking at {t} ms");
+        let gate = |at: Duration| link.gate_at("a", at);
+        let first = gate(ms(0));
+        for t in callbacks_until_awake(ms(0)) {
+            assert!(!first.tick(t), "still waking at {t:?}");
         }
-        assert!(first.tick(ms(800)));
-        assert!(gate(1_200).tick(ms(1_200)), "another stream takes over within moments: still awake");
+        assert!(first.tick(WAKE));
+        let next = WAKE + GAP - ms(1);
+        assert!(gate(next).tick(next), "another stream takes over within moments: still awake");
         // nothing was sent for longer: asleep, and they have to wake again
-        let late = gate(2_000);
-        for t in [2_000, 2_400] {
-            assert!(!late.tick(ms(t)), "waking again at {t} ms");
+        let asleep = next + GAP + ms(1);
+        let late = gate(asleep);
+        for t in callbacks_until_awake(asleep) {
+            assert!(!late.tick(t), "waking again at {t:?}");
         }
-        assert!(late.tick(ms(2_800)));
-        assert!(gate(2_800).tick(ms(2_800)), "the same headphones");
-        assert!(!link.gate_at("b", ms(2_800)).tick(ms(2_800)), "other headphones are asleep");
+        let awake = asleep + WAKE;
+        assert!(late.tick(awake));
+        assert!(gate(awake).tick(awake), "the same headphones");
+        assert!(!link.gate_at("b", awake).tick(awake), "other headphones are asleep");
     }
 
     /// The silent stream on the headphones used before still runs when others are chosen.
@@ -240,16 +251,18 @@ mod tests {
     fn a_stream_on_other_headphones_wakes_only_its_own() {
         let link = Link::new(|_| None::<()>, |()| true);
         let old = link.gate_at("a", ms(0));
-        for t in (0..=1_000).step_by(100) {
-            old.tick(ms(t));
+        for t in callbacks_until_awake(ms(0)) {
+            old.tick(t);
         }
-        let new = link.gate_at("b", ms(1_050));
-        assert!(old.tick(ms(1_100)));
-        assert!(!new.tick(ms(1_300)));
-        old.tick(ms(1_400));
-        assert!(!new.tick(ms(1_700)));
-        assert!(!new.tick(ms(2_050)), "750 ms after its first callback the new headphones still wake");
-        assert!(new.tick(ms(2_100)));
+        assert!(old.tick(WAKE));
+        let new = link.gate_at("b", WAKE);
+        // the first callback of the new stream comes a while after it opened
+        let first = WAKE + GAP / 2;
+        for t in callbacks_until_awake(first) {
+            assert!(old.tick(t));
+            assert!(!new.tick(t), "{:?} after their first callback the new headphones still wake", t - first);
+        }
+        assert!(new.tick(first + WAKE));
     }
 
     #[test]
@@ -262,12 +275,13 @@ mod tests {
         assert!(!silent.waking(limit), "a device that never calls back is not waited for");
 
         let started = link.gate_at("b", ms(0));
-        started.tick(ms(0));
-        assert!(started.waking(ms(0)));
-        started.tick(ms(400));
-        assert!(started.tick(ms(800)));
-        assert!(!started.waking(ms(800)));
-        assert!(!started.waking(ms(1_500)), "a stream that played does not wait after a gap");
+        for t in callbacks_until_awake(ms(0)) {
+            started.tick(t);
+            assert!(started.waking(t));
+        }
+        assert!(started.tick(WAKE));
+        assert!(!started.waking(WAKE));
+        assert!(!started.waking(WAKE + GAP + ms(1)), "a stream that played does not wait after a gap");
     }
 
     /// A stand-in for the silent stream; `true` = it still plays.

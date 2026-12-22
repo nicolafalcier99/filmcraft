@@ -840,6 +840,7 @@ fn open_scrub(hw: &AudioHardwarePrefs, document_rate: Option<u32>, fill: Fill, l
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::wireless::{GAP, WAKE, callbacks_until_awake};
     use cpal::Sample;
 
     #[test]
@@ -939,16 +940,16 @@ mod tests {
                 *sample = next;
             }
         }));
-        let render = |at: Option<u64>| {
+        let render = |at: Option<Duration>| {
             let mut buf = [9.0_f32; 4];
-            render_at(at.map(|t| (&gate, ms(t))), &fill, &mut buf, 2, &played, &health);
+            render_at(at.map(|t| (&gate, t)), &fill, &mut buf, 2, &played, &health);
             (buf, played.load(Ordering::SeqCst))
         };
-        for t in [0, 400, 790] {
-            assert_eq!(render(Some(t)), ([0.0; 4], 0), "silence at {t} ms, and the clock stands still");
+        for t in callbacks_until_awake(ms(0)) {
+            assert_eq!(render(Some(t)), ([0.0; 4], 0), "silence at {t:?}, and the clock stands still");
         }
-        assert_eq!(render(Some(800)), ([1.0, 2.0, 3.0, 4.0], 2), "the sound starts at its first sample");
-        assert_eq!(render(Some(1_400)), ([5.0, 6.0, 7.0, 8.0], 4), "a gap of 600 ms later on ends nothing");
+        assert_eq!(render(Some(WAKE)), ([1.0, 2.0, 3.0, 4.0], 2), "the sound starts at its first sample");
+        assert_eq!(render(Some(WAKE + GAP + ms(1))), ([5.0, 6.0, 7.0, 8.0], 4), "a longer gap later on ends nothing");
         assert_eq!(render(None), ([9.0, 10.0, 11.0, 12.0], 6), "a wired output never waits");
     }
 
