@@ -342,6 +342,36 @@ fn the_timeline_comes_back_as_it_was_set_up() {
     let _ = std::fs::remove_dir_all(&data);
 }
 
+/// Boost Quiet Audio Waveforms was once kept in the Timeline's setup: switched on there, it is on in the preferences
+/// after the first start, the rest of the setup comes back, and switched off since, the old file does not switch it on.
+#[test]
+fn the_waveform_boost_of_an_earlier_setup_is_carried_over_once() {
+    let boosted = |d: &mut Driver| d.app().session.prefs.timeline.boost_quiet_waveforms;
+    for on in [true, false] {
+        let data = data_dir(&format!("waveform-boost-{on}"));
+        std::fs::write(data.join("timeline.json"), json!({"split": 0.25, "boostedWaveforms": on}).to_string()).unwrap();
+        // the app reads its preferences from the file before the window opens
+        let start = || {
+            let mut session = demo_session();
+            session.prefs_path = Some(data.join("preferences.json"));
+            session.prefs = filmcraft_engine::autosave::Preferences::load(&data.join("preferences.json"));
+            let mut d = Driver::open(session, builder());
+            d.frames(3);
+            d
+        };
+        let mut d = start();
+        assert_eq!(boosted(&mut d), on);
+        assert_eq!(d.app().ui.timeline.split, 0.25);
+        drop(d);
+        let mut d = start();
+        assert_eq!(boosted(&mut d), on, "it is kept");
+        d.menu("view.boostQuietWaveforms", json!({"on": false}));
+        drop(d);
+        assert!(!boosted(&mut start()), "off stays off");
+        let _ = std::fs::remove_dir_all(&data);
+    }
+}
+
 /// The graphs of Effect Controls keep the height someone gave them, the value graphs apart from the velocity graphs.
 #[test]
 fn the_height_of_the_keyframe_graphs_comes_back() {

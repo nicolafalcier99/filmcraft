@@ -773,6 +773,41 @@ fn saved_sets_leave_ctrl_m_to_export_off_macos() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The keys a saved or an imported set gives a command under its earlier id run the command under its id today, also in
+/// the sets not in use; a key the set already gives today's id stays.
+#[test]
+fn a_saved_set_keeps_the_keys_of_a_renamed_command() {
+    let (earlier, today) = ("view.boostQuietAudioWaveforms", "view.boostQuietWaveforms");
+    let with_boost = |mut s: Shortcuts| {
+        s.register_external(vec![CommandInfo::new(today, "Boost Quiet Audio Waveforms", &["View"], None)]);
+        s
+    };
+    let dir = temp_dir("renamed-command");
+    write_profiles(
+        &dir,
+        &[("Both", &[(earlier, &["Cmd+Alt+F7"]), (today, &["Cmd+Alt+F8"])]), ("Other", &[(earlier, &["Cmd+Alt+F6"])]), ("Mine", &[(earlier, &["Cmd+Alt+F9"])])],
+    );
+    let start = || {
+        let mut s = Shortcuts::for_platform(Platform::Mac);
+        s.set_dir(&dir);
+        with_boost(s)
+    };
+    // the second start reads what the first one saved
+    for mut s in [start(), start()] {
+        assert_eq!(s.primary(today), Some(norm("Cmd+Alt+F9")));
+        s.load_preset("Other").unwrap();
+        assert_eq!(s.primary(today), Some(norm("Cmd+Alt+F6")));
+        s.load_preset("Both").unwrap();
+        assert_eq!(s.for_command(today), [(norm("Cmd+Alt+F8"), None)]);
+        s.load_preset("Mine").unwrap();
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let mut s = with_boost(Shortcuts::for_platform(Platform::Mac));
+    s.import_text(&set_json("Imported", &[(earlier, &["Cmd+Alt+F5"])])).unwrap();
+    assert_eq!(s.primary(today), Some(norm("Cmd+Alt+F5")));
+}
+
 /// Telling the first keys leaves the ones after them pending, and asking for more than there are is fine.
 #[test]
 fn take_dropped_first_leaves_later_keys_pending() {

@@ -152,9 +152,18 @@ impl FilmcraftApp {
     pub(super) fn keep_timeline_setup(&mut self, pointer_down: bool, time: f64, closing: bool) -> Option<f64> {
         let path = |app: &Self| app.session.prefs_path.as_ref().and_then(|p| p.parent()).map(|d| d.join(state::TimelineSetup::FILE));
         if self.timeline_setup.is_none() {
-            let saved = state::TimelineSetup::load(&path(self)?);
+            let file = path(self)?;
+            let mut saved = state::TimelineSetup::load(&file);
             saved.show(&mut self.ui.timeline, &mut self.ui.extras);
             self.ui.graph_heights = saved.graph_heights;
+            if std::mem::take(&mut saved.earlier_waveform_boost) {
+                // the file is written without the switch once the preference has it, so it is carried over only once
+                let mut prefs = self.session.prefs.clone();
+                prefs.timeline.boost_quiet_waveforms = true;
+                if let Err(e) = self.session.set_prefs(prefs).and_then(|()| saved.save(&file)) {
+                    self.ui.status = format!("saving the Timeline's setup: {e}");
+                }
+            }
             self.timeline_setup = Some(saved);
             return None;
         }

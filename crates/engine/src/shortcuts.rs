@@ -381,11 +381,12 @@ struct LegacyBinding {
     panel: Option<String>,
 }
 
-/// The id an earlier version's file names, today.
+/// The id today of the command an earlier version's file or saved set calls `id`.
 fn legacy_id(id: &str) -> &str {
     match id {
         "projectPanel.thumbnailLarger" => "mediaBin.zoom_in",
         "projectPanel.thumbnailSmaller" => "mediaBin.zoom_out",
+        "view.boostQuietAudioWaveforms" => "view.boostQuietWaveforms",
         _ => id,
     }
 }
@@ -674,8 +675,9 @@ impl Shortcuts {
                 Err(_) => return Ok((text.to_owned(), Vec::new())),
             },
         };
+        let renamed = self.rename_commands(&mut profiles);
         let dropped = self.drop_control_keys(&mut profiles);
-        if !converted && dropped.is_empty() {
+        if !converted && !renamed && dropped.is_empty() {
             return Ok((text.to_owned(), dropped));
         }
         Ok((profiles.export(&name, &self.builtins).map_err(|e| e.to_string())?, dropped))
@@ -697,9 +699,11 @@ impl Shortcuts {
         self.dropped.drain(..count).collect()
     }
 
-    /// [`Self::drop_control_keys`] on every saved set, the ones not in use too, kept for [`Self::take_dropped`]; returns the keys taken out.
+    /// [`Self::rename_commands`] and [`Self::drop_control_keys`] on every saved set, the ones not in use too; returns the
+    /// keys taken out, which are kept for [`Self::take_dropped`].
     fn clean_sets(&mut self) -> Vec<DroppedKey> {
         let mut profiles = std::mem::take(&mut self.profiles);
+        self.rename_commands(&mut profiles);
         let dropped = self.drop_control_keys(&mut profiles);
         self.profiles = profiles;
         for key in &dropped {
@@ -710,6 +714,35 @@ impl Shortcuts {
             }
         }
         dropped
+    }
+
+    /// Moves the keys a custom set holds under a command's earlier id to its id today ([`legacy_id`]); where a set has
+    /// both, today's stay. Returns whether a set changed.
+    fn rename_commands(&self, profiles: &mut Profiles) -> bool {
+        let is_earlier = |key: &str| legacy_id(key) != key;
+        let sets: Vec<(String, Overrides)> =
+            profiles.sets().iter().filter(|(_, o)| o.iter().any(|(key, _)| is_earlier(key))).map(|(n, o)| (n.clone(), o.clone())).collect();
+        if sets.is_empty() {
+            return false;
+        }
+        let active = profiles.active_name(&self.builtins).to_string();
+        for (set, mut overrides) in sets {
+            let earlier: Vec<String> = overrides.iter().map(|(key, _)| key).filter(|key| is_earlier(key)).map(str::to_string).collect();
+            for key in earlier {
+                let today = legacy_id(&key);
+                if let Some(keys) = overrides.remove(&key)
+                    && overrides.get(today).is_none()
+                {
+                    overrides.insert(today, keys);
+                }
+            }
+            if let Err(e) = profiles.save_as(&set, overrides, &self.builtins) {
+                log::warn!("keyboard shortcut set `{set}`: {e}");
+            }
+        }
+        // saving a set selects it
+        let _ = profiles.select(&active, &self.builtins);
+        true
     }
 
     /// Off macOS, takes a Mac Control key out of each custom set where the set has the same key as a Command key of

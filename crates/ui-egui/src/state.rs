@@ -251,6 +251,10 @@ pub struct TimelineSetup {
     /// The heights of Effect Controls' graphs, [`UiState::graph_heights`]; not written while they are the standard ones.
     #[serde(skip_serializing_if = "standard_heights")]
     pub graph_heights: [f32; 2],
+    /// View ▸ Boost Quiet Audio Waveforms as earlier versions kept it, here instead of in the preferences: read to be
+    /// carried over once, never written.
+    #[serde(rename = "boostedWaveforms", skip_serializing)]
+    pub earlier_waveform_boost: bool,
 }
 
 fn standard_heights(heights: &[f32; 2]) -> bool {
@@ -283,6 +287,7 @@ impl TimelineSetup {
             audio_between_frames: extras.audio_between_frames,
             source_patching: None,
             graph_heights: [0.0; 2],
+            earlier_waveform_boost: false,
         }
     }
 
