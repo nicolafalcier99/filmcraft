@@ -341,6 +341,28 @@ fn pasted_keyframes_without_the_blur_parameters_turn_the_blur_on() {
 }
 
 #[test]
+fn switching_uniform_scale_off_over_moving_scale_width_turns_the_blur_on() {
+    let mut s = demo();
+    for (id, c) in ["motion", "transform"].into_iter().zip(still_clips(&s, 2)) {
+        if id == "transform" {
+            s.execute("effects.apply", json!({"clips": [c], "effect": id})).unwrap();
+        }
+        let on = |s: &Session| if id == "motion" { blur(s, c).0 == Some(true) } else { transform_shutter(s, c).0 };
+        s.execute("effects.setParam", json!({"clip": c, "effect": id, "param": "uniform_scale", "value": true})).unwrap();
+        key(&mut s, c, id, "scale_width", 0.1, json!(100.0));
+        key(&mut s, c, id, "scale_width", 0.8, json!(150.0));
+        assert!(!on(&s), "{id}: Uniform Scale ignores Scale Width");
+        assert!(s.execute("clip.motionBlurOn", json!({"clips": [c]})).is_err(), "{id}: nothing moves");
+        let (steps, before) = (s.history.undo.len(), s.project.clone());
+        s.execute("effects.setParam", json!({"clip": c, "effect": id, "param": "uniform_scale", "value": false})).unwrap();
+        assert!(on(&s), "{id}");
+        assert_eq!(s.history.undo.len(), steps + 1);
+        s.undo();
+        assert_eq!(s.project, before, "{id}: one undo takes back both");
+    }
+}
+
+#[test]
 fn a_preset_that_makes_a_clip_move_turns_the_blur_on() {
     let (mut s, ids) = moving_clips();
     let motion = s.active_sequence().unwrap().find_item(ClipId(ids[0])).unwrap().1.effects.iter().position(|e| e.effect == "motion").unwrap();

@@ -144,11 +144,12 @@ returns `{"removed": true}` or `{"removed": false}` (no keyframe sat exactly at 
 (0 to 360, 180). With the setting `timeline.motionBlurOnKeyframes` on (the default), the edit that makes a
 clip's Motion or a Transform effect move also turns its blur on, at `timeline.motionBlurAngle`; a blur that was
 set to `false` stays off. A `hold` keyframe jumps to the next one: that is no move, and never turns the blur on
-by itself. An effect pasted whole (`edit.paste` of an effect, `edit.pasteAttributes` with all of `motion` or
-with `effects`), and Motion pasted with `motion_blur` in its list of parameters, has the blur it has in the clip
-copied from, whatever the setting; a `motion` list without `motion_blur` that makes the clip move turns its blur
-on. Where the blur is on, Motion's shutter stays on one side of the jump, while Transform's mixes the places
-before and after it in a frame whose shutter is open across the jump. A drag (`merge`) counts as one edit.
+by itself, and nor do keyframes of `scale_width` while `uniform_scale` is on, which ignores them. An effect
+pasted whole (`edit.paste` of an effect, `edit.pasteAttributes` with all of `motion` or with `effects`), and
+Motion pasted with `motion_blur` in its list of parameters, has the blur it has in the clip copied from,
+whatever the setting; a `motion` list without `motion_blur` that makes the clip move turns its blur on. Where
+the blur is on, Motion's shutter stays on one side of the jump, while Transform's mixes the places before and
+after it in a frame whose shutter is open across the jump. A drag (`merge`) counts as one edit.
 `clip.motionBlurOn` (`{"clips": [id]?, "angle": deg?}`) turns it on for clips that already move: the given or
 selected ones, else every one on the sequence's unlocked tracks except those switched off by hand. `angle` goes
 into every clip it switches on; without it a clip keeps the angle it was given, or gets the setting's. A blur

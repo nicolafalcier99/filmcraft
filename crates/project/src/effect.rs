@@ -237,14 +237,17 @@ impl EffectInstance {
     pub fn jumps(&self) -> impl Iterator<Item = filmcraft_time::Tick> + '_ {
         self.placings().filter(|k| k[0].interp == crate::Interpolation::Hold).map(|k| k[1].time)
     }
-    /// The neighbouring keyframes of Motion or Transform that place the picture differently.
+    /// The neighbouring keyframes of Motion or Transform that place the picture differently. Scale Width places nothing
+    /// while Uniform Scale is on; not stored, that is on in Motion and off in Transform, as the renderer reads it.
     fn placings(&self) -> impl Iterator<Item = &[crate::Keyframe]> + '_ {
         let places: &[&str] = match self.effect.as_str() {
             "motion" => &["position", "scale", "scale_width", "rotation", "anchor"],
             "transform" => &["anchor", "position", "scale_height", "scale_width", "skew", "skew_axis", "rotation"],
             _ => &[],
         };
-        places.iter().filter_map(|id| self.params.get(*id)).flat_map(|p| p.keyframes.windows(2)).filter(|k| k[0].value != k[1].value)
+        let uniform = self.param("uniform_scale").and_then(|p| p.value.as_bool()).unwrap_or(self.effect == "motion");
+        let places = places.iter().filter(move |id| !(uniform && **id == "scale_width"));
+        places.filter_map(|id| self.params.get(*id)).flat_map(|p| p.keyframes.windows(2)).filter(|k| k[0].value != k[1].value)
     }
     pub fn is_animated(&self) -> bool {
         self.params.values().any(Param::is_animated) || self.masks.iter().any(Mask::is_animated)
@@ -1097,6 +1100,28 @@ mod tests {
         assert!(e.moves());
         e.param_mut("scale").unwrap().keyframes[1].interp = crate::Interpolation::Hold;
         assert!(!e.moves());
+    }
+
+    #[test]
+    fn scale_width_places_nothing_while_uniform_scale_is_on() {
+        use filmcraft_time::Tick;
+        for (id, missing) in [("motion", true), ("transform", false)] {
+            let mut e = find_effect(id).unwrap().instance();
+            let width = e.param_mut("scale_width").unwrap();
+            for (i, v) in [100.0, 150.0, 200.0].into_iter().enumerate() {
+                width.put_keyframe(Tick(i as i64), ParamValue::Float(v));
+            }
+            width.keyframes[0].interp = crate::Interpolation::Hold;
+            // on, off and not stored, which the renderer reads as on in Motion and as off in Transform
+            for (stored, uniform) in [(Some(true), true), (Some(false), false), (None, missing)] {
+                match stored {
+                    Some(on) => drop(e.params.insert("uniform_scale".into(), Param::new(ParamValue::Bool(on)))),
+                    None => drop(e.params.remove("uniform_scale")),
+                }
+                assert_eq!(e.moves(), !uniform, "{id}, Uniform Scale {stored:?}");
+                assert_eq!(e.jumps().count(), usize::from(!uniform), "{id}, Uniform Scale {stored:?}");
+            }
+        }
     }
 
     #[test]

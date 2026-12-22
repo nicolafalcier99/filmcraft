@@ -493,6 +493,11 @@ fn previews_are_named_for_the_motion_shutter_only_where_it_draws() {
     blur(s.clip(c), 180.0);
     assert_eq!(hash(&sharp(&s)), plain);
     assert_eq!(hash(&s), plain, "or that only jumps");
+    let (mut s, c) = column(20, &[(0, 32.0)]);
+    motion(s.clip(c), "scale_width", ramp(&[(0, 100.0), (24, 150.0)]));
+    let plain = hash(&s);
+    blur(s.clip(c), 180.0);
+    assert_eq!(hash(&s), plain, "or whose Scale Width moves under Uniform Scale");
     // Transform's note of a shutter switched off by hand draws nothing either
     let (mut s, c) = transform_scene(&[(0, 40.0), (48, 280.0)]);
     let transform = s.clip(c).effect_mut("transform").unwrap();
