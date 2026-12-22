@@ -119,12 +119,14 @@ fn from_effect(effect: &shared::EffectInstance) -> Result<film::EffectInstance, 
         })
         .collect::<Result<_, serde_json::Error>>()?;
     let ext: serde_json::Value = effect.ext.as_deref().and_then(|s| serde_json::from_str(s).ok()).unwrap_or_else(|| serde_json::json!({}));
-    // the whole curves, unless another program has moved the keyframes since
+    // the whole curves, unless another program has changed the keyframes since
     let curves = ext.get("curves").and_then(|v| std::collections::BTreeMap::<String, film::Param>::deserialize(v).ok()).unwrap_or_default();
     for (name, curve) in curves {
         if let Some(param) = params.get_mut(&name) {
             let was = with_shared_keyframes(&curve);
-            let same = |a: &film::Keyframe, b: &film::Keyframe| (a.time, &a.value, a.interp) == (b.time, &b.value, b.interp);
+            // all that the shared keyframes hold
+            let held = |k: &film::Keyframe| (k.time, k.value.clone(), k.interp, k.in_influence, k.out_influence);
+            let same = |a: &film::Keyframe, b: &film::Keyframe| held(a) == held(b);
             if was.keyframes.len() == param.keyframes.len() && was.keyframes.iter().zip(&param.keyframes).all(|(a, b)| same(a, b)) {
                 *param = curve;
             }

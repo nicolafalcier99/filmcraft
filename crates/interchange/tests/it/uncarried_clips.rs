@@ -252,6 +252,53 @@ fn an_xml_export_says_that_the_shape_of_a_curve_is_left_out() {
     }
 }
 
+/// Another program that changes a keyframe in the exported file, its time, its value or how far a limb reaches, gets what
+/// it wrote: the curve kept beside the keyframes is for keyframes that nobody has touched.
+#[test]
+fn a_keyframe_edited_in_an_exported_file_is_the_one_that_comes_in() {
+    use filmcraft_project::{Interpolation, Param};
+    use serde_json::{Value, json};
+    let (mut p, s) = project_with_a_title();
+    let clip = p.sequence(s).unwrap().video_tracks[0].items[0].id;
+    let scale = p.sequence_mut(s).unwrap().find_item_mut(clip).unwrap().1.effect_mut("motion").unwrap().param_mut("scale").unwrap();
+    for (frame, value) in [(0, 50.0), (12, 80.0), (24, 60.0)] {
+        scale.put_keyframe(RATE.tick_of(frame), ParamValue::Float(value));
+    }
+    scale.set_interpolation(1, Interpolation::Bezier);
+    let scale = scale.clone();
+    assert!(scale.keyframes[1].out_slope.is_some(), "the premise: a curve the shared keyframes leave out");
+    let (bytes, _) = export_report(&p, s, Format::Otio);
+
+    /// The keyframes of the Scale of the first Motion effect in `value` that has any, as other programs read them.
+    fn keyframes(value: &mut Value) -> Option<&mut Vec<Value>> {
+        let found = value.pointer("/params/scale/keyframes").and_then(Value::as_array).is_some_and(|keys| !keys.is_empty());
+        if found {
+            return value.pointer_mut("/params/scale/keyframes")?.as_array_mut();
+        }
+        match value {
+            Value::Object(map) => map.values_mut().find_map(keyframes),
+            Value::Array(list) => list.iter_mut().find_map(keyframes),
+            _ => None,
+        }
+    }
+    let come_in = |name: &str, new: Option<Value>| -> Param {
+        let mut file: Value = serde_json::from_slice(&bytes).unwrap();
+        if let Some(new) = new {
+            let key = &mut keyframes(&mut file).expect("the keyframes")[1];
+            assert!(key.get(name).is_some(), "{key}");
+            key[name] = new;
+        }
+        let (back, _) = import(&serde_json::to_vec(&file).unwrap(), Format::Otio, None).unwrap();
+        let clips = back.project.sequences().filter_map(|i| i.as_sequence()).flat_map(|q| &q.video_tracks).flat_map(|t| &t.items);
+        clips.filter_map(|it| it.effect("motion")?.param("scale")).find(|p| p.is_animated()).expect("the move").clone()
+    };
+    assert_eq!(come_in("", None), scale, "untouched, the whole curve");
+    let time = RATE.tick_of(15);
+    assert_eq!(come_in("time", Some(json!(time.0))).keyframes[1].time, time);
+    assert_eq!(come_in("out_influence", Some(json!(0.75))).keyframes[1].out_influence, 0.75);
+    assert_eq!(come_in("in_influence", Some(json!(0.75))).keyframes[1].in_influence, 0.75);
+}
+
 #[test]
 fn an_xml_export_counts_the_blurred_clips_of_the_nested_sequences_it_writes() {
     let (mut p, inner) = project_with_a_title();
