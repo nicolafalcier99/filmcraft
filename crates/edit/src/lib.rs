@@ -1615,7 +1615,7 @@ pub fn rate_stretch_items(seq: &mut Sequence, clips: &[ClipId], edge: Edge, delt
         let x = clamp_rate_stretch(seq, *c, edge, d, ctx)?;
         if x.0.signum() != d.0.signum() {
             d = Tick::ZERO;
-        } else if x.abs() < d.abs() {
+        } else if x.0.saturating_abs() < d.0.saturating_abs() {
             d = x;
         }
     }
@@ -1783,14 +1783,16 @@ pub fn rate_stretch_group(seq: &mut Sequence, clips: &[ClipId], lead: ClipId, ed
                 })
             })
     };
+    // the dragged clip's length once its edge has moved by `d`; a script can send any `delta`
+    let span_at = |d: Tick| match edge {
+        Edge::Out => Tick(lead_len.0.saturating_add(d.0)),
+        Edge::In => Tick(lead_len.0.saturating_sub(d.0)),
+    };
     let min_duration = ctx.min_duration;
     let plan = |d: Tick| -> Option<Vec<(ClipId, Tick, Tick)>> {
         #[cfg(test)]
         GROUP_STRETCH_TRIES.with(|n| n.set(n.get() + 1));
-        let span = match edge {
-            Edge::Out => lead_len + d,
-            Edge::In => lead_len - d,
-        };
+        let span = span_at(d);
         if span <= Tick::ZERO {
             return None;
         }
@@ -1826,25 +1828,22 @@ pub fn rate_stretch_group(seq: &mut Sequence, clips: &[ClipId], lead: ClipId, ed
             #[cfg(test)]
             GROUP_STRETCH_TRIES.with(|n| n.set(n.get() + 1));
             let d = toward(k);
-            let span = match edge {
-                Edge::Out => lead_len + d,
-                Edge::In => lead_len - d,
-            };
+            let span = span_at(d);
             span > Tick::ZERO && clear(&place_all(span))
         };
-        let (mut lo, mut hi) = (0_i64, want.abs());
+        let (mut lo, mut hi) = (0_i64, want.saturating_abs());
         while lo < hi {
-            let mid = lo + (hi - lo + 1) / 2;
+            let mid = hi - (hi - lo) / 2;
             if ahead(mid) { lo = mid } else { hi = mid - 1 }
         }
         (1..=lo).rev().find_map(|k| plan(toward(k)))
     } else {
-        let (mut lo, mut hi) = (0_i64, want.abs());
+        let (mut lo, mut hi) = (0_i64, want.saturating_abs());
         if plan(toward(hi)).is_some() {
             lo = hi;
         }
         while lo < hi {
-            let mid = lo + (hi - lo + 1) / 2;
+            let mid = hi - (hi - lo) / 2;
             if plan(toward(mid)).is_some() { lo = mid } else { hi = mid - 1 }
         }
         if lo == 0 { None } else { plan(toward(lo)) }

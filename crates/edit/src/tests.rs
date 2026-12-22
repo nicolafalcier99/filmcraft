@@ -2216,3 +2216,32 @@ fn a_group_rate_stretch_gives_a_split_linked_pair_one_speed() {
         fx.seq.check().unwrap();
     }
 }
+
+/// The furthest `delta` a script can send, either way: a block of sounds stops at its limits (one frame, the start of the
+/// sequence, the clip before or after it) instead of overflowing, as does a clip stretched alone. Each clip of the block
+/// stretches from its own fixed end, so there is room between them.
+#[test]
+fn a_rate_stretch_takes_the_largest_delta_there_is() {
+    for (edge, delta) in [(Edge::Out, i64::MIN), (Edge::Out, i64::MAX), (Edge::In, i64::MIN), (Edge::In, i64::MAX)] {
+        for block in [true, false] {
+            let mut fx = Fx::new();
+            let a1 = fx.a(0);
+            let first = fx.put(a1, 10, 24, 0);
+            let second = fx.put(a1, 50, 24, 0);
+            fx.put(a1, 90, 24, 0);
+            let lead = if edge == Edge::Out { second } else { first };
+            let mut n = fx.next;
+            let ctx = &mut Fx::ctx(&mut n);
+            if block {
+                rate_stretch_group(&mut fx.seq, &[first, second], lead, edge, Tick(delta), ctx).unwrap();
+            } else {
+                rate_stretch_items(&mut fx.seq, &[lead], edge, Tick(delta), ctx).unwrap();
+            }
+            fx.seq.check().unwrap();
+            let grows = (edge == Edge::Out) == (delta > 0);
+            let (_, it) = fx.seq.find_item(lead).unwrap();
+            assert_eq!(it.duration > f(24), grows, "{edge:?} by {delta}, block {block}: {:?}", it.duration);
+            assert!(it.start >= Tick::ZERO && it.end() <= f(90), "{edge:?} by {delta}, block {block}: {:?} to {:?}", it.start, it.end());
+        }
+    }
+}
