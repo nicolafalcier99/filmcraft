@@ -5392,6 +5392,8 @@ fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
         s.history.merge_key = None;
     }
     let mut blur = crate::motion_blur::NewMoves::of(s, c, label, merge.as_deref());
+    // the clip as the drag began, for the value a moved keyframe had then
+    let start = if op == "move" { s.clip_before_step(c, label, merge.as_deref()).cloned() } else { None };
     let reply = s.edit_sequence_as(label, merge.as_deref(), |q, _, _| {
         let mut reply = Value::Null;
         let (_, it) = q.find_item_mut(c).ok_or(filmcraft_edit::EditError::NoItem(c))?;
@@ -5432,6 +5434,7 @@ fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
             }
         };
         let fill_alpha = mask.is_none() && e.effect == "lens_distortion" && pid == "fill_alpha";
+        let start = start.as_ref().and_then(|it| crate::param_target::read_before(it, index, &e.effect, mask, &pid));
         crate::param_target::edit(e, mask, &pid, |prm| match op {
             "add" => {
                 // toggle: remove the keyframe on the playhead's frame, else add one
@@ -5468,9 +5471,15 @@ fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
                 let from = mtime.ok_or_else(|| bad("keyframe", "need `mediaTime`"))?;
                 let to = to.ok_or_else(|| bad("keyframe", "need `to`"))?;
                 if prm.has_keyframe_at(from) {
+                    // An imported timeline can carry a value outside the range. A keyframe moved in time brings the one
+                    // it has, or had as the drag began, and keeps it; only a new value is held to the range.
+                    let kept = p.get("value").and_then(|v| json_to_param(&prm.value, v)).filter(|v| {
+                        let began = start.as_ref().is_some_and(|start| start.keyframes.iter().any(|k| k.value == *v));
+                        began || prm.keyframes.iter().any(|k| k.time == from && k.value == *v)
+                    });
                     prm.move_keyframe(from, to);
                     if let Some(v) = p.get("value") {
-                        prm.set_at(to, allowed(&prm.value, v)?);
+                        prm.set_at(to, kept.map_or_else(|| allowed(&prm.value, v), Ok)?);
                     }
                 }
                 Ok(())

@@ -12,7 +12,7 @@ use filmcraft_project::{ItemId, Project};
 use filmcraft_render::SourceProvider;
 use serde_json::json;
 
-use crate::media_test_util::{frame_rgba, make_movie, psnr, session_with, tmp_dir};
+use crate::media_test_util::{frame_rgba, make_movie, make_movie_at, psnr, session_with, tmp_dir};
 use crate::{Services, Session};
 
 const W: u32 = 160;
@@ -114,6 +114,86 @@ fn a_project_brought_back_knows_a_changed_file_as_it_was_last_read() {
         assert_eq!(m.last_read.as_ref().and_then(|r| r.identity), now, "{way}: as its record does");
         assert_eq!(refresh(&mut s), json!({"refreshed": []}), "{way}: nothing is left to read");
     }
+}
+
+/// The start timecode set with Modify Timecode is the user's and not the file's: a read of the file leaves it, in the
+/// project open at the time and in those the history brings back. All else is as the file is now, also the timecode of
+/// the project from before Modify Timecode and the one Reset goes back to.
+#[test]
+fn a_timecode_set_by_hand_outlives_a_read_of_the_file() {
+    let root = tmp_dir("watch-timecode");
+    let a = root.join("a.mxf");
+    let write = |frames, start| {
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        make_movie_at(&a, DemoScene::Aurora, W, H, filmcraft_time::FrameRate::FPS_24, frames, start);
+    };
+    let set = |s: &mut Session, item: ItemId| drop(s.execute("clip.modifyTimecode", json!({"item": item.0, "timecode": "01:00:00:00"})).unwrap());
+    const BY_HAND: Option<i64> = Some(86_400);
+    // with the file read while Modify Timecode is undone, while it is the last edit, and after a later edit
+    for (undone, later) in [(true, false), (false, false), (false, true)] {
+        let case = format!("undone {undone}, later edit {later}");
+        write(12, 100);
+        let (mut s, items, _) = session_with(&[&a]);
+        refresh(&mut s);
+        let now = |s: &Session| {
+            let m = s.project.item(items[0]).unwrap().as_media().unwrap();
+            (m.info.start_timecode, m.info.duration)
+        };
+        let (first, length) = now(&s);
+        assert_eq!(first, Some(100), "premise: the file has a timecode");
+        let new = filmcraft_time::Tick(length.0 * 2);
+        set(&mut s, items[0]);
+        assert_eq!(now(&s), (BY_HAND, length), "premise");
+        if later {
+            s.execute("markers.add", json!({"time": 0})).unwrap();
+        }
+        if undone {
+            s.undo();
+        }
+        write(24, 200);
+        assert_eq!(refresh(&mut s), json!({"refreshed": [items[0].0]}), "{case}");
+        if undone {
+            assert_eq!(now(&s), (Some(200), new), "{case}: the file's own");
+            s.redo();
+        }
+        assert_eq!(now(&s), (BY_HAND, new), "{case}");
+        if later {
+            s.undo();
+            assert_eq!(now(&s), (BY_HAND, new), "{case}: before the later edit");
+        }
+        s.undo();
+        assert_eq!(now(&s), (Some(200), new), "{case}: before Modify Timecode");
+        s.redo();
+        assert_eq!(now(&s), (BY_HAND, new), "{case}: Modify Timecode done again");
+        s.execute("clip.modifyTimecode", json!({"item": items[0].0, "reset": true})).unwrap();
+        assert_eq!(now(&s), (Some(200), new), "{case}: Reset goes to the file's timecode of now");
+    }
+}
+
+/// A link to another file takes that file's timecode in place of the one set by hand: from then on a read of the file
+/// brings its timecode, and Reset has no timecode of the file before to go back to.
+#[test]
+fn a_linked_files_timecode_is_not_one_set_by_hand() {
+    let root = tmp_dir("watch-timecode-link");
+    let (a, b) = (root.join("a.mxf"), root.join("b.mxf"));
+    let write = |path: &std::path::Path, frames, start| {
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        make_movie_at(path, DemoScene::Aurora, W, H, filmcraft_time::FrameRate::FPS_24, frames, start);
+    };
+    write(&a, 12, 100);
+    write(&b, 12, 300);
+    let (mut s, items, _) = session_with(&[&a]);
+    let item = items[0].0;
+    let start = |s: &Session| s.project.item(items[0]).unwrap().as_media().unwrap().info.start_timecode;
+    s.execute("clip.modifyTimecode", json!({"item": item, "timecode": "01:00:00:00"})).unwrap();
+    s.execute("media.relink", json!({"item": item, "path": b.to_string_lossy(), "force": true})).unwrap();
+    assert_eq!(start(&s), Some(300));
+    s.execute("clip.modifyTimecode", json!({"item": item, "reset": true})).unwrap();
+    assert_eq!(start(&s), Some(300), "Reset");
+    refresh(&mut s);
+    write(&b, 24, 400);
+    assert_eq!(refresh(&mut s), json!({"refreshed": [item]}));
+    assert_eq!(start(&s), Some(400), "read again");
 }
 
 #[test]

@@ -153,9 +153,10 @@ shows. A `value` replaces it; a coordinate of a point given as the playhead show
 With `"fromShown": true` (`effects.setParam`, `graphics.set`) `value` says where a drag or a step takes the shown value,
 and the keyframe's own value changes by as much. With `merge`, each call without `fromShown` is compared with what the
 playhead showed at the start of the undo step: a drag of one coordinate gives the other one, through the whole drag, as
-it was shown then. With `fromShown` and `merge` the way is counted from the start of the undo step, so every change of a
-drag says where the drag stands, not how far it went since the last one. The nudge, align, move, font size and leading
-commands always change that keyframe by their step.
+it was shown then. When the playhead moves during the drag, it gives the other one as the new frame shows it. With
+`fromShown` and `merge` the way is counted from the start of the undo step, so every change of a drag says where the drag
+stands, not how far it went since the last one. The nudge, align, move, font size and leading commands always change that
+keyframe by their step.
 
 `effects.setKeyframe` shapes the curve at a keyframe. Its `handle` is one limb: `side` (`in` or `out`, in media time),
 `length` (media ticks; left out, each limb keeps the length it has and only the slope changes), `slope` (the parameter's
@@ -172,6 +173,8 @@ becomes smooth, also a Bezier one of an old project whose flat limbs were made l
 
 X and Y of a point such as Motion's `position` are the parameters `position.x` and `position.y` in the keyframe commands.
 The first edit of one of them gives each its own keyframes, in the same undo step and without changing the move.
+A `keyframes` list that names `position` and one of its coordinates at the same time changes that keyframe once, as
+`position`: naming the coordinate too does not separate them.
 A keyframe where the path bends is split in X and in Y when its two limbs have different slopes there, so moving one limb
 leaves the other side of the keyframe alone.
 `effects.linkCoordinates` (`{"clip": id, "effect": n, "param": "position"}`) puts them back on one set; where the two had

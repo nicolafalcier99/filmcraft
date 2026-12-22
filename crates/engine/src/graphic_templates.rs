@@ -856,7 +856,7 @@ fn set_char_style(s: &mut Session, p: &Value) -> Result<Value> {
         None if clear => CharStyle::default(),
         None => return Err(bad("graphics.setCharStyle", "need `style` (or `clear`)")),
     };
-    let tl = s.playhead();
+    let (tl, rate) = (s.playhead(), s.sequence_rate());
     let (start, end) = (u64_p(p, "start").map(|v| v as usize), u64_p(p, "end").map(|v| v as usize));
     // A pointer gesture shares one undo step only within the same clip, layer and range.
     let merge = merge_key_p(p, || format!("graphics.setCharStyle:{}:{ei}:{start:?}:{end:?}", clip.0));
@@ -866,11 +866,11 @@ fn set_char_style(s: &mut Session, p: &Value) -> Result<Value> {
     let runs = s.edit_sequence_as("Character Style", merge.as_deref(), move |q, _, _| {
         let (_, it) = q.find_item_mut(clip).ok_or(filmcraft_edit::EditError::NoItem(clip))?;
         let mt = it.source_time_at(tl.clamp(it.start, it.end() - Tick(1)));
+        let n = graphic::styled_chars(&it.effects[ei], &it.key_clock(tl, rate), mt);
         let e = &mut it.effects[ei];
         if e.effect != graphic::TEXT_LAYER {
             return Err(bad("graphics.setCharStyle", "the layer is not a text layer"));
         }
-        let n = graphic::text_chars(e, mt);
         let (a, b) = (start.unwrap_or(0).min(n), end.unwrap_or(n).min(n));
         if a >= b {
             return Err(bad("graphics.setCharStyle", "empty character range"));

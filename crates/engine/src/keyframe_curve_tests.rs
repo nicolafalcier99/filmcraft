@@ -10,10 +10,15 @@ fn seconds(s: f64) -> Tick {
 
 /// The demo project and its first video clip, Position keyed at 0.5, 1 and 2 s of the clip.
 fn moving() -> (Session, ClipId) {
+    moving_through([[100.0, 200.0], [500.0, 300.0], [900.0, 250.0]])
+}
+
+/// [`moving`] through three other places.
+fn moving_through(places: [[f64; 2]; 3]) -> (Session, ClipId) {
     let mut s = Session::default();
     s.execute("file.openDemoProject", json!({})).unwrap();
     let it = s.active_sequence().unwrap().video_tracks[0].items[0].clone();
-    for (t, v) in [(0.5, [100.0, 200.0]), (1.0, [500.0, 300.0]), (2.0, [900.0, 250.0])] {
+    for (t, v) in [0.5, 1.0, 2.0].into_iter().zip(places) {
         let time = (it.start + seconds(t)).0;
         s.execute("effects.setParam", json!({"clip": it.id.0, "effect": "motion", "param": "position", "value": v, "keyframe": true, "time": time})).unwrap();
     }
@@ -309,6 +314,88 @@ fn keyframes_picked_in_position_and_in_x_and_y_move_as_one() {
     assert_eq!(moved["keyframes"].as_array().unwrap().len(), 3, "all three stay picked");
     s.execute("effects.deleteKeyframes", json!({"keyframes": moved["keyframes"]})).unwrap();
     assert_eq!((position(&s, clip).is_separated(), position(&s, clip).key_times().len()), (false, 2));
+}
+
+/// Named in the row of Position and in those of X and Y, a keyframe is changed once: a command does what it does to the
+/// keyframe of Position alone, also where the curve of X or Y alone would come out another way.
+#[test]
+fn a_keyframe_named_in_position_and_in_x_and_y_is_changed_once() {
+    let bezier = json!({"interpolation": "bezier"});
+    let cases = [
+        ("the way turns back", [[100.0, 200.0], [500.0, 300.0], [100.0, 500.0]], false, "effects.setInterpolation", bezier.clone()),
+        ("a copy", [[0.0, 0.0], [100.0, 0.0], [200.0, 0.0]], true, "effects.moveKeyframes", json!({"delta": seconds(0.5).0, "copy": true})),
+        ("past the next one", [[0.0, 0.0], [100.0, 0.0], [100.0, 100.0]], true, "effects.moveKeyframes", json!({"delta": seconds(1.5).0})),
+    ];
+    let mut wrong = Vec::new();
+    for (case, places, smooth, command, more) in cases {
+        let (mut s, clip) = moving_through(places);
+        let effect = item(&s, clip).effects.iter().position(|e| e.effect == "motion").unwrap();
+        let time = position(&s, clip).keyframes[1].time.0;
+        let with = |params: &[&str], more: &Value| {
+            let keys: Vec<Value> = params.iter().map(|param| json!({"clip": clip.0, "effect": effect, "param": param, "time": time})).collect();
+            let mut p = json!({"keyframes": keys});
+            p.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            p
+        };
+        if smooth {
+            s.execute("effects.setInterpolation", with(&["position"], &bezier)).unwrap();
+            assert!(position(&s, clip).limb(1, HandleSide::In).unwrap().slope > 0.0, "{case}: premise");
+        }
+        let before = position(&s, clip);
+        let alone = s.execute(command, with(&["position"], &more)).unwrap();
+        let expected = position(&s, clip);
+        assert_ne!(expected, before, "{case}: premise");
+        s.undo();
+        for rows in [["position", "position.x", "position.y"], ["position.y", "position.x", "position"]] {
+            let undo = s.history.undo.len();
+            let result = s.execute(command, with(&rows, &more)).unwrap();
+            if position(&s, clip) != expected {
+                wrong.push((case, rows, position(&s, clip).is_separated()));
+            }
+            assert_eq!(s.history.undo.len(), undo + 1);
+            if command == "effects.moveKeyframes" {
+                let picked: Vec<_> = result["keyframes"].as_array().unwrap().iter().map(|k| (k["param"].as_str().unwrap(), &k["time"])).collect();
+                assert_eq!(picked, rows.map(|row| (row, &alone["keyframes"][0]["time"])), "{case}: all stay picked");
+            }
+            s.undo();
+        }
+    }
+    assert!(wrong.is_empty(), "not as Position alone; the last field tells whether X and Y came apart: {wrong:#?}");
+}
+
+/// X named at a time at which Position is not gets a keyframe of its own, and a keyframe that is not there is refused
+/// also beside one that is.
+#[test]
+fn x_named_at_another_time_than_position_comes_apart() {
+    let (mut s, clip) = moving();
+    let effect = item(&s, clip).effects.iter().position(|e| e.effect == "motion").unwrap();
+    let keys: Vec<Tick> = position(&s, clip).key_times();
+    let named = |param: &str, time: Tick| json!({"clip": clip.0, "effect": effect, "param": param, "time": time.0});
+    let step = keys[1] - keys[0];
+    // the second keyframe of X makes room for the first one, which moves with Position's; Y's second one is replaced
+    for list in [
+        vec![named("position", keys[0]), named("position.x", keys[1])],
+        vec![named("position", keys[0]), named("position.x", keys[0]), named("position.x", keys[1])],
+    ] {
+        s.execute("effects.moveKeyframes", json!({"keyframes": list, "delta": step.0})).unwrap();
+        let lane = |axis| position(&s, clip).axis(axis).unwrap().keyframes.iter().map(|k| (k.time, k.value.as_f64().unwrap())).collect::<Vec<_>>();
+        assert!(position(&s, clip).is_separated());
+        assert_eq!(lane(Axis::X), [(keys[1], 100.0), (keys[1] + step, 500.0), (keys[2], 900.0)], "{list:?}");
+        assert_eq!(lane(Axis::Y), [(keys[1], 200.0), (keys[2], 250.0)], "{list:?}");
+        s.undo();
+    }
+
+    s.execute("effects.deleteKeyframes", json!({"keyframes": [named("position.x", keys[1])]})).unwrap();
+    let before = s.project.clone();
+    let list = json!([named("position", keys[1]), named("position.x", keys[1])]);
+    for (command, more) in
+        [("effects.setInterpolation", json!({"interpolation": "hold"})), ("effects.moveKeyframes", json!({"delta": 1})), ("effects.deleteKeyframes", json!({}))]
+    {
+        let mut p = json!({"keyframes": list});
+        p.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        assert!(s.execute(command, p).is_err(), "{command}: Y has a keyframe there, X has none");
+        assert_eq!(s.project, before);
+    }
 }
 
 /// Several keyframes changed by one command: one undo step and one change of the project, or none at all.

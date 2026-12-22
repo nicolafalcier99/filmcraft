@@ -472,6 +472,46 @@ fn a_drag_of_one_coordinate_keeps_the_other_one_where_the_keyframe_has_slopes() 
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// The sequence plays on while a field of X is dragged: Y, which moves by its own keyframes, gets none from the drag.
+#[test]
+fn a_drag_of_x_leaves_the_keyframes_of_y_while_the_playhead_moves() {
+    let properties_x = Control { id: "properties.motion.position.value.x", open: properties, ..*control("effectControls.motion.position.x") };
+    let mut wrong = Vec::new();
+    for control in CONTROLS.iter().filter(|c| c.id.ends_with("position.x")).chain([&properties_x]) {
+        let (mut d, clip) = Driver::keyed(control, 0);
+        let effect = d.item(clip).effects.iter().position(|e| e.effect == control.effect).unwrap();
+        let edit = d.app().session.edit_sequence("test", |q, _, _| {
+            let param = q.find_item_mut(ClipId(clip)).unwrap().1.effects[effect].param_mut("position").unwrap();
+            assert!(param.separate());
+            // X stands still past its last keyframe, Y goes on
+            let [x, y] = param.lanes_mut() else { panic!("X and Y") };
+            x.keyframes.truncate(1);
+            y.put_keyframe(y.keyframes[1].time + Tick(TICKS_PER_SECOND), ParamValue::Float(500.0));
+            Ok(())
+        });
+        edit.unwrap();
+        d.frames(2);
+        let lanes = |d: &Driver| d.param(clip, control).lanes().to_vec();
+        let (before, undo) = (lanes(&d), d.undo_len());
+        let (from, frame) = (d.grab(control), d.harness.state().session.sequence_rate().frame_duration());
+        d.push(egui::Event::PointerMoved(from));
+        d.button(from, true);
+        for i in 1..=6 {
+            d.push(egui::Event::PointerMoved(from + control.by * (i as f32 / 6.0)));
+            let next = d.harness.state().session.playhead() + frame;
+            d.app().session.set_playhead(next);
+            d.frames(1);
+        }
+        d.button(from + control.by, false);
+        d.frames(2);
+        let after = lanes(&d);
+        if after[1] != before[1] || after[0].keyframes.len() < 4 || d.undo_len() != undo + 1 {
+            wrong.push(format!("{}: X {:?}, Y {:?} from {:?}", control.id, after[0].keyframes, after[1].keyframes, before[1].keyframes));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 fn control(id: &str) -> &'static Control {
     CONTROLS.iter().find(|c| c.id == id).unwrap()
 }
@@ -524,4 +564,70 @@ fn typing_goes_on_into_the_keyframe_beside_the_frame() {
             assert_eq!(texts(&d), ["Old", "Olcd"], "at the caret, which stood behind the l");
         }
     }
+}
+
+/// The letters typed into the keyframe after the frame take styles as those that show on the frame, and keep them while
+/// the typing goes on after a change of the look.
+#[test]
+fn letters_typed_into_the_keyframe_beside_the_frame_take_and_keep_styles() {
+    let (mut d, clip) = Driver::keyed(control("gfxTemplates.control.scale"), 0);
+    let playhead = d.harness.state().session.playhead();
+    for (time, text) in [(playhead - Tick(TICKS_PER_SECOND / 4), "Old"), (playhead + Tick(TICKS_PER_SECOND / 250), "New")] {
+        d.exec("effects.setParam", json!({"clip": clip, "effect": "graphic_text", "param": "text", "time": time.0, "value": text, "keyframe": true}));
+    }
+    // the letters that are bold, of the text in the keyframe beside the frame
+    let bold = |d: &Driver| -> String {
+        let it = d.item(clip);
+        let e = it.effect("graphic_text").unwrap();
+        let ParamValue::Text(text) = &e.param("text").unwrap().keyframes[1].value else { panic!("no text") };
+        let runs = e.layer.as_ref().map_or(&[][..], |x| &x.runs[..]);
+        let is_bold = |i: usize| filmcraft_project::graphic_design::char_style_at(runs, i).faux_bold == Some(true);
+        text.chars().enumerate().map(|(i, c)| if is_bold(i) { c.to_ascii_uppercase() } else { c.to_ascii_lowercase() }).collect()
+    };
+    let select = |d: &mut Driver, anchor: usize, caret: usize| {
+        d.ok("ui.set", json!({"gfxEdit": {"clip": clip, "layer": 0, "caret": caret, "anchor": anchor}}));
+        d.frames(4);
+    };
+    let typed = |d: &mut Driver, text: &str| {
+        d.ok("ui.type", json!({"text": text}));
+        d.frames(2);
+    };
+    let press_bold = |d: &mut Driver| {
+        crate::support::reveal_in_panel(d, "graphics.prop.faux_bold");
+        d.ok("ui.click", json!({"id": "graphics.prop.faux_bold"}));
+        d.frames(3);
+    };
+    select(&mut d, 3, 3);
+    typed(&mut d, "a");
+    typed(&mut d, "b");
+    assert_eq!(bold(&d), "oldab");
+    select(&mut d, 4, 5);
+    press_bold(&mut d);
+    assert_eq!(bold(&d), "oldaB", "the last letter: {}", d.harness.state().ui.status);
+    press_bold(&mut d);
+    assert_eq!(bold(&d), "oldab", "the button shows it on, and takes it off");
+    select(&mut d, 0, 5);
+    press_bold(&mut d);
+    assert_eq!(bold(&d), "OLDAB", "every letter");
+    select(&mut d, 4, 5);
+    press_bold(&mut d);
+    select(&mut d, 0, 5);
+    press_bold(&mut d);
+    assert_eq!(bold(&d), "OLDAB", "one letter was not bold, so the button was off and styles them all");
+    press_bold(&mut d);
+    select(&mut d, 4, 5);
+    press_bold(&mut d);
+    // the editor's box is laid out with the styles of the letters it edits
+    let height = d.element("program.textEdit").unwrap()[3];
+    d.exec("graphics.setCharStyle", json!({"clip": clip, "layer": 0, "start": 4, "end": 5, "style": {"size": 400}}));
+    d.frames(2);
+    assert!(d.element("program.textEdit").unwrap()[3] > height * 1.5);
+    // a change of the look is a step of its own: the next letter goes on from the text it left
+    select(&mut d, 0, 0);
+    typed(&mut d, "x");
+    assert_eq!(bold(&d), "xoldaB");
+    d.exec("graphics.set", json!({"clip": clip, "layer": 0, "props": {"fill_color": "#ff0000"}}));
+    d.frames(2);
+    typed(&mut d, "y");
+    assert_eq!(bold(&d), "xyoldaB");
 }
