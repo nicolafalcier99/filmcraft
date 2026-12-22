@@ -1030,6 +1030,39 @@ fn a_preset_leaves_ducking_off_a_clip() {
     assert_eq!(*s.project, *before, "nothing changed");
 }
 
+/// A preset saved before the Hard Limiter had Link Channels plays its boost and ceiling as they were heard then, and the
+/// same after the project is saved and opened again.
+#[test]
+fn an_old_limiter_preset_sounds_the_same_after_the_project_is_reopened() {
+    let (mut s, _) = demo();
+    let clip = s.active_sequence().unwrap().audio_tracks[0].items[0].id;
+    let mut limiter = filmcraft_project::find_effect("hard_limiter").unwrap().instance();
+    limiter.params.remove("link");
+    limiter.param_mut("boost").unwrap().value = ParamValue::Float(-6.0);
+    limiter.param_mut("max").unwrap().value = ParamValue::Float(-30.0);
+    let file = json!({
+        "format": "filmcraft.effect-presets",
+        "version": 1,
+        "presets": [{"name": "old limiter", "source_duration": secs(10.0), "effects": [limiter]}],
+    });
+    s.presets.user = crate::presets::parse_file(file.to_string().as_bytes()).unwrap();
+    s.execute("presets.apply", json!({"preset": "old limiter", "clips": [clip.0]})).unwrap();
+
+    let levels = |it: &TrackItem| {
+        let fx = it.effect("hard_limiter").unwrap();
+        ["boost", "max"].map(|id| fx.param(id).unwrap().value.as_f64().unwrap())
+    };
+    assert_eq!(levels(&item(&s, clip)), [0.0, -24.0], "what the limiter played when the preset was saved");
+    set(&mut s, clip, |it| {
+        let limiter = it.effects.iter_mut().find(|e| e.effect == "hard_limiter").unwrap();
+        limiter.param_mut("boost").unwrap().value = ParamValue::Float(-6.0);
+    });
+    let sequence = s.state.active_sequence.unwrap();
+    let opened = filmcraft_format::decode(&filmcraft_format::encode(&s.project, false)).unwrap().project;
+    let reopened = opened.sequence(sequence).unwrap().find_item(clip).unwrap().1;
+    assert_eq!(levels(reopened), [-6.0, -24.0], "a boost set since is kept");
+}
+
 /// A preset that leaves a point "auto" (a reference preset without it) gives the clip the position
 /// a newly applied effect gets, through either apply command.
 #[test]

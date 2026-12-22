@@ -264,6 +264,28 @@ fn lossless_roundtrip_with_filmcraft_metadata() {
     assert_eq!(structure(&imp2.project, imp2.sequences[0], TrackKind::Video), structure(&p, s, TrackKind::Video));
 }
 
+/// An OTIO written before the Hard Limiter had Link Channels holds a boost and a ceiling that were not played as they
+/// say; one written since is kept as it is.
+#[test]
+fn a_limiter_of_an_old_file_comes_in_as_it_was_heard() {
+    let (mut p, s) = project();
+    let limiter = |saved_before_link: bool| {
+        let mut fx = filmcraft_project::find_effect("hard_limiter").unwrap().instance();
+        fx.param_mut("boost").unwrap().value = ParamValue::Float(-6.0);
+        fx.param_mut("max").unwrap().value = ParamValue::Float(-30.0);
+        if saved_before_link {
+            fx.params.remove("link");
+        }
+        fx
+    };
+    p.sequence_mut(s).unwrap().audio_tracks[0].items[0].effects.extend([limiter(true), limiter(false)]);
+    let (imp, _, _) = roundtrip(&p, s, Format::Otio, &ExportOptions::default());
+    let clip = &imp.project.sequence(only_seq(&imp)).unwrap().audio_tracks[0].items[0];
+    let levels: Vec<_> =
+        clip.effects.iter().filter(|e| e.effect == "hard_limiter").map(|e| ["boost", "max"].map(|id| e.param(id).unwrap().value.as_f64().unwrap())).collect();
+    assert_eq!(levels, [[0.0, -24.0], [-6.0, -30.0]]);
+}
+
 #[test]
 fn collections_and_bare_tracks() {
     let one = r#"{"OTIO_SCHEMA": "SerializableCollection.1", "name": "Bundle", "children": [

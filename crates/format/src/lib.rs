@@ -138,15 +138,6 @@ fn check_item(item: &filmcraft_project::ProjectItem) -> Result<(), FormatError> 
     }
 }
 
-/// Bring the value and the keyframes of `param` into `lowest..=highest`.
-fn clamp_numbers(param: &mut filmcraft_project::Param, lowest: f64, highest: f64) {
-    use filmcraft_project::ParamValue::Float;
-    let outside = |value: &filmcraft_project::ParamValue| matches!(value, Float(v) if *v < lowest || *v > highest);
-    if outside(&param.value) || param.keyframes.iter().any(|key| outside(&key.value)) {
-        param.map_values(|value| if let Float(v) = value { Float(v.clamp(lowest, highest)) } else { value });
-    }
-}
-
 /// Refuse only values that would overflow or exhaust memory later (`Sequence::check_bounds`);
 /// structural rules such as overlaps are left to the editor, so projects that open today still open.
 fn validate_loaded(mut loaded: Loaded) -> Result<Loaded, FormatError> {
@@ -179,20 +170,10 @@ fn validate_loaded(mut loaded: Loaded) -> Result<Loaded, FormatError> {
             }
             filmcraft_project::ItemKind::Sequence(sequence) => {
                 let sequence = std::sync::Arc::make_mut(sequence);
-                // Old Hard Limiters always shared gain. Materialize the switch so it can also be edited. They also
-                // played a boost only from 0 to 24 dB and a ceiling only down to -24 dB, whatever the project held:
-                // keep what was heard.
                 let tracks = sequence.audio_tracks.iter_mut().chain(&mut sequence.submix_tracks);
                 let effects = tracks.flat_map(|track| track.effects.iter_mut().chain(track.items.iter_mut().flat_map(|clip| &mut clip.effects)));
                 for fx in effects.chain(&mut sequence.master_effects) {
-                    if fx.effect == "hard_limiter" && !fx.params.contains_key("link") {
-                        fx.params.insert("link".into(), filmcraft_project::Param::new(filmcraft_project::ParamValue::Bool(true)));
-                        for (id, lowest, highest) in [("boost", 0.0, 24.0), ("max", -24.0, 0.0)] {
-                            if let Some(param) = fx.param_mut(id) {
-                                clamp_numbers(param, lowest, highest);
-                            }
-                        }
-                    }
+                    fx.upgrade_saved();
                 }
                 for clip in sequence.audio_tracks.iter_mut().flat_map(|t| t.items.iter_mut()) {
                     if clip.audio_stream >= max {

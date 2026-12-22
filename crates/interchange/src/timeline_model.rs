@@ -132,7 +132,7 @@ fn from_effect(effect: &shared::EffectInstance) -> Result<film::EffectInstance, 
             }
         }
     }
-    Ok(film::EffectInstance {
+    let mut instance = film::EffectInstance {
         effect: effect.effect.clone(),
         enabled: effect.enabled,
         params,
@@ -141,7 +141,12 @@ fn from_effect(effect: &shared::EffectInstance) -> Result<film::EffectInstance, 
         essential: ext.get("essential").and_then(serde_json::Value::as_bool).unwrap_or(false),
         layer: ext.get("layer").and_then(|v| serde_json::from_value(v.clone()).ok()),
         analysis: ext.get("analysis").and_then(|v| serde_json::from_value(v.clone()).ok()),
-    })
+    };
+    // `to_effect` always writes this field: the instance is one FilmCraft saved, not another program's effect
+    if ext.get("post_fader").is_some() {
+        instance.upgrade_saved();
+    }
+    Ok(instance)
 }
 
 fn to_marker(marker: &film::Marker) -> Result<shared::Marker, serde_json::Error> {
