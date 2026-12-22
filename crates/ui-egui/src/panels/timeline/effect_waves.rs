@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use craft::host::queue::Priority;
-use filmcraft_project::{ClipId, TrackItem};
+use filmcraft_project::{ClipId, MediaRef, TrackItem};
 use filmcraft_render::clip_sound::{ClipSound, same_sound, sound_key};
 use filmcraft_time::Tick;
 
@@ -35,6 +35,8 @@ pub(super) struct Wave {
     pub(super) key: u64,
     /// The clip as it was then.
     pub(super) clip: TrackItem,
+    /// The media item its sound was read from and that item's file or generator; none for a nested sequence.
+    media: Option<(ItemId, MediaRef)>,
     /// The rate its samples are counted at.
     pub(super) rate: u32,
     pub(super) peaks: Peaks,
@@ -51,6 +53,11 @@ impl Wave {
         let at = it.source_time_at(t);
         let into = if made.reverse { made.source_out() - at } else { at - made.source_in };
         into.seconds() / made.speed.abs().max(1e-6)
+    }
+
+    /// Whether the wave was made from `now`, the media its clip reads: a relink keeps the item and changes the file.
+    fn is_of(&self, now: Option<(ItemId, &MediaRef)>) -> bool {
+        self.media.as_ref().map(|(root, media)| (*root, media)) == now
     }
 
     /// Whether some of the span between the positions `from` and `to` lies in the wave's sound.
@@ -217,7 +224,9 @@ impl EffectWaves {
                 queue.reprioritize(|clip, priority| (*clip != it.id).then_some(priority));
             }
         }
-        let have = self.shown.get(&it.id).filter(|wave| wave.clip.item == it.item).or_else(|| self.shown.values().find(|wave| wave.has_sound_of(it)));
+        let media = project.resolve_media(it.item).map(|(root, m, _)| (root, &m.media));
+        let own = self.shown.get(&it.id).filter(|wave| wave.clip.item == it.item && wave.is_of(media));
+        let have = own.or_else(|| self.shown.values().find(|wave| wave.has_sound_of(it) && wave.is_of(media)));
         let shown = have.map(|wave| Shown { wave, current: wave.key == key && wave.clip.id == it.id });
         if shown.is_some_and(|shown| shown.current) || watch.sent == Some(key) {
             return shown;
@@ -242,8 +251,9 @@ impl EffectWaves {
             let _wake = wake;
             let mut sound = ClipSound::of(&project, sequence, clip.id, &provider)?;
             let rate = sound.sample_rate();
+            let media = project.resolve_media(clip.item).map(|(root, m, _)| (root, m.media.clone()));
             let list = grid_peaks(rate, sound.len(), |start, n| if cancel.is_cancelled() { None } else { sound.read(start, n) })?;
-            Some(Wave { key, clip, rate, peaks: Peaks::new(list) })
+            Some(Wave { key, clip, media, rate, peaks: Peaks::new(list) })
         });
         shown
     }
@@ -268,7 +278,7 @@ mod tests {
     }
 
     fn wave(clip: TrackItem, peaks: usize) -> Wave {
-        Wave { key: 1, clip, rate: 48_000, peaks: Peaks::new(vec![(-0.5, 0.5); peaks]) }
+        Wave { key: 1, clip, media: None, rate: 48_000, peaks: Peaks::new(vec![(-0.5, 0.5); peaks]) }
     }
 
     /// While a clip is trimmed, moved or played at another speed and its new wave is not there yet, the old one lies on

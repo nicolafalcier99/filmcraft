@@ -383,6 +383,8 @@ impl Preview {
             match edit {
                 TimelineEdit::Clip(event) => match event {
                     EditEvent::Update { value, .. } => {
+                        // on the grid the release puts it on, so what is shown is what letting go does
+                        let value = &super::audio_units::held(app, value);
                         next.edge = match *value {
                             ClipEdit::Trim { clip, edge, kind: TrimKind::Trim, delta: pulled, linked } => {
                                 let clip = app_clip(clip);

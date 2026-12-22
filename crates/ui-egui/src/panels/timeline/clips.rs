@@ -258,10 +258,10 @@ fn tile_frame(app: &FilmcraftApp, it: &TrackItem, rate: filmcraft_time::FrameRat
         .unwrap_or((it.item, at))
 }
 
-// A reversed In trim changes the duration while keeping source_in fixed. A move
-// preserves duration, and an Out trim preserves start.
+// An In trim changes the duration and the media at the clip's start, also in place, where the start stays (a reversed
+// one keeps source_in). A move and a slip preserve duration, and an Out trim preserves the media at the start.
 fn leading_trim_tile(it: &TrackItem, stored: &TrackItem, offset: Tick) -> bool {
-    offset == Tick::ZERO && it.start != stored.start && it.duration != stored.duration
+    offset == Tick::ZERO && it.duration != stored.duration && it.source_time_at(it.start) != stored.source_time_at(stored.start)
 }
 
 /// Video thumbnails under the name band: the head frame, head and tail, or frames side by side across the clip (Show
@@ -462,6 +462,36 @@ mod tests {
         let mut out = stored.clone();
         filmcraft_edit::move_edge(&mut out, filmcraft_edit::Edge::Out, -frame, true);
         assert!(!leading_trim_tile(&out, &stored, Tick::ZERO));
+    }
+
+    /// A trim in place keeps the start: the In edge holds the head picture, the Out edge and a slip do not.
+    #[test]
+    fn trim_head_holds_for_an_in_trim_in_place() {
+        let mut session = filmcraft_engine::Session::default();
+        session.execute("file.openDemoProject", json!({})).unwrap();
+        let seq = session.active_sequence().unwrap();
+        let frame = seq.settings.frame_rate.frame_duration();
+        for reverse in [false, true] {
+            let mut stored = seq.video_tracks[0].items[0].clone();
+            (stored.reverse, stored.speed) = (reverse, 1.0);
+            // the In edge a frame later, the start where it was
+            let mut inward = stored.clone();
+            inward.duration -= frame;
+            if !reverse {
+                inward.source_in += frame;
+            }
+            assert!(leading_trim_tile(&inward, &stored, Tick::ZERO), "reversed {reverse}");
+            // the Out edge a frame earlier
+            let mut out = stored.clone();
+            out.duration -= frame;
+            if reverse {
+                out.source_in += frame;
+            }
+            assert!(!leading_trim_tile(&out, &stored, Tick::ZERO), "reversed {reverse}");
+            let mut slipped = stored.clone();
+            slipped.source_in += frame;
+            assert!(!leading_trim_tile(&slipped, &stored, Tick::ZERO), "reversed {reverse}");
+        }
     }
 
     #[test]

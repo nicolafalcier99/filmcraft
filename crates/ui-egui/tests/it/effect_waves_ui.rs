@@ -358,6 +358,30 @@ fn a_replaced_clip_gets_the_wave_of_its_new_item() {
     assert_eq!(d.wave(clip), Some(first), "made again");
 }
 
+/// After Replace Footage, which keeps the item, the wave of the old file is not painted while the new one is made.
+#[test]
+fn replaced_footage_does_not_keep_the_wave_of_the_old_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut d, item) = Driver::with_sound(&dir, 4.0, |i| tone(i, 100.0));
+    let clip = d.place(&item, "A1", 0.0);
+    d.view(0.0, 5.0);
+    d.apply(clip, "lowpass", &[("cutoff", 600.0)]);
+    d.settle();
+    let old = d.height(clip, 0.2, 0.8);
+    assert!(old > 0.2, "the premise: a low tone passes");
+    let quiet = dir.path().join("quiet.wav");
+    let samples: Vec<f32> = (0..4 * SR).map(|i| tone(i, 100.0) * 0.1).flat_map(|v| [v, v]).collect();
+    std::fs::write(&quiet, filmcraft_engine::previews::write_wav_f32(&samples, SR as u32)).unwrap();
+    d.exec("media.replaceFootage", json!({"item": item, "path": quiet}));
+    // well within the time a change is waited out before the new wave is made
+    for pass in 0..5 {
+        let now = d.height(clip, 0.2, 0.8);
+        assert!(now < 0.5 * old, "pass {pass}: {now} is still the old file's wave ({old})");
+    }
+    d.settle();
+    assert!(loudest(&d.wave(clip).expect("a wave of the new file")) < 0.1);
+}
+
 /// An edit inside a nested sequence makes one new wave of the nest's clip.
 #[test]
 fn an_edit_inside_a_nest_makes_one_new_wave() {
