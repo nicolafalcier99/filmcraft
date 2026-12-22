@@ -1085,3 +1085,50 @@ fn a_preset_without_a_point_places_it_like_a_new_effect() {
     assert_eq!(points(b), applied, "presets.apply");
     assert_eq!(points(c), applied, "presets.applyEffect");
 }
+
+/// A Motion preset that only changes Scale leaves the clip where it is: a moved Position stays, and so do X and Y
+/// keyframes of their own with their curves, through `presets.apply` and `presets.applyEffect`.
+#[test]
+fn a_motion_preset_without_a_position_keeps_the_clips_position() {
+    for command in ["presets.apply", "presets.applyEffect"] {
+        for separated in [false, true] {
+            let (mut s, clips) = demo();
+            let c = clips[0];
+            let mut motion = filmcraft_project::find_effect("motion").unwrap().instance();
+            motion.param_mut("scale").unwrap().value = ParamValue::Float(150.0);
+            s.presets.user.push(crate::presets::EffectPreset {
+                name: "Scale only".into(),
+                description: String::new(),
+                keyframes: KeyframeMode::Scale,
+                source_duration: secs(1.0),
+                source_size: (1920, 1080),
+                effects: vec![motion],
+                builtin: false,
+            });
+            if separated {
+                set(&mut s, c, |it| {
+                    let at = it.source_in;
+                    let position = it.effect_mut("motion").unwrap().param_mut("position").unwrap();
+                    position.put_keyframe(at, ParamValue::Vec2(filmcraft_geom::Vec2::new(100.0, 200.0)));
+                    position.put_keyframe(at + secs(0.5), ParamValue::Vec2(filmcraft_geom::Vec2::new(300.0, 400.0)));
+                    assert!(position.separate());
+                    let [x, _] = position.lanes_mut() else { panic!("X and Y") };
+                    x.set_interpolation(0, filmcraft_project::Interpolation::Bezier);
+                    x.keyframes[0].out_slope = Some(50.0);
+                });
+            } else {
+                s.execute("effects.setParam", json!({"clip": c.0, "effect": "motion", "param": "position", "value": [300.0, 200.0]})).unwrap();
+            }
+            let before = item(&s, c).effect("motion").unwrap().param("position").unwrap().clone();
+            let index = item(&s, c).effects.iter().position(|e| e.effect == "motion").unwrap();
+            let params = match command {
+                "presets.apply" => json!({"preset": "Scale only", "clips": [c.0]}),
+                _ => json!({"preset": "Scale only", "clip": c.0, "index": index}),
+            };
+            s.execute(command, params).unwrap();
+            let after = item(&s, c).effect("motion").unwrap().clone();
+            assert_eq!(after.param("position").unwrap(), &before, "{command}, separated: {separated}");
+            assert_eq!(after.param("scale").unwrap().value, ParamValue::Float(150.0), "{command}: the preset's Scale");
+        }
+    }
+}
