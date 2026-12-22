@@ -266,7 +266,8 @@ impl Param {
         self.set_each_at(t, value, |_| t);
     }
 
-    /// [`Self::set_at`] of a value seen at `shown`, in the keyframe `time` picks: X and Y can have one at other times.
+    /// [`Self::set_at`] of a value seen at `shown`, in the keyframe `time` picks: X and Y can have one at other times. A
+    /// coordinate of a point that stays as it is seen changes in no keyframe.
     pub fn set_each_at(&mut self, shown: Tick, value: ParamValue, time: impl Fn(&Param) -> Tick) {
         if self.is_separated() {
             let Some(point) = value.as_vec2() else { return };
@@ -283,6 +284,13 @@ impl Param {
             self.value = value;
             return;
         }
+        let value = match (value, self.keyframe_beside(shown, t).map(|k| &k.value)) {
+            (ParamValue::Vec2(new), Some(ParamValue::Vec2(own))) => {
+                let seen = self.vec2_at(shown);
+                ParamValue::Vec2(Vec2::new(if new.x == seen.x { own.x } else { new.x }, if new.y == seen.y { own.y } else { new.y }))
+            }
+            (value, _) => value,
+        };
         match self.keyframes.binary_search_by_key(&t, |k| k.time) {
             Ok(i) => self.keyframes[i].value = value,
             Err(i) => {
@@ -292,6 +300,46 @@ impl Param {
                 self.keyframes.insert(i, k);
             }
         }
+    }
+
+    /// The keyframe at `t`, where that is another time than `shown`.
+    fn keyframe_beside(&self, shown: Tick, t: Tick) -> Option<&Keyframe> {
+        let i = self.keyframes.binary_search_by_key(&t, |k| k.time).ok().filter(|_| t != shown)?;
+        self.keyframes.get(i)
+    }
+
+    /// Changes what is seen at `shown` from `from` to `to`, in the keyframe `time` picks. A keyframe at another time than
+    /// `shown` has a value of its own: that one moves as far, each coordinate of a point by its own way, and a number no
+    /// further than its `range`. So a step and the same step back give the first value again. A value that is no number
+    /// and no point is set as it is.
+    pub fn change_each_at(&mut self, shown: Tick, from: &ParamValue, to: ParamValue, range: Option<(f64, f64)>, time: impl Fn(&Param) -> Tick) {
+        if self.is_separated() {
+            let (Some(from), Some(to)) = (from.as_vec2(), to.as_vec2()) else { return };
+            for (lane, (from, to)) in self.lanes_mut().iter_mut().zip([(from.x, to.x), (from.y, to.y)]) {
+                if from != to {
+                    lane.change_at(time(lane), shown, &ParamValue::Float(from), ParamValue::Float(to), None);
+                }
+            }
+            return;
+        }
+        self.change_at(time(self), shown, from, to, range);
+    }
+
+    /// [`Self::change_each_at`] of one lane, in its keyframe at `t`.
+    fn change_at(&mut self, t: Tick, shown: Tick, from: &ParamValue, to: ParamValue, range: Option<(f64, f64)>) {
+        // a point that is still "auto" is no number to go on from
+        let moved = |own: f64, from: f64, to: f64| Some(own + (to - from)).filter(|v| v.is_finite()).unwrap_or(to);
+        let value = match (self.keyframe_beside(shown, t).map(|k| &k.value), from, &to) {
+            (Some(ParamValue::Float(own)), ParamValue::Float(from), ParamValue::Float(to)) => {
+                let v = moved(*own, *from, *to);
+                ParamValue::Float(range.filter(|(min, max)| min <= max).map_or(v, |(min, max)| v.clamp(min, max)))
+            }
+            (Some(ParamValue::Vec2(own)), ParamValue::Vec2(from), ParamValue::Vec2(to)) => {
+                ParamValue::Vec2(Vec2::new(moved(own.x, from.x, to.x), moved(own.y, from.y, to.y)))
+            }
+            _ => to,
+        };
+        self.set_at(t, value);
     }
 
     /// Toggle animation (the stopwatch): on → one keyframe at `t` with the current value; off → keep value at `t`.
@@ -309,11 +357,15 @@ impl Param {
     }
 
     pub fn add_keyframe(&mut self, t: Tick) {
-        let v = self.value_at(t);
+        self.start_keyframe(t, self.value_at(t));
+    }
+
+    /// [`Self::add_keyframe`] with the value `shown` there: the curve's, held inside the parameter's range.
+    pub fn start_keyframe(&mut self, t: Tick, shown: ParamValue) {
         if self.keyframes.is_empty() {
-            self.value = v.clone();
+            self.value = shown.clone();
         }
-        self.set_at_force(t, v);
+        self.set_at_force(t, shown);
     }
 
     /// Add or replace a keyframe at `t` (the parameter becomes animated).
@@ -323,16 +375,25 @@ impl Param {
 
     fn set_at_force(&mut self, t: Tick, value: ParamValue) {
         if self.is_separated() {
-            let Some(point) = value.as_vec2() else { return };
-            for (lane, v) in self.lanes_mut().iter_mut().zip([point.x, point.y]) {
-                lane.set_at_force(t, ParamValue::Float(v));
-            }
+            self.put_each_at(value, |_| t);
             return;
         }
         match self.keyframes.binary_search_by_key(&t, |k| k.time) {
             Ok(i) => self.keyframes[i].value = value,
             Err(i) => self.keyframes.insert(i, Keyframe::new(t, value)),
         }
+    }
+
+    /// [`Self::put_keyframe`] at the time `time` picks: X and Y can have a keyframe at other times.
+    pub fn put_each_at(&mut self, value: ParamValue, time: impl Fn(&Param) -> Tick) {
+        if self.is_separated() {
+            let Some(point) = value.as_vec2() else { return };
+            for (lane, v) in self.lanes_mut().iter_mut().zip([point.x, point.y]) {
+                lane.set_at_force(time(lane), ParamValue::Float(v));
+            }
+            return;
+        }
+        self.set_at_force(time(self), value);
     }
 
     pub fn remove_keyframe_at(&mut self, t: Tick) -> bool {

@@ -66,6 +66,35 @@ pub struct ParamDef {
     pub group: Option<&'static str>,
 }
 
+impl ParamDef {
+    /// The lowest and the highest number this parameter takes; `None` for any other kind.
+    pub fn range(&self) -> Option<(f64, f64)> {
+        match self.kind {
+            ParamKind::Float { min, max, .. } => Some((min, max)),
+            _ => None,
+        }
+    }
+    /// `value`, read from the curve of `param`, kept inside the range this parameter takes: steep limbs can carry a
+    /// curve past it between two keyframes. Without slopes a curve stays between its keyframes, and reads as it is.
+    pub fn in_range(&self, param: &Param, value: f64) -> f64 {
+        match &self.kind {
+            // the keyframes are looked through only for a value outside: this runs for each parameter of each frame
+            ParamKind::Float { min, max, .. } if min <= max && !(*min..=*max).contains(&value) => {
+                let slopes = param.lanes().iter().flat_map(|lane| &lane.keyframes).any(|k| k.in_slope.is_some() || k.out_slope.is_some());
+                if slopes { value.clamp(*min, *max) } else { value }
+            }
+            _ => value,
+        }
+    }
+    /// What `param`, defined by this, shows at `t`: a number is inside its range.
+    pub fn value_at(&self, param: &Param, t: filmcraft_time::Tick) -> ParamValue {
+        match param.value_at(t) {
+            ParamValue::Float(v) => ParamValue::Float(self.in_range(param, v)),
+            value => value,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct EffectDef {
     pub id: &'static str,
@@ -227,16 +256,21 @@ impl EffectInstance {
         let at = self.params.get(id).map(|p| self.in_range(id, p, p.f64_at(t)));
         at.or_else(|| self.def().and_then(|d| d.param(id)).and_then(|p| p.default.as_f64())).unwrap_or(0.0)
     }
-    /// `value`, read from the curve of `param`, kept inside the range parameter `id` takes: steep limbs can carry a curve
-    /// past it between two keyframes. Without slopes a curve stays between its keyframes, and reads as it is.
-    pub fn in_range(&self, id: &str, param: &Param, value: f64) -> f64 {
-        if !param.lanes().iter().flat_map(|lane| &lane.keyframes).any(|k| k.in_slope.is_some() || k.out_slope.is_some()) {
+    /// `value`, read from the curve of `param`, kept inside the range parameter `id` takes ([`ParamDef::in_range`]).
+    fn in_range(&self, id: &str, param: &Param, value: f64) -> f64 {
+        // a still parameter needs no look at its definition
+        if !param.is_animated() {
             return value;
         }
-        match self.def().and_then(|d| d.param(id)).map(|d| &d.kind) {
-            Some(ParamKind::Float { min, max, .. }) if min <= max => value.clamp(*min, *max),
-            _ => value,
-        }
+        self.def().and_then(|d| d.param(id)).map_or(value, |d| d.in_range(param, value))
+    }
+    /// What parameter `id` shows at `t`: its value there, a number inside its range as [`Self::f64_at`] reads it.
+    pub fn value_at(&self, id: &str, t: filmcraft_time::Tick) -> Option<ParamValue> {
+        let param = self.params.get(id)?;
+        Some(match param.value_at(t) {
+            ParamValue::Float(v) => ParamValue::Float(self.in_range(id, param, v)),
+            value => value,
+        })
     }
     pub fn vec2_at(&self, id: &str, t: filmcraft_time::Tick) -> Vec2 {
         self.params.get(id).map(|p| p.vec2_at(t)).unwrap_or_default()

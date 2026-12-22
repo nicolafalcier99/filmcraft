@@ -444,3 +444,91 @@ fn a_steep_curve_is_read_inside_the_range_of_its_parameter() {
     e.params.insert("opacity".into(), Param::new(ParamValue::Float(130.0)));
     assert_eq!(e.f64_at("opacity", Tick::ZERO), 130.0, "a stored value is left as it is");
 }
+
+/// An end keyframe is made smooth, and later the curve goes on past it: smooth again follows the new way through it.
+/// Limbs somebody shaped stay.
+#[test]
+fn smooth_again_follows_a_way_that_was_not_there_before() {
+    let mut p = floats(&[(0.0, 0.0), (1.0, 50.0)]);
+    p.set_interpolation(1, Interpolation::Bezier);
+    assert_eq!(p.keyframes[1].in_slope, Some(0.0), "an end is flat");
+    p.put_keyframe(seconds(2.0), ParamValue::Float(100.0));
+    let untouched = p.clone();
+    p.set_interpolation(1, Interpolation::Bezier);
+    let slope = |p: &Param, side| p.limb(1, side).unwrap().slope;
+    assert!(slope(&p, HandleSide::In) > 10.0 && close(slope(&p, HandleSide::In), slope(&p, HandleSide::Out)), "{:?}", p.keyframes[1]);
+    // shaped by hand: flat but longer, flat but split, and steep
+    for (length, slope, mode) in [(0.7, 0.0, HandleMode::Keep), (1.0 / 3.0, 0.0, HandleMode::Split), (0.7, 5.0, HandleMode::Keep)] {
+        let mut shaped = untouched.clone();
+        assert!(shaped.move_handle(1, HandleSide::Out, seconds(length), slope, mode));
+        let before = shaped.clone();
+        shaped.set_interpolation(1, Interpolation::Bezier);
+        assert_eq!(shaped, before, "{length} {slope} {mode:?}");
+    }
+}
+
+/// The speed at a keyframe changes and each limb keeps its reach.
+#[test]
+fn a_limb_can_get_a_slope_and_keep_its_length() {
+    let mut p = floats(&[(0.0, 0.0), (1.0, 50.0), (4.0, 100.0)]);
+    p.set_interpolation(1, Interpolation::Bezier);
+    p.move_handle(1, HandleSide::Out, seconds(2.0), 10.0, HandleMode::Keep);
+    let limbs = |p: &Param| [HandleSide::In, HandleSide::Out].map(|side| p.limb(1, side).unwrap());
+    let before = limbs(&p);
+    assert_ne!(before[0].length, before[1].length);
+    assert!(p.move_handle(1, HandleSide::Out, None, 30.0, HandleMode::Keep));
+    let after = limbs(&p);
+    assert_eq!(before.map(|l| l.length), after.map(|l| l.length));
+    assert!(after.iter().all(|l| close(l.slope, 30.0)), "{after:?}");
+    // an ease from before slopes: it is drawn as long as before
+    let mut old = floats(&[(0.0, 0.0), (1.0, 50.0), (4.0, 100.0)]);
+    old.keyframes[1].interp = Interpolation::Bezier;
+    (old.keyframes[1].in_influence, old.keyframes[1].out_influence) = (0.0, 0.5);
+    let before = limbs(&old);
+    assert!(old.move_handle(1, HandleSide::Out, None, 7.0, HandleMode::Keep));
+    assert_eq!(before.map(|l| l.length), limbs(&old).map(|l| l.length));
+}
+
+/// X jumps from a held keyframe while Y has flat limbs at the same times: linked, the jump stays a jump.
+#[test]
+fn linking_keeps_a_jump_beside_flat_limbs() {
+    let mut p = points(&[(0.0, 0.0, 30.0), (1.0, 100.0, 30.0), (2.0, 100.0, 30.0)]);
+    p.separate();
+    let axes = p.axes.as_mut().unwrap();
+    axes[0].set_interpolation(0, Interpolation::Hold);
+    axes[1].set_interpolations(&[0, 1, 2], Interpolation::Bezier);
+    assert!(axes[1].keyframes[0].out_slope.is_some());
+    let apart = p.clone();
+    assert!(p.link());
+    for t in times(&apart) {
+        assert_eq!(apart.vec2_at(t), p.vec2_at(t), "{t:?}");
+    }
+}
+
+/// X shaped by hand and Y with a keyframe at a time X has none: one curve can't draw every piece, but each piece only
+/// one coordinate moves in, each straight one and each held one is the same as before.
+#[test]
+fn linking_shaped_axes_keeps_what_one_curve_can_draw() {
+    let mut p = points(&[(0.0, 0.0, 10.0), (2.0, 100.0, 10.0), (3.0, 200.0, 60.0), (4.0, 200.0, 60.0), (5.0, 300.0, 60.0)]);
+    p.separate();
+    let axes = p.axes.as_mut().unwrap();
+    axes[0].set_interpolation(0, Interpolation::Bezier);
+    assert!(axes[0].move_handle(0, HandleSide::Out, seconds(0.9), 90.0, HandleMode::Keep));
+    axes[0].set_interpolation(3, Interpolation::Hold);
+    axes[1].remove_keyframe_at(seconds(2.0));
+    axes[1].put_keyframe(seconds(1.0), ParamValue::Float(10.0));
+    let apart = p.clone();
+    assert!(p.link());
+    assert_eq!(p.keyframes.iter().map(|k| k.time).collect::<Vec<_>>(), [0.0, 1.0, 2.0, 3.0, 4.0, 5.0].map(seconds));
+    for k in &p.keyframes {
+        assert!((apart.vec2_at(k.time) - p.vec2_at(k.time)).length() < 1e-6, "{:?}", k.time);
+    }
+    let middle = apart.vec2_at(seconds(0.5));
+    assert!((middle.x - (apart.vec2_at(seconds(1.0)).x) / 2.0).abs() > 1.0, "the first piece is curved");
+    for (from, to, what) in [(0, 100, "only X moves"), (200, 300, "both go straight"), (300, 400, "both stand"), (400, 499, "X waits for its jump")] {
+        for t in (from..=to).map(|i| seconds(f64::from(i) / 100.0)) {
+            let (a, b) = (apart.vec2_at(t), p.vec2_at(t));
+            assert!((a - b).length() < 1e-3, "{what}: {t:?} {a:?} {b:?}");
+        }
+    }
+}

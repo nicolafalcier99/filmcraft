@@ -187,11 +187,12 @@ fn piece(lane: &Param, from: Tick, to: Tick) -> Piece {
     if a.interp == Interpolation::Hold {
         return if va == vb || b.time > to { Piece::Still } else { Piece::Held };
     }
-    let index = after - 1;
-    let straight = lane.limb(index, HandleSide::Out).is_none() && lane.limb(after, HandleSide::In).is_none();
-    if straight && va == vb {
+    let limbs = [lane.limb(after - 1, HandleSide::Out), lane.limb(after, HandleSide::In)];
+    // between two equal values only a limb that is not flat moves it
+    if va == vb && limbs.iter().flatten().all(|limb| limb.slope == 0.0) {
         return Piece::Still;
     }
+    let straight = limbs.iter().all(Option::is_none);
     let seconds = |t: Tick| (t - a.time).0 as f64 / filmcraft_time::TICKS_PER_SECOND as f64;
     let part = Cubic::new(a, b, vb - va).part(seconds(from), seconds(to));
     if straight { Piece::Straight(part) } else { Piece::Curved(part) }

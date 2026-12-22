@@ -638,3 +638,32 @@ fn shifting_the_media_time_takes_separated_keyframes_along() {
     assert_eq!(place(&p).vec2_at(Tick(15)), before.vec2_at(Tick(20)));
     assert_ne!(place(&p), before);
 }
+
+/// Each keyframe belongs to the frame nearest to it in the sequence, the later one when it is exactly half-way, however
+/// fast and in whichever direction the clip plays.
+#[test]
+fn a_keyframe_between_two_frames_belongs_to_the_nearest() {
+    let (mut p, clip, seq) = demo_project();
+    let rate = p.sequence(seq).unwrap().settings.frame_rate;
+    let step = rate.frame_duration();
+    let range = TimeRange::new(Tick::ZERO, Tick(5 * TICKS_PER_SECOND));
+    let plain = p.make_track_item(clip, TrackKind::Video, rate.tick_of(7), range, rate).unwrap();
+    for speed in [0.5, 1.0, 2.0] {
+        for reverse in [false, true] {
+            let mut it = plain.clone();
+            (it.speed, it.reverse, it.duration) = (speed, reverse, rate.tick_of(40));
+            for (part, later) in [(0.45, 0), (0.5, 1), (0.55, 1)] {
+                let place = rate.tick_of(20) + Tick((step.0 as f64 * part) as i64);
+                let offset = Tick(((place - it.start).0 as f64 * speed) as i64);
+                let key = if reverse { it.source_out() - Tick(1) - offset } else { it.source_in + offset };
+                let mut param = Param::new(ParamValue::Float(1.0));
+                param.put_keyframe(key, ParamValue::Float(2.0));
+                let what = format!("speed {speed}, reverse {reverse}, {part} of a frame");
+                assert!((it.timeline_time_of(key) - place).abs() <= Tick(1), "{what}");
+                assert_eq!(it.key_clock(Tick::ZERO, rate).frame_of(key), 20 + later, "{what}");
+                let found: Vec<i64> = (18..=23).filter(|&f| it.key_clock(rate.tick_of(f), rate).here(&param) == Some(key)).collect();
+                assert_eq!(found, [20 + later], "{what}");
+            }
+        }
+    }
+}

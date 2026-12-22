@@ -337,8 +337,9 @@ fn val(e: &EffectInstance, id: &str, t: Tick) -> ParamValue {
         None => crate::effect::find_effect(&e.effect).and_then(|d| d.param(id)).map(|d| d.default.clone()).unwrap_or(ParamValue::Float(0.0)),
     }
 }
+/// A number, inside the range of its parameter.
 fn ff(e: &EffectInstance, id: &str, t: Tick) -> f32 {
-    val(e, id, t).as_f64().unwrap_or(0.0) as f32
+    e.f64_at(id, t) as f32
 }
 fn bb(e: &EffectInstance, id: &str, t: Tick) -> bool {
     val(e, id, t).as_bool().unwrap_or(false)
@@ -430,7 +431,7 @@ pub fn eval_layer(e: &EffectInstance, t: Tick, frame: (u32, u32)) -> Option<Laye
         // Distance, size and blur size the layer's raster (and its blur kernel): keep them within
         // the parameters' own 0..1000 range, whatever a stored project or template says.
         // clamped as stored (f64): converting first would turn a huge finite value into infinity
-        let d = val(e, "shadow_distance", t).as_f64().unwrap_or(0.0);
+        let d = e.f64_at("shadow_distance", t);
         let d = if d.is_finite() { d.clamp(0.0, f64::from(MAX_SHADOW_PX)) as f32 } else { 0.0 };
         let extent = |v: f32| if v.is_nan() { 0.0 } else { v.clamp(0.0, MAX_SHADOW_PX) };
         Shadow { color: c, offset: (a.cos() * d, a.sin() * d), size: extent(ff(e, "shadow_size", t)), blur: extent(ff(e, "shadow_blur", t)) }
@@ -676,5 +677,25 @@ mod tests {
         };
         assert_eq!(at(50), "A");
         assert_eq!(at(150), "B");
+    }
+
+    /// Steep limbs carry a curve below the range of its parameter between two keyframes: the layer is drawn inside it.
+    #[test]
+    fn a_curve_that_dips_below_its_range_never_turns_the_layer_over() {
+        use crate::{HandleMode, HandleSide, Interpolation};
+        let mut e = crate::effect::find_effect(SHAPE_LAYER).unwrap().instance();
+        e.params.get_mut("shadow").unwrap().value = ParamValue::Bool(true);
+        for id in ["scale", "shadow_distance"] {
+            let p = e.params.get_mut(id).unwrap();
+            for (t, v) in [(0, 5.0), (100, 5.0)] {
+                p.put_keyframe(Tick(t), ParamValue::Float(v));
+            }
+            p.set_interpolation(0, Interpolation::Bezier);
+            assert!(p.move_handle(0, HandleSide::Out, Tick(50), -1e12, HandleMode::Keep));
+            assert!(p.f64_at(Tick(30)) < -10.0, "the curve itself dips below 0");
+        }
+        let s = eval_layer(&e, Tick(30), (1920, 1080)).unwrap();
+        assert_eq!((s.transform.scale.y, s.appearance.shadow.unwrap().offset), (0.0, (0.0, 0.0)));
+        assert_eq!(s.transform.scale.x, 0.0, "the width follows a uniform scale");
     }
 }

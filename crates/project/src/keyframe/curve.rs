@@ -76,6 +76,12 @@ fn eases_the_next(a: &Keyframe) -> bool {
     a.out_slope.is_none() && matches!(a.interp, Interpolation::Bezier | Interpolation::ContinuousBezier)
 }
 
+/// Whether the limbs are as an end or a peak that becomes smooth gets them: joined, flat, of the default length.
+fn untouched(k: &Keyframe) -> bool {
+    let flat = (k.in_slope, k.out_slope) == (Some(0.0), Some(0.0));
+    flat && !k.split && (k.in_influence, k.out_influence) == (default_influence(), default_influence())
+}
+
 /// The two inner control points of the segment `a` to `b`: each one's place in time (0..1) and its slope, `None` where
 /// the side runs straight to the other keyframe.
 fn controls(a: &Keyframe, b: &Keyframe) -> (Option<(f64, f64)>, Option<(f64, f64)>) {
@@ -203,8 +209,10 @@ impl Param {
 
     /// Drags the limb on one side of the keyframe at `index` to reach `length` at `slope`. The other limb follows in a
     /// straight line, as steep and as long, unless the keyframe is split; either one ends at its neighbour at most.
-    /// `false` when there is no limb to move.
-    pub fn move_handle(&mut self, index: usize, side: HandleSide, length: Tick, slope: f64, mode: HandleMode) -> bool {
+    /// Without a `length` only the slope changes: each limb reaches as far as it did. `false` when there is no limb to
+    /// move.
+    pub fn move_handle(&mut self, index: usize, side: HandleSide, length: impl Into<Option<Tick>>, slope: f64, mode: HandleMode) -> bool {
+        let length = length.into();
         if self.limb(index, side).is_none() {
             return false;
         }
@@ -239,8 +247,8 @@ impl Param {
         true
     }
 
-    fn set_limb(&mut self, index: usize, side: HandleSide, length: Tick, slope: f64) {
-        let reach = self.segment(index, side).map(|(a, b)| influence(length.0.max(1) as f64 / (b.time - a.time).0 as f64));
+    fn set_limb(&mut self, index: usize, side: HandleSide, length: Option<Tick>, slope: f64) {
+        let reach = length.zip(self.segment(index, side)).map(|(length, (a, b))| influence(length.0.max(1) as f64 / (b.time - a.time).0 as f64));
         // a Bezier keyframe without slopes also eased the arrival at the next one: that end stays as it is drawn
         if side == HandleSide::Out
             && self.keyframes.get(index).is_some_and(eases_the_next)
@@ -255,10 +263,10 @@ impl Param {
             HandleSide::In => (&mut key.in_slope, &mut key.in_influence),
             HandleSide::Out => (&mut key.out_slope, &mut key.out_influence),
         };
+        // an eased side without a slope is drawn with at least a hundredth of the gap
+        let drawn = if stored_slope.is_none() { influence(*stored_reach).max(0.01) } else { *stored_reach };
+        *stored_reach = reach.unwrap_or(drawn);
         *stored_slope = Some(slope);
-        if let Some(reach) = reach {
-            *stored_reach = reach;
-        }
     }
 
     /// Changes the kind of the keyframe at `index`; see [`Self::set_interpolations`].
@@ -268,7 +276,9 @@ impl Param {
 
     /// Changes the kind of the keyframes at `indices`. One that becomes Bezier is made smooth: its limbs are joined and
     /// follow the way through its neighbours, flat at an end and at a peak, and no steeper than keeps the curve between
-    /// the values of its keyframes. One that already has slopes keeps them. The other kinds have none.
+    /// the values of its keyframes. One that already has slopes keeps them, unless its limbs are joined, flat and of the
+    /// default length: that is what an end or a peak gets, and the way through it can have changed since. The other
+    /// kinds have none.
     pub fn set_interpolations(&mut self, indices: &[usize], interp: Interpolation) {
         for &i in indices {
             if let Some(k) = self.keyframes.get_mut(i) {
@@ -280,7 +290,7 @@ impl Param {
             if smooth {
                 let slope = self.smooth_slope(i);
                 if let Some(k) = self.keyframes.get_mut(i)
-                    && (k.in_slope.is_none() || k.out_slope.is_none())
+                    && (k.in_slope.is_none() || k.out_slope.is_none() || untouched(k))
                 {
                     (k.in_slope, k.out_slope, k.split) = (Some(slope), Some(slope), false);
                 }
