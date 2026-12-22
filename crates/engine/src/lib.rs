@@ -1572,6 +1572,7 @@ impl Session {
             self.bump_view();
             return Ok(r);
         }
+        p.edit_stamp = filmcraft_project::EditStamp::next();
         let old = std::mem::replace(&mut self.project, Arc::new(p));
         self.note_transcript_changes(&old);
         if records {
@@ -1621,6 +1622,7 @@ impl Session {
         let r = f(&mut p, &mut st)?;
         self.refuse_self_nesting(&p)?;
         self.tidy_transitions(&mut p);
+        p.edit_stamp = filmcraft_project::EditStamp::next();
         let before = std::mem::replace(&mut self.project, Arc::new(p));
         self.note_transcript_changes(&before);
         self.state = st;
