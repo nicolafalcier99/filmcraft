@@ -977,6 +977,11 @@ fn a_transition_dropped_over_another_keeps_its_length() {
     // a length asked for wins
     s.execute("sequence.applyVideoTransition", json!({"effect": "wipe", "clip": clip.0, "edge": "in", "frames": 6})).unwrap();
     assert_eq!(at_cut(&s).first().map(|t| t.1), Some(rate.tick_of(6)));
+    // a `frames` that is no whole number is no length asked for: the one on the cut stays
+    for frames in [json!(null), json!("12"), json!(2.5)] {
+        s.execute("sequence.applyVideoTransition", json!({"effect": "Mosaic", "clip": clip.0, "edge": "in", "frames": frames})).unwrap();
+        assert_eq!(at_cut(&s).first().map(|t| t.1), Some(rate.tick_of(6)), "{frames}");
+    }
 }
 
 #[test]
