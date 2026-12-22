@@ -1031,6 +1031,10 @@ fn reload(app: &mut FilmcraftApp) -> Update {
 /// button (Nick, 2026-12-16): when one is back, run `media.reloadMissing`. A slow or absent drive never holds up the
 /// window, and a project with nothing missing starts no thread.
 pub(crate) fn poll_missing_media(app: &mut FilmcraftApp, ctx: &egui::Context) {
+    // the web build has no files to look at, and no thread to look with
+    if cfg!(target_arch = "wasm32") {
+        return;
+    }
     let focused = ctx.input(|i| i.focused);
     let came_to_front = focused && !app.missing_watch.focused;
     app.missing_watch.focused = focused;
@@ -1058,7 +1062,7 @@ pub(crate) fn poll_missing_media(app: &mut FilmcraftApp, ctx: &egui::Context) {
     if paths.is_empty() {
         return;
     }
-    let now = std::time::Instant::now();
+    let now = web_time::Instant::now();
     if came_to_front || app.missing_watch.last.is_none_or(|last| now.duration_since(last) >= MISSING_LOOK_EVERY) {
         app.missing_watch.last = Some(now);
         let (tx, rx) = std::sync::mpsc::channel();
@@ -1079,7 +1083,7 @@ const MISSING_LOOK_EVERY: std::time::Duration = std::time::Duration::from_secs(2
 #[derive(Default)]
 pub(crate) struct MissingWatch {
     look: Option<std::sync::mpsc::Receiver<bool>>,
-    last: Option<std::time::Instant>,
+    last: Option<web_time::Instant>,
     focused: bool,
 }
 
