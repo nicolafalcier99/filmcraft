@@ -69,6 +69,16 @@ fn warn_motion_blur_loss(project: &Project, sequence: ItemId, report: &mut Repor
     }
 }
 
+/// Warns about the clips of `sequence` with a curve these formats have no place for: they hold keyframes and their kind.
+fn warn_curve_loss(project: &Project, sequence: ItemId, report: &mut Report) {
+    let shaped = |it: &&filmcraft_project::TrackItem| it.effects.iter().flat_map(|e| e.params.values()).any(timeline_model::has_own_curve);
+    let clips = project.sequence(sequence).map_or(0, |q| q.all_tracks().flat_map(|t| &t.items).filter(shaped).count());
+    if clips > 0 {
+        let text = "This format does not keep the shape of a clip's keyframe curves, nor X and Y with keyframes of their own: the clip is written with one set of keyframes, without the slopes.";
+        report.push_n(Level::Warning, text, u32::try_from(clips).unwrap_or(u32::MAX));
+    }
+}
+
 /// Warn once when an export cannot carry exact marker metadata, including nested/source markers.
 fn warn_marker_metadata_loss(project: &Project, sequence: ItemId, report: &mut Report) {
     if !project.custom_colors.is_empty() {
@@ -611,6 +621,7 @@ pub fn export(project: &Project, sequence: ItemId, format: Format, opts: &Export
     let mut report = Report::default();
     if matches!(format, Format::Fcp7Xml | Format::Fcpxml) {
         warn_motion_blur_loss(project, sequence, &mut report);
+        warn_curve_loss(project, sequence, &mut report);
     }
     let text = match format {
         Format::Edl => edl::export(project, sequence, opts, &mut report)?,
@@ -861,9 +872,7 @@ pub fn rebase_source_timecode(project: &mut Project, item: ItemId, start_tc_fram
                     }
                     for e in &mut ti.effects {
                         for p in e.params.values_mut() {
-                            for k in &mut p.keyframes {
-                                k.time -= off;
-                            }
+                            p.retime(1.0, |t| t - off);
                         }
                     }
                 }

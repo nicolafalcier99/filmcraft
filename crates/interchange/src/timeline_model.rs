@@ -3,6 +3,7 @@
 use craft_timeline::interchange as shared;
 use filmcraft_project as film;
 use filmcraft_time::Tick;
+use serde::Deserialize as _;
 
 fn to_value(value: &film::ParamValue) -> Result<shared::ParamValue, serde_json::Error> {
     Ok(match value {
@@ -52,11 +53,26 @@ fn from_interp(value: shared::Interpolation) -> film::Interpolation {
     }
 }
 
+/// Whether the shared keyframes leave out a part of this parameter's curve: slopes, or X and Y on their own.
+pub(crate) fn has_own_curve(param: &film::Param) -> bool {
+    param.is_animated() && (param.is_separated() || param.keyframes.iter().any(|k| k.in_slope.is_some() || k.out_slope.is_some() || k.split))
+}
+
+/// `param` with one set of keyframes, as the shared model holds it.
+fn with_shared_keyframes(param: &film::Param) -> std::borrow::Cow<'_, film::Param> {
+    let mut param = std::borrow::Cow::Borrowed(param);
+    if param.is_separated() {
+        param.to_mut().link();
+    }
+    param
+}
+
 fn to_effect(effect: &film::EffectInstance) -> Result<shared::EffectInstance, serde_json::Error> {
     let params = effect
         .params
         .iter()
         .map(|(name, param)| {
+            let param = with_shared_keyframes(param);
             let keyframes = param
                 .keyframes
                 .iter()
@@ -74,12 +90,16 @@ fn to_effect(effect: &film::EffectInstance) -> Result<shared::EffectInstance, se
         })
         .collect::<Result<_, serde_json::Error>>()?;
     // Shared OTIO emits extension fields after the shared fields; retain FilmCraft's effect-only data.
-    let ext = serde_json::json!({"masks": effect.masks, "post_fader": effect.post_fader, "essential": effect.essential, "layer": effect.layer, "analysis": effect.analysis});
+    let mut ext = serde_json::json!({"masks": effect.masks, "post_fader": effect.post_fader, "essential": effect.essential, "layer": effect.layer, "analysis": effect.analysis});
+    let curves: std::collections::BTreeMap<_, _> = effect.params.iter().filter(|(_, p)| has_own_curve(p)).collect();
+    if !curves.is_empty() {
+        ext["curves"] = serde_json::to_value(curves)?;
+    }
     Ok(shared::EffectInstance { effect: effect.effect.clone(), enabled: effect.enabled, params, ext: Some(serde_json::to_string(&ext)?) })
 }
 
 fn from_effect(effect: &shared::EffectInstance) -> Result<film::EffectInstance, serde_json::Error> {
-    let params: std::collections::BTreeMap<String, film::Param> = effect
+    let mut params: std::collections::BTreeMap<String, film::Param> = effect
         .params
         .iter()
         .map(|(name, param)| {
@@ -88,18 +108,28 @@ fn from_effect(effect: &shared::EffectInstance) -> Result<film::EffectInstance, 
                 .iter()
                 .map(|k| {
                     Ok(film::Keyframe {
-                        time: Tick(k.time.0),
-                        value: from_value(&k.value)?,
                         interp: from_interp(k.interp),
                         out_influence: k.out_influence,
                         in_influence: k.in_influence,
+                        ..film::Keyframe::new(Tick(k.time.0), from_value(&k.value)?)
                     })
                 })
                 .collect::<Result<Vec<_>, serde_json::Error>>()?;
-            Ok((name.clone(), film::Param { value: from_value(&param.value)?, keyframes }))
+            Ok((name.clone(), film::Param::animated(from_value(&param.value)?, keyframes)))
         })
         .collect::<Result<_, serde_json::Error>>()?;
     let ext: serde_json::Value = effect.ext.as_deref().and_then(|s| serde_json::from_str(s).ok()).unwrap_or_else(|| serde_json::json!({}));
+    // the whole curves, unless another program has moved the keyframes since
+    let curves = ext.get("curves").and_then(|v| std::collections::BTreeMap::<String, film::Param>::deserialize(v).ok()).unwrap_or_default();
+    for (name, curve) in curves {
+        if let Some(param) = params.get_mut(&name) {
+            let was = with_shared_keyframes(&curve);
+            let same = |a: &film::Keyframe, b: &film::Keyframe| (a.time, &a.value, a.interp) == (b.time, &b.value, b.interp);
+            if was.keyframes.len() == param.keyframes.len() && was.keyframes.iter().zip(&param.keyframes).all(|(a, b)| same(a, b)) {
+                *param = curve;
+            }
+        }
+    }
     Ok(film::EffectInstance {
         effect: effect.effect.clone(),
         enabled: effect.enabled,

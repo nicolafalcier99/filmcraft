@@ -193,3 +193,46 @@ fn an_xml_export_says_that_the_blur_of_a_moving_clip_is_left_out() {
     assert_eq!(kept.len(), 1);
     assert_eq!(kept[0].value, ParamValue::Bool(true));
 }
+
+/// The XML formats have keyframes and their kind, no slopes and no X apart from Y: the export writes the move with one
+/// set of keyframes and says what it leaves out. OTIO keeps FilmCraft's own curve.
+#[test]
+fn an_xml_export_says_that_the_shape_of_a_curve_is_left_out() {
+    use filmcraft_project::{Axis, Interpolation};
+    let (mut p, s) = project_with_a_title();
+    let about_curves =
+        |p: &Project, format: Format| export_report(p, s, format).1.warnings().filter(|e| e.message.contains("curves")).map(|e| e.count).sum::<u32>();
+    let clip = p.sequence(s).unwrap().video_tracks[0].items[0].id;
+    fn position(p: &mut Project, s: ItemId, clip: filmcraft_project::ClipId) -> &mut filmcraft_project::Param {
+        p.sequence_mut(s).unwrap().find_item_mut(clip).unwrap().1.effect_mut("motion").unwrap().param_mut("position").unwrap()
+    }
+    for (frame, x, y) in [(0, 100.0, 50.0), (12, 300.0, 60.0), (24, 900.0, 80.0)] {
+        position(&mut p, s, clip).put_keyframe(RATE.tick_of(frame), ParamValue::Vec2(filmcraft_geom::Vec2::new(x, y)));
+    }
+    for format in [Format::Fcp7Xml, Format::Fcpxml] {
+        assert_eq!(about_curves(&p, format), 0, "{format:?}: a straight move is written as it is");
+    }
+    position(&mut p, s, clip).set_interpolation(1, Interpolation::Bezier);
+    for format in [Format::Fcp7Xml, Format::Fcpxml] {
+        assert_eq!(about_curves(&p, format), 1, "{format:?}");
+    }
+    let apart = position(&mut p, s, clip);
+    assert!(apart.separate());
+    let still = apart.clone();
+    assert_eq!(still.axis(Axis::X).unwrap().keyframes.len(), 3);
+    for format in [Format::Fcp7Xml, Format::Fcpxml, Format::Otio] {
+        assert_eq!(about_curves(&p, format), u32::from(format != Format::Otio), "{format:?}");
+        let (bytes, _) = export_report(&p, s, format);
+        let (back, _) = import(&bytes, format, None).unwrap();
+        let clips = back.project.sequences().filter_map(|i| i.as_sequence()).flat_map(|q| &q.video_tracks).flat_map(|t| &t.items);
+        let moved: Vec<_> = clips.filter_map(|it| it.effect("motion")?.param("position")).filter(|p| p.is_animated()).collect();
+        assert_eq!(moved.len(), 1, "{format:?}: the move is still there");
+        for frame in [0, 12, 24] {
+            let (a, b) = (still.vec2_at(RATE.tick_of(frame)), moved[0].vec2_at(RATE.tick_of(frame)));
+            assert!((a - b).length() < 0.1, "{format:?} {frame}: {a:?} {b:?}");
+        }
+        if format == Format::Otio {
+            assert_eq!(moved[0], &still);
+        }
+    }
+}
