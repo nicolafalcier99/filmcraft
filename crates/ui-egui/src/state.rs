@@ -863,6 +863,17 @@ pub struct UiState {
     pub media_browser: crate::panels::media_browser::MediaBrowserUi,
 }
 
+/// Where the undo history stood around a layer the Type tool made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MadeLayer {
+    /// Before the layer was made.
+    pub before: filmcraft_engine::UndoMark,
+    /// Right after it was made.
+    pub made: filmcraft_engine::UndoMark,
+    /// After the text session's own last step.
+    pub after: filmcraft_engine::UndoMark,
+}
+
 /// The text layer being edited on the Program monitor: caret and selection anchor are char
 /// offsets into the layer's text.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -895,10 +906,10 @@ pub struct GfxEdit {
     /// same clip and layer ids.
     #[serde(skip)]
     pub epoch: Option<u64>,
-    /// Where the undo history stood before the Type tool made this layer: a session that ends with the layer's text
-    /// empty takes the layer (and its new clip) back to there, leaving no step.
+    /// Set for a layer the Type tool made: a session that ends with its text empty takes the layer (and its new clip)
+    /// away again.
     #[serde(skip)]
-    pub created: Option<filmcraft_engine::UndoMark>,
+    pub created: Option<MadeLayer>,
     /// What the session typed last. Text holds until the next keyframe, so where a keyframe just after the playhead's
     /// frame takes the typing, the frame goes on showing the text from before.
     #[serde(skip)]

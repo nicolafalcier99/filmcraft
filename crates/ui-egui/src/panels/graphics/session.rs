@@ -13,7 +13,7 @@ use filmcraft_text::layout::Layout;
 use serde_json::{Value, json};
 
 use super::layer_identity::{current_layer_identity, current_layer_text, layer_fingerprint, text_to_change};
-use super::{Affine, ClipId, FilmcraftApp, GfxEdit, ItemKind, Session, Vec2, eval_layer, graphic, layer_indices, layer_matrix, text_layout};
+use super::{Affine, ClipId, FilmcraftApp, GfxEdit, ItemKind, ParamValue, Session, Vec2, eval_layer, graphic, layer_indices, layer_matrix, text_layout};
 use crate::dock::PanelKind;
 
 /// Start editing the specified layer with a selection in character offsets.
@@ -44,16 +44,39 @@ fn edited_text<'a>(app: &'a FilmcraftApp, edit: &'a GfxEdit) -> Option<&'a str> 
     Some(typed.unwrap_or(shown))
 }
 
-/// Keep the edited text and end the session. A layer the Type tool made that ends its session with no text is taken
-/// back, with the clip made for it, and neither undo nor redo keeps it.
+/// Keep the edited text and end the session. A layer the Type tool made that ends its session with no text goes, with
+/// the clip made for it. While only the session's own steps are on top of the history they are taken back, and neither
+/// undo nor redo keeps them. With another edit on top the layer is deleted as a step of its own, and that edit stays.
 pub(crate) fn end(app: &mut FilmcraftApp) {
     let Some(edit) = app.ui.gfx_edit.take() else { return };
-    if let Some(mark) = edit.created
-        && edit.epoch == Some(app.session.document_epoch)
-        && current_layer_text(&app.session, edit.clip, edit.layer).is_some_and(str::is_empty)
-    {
-        app.session.revert_to(mark);
+    let Some(made) = edit.created else { return };
+    if edit.epoch != Some(app.session.document_epoch) {
+        return;
     }
+    let Some((layer, alone)) = empty_text_layer(&app.session, &edit) else { return };
+    let top = app.session.undo_mark();
+    if top == made.made || top == made.after {
+        app.session.revert_to(made.before);
+        return;
+    }
+    let (command, params) =
+        if alone { ("edit.clear", json!({"clips": [edit.clip]})) } else { ("graphics.deleteLayer", json!({"clip": edit.clip, "layer": layer})) };
+    if let Err(error) = app.session.execute(command, params) {
+        app.ui.status = error.to_string();
+    }
+}
+
+/// The session's layer while it has no text at any time: its place among the clip's layers, and whether it is the only
+/// one.
+fn empty_text_layer(session: &Session, ed: &GfxEdit) -> Option<(usize, bool)> {
+    let (layer, ..) = resolve_layer(session, ed)?;
+    let (_, it) = session.active_sequence()?.find_item(ClipId(ed.clip))?;
+    let indices = layer_indices(&it.effects);
+    let effect = it.effects.get(*indices.get(layer)?).filter(|effect| effect.effect == graphic::TEXT_LAYER)?;
+    let text = effect.params.get("text")?;
+    let empty = |value: &ParamValue| matches!(value, ParamValue::Text(s) if s.is_empty());
+    let none = if text.keyframes.is_empty() { empty(&text.value) } else { text.keyframes.iter().all(|key| empty(&key.value)) };
+    none.then_some((layer, indices.len() == 1))
 }
 
 /// Return the nonempty selected character range for the requested layer.
@@ -96,14 +119,17 @@ pub(crate) fn control_offsets(app: &FilmcraftApp) -> Option<(usize, usize)> {
     Some((byte(edit.caret), byte(edit.anchor)))
 }
 
-fn resolve_gfx_edit(session: &Session, ed: &GfxEdit) -> Option<(usize, u64, u64)> {
+/// The text is edited where it shows: a playhead before the clip's start or at or past its end leaves no text to type
+/// into.
+fn under_playhead(session: &Session, clip: u64) -> bool {
+    let playhead = session.playhead();
+    session.active_sequence().and_then(|seq| seq.find_item(ClipId(clip))).is_some_and(|(_, it)| playhead >= it.start && playhead < it.end())
+}
+
+/// Where the session's layer is now: its place among the clip's layers, its uid and its fingerprint.
+fn resolve_layer(session: &Session, ed: &GfxEdit) -> Option<(usize, u64, u64)> {
     let seq = session.active_sequence()?;
     let (_, it) = seq.find_item(ClipId(ed.clip))?;
-    // the text is edited where it shows: a playhead before the clip's start or at or past its end leaves no text to type into
-    let playhead = session.playhead();
-    if playhead < it.start || playhead >= it.end() {
-        return None;
-    }
     let indices = layer_indices(&it.effects);
     let resolved = if ed.uid != 0 {
         indices.iter().position(|&ei| it.effects.get(ei).and_then(|e| e.layer.as_ref()).is_some_and(|x| x.uid == ed.uid))
@@ -128,8 +154,8 @@ fn resolve_gfx_edit(session: &Session, ed: &GfxEdit) -> Option<(usize, u64, u64)
     Some((resolved, effect.layer.as_ref().map_or(0, |x| x.uid), layer_fingerprint(effect)))
 }
 
-/// Follow the edited layer through reorders, deletions and undo, and drop the session when its
-/// layer or document is gone or the playhead has left its clip, whether or not the monitor is drawn.
+/// Follow the edited layer through reorders, deletions and undo, drop the session when its layer or document is gone,
+/// and end it when the playhead has left its clip, whether or not the monitor is drawn.
 pub(crate) fn reconcile(app: &mut FilmcraftApp) {
     let Some(ed) = app.ui.gfx_edit.clone() else { return };
     let epoch = app.session.document_epoch;
@@ -137,7 +163,11 @@ pub(crate) fn reconcile(app: &mut FilmcraftApp) {
         end(app);
         return;
     }
-    let resolved = resolve_gfx_edit(&app.session, &ed);
+    let resolved = resolve_layer(&app.session, &ed);
+    if resolved.is_some() && !under_playhead(&app.session, ed.clip) {
+        end(app);
+        return;
+    }
     app.ui.gfx_edit = resolved.map(|(layer, uid, fingerprint)| GfxEdit { layer, uid, fingerprint, epoch: Some(epoch), ..ed });
 }
 
@@ -427,6 +457,7 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         if same && matches!(kind, "update" | "set") {
             continue;
         }
+        let top = app.session.undo_mark();
         if let Err(error) = crate::value_edit::run(
             app,
             &event,
@@ -436,12 +467,19 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         ) {
             app.ui.status = error;
         }
+        // what this run left on top is the session's too, unless another edit was on top before it
+        if let Some(made) = &mut edit.created
+            && (top == made.made || top == made.after)
+        {
+            made.after = app.session.undo_mark();
+        }
         if matches!(kind, "begin" | "update" | "set") {
             edit.typed = Some(host.props.text.clone());
         }
     }
     if let Some(running) = &mut app.ui.gfx_edit {
         running.typed = edit.typed;
+        running.created = edit.created;
     }
     if output.ended.is_some() {
         end(app);

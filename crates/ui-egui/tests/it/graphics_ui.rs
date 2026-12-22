@@ -201,6 +201,64 @@ fn a_type_tool_click_with_nothing_typed_leaves_no_graphic_behind() {
     assert!(hist["redo"].as_array().is_none_or(Vec::is_empty), "nothing to redo: {hist}");
 }
 
+/// A Type tool click on the demo's Program monitor at 2 s: the graphic's clip, and what was there before the click.
+fn click_an_empty_title(d: &mut Driver) -> (u64, (usize, Vec<Value>)) {
+    d.ok("ui.set", json!({"workspace": "Captions and Graphics"}));
+    d.exec("playhead.set", json!({"seconds": 2}));
+    d.ok("ui.set", json!({"tool": "Type"}));
+    d.frames(3);
+    let before = clips_and_steps(d);
+    let pic = d.rect("program.picture");
+    d.ok("ui.click", json!({"x": pic[0] + pic[2] * 0.3, "y": pic[1] + pic[3] * 0.4}));
+    d.frames(3);
+    let clip = d.app().ui.gfx_edit.as_ref().expect("the click starts a text edit").clip;
+    (clip, before)
+}
+
+/// A layer added while an empty title is being edited stays when the edit ends; only the empty text layer goes.
+#[test]
+fn ending_an_empty_title_keeps_a_rectangle_added_meanwhile() {
+    let mut d = Driver::demo();
+    let (clip, before) = click_an_empty_title(&mut d);
+    d.reveal("graphics.NewRectangle");
+    d.ok("ui.click", json!({"id": "graphics.NewRectangle"}));
+    d.frames(3);
+    let layers = d.exec("graphics.list", json!({"clip": clip}));
+    assert_eq!(layers["layers"].as_array().unwrap().len(), 2, "the premise: {layers}");
+    assert!(d.app().ui.gfx_edit.is_some(), "the premise: the title is still being edited");
+    d.ok("ui.set", json!({"tool": "Selection"}));
+    d.frames(2);
+    assert!(d.app().ui.gfx_edit.is_none());
+    let layers = d.exec("graphics.list", json!({"clip": clip}));
+    let kinds: Vec<&Value> = layers["layers"].as_array().unwrap().iter().map(|layer| &layer["kind"]).collect();
+    assert_eq!(kinds, ["Rectangle"], "{layers}");
+    assert_eq!(clips_and_steps(&mut d).0, before.0 + 1, "the graphic stays");
+}
+
+/// An empty title goes when the playhead leaves its clip, set there or played there, and leaves no step behind.
+#[test]
+fn an_empty_title_goes_when_the_playhead_leaves_its_clip() {
+    for play in [false, true] {
+        let mut d = Driver::demo();
+        let (clip, before) = click_an_empty_title(&mut d);
+        let end = d.harness.state().session.active_sequence().unwrap().find_item(filmcraft_project::ClipId(clip)).unwrap().1.end();
+        if play {
+            let frame = d.harness.state().session.sequence_rate().frame_duration();
+            d.exec("playhead.set", json!({"time": end.0 - 3 * frame.0}));
+            d.frames(2);
+            assert!(d.app().ui.gfx_edit.is_some(), "the premise: still inside the clip");
+            d.ok("ui.menu.invoke", json!({"id": "playback.toggle", "params": {"monitor": "program"}}));
+            d.wait_until("playback to leave the clip", |d| d.app().ui.gfx_edit.is_none());
+            d.ok("ui.menu.invoke", json!({"id": "playback.toggle", "params": {"monitor": "program"}}));
+        } else {
+            d.exec("playhead.set", json!({"time": end.0}));
+        }
+        d.frames(3);
+        assert!(d.app().ui.gfx_edit.is_none(), "played: {play}");
+        assert_eq!(clips_and_steps(&mut d), before, "no clip and no step is left (played: {play})");
+    }
+}
+
 /// The value of `param` on the text layer of graphic clip `clip`, at its first frame.
 fn text_param(d: &mut Driver, clip: u64, param: &str) -> Option<filmcraft_project::ParamValue> {
     let s = &d.harness.state().session;
