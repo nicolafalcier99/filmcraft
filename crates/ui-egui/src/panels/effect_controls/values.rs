@@ -58,7 +58,7 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, target: &ParamTarg
     };
     let pkey = match target {
         ParamTarget::Effect { mask: Some(mask), .. } => format!("mask{mask}.{}", pd.id),
-        _ => pd.id.to_owned(),
+        _ => super::row_id(pd.id).into_owned(),
     };
     let key = match (&effect, target) {
         (Some((effect, _)), _) => format!("effectControls.{effect}.{pkey}"),

@@ -754,6 +754,10 @@ pub struct UiState {
     /// Effect Controls: the graph editor's value range per panel.
     #[serde(skip)]
     pub graph_ranges: std::collections::HashMap<String, craft::timeline::ui::GraphRange>,
+    /// Effect Controls: the height of the value and of the velocity graphs in points; 0 = the standard one. The grip under
+    /// a graph sets it.
+    #[serde(default)]
+    pub graph_heights: [f32; 2],
     /// Effect Controls: the keyframe area's zoom; `None` shows the whole clip.
     #[serde(skip)]
     pub keyframe_zoom: Option<crate::panels::effect_controls::zoom::KeyframeZoom>,
@@ -956,6 +960,7 @@ impl Default for UiState {
             transcript_sel_of: None,
             key_drag: filmcraft_time::Tick::ZERO,
             graph_ranges: Default::default(),
+            graph_heights: [0.0; 2],
             keyframe_zoom: None,
             mask_vertices: Default::default(),
             lumetri: LumetriView::default(),

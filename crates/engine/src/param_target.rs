@@ -18,7 +18,7 @@ fn is_point(param: &Param) -> bool {
 }
 
 /// The parameter named, to read. A coordinate reads as a number with its own keyframes, separated or not.
-pub(crate) fn read<'a>(e: &'a EffectInstance, mask: Option<usize>, pid: &str) -> Option<Cow<'a, Param>> {
+pub fn read<'a>(e: &'a EffectInstance, mask: Option<usize>, pid: &str) -> Option<Cow<'a, Param>> {
     if let Some(mask) = mask {
         return e.masks.get(mask)?.param(pid).map(Cow::Borrowed);
     }

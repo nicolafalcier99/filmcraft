@@ -97,18 +97,17 @@ pub(crate) fn effect_rows(app: &mut FilmcraftApp, b: &mut RowsBuild, clip: ClipI
 /// Adds the row of parameter `at` to `b`.
 pub(crate) fn param_row(app: &mut FilmcraftApp, b: &mut RowsBuild, at: ParamAt<'_>, mt: Tick) {
     let ParamAt { clip, it, idx, e, mask, pd } = at;
-    let param = match mask {
-        Some(m) => e.masks.get(m).and_then(|m| m.param(pd.id)),
-        None => e.params.get(pd.id),
-    };
-    // Motion's blur is only stored once it is set: until then its rows show the default
-    let default = (mask.is_none() && e.def().is_some_and(|d| d.optional(pd.id))).then(|| filmcraft_project::Param::new(pd.default.clone()));
-    let Some(param) = param.or(default.as_ref()) else { return };
-    let pkey = mask.map_or_else(|| pd.id.to_owned(), |m| format!("mask{m}.{}", pd.id));
+    let Some((_, param)) = super::shown_param(e, mask, pd.id) else { return };
+    let param = param.as_ref();
+    let coordinate = super::COORDINATES.iter().any(|(id, ..)| *id == pd.id);
+    let pkey = mask.map_or_else(|| super::row_id(pd.id).into_owned(), |m| format!("mask{m}.{}", pd.id));
     let graph = graph_key(clip, idx, &pkey);
     let graphable = is_graphable(&param.value);
     let enabled = mask.is_some() || !super::keys::uniform_scale_ignores(it, e, pd.id, mt) && !super::keys::closed_shutter_ignores(e, pd.id);
     let animated = param.is_animated();
+    // the arrow of a Position opens the rows of its X and Y, and while they are linked the curve of its speed
+    let axes = mask.is_none() && pd.id == "position" && pd.animatable && matches!(param.value, ParamValue::Vec2(_));
+    let opens = axes || animated && graphable;
     let open = app.ui.expanded_fx.contains(&graph);
     let navigator = (pd.animatable && animated).then(|| {
         let nav = super::key_nav(app, it, param);
@@ -118,23 +117,33 @@ pub(crate) fn param_row(app: &mut FilmcraftApp, b: &mut RowsBuild, at: ParamAt<'
     let key = row_key(clip, &content);
     let row = PropertyRowInfo::new(
         key,
-        RowKind::property(pd.animatable.then_some(animated), (animated && graphable).then_some(open), navigator, mask.is_none()),
+        RowKind::property(pd.animatable.then_some(animated), opens.then_some(open), navigator, mask.is_none() && !coordinate),
         crate::i18n::t(pd.label).to_owned(),
     )
     // A mask's properties stand at its effect's property indent, as production's did, under the mask's own row.
-    .depth(1)
+    .depth(if coordinate { 2 } else { 1 })
     .enabled(enabled)
     .bounds(craft::timeline::time::TimeRange::new(craft::timeline::time::Tick(it.start.0), craft::timeline::time::Tick(it.duration.0)))
     .automation_key(format!("effectControls.{}.{pkey}", e.effect));
     b.infos.push(row);
     b.content.push(content);
     b.lanes.push(super::keys::lane_keys(clip, it, idx, mask, pd.id, param));
-    if animated && graphable && open {
-        for speed in [false, true] {
+    if opens && open {
+        let graphs: &[bool] = match axes {
+            true if animated && !param.is_separated() => &[true],
+            true => &[],
+            false => &[false, true],
+        };
+        for &speed in graphs {
             let content = RowContent::Detail { effect: idx, mask, param: pd.id, speed };
             b.infos.push(PropertyRowInfo::new(row_key(clip, &content), RowKind::Detail, "").enabled(enabled));
             b.content.push(content);
             b.lanes.push(LaneKeys::default());
+        }
+        for (id, ..) in super::COORDINATES.into_iter().filter(|_| axes) {
+            if let Some((pd, _)) = super::shown_param(e, mask, id) {
+                param_row(app, b, ParamAt { pd: pd.as_ref(), ..at }, mt);
+            }
         }
     }
 }
@@ -175,6 +184,10 @@ pub(crate) fn effect_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipI
         if remove && let Err(err) = app.session.execute("masks.remove", json!({"clip": clip.0, "effect": effect, "mask": mask})) {
             app.ui.status = err.to_string();
         }
+        return;
+    }
+    if let RowContent::Param { effect, mask: None, param } = content {
+        point_menu(app, ui, clip, it, *effect, param, &out.items.response);
         return;
     }
     let RowContent::Group { effect: idx } = content else { return };
@@ -242,6 +255,24 @@ pub(crate) fn effect_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipI
     }
 }
 
+/// The menu of a point's row, and of the rows of its X and Y: it links the two again when they have their own keyframes.
+fn point_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &TrackItem, effect: usize, param: &str, opener: &egui::Response) {
+    use craft::ui::contract::{Props as _, Show as _, ShowContainer as _};
+    use craft::ui::menu::{Menu, MenuItem};
+
+    let Some(e) = it.effects.get(effect) else { return };
+    let point = filmcraft_project::Axis::split_id(param).map_or(param, |(point, _)| point);
+    let Some(def) = e.def().and_then(|d| d.param(point)) else { return };
+    let Some(p) = e.params.get(point).filter(|p| def.animatable && matches!(p.value, ParamValue::Vec2(_))) else { return };
+    let mut link = false;
+    Menu::context(crate::i18n::t(def.label).to_owned(), opener).show(ui, |ui, _| {
+        link = MenuItem::new(tl!("Link X and Y")).enabled(p.is_separated()).automation_key("effectControls.rowMenu.linkCoordinates").show(ui).ran;
+    });
+    if link && let Err(err) = app.session.execute("effects.linkCoordinates", json!({"clip": clip.0, "effect": effect, "param": point})) {
+        app.ui.status = err.to_string();
+    }
+}
+
 /// Runs the row events of `out` (twirl, gate, stopwatch, navigator, reset) on `clip`.
 pub(crate) fn handle_events(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &TrackItem, out: &PropertyRowsOutput, build: &RowsBuild) {
     effect_menu(app, ui, clip, it, out, build);
@@ -286,10 +317,7 @@ pub(crate) fn handle_events(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: Cli
             },
             RowContent::Param { effect: idx, mask, param } => {
                 let Some(e) = it.effects.get(*idx) else { continue };
-                let p = match mask {
-                    Some(m) => e.masks.get(*m).and_then(|m| m.param(param)),
-                    None => e.params.get(*param),
-                };
+                let p = filmcraft_engine::param_target::read(e, *mask, param);
                 let mut args = json!({"clip": clip.0, "effect": idx, "param": param});
                 if let Some(mask) = mask {
                     args["mask"] = json!(mask);
@@ -297,7 +325,7 @@ pub(crate) fn handle_events(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: Cli
                 match event {
                     RowEvent::Animate(_) => Some(("effects.toggleAnimation", args)),
                     RowEvent::Graphs(open) => {
-                        let pkey = mask.map_or_else(|| (*param).to_owned(), |m| format!("mask{m}.{param}"));
+                        let pkey = mask.map_or_else(|| super::row_id(param).into_owned(), |m| format!("mask{m}.{param}"));
                         let key = graph_key(clip, *idx, &pkey);
                         app.ui.expanded_fx.retain(|k| k != &key);
                         if *open {
@@ -306,13 +334,13 @@ pub(crate) fn handle_events(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: Cli
                         None
                     }
                     RowEvent::Previous | RowEvent::Next => {
-                        let nav = p.map(|p| super::key_nav(app, it, p));
+                        let nav = p.map(|p| super::key_nav(app, it, &p));
                         let at = nav.and_then(|nav| if matches!(event, RowEvent::Previous) { nav.previous } else { nav.next });
                         at.map(|at| ("playhead.set", json!({"time": at.0})))
                     }
                     // the command finds the key on the playhead's frame itself
                     RowEvent::ToggleKey => Some(("effects.addKeyframe", args)),
-                    RowEvent::Reset | RowEvent::LabelDoubleClicked if mask.is_none() => Some(("effects.resetParam", args)),
+                    RowEvent::Reset | RowEvent::LabelDoubleClicked if mask.is_none() && !param.contains('.') => Some(("effects.resetParam", args)),
                     RowEvent::Pressed if mask.is_none() => Some(("effects.select", json!({"clip": clip.0, "effect": idx}))),
                     _ => None,
                 }

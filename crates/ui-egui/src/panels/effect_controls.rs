@@ -6,9 +6,10 @@ use craft::ui::sections::DropAction;
 use egui::Rect;
 #[cfg(test)]
 use egui::vec2;
-use filmcraft_project::{ClipId, EffectInstance, Param, ParamDef, ParamValue, TrackItem, TrackKind};
+use filmcraft_project::{Axis, ClipId, EffectInstance, Param, ParamDef, ParamKind, ParamValue, TrackItem, TrackKind};
 use filmcraft_time::{FrameRate, Tick};
 use serde_json::json;
+use std::borrow::Cow;
 
 use crate::FilmcraftApp;
 use crate::state::KeyframeRef;
@@ -32,6 +33,41 @@ pub(crate) struct ParamAt<'a> {
     pub(crate) e: &'a EffectInstance,
     pub(crate) mask: Option<usize>,
     pub(crate) pd: &'a ParamDef,
+}
+
+/// The rows of a Position's X and Y: the parameter each one is, and its name.
+const COORDINATES: [(&str, &str, Axis); 2] = [("position.x", "X", Axis::X), ("position.y", "Y", Axis::Y)];
+
+/// The parameter `param` that a row of effect `e` (or of its mask `mask`) shows, and what defines it. Not every one is
+/// stored: Motion's blur is only once it is set, and X and Y of Position are read out of it.
+pub(crate) fn shown_param<'a>(e: &'a EffectInstance, mask: Option<usize>, param: &str) -> Option<(Cow<'static, ParamDef>, Cow<'a, Param>)> {
+    if mask.is_some() {
+        let pd = filmcraft_project::mask::mask_param_defs().iter().find(|p| p.id == param)?;
+        return Some((Cow::Borrowed(pd), filmcraft_engine::param_target::read(e, mask, param)?));
+    }
+    let def = e.def()?;
+    let pd = match def.param(param) {
+        Some(pd) => Cow::Borrowed(pd),
+        None => {
+            let (id, label, axis) = COORDINATES.into_iter().find(|(id, ..)| *id == param)?;
+            let point = def.param("position").filter(|p| matches!(p.kind, ParamKind::Point))?;
+            let default = Param::new(point.default.clone()).axis(axis)?.value;
+            let kind = ParamKind::Float { min: -100_000.0, max: 100_000.0, soft_min: 0.0, soft_max: 400.0, unit: "", decimals: 1 };
+            Cow::Owned(ParamDef { id, label, kind, default, animatable: point.animatable, group: None })
+        }
+    };
+    let stored = filmcraft_engine::param_target::read(e, None, param);
+    let p = stored.or_else(|| def.optional(param).then(|| Cow::Owned(Param::new(pd.default.clone()))))?;
+    Some((pd, p))
+}
+
+/// What the automation ids of a parameter's row, value and keyframes end with: the row of Position's X is
+/// `position.row.x`, as `position.x` is the field for X in the row of Position itself.
+pub(crate) fn row_id(param: &str) -> Cow<'_, str> {
+    match COORDINATES.iter().find(|(id, ..)| *id == param) {
+        Some((_, _, axis)) => Cow::Owned(format!("position.row.{}", axis.id())),
+        None => Cow::Borrowed(param),
+    }
 }
 
 /// Clamps the shared list width while leaving room for the keyframe lane.
@@ -107,7 +143,7 @@ pub(crate) fn select_all_keyframes(app: &mut FilmcraftApp) -> bool {
             let key = |param: &str, mask, time| KeyframeRef { clip: clip.0, effect, param: param.to_string(), mask, time };
             // not a disabled row's (Scale Width while Uniform Scale is on)
             for (param, p) in e.params.iter().filter(|(param, _)| !keys::uniform_scale_ignores(&it, e, param, mt)) {
-                keys.extend(p.keyframes.iter().map(|kf| key(param, None, kf.time)));
+                keys.extend(p.key_times().into_iter().map(|time| key(param, None, time)));
             }
             for (m, mask) in e.masks.iter().enumerate() {
                 for param in filmcraft_project::mask::MASK_PARAMS {
@@ -413,20 +449,9 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
                             }
                             rows::RowContent::Param { effect, mask, param } | rows::RowContent::Detail { effect, mask, param, .. } => {
                                 let Some(e) = item.effects.get(*effect) else { continue };
-                                let pd = if mask.is_some() {
-                                    filmcraft_project::mask::mask_param_defs().iter().find(|p| p.id == *param)
-                                } else {
-                                    e.def().and_then(|d| d.param(param))
-                                };
-                                let Some(pd) = pd else { continue };
-                                let p = match mask {
-                                    Some(m) => e.masks.get(*m).and_then(|m| m.param(param)),
-                                    None => e.params.get(*param),
-                                };
-                                let default =
-                                    (mask.is_none() && e.def().is_some_and(|d| d.optional(pd.id))).then(|| filmcraft_project::Param::new(pd.default.clone()));
-                                let p = p.or(default.as_ref());
-                                if let (rows::RowContent::Param { .. }, Cell::Value, Some(p)) = (content, cell, p) {
+                                let Some((pd, p)) = shown_param(e, *mask, param) else { continue };
+                                let pd = pd.as_ref();
+                                if let (rows::RowContent::Param { .. }, Cell::Value) = (content, cell) {
                                     if mask.is_none() && e.effect == "warp_stabilizer" && pd.id == "stabilize" {
                                         stabilize_button(app, ui, *clip, *effect, e);
                                     } else {
@@ -464,12 +489,9 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
                 && let Some((_, item, _)) = clips.iter().find(|(clip, _, _)| clip.0 == reference.clip)
                 && let Some(effect) = item.effects.get(reference.effect)
             {
-                let param = match reference.mask {
-                    Some(m) => effect.masks.get(m).and_then(|m| m.param(&reference.param)),
-                    None => effect.params.get(&reference.param),
-                };
-                if let Some(key) = param.and_then(|p| p.keyframes.iter().find(|k| k.time == reference.time)) {
-                    keys::key_menu(app, ui, opener, reference, key.interp);
+                let interp = filmcraft_engine::param_target::read(effect, reference.mask, &reference.param).and_then(|p| keys::interp_at(&p, reference.time));
+                if let Some(interp) = interp {
+                    keys::key_menu(app, ui, opener, reference, interp);
                 }
             }
         });

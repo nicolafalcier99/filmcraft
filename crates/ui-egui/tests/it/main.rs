@@ -45,6 +45,7 @@ mod home_ui;
 mod interchange_export_ui;
 mod interface_zoom_ui;
 mod keyboard_ui;
+mod keyframe_curves_ui;
 mod keyframes_ui;
 mod label_selection_ui;
 mod level_speech_ui;

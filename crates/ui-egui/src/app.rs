@@ -48,6 +48,7 @@ impl FilmcraftApp {
             session,
             script_practice: None,
             fired: Vec::new(),
+            graph_drag: None,
             edit_marks: Default::default(),
             line_grabs: Default::default(),
             volumes_drag: None,

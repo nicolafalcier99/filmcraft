@@ -40,7 +40,7 @@ mod marker_find;
 pub mod masks;
 pub mod media_browser;
 pub mod media_pool;
-mod param_target;
+pub mod param_target;
 
 use media_pool::OfflineChange;
 #[cfg(not(target_arch = "wasm32"))]

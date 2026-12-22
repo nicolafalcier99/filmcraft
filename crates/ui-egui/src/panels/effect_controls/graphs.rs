@@ -1,9 +1,14 @@
 //! Inline value and velocity graphs for an effect parameter.
 
-use craft::timeline::ui::{Cell, DragEvent, GraphCurve, GraphEditor, GraphKey, GraphLayout, GraphMode, GraphRange, GraphScale, HandleSide, KeyframeId};
-use craft::ui::contract::{Bind, Props as _, Show as _};
+use craft::timeline::ui::{
+    Cell, DragEvent, GraphCurve, GraphEditor, GraphKey, GraphKeyMove, GraphLayout, GraphMode, GraphRange, GraphResize, GraphScale, HandleMove, HandleSide,
+    KeyframeId,
+};
+use craft::ui::contract::{Bind, Gap, Props as _, Show as _, ShowContainer as _};
+use craft::ui::layout_components::Stack;
 use craft::ui::runtime::env::Env;
-use filmcraft_project::{ClipId, Interpolation, ParamDef, ParamKind, ParamValue};
+use filmcraft_engine::UndoMark;
+use filmcraft_project::{ClipId, HandleSide as MediaSide, Keyframe, Limb, Param, ParamDef, ParamKind, ParamValue, TrackItem};
 use filmcraft_time::{TICKS_PER_SECOND, Tick};
 use serde_json::{Value, json};
 
@@ -24,6 +29,89 @@ fn setter(clip: ClipId, idx: usize, pd: &ParamDef, mask: Option<usize>, time: Ti
         params["mask"] = json!(mask);
     }
     params
+}
+
+/// A drag of a keyframe or a limb in a graph. Each pass puts the project back to `before` and makes the edit anew from
+/// the parameter the drag began with, so the curve and the picture follow the pointer and the drag is one undo step.
+#[derive(Clone, Debug)]
+pub(crate) struct GraphDrag {
+    before: UndoMark,
+    /// The history after the drag's own last edit: any other step on top is someone else's, and stays.
+    after: UndoMark,
+    param: Param,
+    /// The last pass's edits: a pointer that rests makes none.
+    edits: Vec<Value>,
+}
+
+/// Runs one pass of a drag in the graph of `param`: `edits` are the keyframe edits that take the parameter from how it
+/// was to where the pointer is.
+fn follow<V>(app: &mut FilmcraftApp, event: &DragEvent<V>, param: &Param, edits: impl FnOnce(&Param, &V) -> Vec<Value>) {
+    let value = match event {
+        DragEvent::Begin(_) => {
+            let mark = app.session.undo_mark();
+            app.graph_drag = Some(GraphDrag { before: mark, after: mark, param: param.clone(), edits: Vec::new() });
+            return;
+        }
+        DragEvent::Update(value) | DragEvent::Commit(value) | DragEvent::Set(value) => Some(value),
+        DragEvent::Cancel => None,
+        _ => return,
+    };
+    let mut drag = app.graph_drag.take().filter(|_| !matches!(event, DragEvent::Set(_)));
+    let edits = value.map_or_else(Vec::new, |value| edits(drag.as_ref().map_or(param, |drag| &drag.param), value));
+    if let Some(drag) = drag.as_mut().filter(|drag| drag.edits != edits) {
+        if app.session.undo_mark() == drag.after {
+            app.session.revert_to(drag.before);
+        } else {
+            drag.before = app.session.undo_mark();
+        }
+    }
+    if !edits.is_empty() && drag.as_ref().is_none_or(|drag| drag.edits != edits) {
+        let result = app.session.edit_group("Edit Keyframe", |session| {
+            for params in &edits {
+                session.execute("effects.setKeyframe", params.clone())?;
+            }
+            Ok(())
+        });
+        if let Err(error) = result {
+            app.ui.status = error.to_string();
+        }
+    }
+    if let (DragEvent::Update(_), Some(mut drag)) = (event, drag) {
+        (drag.after, drag.edits) = (app.session.undo_mark(), edits);
+        app.graph_drag = Some(drag);
+    }
+}
+
+/// Where the limb of `key` on its media side `side` ends in the graph. In a speed graph a limb lies level at its speed.
+fn limb_end(it: &TrackItem, key: &Keyframe, value: f64, side: MediaSide, limb: Limb, speed: bool) -> (Tick, f64) {
+    let toward = if side == MediaSide::Out { 1 } else { -1 };
+    let end = timeline_time_of(it, key.time + Tick(limb.length.0 * toward));
+    (end, if speed { limb.slope } else { value + limb.slope * limb.length.seconds() * toward as f64 })
+}
+
+/// The media side of the limb the lane shows on `side`: a reversed clip plays the limb after a keyframe before it.
+fn media_side(it: &TrackItem, side: HandleSide) -> MediaSide {
+    if (side == HandleSide::Out) != it.reverse { MediaSide::Out } else { MediaSide::In }
+}
+
+/// The edit that puts the end of a limb of `key` where `moved` has it.
+fn limb_edit(it: &TrackItem, key: &Keyframe, value: f64, moved: &HandleMove, speed: bool) -> Value {
+    let side = media_side(it, moved.side);
+    let length = Tick(((moved.time - timeline_time_of(it, key.time)).0.abs() as f64 * it.speed.abs()).round() as i64).max(Tick(1));
+    let slope = if speed { moved.value } else { (moved.value - value) / length.seconds() * if side == MediaSide::Out { 1.0 } else { -1.0 } };
+    let mode = if moved.broken {
+        "split"
+    } else if moved.rejoin {
+        "join"
+    } else {
+        "keep"
+    };
+    json!({"side": if side == MediaSide::Out { "out" } else { "in" }, "length": length.0, "slope": slope, "mode": mode})
+}
+
+/// The limbs of the keyframe at `index`, with their media sides.
+fn limbs(param: &Param, index: usize) -> impl Iterator<Item = (MediaSide, Limb)> {
+    [MediaSide::Out, MediaSide::In].into_iter().filter_map(move |side| Some((side, param.limb(index, side)?)))
 }
 
 /// The velocity between each two samples, `secs` apart (in media order): a scalar's slope, or a point's speed. A
@@ -72,11 +160,11 @@ fn speed_steps(n: usize, frame: f64) -> usize {
 /// Fills one detail cell with the parameter's inline graph or its range labels.
 pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, cell: Cell, at: ParamAt<'_>, speed: bool) {
     let ParamAt { clip, it, idx, e, mask, pd } = at;
-    let param = match mask {
-        Some(m) => e.masks.get(m).and_then(|m| m.param(pd.id)),
-        None => e.params.get(pd.id),
-    };
-    let Some(param) = param else { return };
+    let Some((_, param)) = super::shown_param(e, mask, pd.id) else { return };
+    let param = param.as_ref();
+    // a point has one curve, its speed along the path; the limbs of a number stand on its value
+    let point = matches!(param.value, ParamValue::Vec2(_));
+    let limbed = point == speed;
     let pkey = mask.map_or_else(|| pd.id.to_owned(), |m| format!("mask{m}.{}", pd.id));
     let range_key = format!("{}:{speed}", rows::graph_key(clip, idx, &pkey));
     let n = (ui.available_width() / 2.0).max(8.0) as usize;
@@ -96,6 +184,7 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, cell: Cell, at: Pa
     let vmax = velocity.iter().filter(|v| v.is_finite()).fold(1e-6_f64, |a, v| a.max(v.abs())) * 1.15;
     let mut range = app.ui.graph_ranges.get(&range_key).copied().unwrap_or_default();
     range.mode = if speed { GraphMode::Speed } else { GraphMode::Value };
+    let mut height = GraphResize::height(ui, range.mode, app.ui.graph_heights[usize::from(speed)]);
     if cell == Cell::DetailList {
         // The graph's scale beside it: its name and the legend of its curves, and the ends of its range.
         let scale = if speed {
@@ -107,7 +196,7 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, cell: Cell, at: Pa
             let legend = if components(&param.value).len() == 2 { vec![tl!("X").to_owned(), tl!("Y").to_owned()] } else { Vec::new() };
             GraphScale::new(tl!("Value"), range.mode, format!("{:.*}", decimals, range.high)).low(format!("{:.*}", decimals, range.low)).legend(legend)
         };
-        scale.show(ui);
+        scale.plot_height(height).show(ui);
         return;
     }
     if cell != Cell::DetailLane {
@@ -131,7 +220,7 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, cell: Cell, at: Pa
         } else {
             vals.iter().zip(&sampled).filter_map(|(v, f)| v.get(dimension).filter(|v| v.is_finite()).map(|v| (timeline_time_of(it, media(*f)), *v))).collect()
         };
-        let graph_keys = if speed {
+        let graph_keys = if speed && !limbed {
             Vec::new()
         } else {
             param
@@ -139,27 +228,25 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, cell: Cell, at: Pa
                 .iter()
                 .enumerate()
                 .filter_map(|(i, key)| {
-                    let value = *components(&key.value).get(dimension)?;
+                    let value = if speed { limbs(param, i).next()?.1.slope } else { *components(&key.value).get(dimension)? };
                     if !value.is_finite() {
                         return None;
                     }
                     let at = timeline_time_of(it, key.time);
-                    let before = i.checked_sub(1).and_then(|j| param.keyframes.get(j)).map(|k| timeline_time_of(it, k.time));
-                    let after = param.keyframes.get(i + 1).map(|k| timeline_time_of(it, k.time));
                     // Keyed by the key's media ticks, and by its dimension where the value has more than one.
                     let tail = match (count, dimension) {
+                        _ if speed => format!("{}.speed", key.time.0),
                         (1, _) => key.time.0.to_string(),
                         (_, 0) => format!("{}.x", key.time.0),
                         _ => format!("{}.y", key.time.0),
                     };
                     let mut g = GraphKey::new(ids[i], at, value, keys::interpolation(key.interp)).key(tail);
-                    if dimension == 0 {
-                        if !matches!(key.interp, Interpolation::Linear | Interpolation::Hold | Interpolation::EaseOut) {
-                            g.in_handle = before.map(|before| (at - Tick(((at - before).0 as f64 * key.in_influence) as i64), value));
-                        }
-                        if !matches!(key.interp, Interpolation::Linear | Interpolation::Hold | Interpolation::EaseIn) {
-                            g.out_handle = after.map(|after| (at + Tick(((after - at).0 as f64 * key.out_influence) as i64), value));
-                        }
+                    if limbed {
+                        let end = |side| {
+                            let side = media_side(it, side);
+                            param.limb(i, side).map(|limb| limb_end(it, key, value, side, limb, speed))
+                        };
+                        (g.in_handle, g.out_handle) = (end(HandleSide::In), end(HandleSide::Out));
                     }
                     Some(g)
                 })
@@ -178,10 +265,24 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, cell: Cell, at: Pa
     }
     // read before the editor runs: its plot takes the clicks
     let double = ui.input(|i| i.pointer.button_double_clicked(egui::PointerButton::Primary).then(|| i.pointer.interact_pos()).flatten());
-    let output = GraphEditor::new(crate::i18n::t(pd.label), Bind::bound(&mut range), &curves, &selected)
-        .layout(GraphLayout::Inline)
-        .automation_key(format!("effectControls.{}.graph", pd.id))
-        .show(ui);
+    // while a graph is dragged none of them rescales: the velocity's follows the value's curve too
+    let held = app.graph_drag.is_some() && ui.input(|i| i.pointer.any_down());
+    let shown = Stack::new().fill_width().gap(Gap::None).show(ui, |ui, _| {
+        let output = GraphEditor::new(crate::i18n::t(pd.label), Bind::bound(&mut range), &curves, &selected)
+            .layout(GraphLayout::Inline)
+            .live(true)
+            .hold_range(held)
+            .plot_height(height)
+            .automation_key(format!("effectControls.{}.graph", pd.id))
+            .show(ui);
+        let grip = format!("effectControls.{}.graph.{}", pd.id, if speed { "velocityHeight" } else { "height" });
+        let resized = GraphResize::new(tl!("Graph Height"), Bind::bound(&mut height)).automation_key(grip).show(ui);
+        (output, resized.events.iter().any(|event| event.value().is_some()))
+    });
+    let Some((output, resized)) = shown.inner else { return };
+    if resized {
+        app.ui.graph_heights[usize::from(speed)] = height;
+    }
     app.ui.graph_ranges.insert(range_key, range);
     if !speed {
         insert_on_double_click(app, ui, double, &output.response, at, &curves, range);
@@ -189,45 +290,43 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, cell: Cell, at: Pa
     if let Some(change) = &output.selection {
         keys::select(app, change, &refs);
     }
-    // The selected keys move together in one edit group: one undo step for the gesture.
-    if let Some(DragEvent::Commit(moved) | DragEvent::Set(moved)) = &output.keys_moved {
-        let mut edits = Vec::new();
-        for key in param.keyframes.iter().enumerate().filter(|(i, _)| selected.contains(&ids[*i])).map(|(_, key)| key) {
-            let mut values = components(&key.value);
-            if let Some(value) = values.get_mut(moved.curve as usize) {
-                *value += moved.delta_value;
-                if let ParamKind::Float { min, max, .. } = pd.kind {
-                    *value = (*value).clamp(min, max);
+    let edit = |time: Tick, name: &str, value: Value| {
+        let mut params = setter(clip, idx, pd, mask, time);
+        params[name] = value;
+        params
+    };
+    // The selected keys move together.
+    if let Some(event) = &output.keys_moved {
+        follow(app, event, param, |param, moved: &GraphKeyMove| {
+            let mut edits = Vec::new();
+            for (i, key) in param.keyframes.iter().enumerate().filter(|(i, _)| ids.get(*i).is_some_and(|id| selected.contains(id))) {
+                if speed {
+                    // joined limbs have one speed, and moving the one moves both
+                    for (side, limb) in limbs(param, i).take(if key.split { 2 } else { 1 }) {
+                        let side = if side == MediaSide::Out { "out" } else { "in" };
+                        let slope = (limb.slope + moved.delta_value).max(0.0);
+                        edits.push(edit(key.time, "handle", json!({"side": side, "length": limb.length.0, "slope": slope})));
+                    }
+                    continue;
                 }
-                let mut params = setter(clip, idx, pd, mask, key.time);
-                params["value"] = if values.len() == 1 { json!(values[0]) } else { json!(values) };
-                edits.push(params);
-            }
-        }
-        if !edits.is_empty() {
-            let result = app.session.edit_group("Keyframe", |session| {
-                for params in edits {
-                    session.execute("effects.setKeyframe", params)?;
+                let mut values = components(&key.value);
+                if let Some(value) = values.get_mut(moved.curve as usize) {
+                    *value += moved.delta_value;
+                    if let ParamKind::Float { min, max, .. } = pd.kind {
+                        *value = (*value).clamp(min, max);
+                    }
+                    edits.push(edit(key.time, "value", if values.len() == 1 { json!(values[0]) } else { json!(values) }));
                 }
-                Ok(())
-            });
-            if let Err(error) = result {
-                app.ui.status = error.to_string();
             }
-        }
+            edits
+        });
     }
-    if let Some(DragEvent::Commit(moved)) = &output.handle_moved
-        && let Some(i) = ids.iter().position(|id| *id == moved.key)
-    {
-        let mut params = setter(clip, idx, pd, mask, param.keyframes[i].time);
-        match moved.side {
-            HandleSide::In => params["inInfluence"] = json!(moved.influence),
-            HandleSide::Out => params["outInfluence"] = json!(moved.influence),
-            _ => return,
-        }
-        if let Err(error) = app.session.execute("effects.setKeyframe", params) {
-            app.ui.status = error.to_string();
-        }
+    if let Some(event) = &output.handle_moved {
+        follow(app, event, param, |param, moved: &HandleMove| {
+            let key = ids.iter().position(|id| *id == moved.key).and_then(|i| param.keyframes.get(i));
+            let edits = key.map(|key| edit(key.time, "handle", limb_edit(it, key, key.value.as_f64().unwrap_or(0.0), moved, speed)));
+            edits.into_iter().collect()
+        });
     }
     if let Some(id) = output.context_held
         && let Some(i) = ids.iter().position(|key| *key == id)

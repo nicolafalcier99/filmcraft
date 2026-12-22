@@ -10,6 +10,8 @@
 //! The one exception is a Hold leg: the value stays at the first keyframe and jumps at the second,
 //! so nothing travels. It is drawn faint and thin with no arrow, to show where the jump goes.
 //!
+//! Where X and Y have their own keyframes the route is no longer straight between them: each leg is sampled.
+//!
 //! Display only: the keyframe squares are registered for automation
 //! (`program.motionPath.<clip>.keyframe.<media ticks>`) but cannot be dragged. Edit Position keyframes in Effect
 //! Controls.
@@ -17,7 +19,8 @@
 use craft::behavior::{CanvasView, kurbo::Point};
 use craft::ui::primitives::{ContentPainterCx, StrokeWidth};
 use egui::{Pos2, Rect, Stroke, StrokeKind, Vec2, vec2};
-use filmcraft_project::Interpolation;
+use filmcraft_project::{Interpolation, Param};
+use filmcraft_time::Tick;
 
 use crate::FilmcraftApp;
 
@@ -32,18 +35,59 @@ const DOT_LEN: f32 = 1.2;
 const DOT_SPACING: f32 = 5.0;
 /// The shortest leg, in screen points, that gets a direction arrow.
 const ARROW_MIN_LEG: f32 = 24.0;
+/// The straight pieces a leg is drawn with where X and Y have their own curves.
+const LEG_STEPS: i64 = 24;
 /// How opaque a Hold leg is.
 const HOLD_FADE: f32 = 0.35;
 /// How far past the picture the path still shows, in screen points: a keyframe at the frame's edge
 /// keeps its whole square.
 const PICTURE_MARGIN: f32 = 8.0;
 
-/// One selected clip's path, in sequence pixels: each keyframe's point, interpolation and media time.
+/// One selected clip's path, in sequence pixels: each keyframe's point and media time, and the legs between them.
 struct ClipPath {
     clip: u64,
-    points: Vec<(Point, Interpolation, i64)>,
+    points: Vec<(Point, i64)>,
+    legs: Vec<Leg>,
     now: Point,
     reverse: bool,
+}
+
+/// The way from one keyframe to the next.
+#[derive(Clone, Debug, PartialEq)]
+struct Leg {
+    /// The points the clip travels through: the two ends of a straight leg, none where it only jumps.
+    route: Vec<Point>,
+    /// The jump at the end of the leg, from and to.
+    jump: Option<(Point, Point)>,
+}
+
+/// The keyframes of a Position, as points with their media times, and the legs between them.
+fn route(param: &Param) -> (Vec<(Point, i64)>, Vec<Leg>) {
+    let finite = |v: filmcraft_geom::Vec2| (v.x.is_finite() && v.y.is_finite()).then_some(Point::new(v.x, v.y));
+    if !param.is_separated() {
+        let keys: Vec<_> = param.keyframes.iter().take(MAX_KEYFRAMES).filter_map(|k| Some((finite(k.value.as_vec2()?)?, k.interp, k.time.0))).collect();
+        let legs = keys.iter().zip(keys.iter().skip(1)).map(|((a, interp, _), (b, ..))| match interp {
+            Interpolation::Hold => Leg { route: Vec::new(), jump: Some((*a, *b)) },
+            _ => Leg { route: vec![*a, *b], jump: None },
+        });
+        return (keys.iter().map(|(p, _, time)| (*p, *time)).collect(), legs.collect());
+    }
+    let at = |t: Tick| param.value_at(t).as_vec2().and_then(finite);
+    let keys: Vec<(Point, i64)> = param.key_times().into_iter().take(MAX_KEYFRAMES).filter_map(|t| Some((at(t)?, t.0))).collect();
+    let leg = |(a, b): (&(Point, i64), &(Point, i64))| {
+        // up to the last moment before the next keyframe: what is left to it from there is a jump
+        let last = b.1.saturating_sub(a.1).saturating_sub(1).max(0);
+        let steps = (0..=LEG_STEPS).filter_map(|i| at(Tick(a.1.saturating_add((last as f64 * i as f64 / LEG_STEPS as f64) as i64))));
+        let mut route: Vec<Point> = steps.collect();
+        let end = route.last().copied().unwrap_or(a.0);
+        let jump = (end.distance(b.0) > 0.5).then_some((end, b.0));
+        if route.iter().all(|p| p.distance(a.0) < 0.01) {
+            route.clear();
+        }
+        Leg { route, jump }
+    };
+    let legs = keys.iter().zip(keys.iter().skip(1)).map(leg).collect();
+    (keys, legs)
 }
 
 /// The Position paths of the selected clips under the playhead, in sequence pixels.
@@ -66,18 +110,10 @@ pub(crate) fn path(app: &FilmcraftApp) -> Option<MotionPath> {
             continue;
         }
         let Some(motion) = it.effect("motion").filter(|m| m.enabled) else { continue };
-        let Some(param) = motion.param("position").filter(|p| p.keyframes.len() >= 2) else { continue };
-        let points = param
-            .keyframes
-            .iter()
-            .take(MAX_KEYFRAMES)
-            .filter_map(|k| {
-                let v = k.value.as_vec2()?;
-                (v.x.is_finite() && v.y.is_finite()).then_some((Point::new(v.x, v.y), k.interp, k.time.0))
-            })
-            .collect();
+        let Some(param) = motion.param("position").filter(|p| p.key_times().len() >= 2) else { continue };
+        let (points, legs) = route(param);
         let now = motion.vec2_at("position", it.effect_time_at(ph));
-        clips.push(ClipPath { clip: clip.0, points, now: Point::new(now.x, now.y), reverse: it.reverse });
+        clips.push(ClipPath { clip: clip.0, points, legs, now: Point::new(now.x, now.y), reverse: it.reverse });
     }
     let par = crate::panels::monitor_view::pixel_aspect(app, crate::panels::monitor::Which::Program);
     let par = if par.is_finite() && par > 0.0 { par } else { 1.0 };
@@ -103,6 +139,29 @@ pub(crate) fn leg_segments(a: Pos2, b: Pos2) -> Vec<(Pos2, Pos2)> {
     while at < len {
         segments.push((a + dir * at, a + dir * (at + DOT_LEN).min(len)));
         at += DOT_SPACING;
+    }
+    segments
+}
+
+/// The dots along the points of a leg, evenly spaced over its bends.
+fn route_segments(route: &[Pos2]) -> Vec<(Pos2, Pos2)> {
+    if let [a, b] = route {
+        return leg_segments(*a, *b);
+    }
+    let long: f32 = route.windows(2).map(|w| (w[1] - w[0]).length()).sum();
+    if !long.is_finite() || long > MAX_DOTTED_LEN {
+        return route.windows(2).filter(|w| w.iter().all(|p| p.is_finite())).map(|w| (w[0], w[1])).collect();
+    }
+    let (mut segments, mut skip) = (Vec::new(), 0.0);
+    for w in route.windows(2) {
+        let len = (w[1] - w[0]).length();
+        let dir = (w[1] - w[0]).normalized();
+        let mut at = skip;
+        while at < len {
+            segments.push((w[0] + dir * at, w[0] + dir * (at + DOT_LEN).min(len)));
+            at += DOT_SPACING;
+        }
+        skip = at - len;
     }
     segments
 }
@@ -142,31 +201,34 @@ impl MotionPath {
         let mut keys = Vec::new();
         let (leg, mark) = (Stroke::new(cx.stroke_width(StrokeWidth::Medium), line), Stroke::new(cx.stroke_width(StrokeWidth::Thin), line));
         for clip in &self.clips {
-            let points: Vec<_> =
-                clip.points.iter().map(|(p, interp, time)| (self.to_screen(view, *p), *interp, *time)).filter(|(p, ..)| p.is_finite()).collect();
-            for pair in points.windows(2) {
-                let [(a, interp, _), (b, ..)] = pair else { continue };
-                if *interp == Interpolation::Hold {
-                    // nothing travels on a Hold leg: the value jumps at the next keyframe
+            for way in &clip.legs {
+                if let Some((from, to)) = way.jump {
+                    // nothing travels here: the value jumps at the next keyframe
                     cx.faded(HOLD_FADE, |cx| {
-                        for (from, to) in leg_segments(*a, *b) {
+                        for (from, to) in leg_segments(self.to_screen(view, from), self.to_screen(view, to)) {
                             cx.painter.line_segment([from, to], mark);
                         }
                     });
-                    continue;
                 }
-                for (from, to) in leg_segments(*a, *b) {
+                let route: Vec<Pos2> = way.route.iter().map(|p| self.to_screen(view, *p)).collect();
+                for (from, to) in route_segments(&route) {
                     cx.painter.line_segment([from, to], leg);
                 }
                 // a chevron one small handle across at the middle of the leg, pointing along it
-                if let Some(n) = travel_dir(*a, *b, clip.reverse) {
-                    let (mid, half) = (a.lerp(*b, 0.5), side / 2.0);
+                let Some((a, b)) = route.first().zip(route.last()) else { continue };
+                let middle = route.len() / 2;
+                let around = route.get(middle.saturating_sub(1)).zip(route.get(middle)).filter(|_| route.len() > 2);
+                let (before, after) = around.unwrap_or((a, b));
+                let long: f32 = route.windows(2).map(|w| (w[1] - w[0]).length()).sum();
+                let far = *before + (*after - *before).normalized() * long;
+                if let Some(n) = travel_dir(*before, far, clip.reverse) {
+                    let (mid, half) = (before.lerp(*after, 0.5), side / 2.0);
                     let across = vec2(-n.y, n.x) * half;
                     cx.painter.line_segment([mid - n * half + across, mid + n * half], leg);
                     cx.painter.line_segment([mid - n * half - across, mid + n * half], leg);
                 }
             }
-            for (p, _, time) in points {
+            for (p, time) in clip.points.iter().map(|(p, time)| (self.to_screen(view, *p), *time)).filter(|(p, _)| p.is_finite()) {
                 let square = Rect::from_center_size(p, vec2(side, side));
                 cx.painter.rect_filled(square, 0.0, fill);
                 cx.painter.rect_stroke(square, 0.0, leg, StrokeKind::Middle);
@@ -205,5 +267,36 @@ mod tests {
     fn a_huge_position_does_not_build_millions_of_shapes() {
         assert!(leg_segments(Pos2::ZERO, pos2(1e9, 1e9)).len() <= 1);
         assert!(leg_segments(Pos2::ZERO, pos2(MAX_DOTTED_LEN, 0.0)).len() as f32 <= MAX_DOTTED_LEN / DOT_SPACING + 1.0);
+    }
+
+    /// Where X and Y have their own keyframes the path goes through every keyframe of both, on the route the picture
+    /// takes; a coordinate on Hold jumps at its next keyframe.
+    #[test]
+    fn a_separated_position_draws_the_route_the_picture_takes() {
+        use filmcraft_project::ParamValue;
+        let at = |x: f64, y: f64| ParamValue::Vec2(filmcraft_geom::Vec2::new(x, y));
+        let mut p = Param::new(at(0.0, 0.0));
+        p.put_keyframe(Tick(0), at(0.0, 0.0));
+        p.put_keyframe(Tick(10_000), at(100.0, 100.0));
+        let (linked, straight) = route(&p);
+        assert_eq!((linked.len(), straight.len()), (2, 1));
+        assert!(p.separate());
+        let (keys, legs) = route(&p);
+        assert_eq!(keys, linked, "separating leaves the path");
+        assert!(legs.iter().flat_map(|leg| &leg.route).all(|p| (p.x - p.y).abs() < 0.1));
+
+        // Y waits, then goes: the route bends at Y's own keyframe
+        p.lanes_mut()[1].put_keyframe(Tick(6_000), ParamValue::Float(0.0));
+        let (keys, legs) = route(&p);
+        assert_eq!(keys.iter().map(|k| k.1).collect::<Vec<_>>(), [0, 6_000, 10_000]);
+        assert!(legs[0].route.iter().all(|p| p.y.abs() < 1e-6), "along X first");
+        assert!(legs.iter().all(|leg| leg.jump.is_none()));
+
+        // X on Hold: Y still travels, and X jumps at the end
+        p.lanes_mut()[0].keyframes[0].interp = Interpolation::Hold;
+        let (_, legs) = route(&p);
+        assert!(legs[1].route.iter().all(|p| p.x == 0.0));
+        let (from, to) = legs[1].jump.expect("X jumps");
+        assert!(from.x == 0.0 && to.x == 100.0);
     }
 }

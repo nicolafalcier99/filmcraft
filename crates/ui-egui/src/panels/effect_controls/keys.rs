@@ -32,13 +32,19 @@ pub(crate) fn key_id(r: &KeyframeRef) -> KeyframeId {
 /// Builds the lane marks and their project references.
 pub(crate) fn lane_keys(clip: ClipId, it: &TrackItem, effect: usize, mask: Option<usize>, param: &str, p: &Param) -> LaneKeys {
     let mut lane = LaneKeys::default();
-    for key in &p.keyframes {
-        let r = KeyframeRef { clip: clip.0, effect, mask, param: param.to_owned(), time: key.time };
-        let mark = KeyframeMark::new(key_id(&r), super::timeline_time_of(it, key.time), interpolation(key.interp));
-        lane.marks.push(mark.key(key.time.0.to_string()));
+    for time in p.key_times() {
+        let r = KeyframeRef { clip: clip.0, effect, mask, param: param.to_owned(), time };
+        let interp = interp_at(p, time).unwrap_or_default();
+        let mark = KeyframeMark::new(key_id(&r), super::timeline_time_of(it, time), interpolation(interp));
+        lane.marks.push(mark.key(time.0.to_string()));
         lane.refs.push(r);
     }
     lane
+}
+
+/// How the curve leaves the keyframe of `p` at `time`; of a point whose X and Y both have one there, X's.
+pub(crate) fn interp_at(p: &Param, time: Tick) -> Option<Interpolation> {
+    p.lanes().iter().flat_map(|lane| &lane.keyframes).find(|k| k.time == time).map(|k| k.interp)
 }
 
 /// The framework's interpolation of a project keyframe, for its lane mark and its graph key.
@@ -81,11 +87,7 @@ pub(crate) fn selection(app: &FilmcraftApp) -> Selection<KeyframeId> {
 
 fn keyframe_exists(it: &TrackItem, k: &KeyframeRef) -> bool {
     let Some(e) = it.effects.get(k.effect) else { return false };
-    let param = match k.mask {
-        Some(m) => e.masks.get(m).and_then(|m| m.param(&k.param)),
-        None => e.params.get(&k.param),
-    };
-    param.is_some_and(|p| p.keyframes.iter().any(|kf| kf.time == k.time))
+    filmcraft_engine::param_target::read(e, k.mask, &k.param).is_some_and(|p| p.has_keyframe_at(k.time))
 }
 
 fn keyframe_disabled(it: &TrackItem, k: &KeyframeRef, ph: Tick, rate: FrameRate) -> bool {
