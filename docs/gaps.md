@@ -193,7 +193,9 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
   Effect Controls draggable divider, row lines (#640–#643); panel docking
   rearrangement (#493); filmstrip thumbnails (#614);
   Freeform bins and middle-mouse pan (#579);
-  Program monitor Button Editor (+) (#431); keyframe curves for Position (#448); transition
+  Program monitor Button Editor (+) (#431); one graph editor for the curves of
+  several parameters (Effect Controls has a curve per parameter, and for Position its speed and X and Y apart,
+  #448); FCP7 XML and FCPXML exports leave out the slope of keyframes, and say so; transition
   editing controls (#577: Effect Controls has the transition's own timeline, drag to slide or resize,
   drag the cut to move it with the transition; the A/B previews with Start / End sliders remain); track renaming (#654); window controls on macOS (#637); UI scale on
   X11 (#457).
