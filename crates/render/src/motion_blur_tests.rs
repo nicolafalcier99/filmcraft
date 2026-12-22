@@ -831,3 +831,43 @@ fn separated_x_and_y_blur_like_the_same_linked_move() {
     assert!(largest_difference(&linked.at(10), &apart.at(10)) < 1e-4, "Motion's shutter");
     assert_eq!(frames, frames_apart);
 }
+
+#[test]
+fn a_border_is_left_out_where_its_canvas_would_be_too_large() {
+    assert!(motion_blur::bordered_fits(1920, 1080, 257));
+    assert!(motion_blur::bordered_fits(16384, 16384, 0));
+    assert!(!motion_blur::bordered_fits(16384, 16384, 1));
+    assert!(!motion_blur::bordered_fits(usize::MAX, 2, 1));
+}
+
+#[test]
+fn a_cancelled_blur_stops_and_a_retry_matches_the_reference() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let src = Image::filled(8, 8, [1.0; 4]);
+    let cancel = Arc::new(AtomicBool::new(false));
+    // under the most samples a frame takes, and at it, where they are spread over their gaps
+    for samples in [40, crate::transitions::MAX_BLUR_SAMPLES] {
+        let blur = || crate::vfx::distort::blurred(&src, (400, 8), samples, |k| (filmcraft_geom::Affine::translate(k * 390.0 + 196.0, 0.0), 1.0));
+        let want = blur();
+        cancel.store(true, Ordering::Relaxed);
+        let stopped = filmcraft_media::cancel::with_cancel(&cancel, blur);
+        assert!(stopped.px.iter().all(|&v| v == 0.0), "{samples} samples were added after the cancel");
+        cancel.store(false, Ordering::Relaxed);
+        assert_eq!(filmcraft_media::cancel::with_cancel(&cancel, blur), want);
+    }
+}
+
+#[test]
+fn a_cancelled_layer_of_a_blurred_clip_is_not_handed_on() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let (mut s, c) = column(40, &[(0, 40.0), (48, 280.0)]);
+    blur(s.clip(c), 180.0);
+    let cancel = Arc::new(AtomicBool::new(true));
+    let layer = || {
+        let seq = s.p.sequence(s.seq).unwrap();
+        item_layer(&s.p, seq, s.clip_ref(c), R.tick_of(12), RenderOptions::default(), &s.map, "").map(|l| l.0)
+    };
+    assert!(filmcraft_media::cancel::with_cancel(&cancel, layer).is_none());
+    cancel.store(false, Ordering::Relaxed);
+    assert_eq!(filmcraft_media::cancel::with_cancel(&cancel, layer), layer());
+}

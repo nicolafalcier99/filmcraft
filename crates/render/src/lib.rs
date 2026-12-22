@@ -641,7 +641,17 @@ pub(crate) fn item_layer_ex(
     if matches!(pi.kind, ItemKind::Graphic { .. }) && !(item.has_opacity_masks() || opts.effects && item.has_standard_effects()) {
         // vectors straight to the output: no resampling, crisp at any Motion scale
         let canvas = match &shutter {
-            Some(shutter) => shutter.place_drawn(w, h, |m, w, h| graphic_clip::render_graphic_tight(item, mt, src_size, m, w, h)),
+            Some(shutter) => {
+                if filmcraft_media::cancel::cancelled() {
+                    return None;
+                }
+                let canvas = shutter.place_drawn(w, h, |m, w, h| graphic_clip::render_graphic_tight(item, mt, src_size, m, w, h));
+                // a cancelled blur is unfinished
+                if filmcraft_media::cancel::cancelled() {
+                    return None;
+                }
+                canvas
+            }
             None => {
                 let mut canvas = Image::new(w, h);
                 let m = Affine::scale(opts.scale as f64, opts.scale as f64).then_apply(&motion);
@@ -715,7 +725,17 @@ pub(crate) fn item_layer_ex(
     }
     mask::apply_opacity_masks(&mut layer, item, mt, mask_scale);
     let mut placed = match &shutter {
-        Some(shutter) => shutter.place(&layer, w, h),
+        Some(shutter) => {
+            if filmcraft_media::cancel::cancelled() {
+                return None;
+            }
+            let placed = shutter.place(&layer, w, h);
+            // a cancelled blur is unfinished
+            if filmcraft_media::cancel::cancelled() {
+                return None;
+            }
+            placed
+        }
         None if layer.w == w && layer.h == h && identity_placement(&m) => layer,
         None => layer.transformed(w, h, &m),
     };

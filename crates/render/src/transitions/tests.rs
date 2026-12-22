@@ -1765,3 +1765,45 @@ fn a_cut_without_a_dissolve_stays_sharp_while_the_shutter_is_open_across_it() {
         }
     }
 }
+
+#[test]
+fn plateau_wipe_samples_the_way_its_seam_and_cards_go() {
+    let e = filmcraft_project::find_effect("plateau_wipe").unwrap().instance();
+    let blank = Image::new(0, 0);
+    for p in [0.1, 0.5, 0.9] {
+        let t = Tx { w: 1920, h: 1080, wf: 1920.0, hf: 1080.0, ..Tx::new(&e, &blank, &blank, p, 1.0, Some(30.0)) };
+        let (own, frame_wide) = (blur_at(&t).1, shutter(&t, 0.1).1);
+        assert!(own > 8 && own * 4 < frame_wide * 3, "p {p}: {own} samples, a frame-wide move {frame_wide}");
+    }
+}
+
+#[test]
+fn plateau_wipe_blur_is_one_smear_without_gaps() {
+    // thin lines on A, against the mean of far more sharp pictures over the same shutter: six frames at 36°, 0.1 of
+    // the transition
+    let (w, h) = (320, 180);
+    let a = paint(w, h, |x, _| if (x as usize).is_multiple_of(32) { [1.0; 4] } else { [0.0, 0.0, 0.0, 1.0] });
+    let b = paint(w, h, |_, _| [0.0, 0.0, 0.0, 1.0]);
+    let e = filmcraft_project::find_effect("plateau_wipe").unwrap().instance();
+    let mut sharp = e.clone();
+    sharp.param_mut("blur_enabled").unwrap().value = ParamValue::Bool(false);
+    const TIMES: usize = 200;
+    for p in [0.15, 0.5] {
+        let got = apply_framed(&e, &a, &b, p, 1.0, Some(6.0));
+        let mut sum = vec![0.0f32; got.px.len()];
+        for i in 0..TIMES {
+            let one = apply(&sharp, &a, &b, p + ((i as f32 + 0.5) / TIMES as f32 - 0.5) * 0.1);
+            sum.iter_mut().zip(&one.px).for_each(|(s, v)| *s += *v / TIMES as f32);
+        }
+        let red = |px: &[f32]| px.chunks(4).map(|c| c[0]).collect::<Vec<_>>();
+        let (got, want) = (red(&got.px), red(&sum));
+        let off = got.iter().zip(&want).map(|(g, w)| (g - w).abs()).sum::<f32>() / want.iter().sum::<f32>();
+        assert!(off < 0.02, "p {p}: {off} of the light is out of place");
+    }
+}
+
+#[test]
+fn smearing_an_empty_picture_gives_an_empty_picture() {
+    let empty = Image::new(0, 0);
+    assert_eq!(super::smear(&empty, |_, _| (5.0, 0.0)), empty);
+}
