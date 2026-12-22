@@ -117,6 +117,10 @@ But when new data would make the file unreadable to an older build (a new enum v
 the file with the message below instead of failing with a parse error. Do the same when an older
 build would load the file but silently drop new fields on its next save.
 
+The keyframe fields `out_slope`, `in_slope` and `split`, and the `axes` of a point, are an exception to
+that last rule: they were added without a new schema number. See
+[Keyframe curves in schema 22](#keyframe-curves-in-schema-22).
+
 When you open an older file FilmCraft says so ("Upgraded project from schema v1 to v2"). The file
 on disk is unchanged until you save. The **first save over it** keeps the original next to it as
 `<name> (schema v1 backup).fcproj`, so an older FilmCraft can still open your work.
@@ -129,6 +133,18 @@ A file with a `schema_version` newer than the build supports is **refused**, not
 > v11. Update FilmCraft to open it.
 
 Reading it partially and saving it back would silently drop whatever the newer version added.
+
+#### Keyframe curves in schema 22
+
+The check compares only the number, so it does not protect these fields: the slopes of a keyframe's
+limbs (`out_slope`, `in_slope`), `split` (the limbs move on their own), and `axes` (a point, such as
+Position, whose X and Y have their own keyframes). They are written only where they are used, and the
+file stays schema 22. A project without them is written as before.
+
+A schema 22 build from before these fields opens a project that has them **without a message**. The
+limbs lie flat there, and a point with separate X and Y stands still. When that build saves the
+project, the slopes and the X and Y keyframes are lost, and it keeps no schema backup, because the
+number is the same. Do not save such a project there.
 
 ## Developer project-folder converter
 
