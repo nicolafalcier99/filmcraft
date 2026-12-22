@@ -378,3 +378,15 @@ fn a_collapsed_column_expands_while_widened_and_collapsing_it_ends_the_mode() {
     assert_eq!((&state["maximized"], &state["maximizedWidth"]), (&Value::Null, &json!(false)), "collapsing the column ends the mode");
     assert!(d.tab("Project").is_some() && d.app().ui.dock == collapsed, "the other columns are back beside its icons");
 }
+
+/// Showing a panel that stepped aside ends the width maximize: it could not be seen otherwise.
+#[test]
+fn showing_a_panel_beside_a_widened_frame_restores_it() {
+    let mut d = Driver::demo();
+    d.toggle(COMMAND);
+    assert_eq!(d.tab("Project"), None, "the Project panel steps aside");
+    d.ok("ui.panel.show", json!({"panel": "Project"}));
+    d.frames(3);
+    assert_eq!(d.state(), json!(["Project", null, false]));
+    assert!(d.tab("Project").is_some());
+}
