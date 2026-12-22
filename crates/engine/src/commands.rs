@@ -1990,7 +1990,10 @@ fn place_one(s: &mut Session, p: &Value) -> Result<Value> {
     // `sin` is in the media's time; a subclip's length is its own, so its media ends at the
     // subclip's end (or the media's, when the subclip was cut past it)
     let media_end = match &pi.kind {
-        ItemKind::Subclip { parent, range, .. } => s.project.item(*parent).map_or(range.end(), |m| range.end().min(full_duration(s, m))),
+        // the root media, also under a subclip of a subclip: a parent subclip's length is its own
+        ItemKind::Subclip { range, .. } => {
+            s.project.resolve_media(item).and_then(|(root, ..)| s.project.item(root)).map_or(range.end(), |m| range.end().min(full_duration(s, m)))
+        }
         _ => full,
     };
     // a sound alone: no picture is placed, because none was asked for or the item has none (a
