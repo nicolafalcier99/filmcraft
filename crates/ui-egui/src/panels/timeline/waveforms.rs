@@ -27,12 +27,16 @@ impl<K, R> Default for Lane<K, R> {
     }
 }
 
-/// Repaints its context when a job drops it, which the job does as it ends.
+/// Repaints its context when a job drops it, which the job does as it ends. Made for a job that is submitted in the same
+/// pass.
 pub(super) struct Repaint(egui::Context);
 
 impl Repaint {
     /// A guard that repaints `ctx`.
     pub(super) fn of(ctx: &egui::Context) -> Self {
+        // without threads (wasm32) a pass runs the job, so one has to follow; the job's own repaint brings the next
+        #[cfg(target_arch = "wasm32")]
+        ctx.request_repaint();
         Repaint(ctx.clone())
     }
 }
