@@ -373,7 +373,10 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
   Motion Blur with its Shutter Angle, which blurs the keyframed position, scale, rotation and anchor
   point (a clip that moves half a pixel or more while the shutter is open is drawn on the CPU also where
   the graphics card draws the rest; it blurs the clip's own move only, not what happens inside the
-  footage; a clip that moves with both Motion and Transform is blurred by one after the other); Ultra Key
+  footage; a clip that moves with both Motion and Transform is blurred by one after the other;
+  a Track Matte Key, or a Gradient Wipe stretched to fit another track, keeps the sharp edges of what lies
+  still there, but where another effect follows it or it has a mask, the clip is drawn without Motion's
+  blur); Ultra Key
   Setting applied as a parameter preset (#458); rectangle and polygon masks round their corners
   with circular fillets (`masks.add` `cornerRadius`, `masks.roundCorners`, every path keyframe;
   #813), from an on-monitor corner-roundness handle with a live preview (one undo step per drag;

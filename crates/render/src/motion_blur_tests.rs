@@ -361,6 +361,84 @@ fn a_nested_sequence_blurs_inside_and_outside() {
     assert!(partly_covered(&s.at(4)) > partly_covered(&still));
 }
 
+/// A column from 80 to 240 at frame 2, sliding 64 px a frame, that `cut` shows through what lies still on the second
+/// track: a grey rectangle from 190 to 290.
+fn cut_by_a_still_track(cut: EffectInstance) -> (Scene, ClipId) {
+    let (mut s, c) = column(160, &[(0, 32.0), (4, 288.0)]);
+    let still = s.matte([0.8, 0.8, 0.8, 1.0], 100, 180);
+    let still = s.place(1, still);
+    motion(s.clip(still), "position", slide(&[(0, 240.0)]));
+    s.p.sequence_mut(s.seq).unwrap().video_tracks[1].enabled = false;
+    s.clip(c).effects.insert(0, cut);
+    blur(s.clip(c), 180.0);
+    (s, c)
+}
+
+/// `effect` with a choice or a switch for each of `params`.
+fn cutting(effect: &str, params: &[(&str, ParamValue)]) -> EffectInstance {
+    let mut e = find_effect(effect).unwrap().instance();
+    for (id, v) in params {
+        e.params.insert((*id).into(), Param::new(v.clone()));
+    }
+    e
+}
+
+/// The most that columns `from..to` of the middle row differ between two pictures.
+fn differ_in(a: &Image, b: &Image, from: usize, to: usize) -> f32 {
+    (from..to).flat_map(|x| a.get(x, 90).into_iter().zip(b.get(x, 90))).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max)
+}
+
+#[test]
+fn a_still_track_matte_stays_sharp_on_a_blurred_clip() {
+    use ParamValue::{Bool, Choice, Float};
+    let cuts = [
+        ("alpha", cutting("track_matte", &[("matte", Choice(2))])),
+        ("luma", cutting("track_matte", &[("matte", Choice(2)), ("composite", Choice(1))])),
+        ("alpha reversed", cutting("track_matte", &[("matte", Choice(2)), ("reverse", Bool(true))])),
+        ("luma reversed", cutting("track_matte", &[("matte", Choice(2)), ("composite", Choice(1)), ("reverse", Bool(true))])),
+        ("gradient wipe", cutting("gradient_wipe_legacy", &[("layer", Choice(2)), ("completion", Float(50.0)), ("softness", Float(0.0))])),
+    ];
+    for (what, cut) in cuts {
+        let (mut s, c) = cut_by_a_still_track(cut);
+        let (img, still) = (s.at(2), sharp(&s).at(2));
+        assert!((still.get(185, 90)[3] - still.get(195, 90)[3]).abs() > 0.1, "premise: {what} has an edge at 190");
+        assert!(differ_in(&img, &still, 170, 210) < 0.01, "{what}: the edge of the cut is {} off", differ_in(&img, &still, 170, 210));
+        // the clip itself is blurred: on its left where the cut is reversed, else on its right
+        let moved = differ_in(&img, &still, 60, 100).max(differ_in(&img, &still, 220, 260));
+        assert!(moved > 0.1, "{what}: the clip is blurred, not {moved} off");
+        let plan = crate::plan::plan_frame(&s.p, s.seq, R.tick_of(2), RenderOptions::default(), crate::plan::DeviceCaps::ALL, &s.map);
+        assert!(largest_difference(&crate::plan::execute_cpu(&plan), &img) < 0.01, "{what}: the plan for the graphics card");
+        // another effect before the cut, and one switched off after it, change nothing of this
+        s.clip(c).effects.insert(0, find_effect("horizontal_flip").unwrap().instance());
+        let mut off = find_effect("invert").unwrap().instance();
+        off.enabled = false;
+        s.clip(c).effects.insert(2, off);
+        assert!(largest_difference(&s.at(2), &img) < 0.01, "{what} between other effects");
+    }
+}
+
+#[test]
+fn a_track_matte_that_must_come_before_the_shutter_leaves_the_clip_sharp() {
+    let matte = cutting("track_matte", &[("matte", ParamValue::Choice(2))]);
+    // an effect after it needs the picture already cut
+    let (mut s, c) = cut_by_a_still_track(matte.clone());
+    s.clip(c).effects.insert(1, find_effect("invert").unwrap().instance());
+    assert!(largest_difference(&s.at(2), &sharp(&s).at(2)) == 0.0, "an effect after the matte");
+    // without effects there is no matte to keep sharp
+    let opts = RenderOptions { effects: false, ..Default::default() };
+    let plain = |s: &Scene| render_sequence(&s.p, s.seq, R.tick_of(2), opts, &s.map);
+    assert!(largest_difference(&plain(&s), &plain(&sharp(&s))) > 0.1);
+    // a mask on the matte moves with the clip
+    let mut masked = matte.clone();
+    masked.masks.push(filmcraft_project::Mask::new("m", filmcraft_project::MaskPath::ellipse(Vec2::new(110.0, 90.0), Vec2::new(40.0, 40.0))));
+    let (s, _) = cut_by_a_still_track(masked);
+    assert!(largest_difference(&s.at(2), &sharp(&s).at(2)) == 0.0, "a masked matte");
+    // one with no track chosen cuts nothing
+    let (mut s, c) = cut_by_a_still_track(cutting("track_matte", &[]));
+    s.clip(c).effects.insert(1, find_effect("invert").unwrap().instance());
+    assert!(largest_difference(&s.at(2), &sharp(&s).at(2)) > 0.1, "no track chosen");
+}
+
 #[test]
 fn a_moving_graphic_keeps_what_lies_outside_its_own_frame() {
     // a shape, half of it past the graphic's own frame, sliding in

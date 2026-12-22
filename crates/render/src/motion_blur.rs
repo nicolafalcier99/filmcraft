@@ -6,13 +6,17 @@
 //! frame holds count: a hold with Hold Filters stops the move, and the picture is sharp. A held keyframe is no move
 //! either: the shutter stays on the side of the jump the frame's own time is on. Transform's shutter is its own
 //! ([`crate::vfx::distort`]); a clip with both blurs in Transform first and in Motion after it.
+//!
+//! An effect that cuts the picture by another track, such as Track Matte Key, cuts it where that track shows in the
+//! frame, which does not move with the clip. Such cuts are made after the shutter ([`Shutter::cuts`]).
 
 use filmcraft_geom::{Affine, Rect, Vec2};
 use filmcraft_project::effect::{SHUTTER_ANGLE, SHUTTER_CLOSED};
-use filmcraft_project::{EffectInstance, Project, Sequence, TrackItem};
+use filmcraft_project::{EffectInstance, MaskMode, Project, Sequence, TrackItem};
 use filmcraft_time::Tick;
 
 use crate::image::Image;
+use crate::vfx::chv;
 use crate::vfx::distort::{Placed, blurred, shutter_samples, shutter_times};
 
 /// A move of fewer output pixels than this, over a whole shutter at the speed of its fastest part, draws no blur anyone
@@ -22,6 +26,27 @@ const VISIBLE: f64 = 0.5;
 /// Whether `item`'s Motion draws a shutter anywhere in the clip: it is switched on, open and over keyframes that move.
 pub(crate) fn blurs(item: &TrackItem) -> bool {
     item.effect("motion").is_some_and(EffectInstance::motion_blurs)
+}
+
+/// Whether `e` only multiplies the picture by what another track shows at the same place of the frame.
+fn cuts_by_a_track(e: &EffectInstance) -> bool {
+    const STRETCH: u32 = 2;
+    match e.effect.as_str() {
+        "track_matte" => chv(e, "matte") > 0,
+        "gradient_wipe_legacy" => chv(e, "layer") > 0 && chv(e, "placement") == STRETCH,
+        _ => false,
+    }
+}
+
+/// The effects of `item` that cut its picture by another track and can do so after the shutter: the last ones that
+/// are switched on. `None` where a cut has to come before it, because another effect follows or because its mask moves
+/// with the clip.
+fn cuts_after_the_shutter(item: &TrackItem) -> Option<Vec<&EffectInstance>> {
+    let masked = |e: &EffectInstance| e.masks.iter().any(|m| m.mode != MaskMode::None);
+    let mut effects: Vec<&EffectInstance> = crate::standard_effects(item).filter(|e| e.enabled).collect();
+    let last = effects.iter().rev().take_while(|e| cuts_by_a_track(e) && !masked(e)).count();
+    let cuts = effects.split_off(effects.len() - last);
+    (!effects.into_iter().any(cuts_by_a_track)).then_some(cuts)
 }
 
 /// The shutter of one clip's Motion at one time of the timeline, while its picture moves.
@@ -45,11 +70,13 @@ pub(crate) struct Shutter<'a> {
     samples: usize,
     /// Output pixels the picture goes while the shutter is open, at the speed of its fastest part.
     travel: f64,
+    cuts: Vec<&'a EffectInstance>,
 }
 
 impl<'a> Shutter<'a> {
     /// `None` where the picture is drawn as without a shutter: it is off or closed, or what moves while it is open is too
-    /// little to see.
+    /// little to see, or an effect cuts the picture by another track and cannot do so after the shutter: the shutter
+    /// would smear the edges of a cut that stays where it is.
     pub fn new(project: &Project, seq: &'a Sequence, item: &'a TrackItem, t: Tick, opts: crate::RenderOptions) -> Option<Self> {
         if !blurs(item) {
             return None;
@@ -62,6 +89,8 @@ impl<'a> Shutter<'a> {
             None if adjustment => (seq.settings.width, seq.settings.height),
             None => return None,
         };
+        // an adjustment layer's effects are drawn in the frame, not in a picture that Motion moves
+        let cuts = if opts.effects && !adjustment { cuts_after_the_shutter(item)? } else { Vec::new() };
         let speed = item.effect_speed();
         if angle.is_nan() || angle <= SHUTTER_CLOSED || speed == 0.0 {
             return None;
@@ -96,6 +125,7 @@ impl<'a> Shutter<'a> {
             scale: opts.scale as f64,
             samples: 1,
             travel: 0.0,
+            cuts,
         };
         let size = (src.0 as f64, src.1 as f64);
         (shutter.samples, shutter.travel) = shutter_samples(size, shutter.keys(), |k| shutter.placed(k));
@@ -104,6 +134,11 @@ impl<'a> Shutter<'a> {
 
     pub fn samples(&self) -> usize {
         self.samples
+    }
+
+    /// The effects to leave out of the clip's picture and to draw, in this order, on the canvas [`Self::place`] gives.
+    pub fn cuts(&self) -> &[&'a EffectInstance] {
+        &self.cuts
     }
 
     /// The times of Motion's keyframes as shares of the shutter's time.
