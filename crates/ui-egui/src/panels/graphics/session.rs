@@ -13,7 +13,7 @@ use filmcraft_text::layout::Layout;
 use serde_json::{Value, json};
 
 use super::layer_identity::{current_layer_identity, current_layer_text, layer_fingerprint, text_to_change};
-use super::{Affine, ClipId, FilmcraftApp, GfxEdit, ItemKind, Session, Vec2, eval_layer, layer_indices, layer_matrix, text_layout};
+use super::{Affine, ClipId, FilmcraftApp, GfxEdit, ItemKind, Session, Vec2, eval_layer, graphic, layer_indices, layer_matrix, text_layout};
 use crate::dock::PanelKind;
 
 /// Start editing the specified layer with a selection in character offsets.
@@ -379,6 +379,8 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         end(app);
         return;
     };
+    // the styles count in the edited text, not in the one the playhead shows
+    props.runs = graphic::byte_runs(&text, item.effects[index].layer.as_ref().map_or(&[][..], |x| &x.runs[..]));
     props.text = text;
     // The canvas works in square document units (frame width times pixel aspect): pre-scale
     // x by the document's width over the frame's, taken from `program_doc`.
@@ -428,7 +430,8 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
             craft::behavior::EditEvent::Commit { .. } => "commit",
             _ => "other",
         };
-        let same = edited_text(app, &edit) == Some(host.props.text.as_str());
+        let from = edited_text(app, &edit).map(str::to_owned);
+        let same = from.as_deref() == Some(host.props.text.as_str());
         // An update or set that leaves the edited text as it is (the editor re-reporting after an
         // undo) is no edit: it would add a history step and drop the redo steps.
         if same && matches!(kind, "update" | "set") {
@@ -438,7 +441,7 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
             app,
             &event,
             "graphics.setText",
-            json!({"clip": edit.clip, "layer": edit.layer, "text": host.props.text}),
+            json!({"clip": edit.clip, "layer": edit.layer, "text": host.props.text, "from": from}),
             &format!("graphics.text:{}:{}", edit.clip, edit.layer),
         ) {
             app.ui.status = error;

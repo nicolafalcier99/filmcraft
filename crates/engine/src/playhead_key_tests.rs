@@ -377,6 +377,40 @@ fn typing_into_the_key_beside_the_frame_keeps_the_styles_on_their_letters() {
     }
 }
 
+/// The text of the keyframe beside the frame can be longer than the one shown: its letters take styles too, and none is
+/// cut off by a style for others. Typing that goes on after another edit says what text it goes on from.
+#[test]
+fn styles_count_in_the_text_of_the_key_beside_the_frame() {
+    let (mut s, spot, _) = keyed(true, "graphic_text", "text", Some([json!("Later"), json!("Last")]), false);
+    s.edit_sequence("test", |q, _, _| {
+        let it = q.find_item_mut(spot.clip).unwrap().1;
+        let prm = it.effects[spot.effect].param_mut("text").unwrap();
+        let first = prm.keyframes[0].time - Tick(filmcraft_time::TICKS_PER_SECOND / 4);
+        prm.put_keyframe(first, ParamValue::Text("Old".into()));
+        Ok(())
+    })
+    .unwrap();
+    let on = |more: Value| {
+        let mut p = json!({"clip": spot.clip.0, "layer": 0});
+        p.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        p
+    };
+    let bold = |s: &Session| -> Vec<(usize, usize)> {
+        let runs = item(s, spot.clip).effects[spot.effect].layer.as_ref().map_or(Vec::new(), |x| x.runs.clone());
+        runs.iter().filter(|r| r.style.faux_bold == Some(true)).map(|r| (r.start, r.end)).collect()
+    };
+    s.execute("graphics.setCharStyle", on(json!({"start": 4, "end": 5, "style": {"bold": true}}))).unwrap();
+    assert_eq!(bold(&s), [(4, 5)]);
+    s.execute("graphics.setCharStyle", on(json!({"start": 0, "end": 1, "style": {"italic": true}}))).unwrap();
+    assert_eq!(bold(&s), [(4, 5)], "a style for the first letter leaves the last one");
+    assert!(s.execute("graphics.setCharStyle", on(json!({"start": 5, "end": 9, "style": {"bold": true}}))).is_err(), "past both texts");
+    s.execute("graphics.setText", on(json!({"text": "xLater", "from": "Later"}))).unwrap();
+    assert_eq!(bold(&s), [(5, 6)]);
+    s.execute("graphics.set", on(json!({"props": {"fill_color": "#ff0000"}}))).unwrap();
+    s.execute("graphics.setText", on(json!({"text": "xyLater", "from": "xLater", "merge": "typing"}))).unwrap();
+    assert_eq!(bold(&s), [(6, 7)]);
+}
+
 /// Without any time the kind of keyframe changes on the playhead's frame, where the button finds it.
 #[test]
 fn the_kind_of_the_key_beside_the_frame_changes_without_a_time() {

@@ -562,3 +562,69 @@ fn typing_goes_on_into_the_keyframe_beside_the_frame() {
         }
     }
 }
+
+/// The letters typed into the keyframe after the frame take styles as those that show on the frame, and keep them while
+/// the typing goes on after a change of the look.
+#[test]
+fn letters_typed_into_the_keyframe_beside_the_frame_take_and_keep_styles() {
+    let (mut d, clip) = Driver::keyed(control("gfxTemplates.control.scale"), 0);
+    let playhead = d.harness.state().session.playhead();
+    for (time, text) in [(playhead - Tick(TICKS_PER_SECOND / 4), "Old"), (playhead + Tick(TICKS_PER_SECOND / 250), "New")] {
+        d.exec("effects.setParam", json!({"clip": clip, "effect": "graphic_text", "param": "text", "time": time.0, "value": text, "keyframe": true}));
+    }
+    // the letters that are bold, of the text in the keyframe beside the frame
+    let bold = |d: &Driver| -> String {
+        let it = d.item(clip);
+        let e = it.effect("graphic_text").unwrap();
+        let ParamValue::Text(text) = &e.param("text").unwrap().keyframes[1].value else { panic!("no text") };
+        let runs = e.layer.as_ref().map_or(&[][..], |x| &x.runs[..]);
+        let is_bold = |i: usize| filmcraft_project::graphic_design::char_style_at(runs, i).faux_bold == Some(true);
+        text.chars().enumerate().map(|(i, c)| if is_bold(i) { c.to_ascii_uppercase() } else { c.to_ascii_lowercase() }).collect()
+    };
+    let select = |d: &mut Driver, anchor: usize, caret: usize| {
+        d.ok("ui.set", json!({"gfxEdit": {"clip": clip, "layer": 0, "caret": caret, "anchor": anchor}}));
+        d.frames(4);
+    };
+    let typed = |d: &mut Driver, text: &str| {
+        d.ok("ui.type", json!({"text": text}));
+        d.frames(2);
+    };
+    let press_bold = |d: &mut Driver| {
+        crate::support::reveal_in_panel(d, "graphics.prop.faux_bold");
+        d.ok("ui.click", json!({"id": "graphics.prop.faux_bold"}));
+        d.frames(3);
+    };
+    select(&mut d, 3, 3);
+    typed(&mut d, "a");
+    typed(&mut d, "b");
+    assert_eq!(bold(&d), "oldab");
+    select(&mut d, 4, 5);
+    press_bold(&mut d);
+    assert_eq!(bold(&d), "oldaB", "the last letter: {}", d.harness.state().ui.status);
+    press_bold(&mut d);
+    assert_eq!(bold(&d), "oldab", "the button shows it on, and takes it off");
+    select(&mut d, 0, 5);
+    press_bold(&mut d);
+    assert_eq!(bold(&d), "OLDAB", "every letter");
+    select(&mut d, 4, 5);
+    press_bold(&mut d);
+    select(&mut d, 0, 5);
+    press_bold(&mut d);
+    assert_eq!(bold(&d), "OLDAB", "one letter was not bold, so the button was off and styles them all");
+    press_bold(&mut d);
+    select(&mut d, 4, 5);
+    press_bold(&mut d);
+    // the editor's box is laid out with the styles of the letters it edits
+    let height = d.element("program.textEdit").unwrap()[3];
+    d.exec("graphics.setCharStyle", json!({"clip": clip, "layer": 0, "start": 4, "end": 5, "style": {"size": 400}}));
+    d.frames(2);
+    assert!(d.element("program.textEdit").unwrap()[3] > height * 1.5);
+    // a change of the look is a step of its own: the next letter goes on from the text it left
+    select(&mut d, 0, 0);
+    typed(&mut d, "x");
+    assert_eq!(bold(&d), "xoldaB");
+    d.exec("graphics.set", json!({"clip": clip, "layer": 0, "props": {"fill_color": "#ff0000"}}));
+    d.frames(2);
+    typed(&mut d, "y");
+    assert_eq!(bold(&d), "xyoldaB");
+}

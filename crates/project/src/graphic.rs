@@ -483,6 +483,13 @@ pub fn text_chars(e: &EffectInstance, t: Tick) -> usize {
     ss(e, "text", t).chars().count()
 }
 
+/// How many characters of a text layer can have styles of their own while the playhead shows its text at time `t`: those of
+/// that text, or of the one in the keyframe on the playhead's frame, which an edit there changes, where that is longer.
+pub fn styled_chars(e: &EffectInstance, clock: &crate::KeyClock, t: Tick) -> usize {
+    let changed = e.param("text").and_then(|text| clock.here(text)).map_or(0, |key| text_chars(e, key));
+    changed.max(text_chars(e, t))
+}
+
 fn set(e: &mut EffectInstance, id: &str, v: ParamValue) {
     e.params.insert(id.to_string(), Param::new(v));
 }
