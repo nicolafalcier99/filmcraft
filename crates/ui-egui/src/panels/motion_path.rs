@@ -3,11 +3,12 @@
 //! Keyframes are squares with an arrow on each leg for the direction of travel, and the position
 //! at the playhead is a dot.
 //!
-//! Interpolation eases every component of a position with the same factor, so each leg is a straight
+//! Interpolation eases every component of a position with the same factor, so without slopes each leg is a straight
 //! line between its two keyframe values whatever the interpolation (it changes the speed along the
-//! leg, not the route). The path is therefore just the keyframe values joined up: no sampling.
+//! leg, not the route): the keyframe values joined up, no sampling. A steep limb can carry the clip past a keyframe
+//! and back, so a leg with slopes is sampled.
 //!
-//! The one exception is a Hold leg: the value stays at the first keyframe and jumps at the second,
+//! The other exception is a Hold leg: the value stays at the first keyframe and jumps at the second,
 //! so nothing travels. It is drawn faint and thin with no arrow, to show where the jump goes.
 //!
 //! Where X and Y have their own keyframes the route is no longer straight between them: each leg is sampled.
@@ -35,7 +36,7 @@ const DOT_LEN: f32 = 1.2;
 const DOT_SPACING: f32 = 5.0;
 /// The shortest leg, in screen points, that gets a direction arrow.
 const ARROW_MIN_LEG: f32 = 24.0;
-/// The straight pieces a leg is drawn with where X and Y have their own curves.
+/// The straight pieces a leg is drawn with where a limb has a slope, or X and Y have their own curves.
 const LEG_STEPS: i64 = 24;
 /// How opaque a Hold leg is.
 const HOLD_FADE: f32 = 0.35;
@@ -64,16 +65,7 @@ struct Leg {
 /// The keyframes of a Position, as points with their media times, and the legs between them.
 fn route(param: &Param) -> (Vec<(Point, i64)>, Vec<Leg>) {
     let finite = |v: filmcraft_geom::Vec2| (v.x.is_finite() && v.y.is_finite()).then_some(Point::new(v.x, v.y));
-    if !param.is_separated() {
-        let keys: Vec<_> = param.keyframes.iter().take(MAX_KEYFRAMES).filter_map(|k| Some((finite(k.value.as_vec2()?)?, k.interp, k.time.0))).collect();
-        let legs = keys.iter().zip(keys.iter().skip(1)).map(|((a, interp, _), (b, ..))| match interp {
-            Interpolation::Hold => Leg { route: Vec::new(), jump: Some((*a, *b)) },
-            _ => Leg { route: vec![*a, *b], jump: None },
-        });
-        return (keys.iter().map(|(p, _, time)| (*p, *time)).collect(), legs.collect());
-    }
     let at = |t: Tick| param.value_at(t).as_vec2().and_then(finite);
-    let keys: Vec<(Point, i64)> = param.key_times().into_iter().take(MAX_KEYFRAMES).filter_map(|t| Some((at(t)?, t.0))).collect();
     let leg = |(a, b): (&(Point, i64), &(Point, i64))| {
         // up to the last moment before the next keyframe: what is left to it from there is a jump
         let last = b.1.saturating_sub(a.1).saturating_sub(1).max(0);
@@ -86,6 +78,17 @@ fn route(param: &Param) -> (Vec<(Point, i64)>, Vec<Leg>) {
         }
         Leg { route, jump }
     };
+    if !param.is_separated() {
+        let keys: Vec<_> = param.keyframes.iter().take(MAX_KEYFRAMES).filter_map(|k| Some(((finite(k.value.as_vec2()?)?, k.time.0), k))).collect();
+        let legs = keys.iter().zip(keys.iter().skip(1)).map(|((a, from), (b, to))| match from.interp {
+            Interpolation::Hold => Leg { route: Vec::new(), jump: Some((a.0, b.0)) },
+            _ if from.out_slope.is_none() && to.in_slope.is_none() => Leg { route: vec![a.0, b.0], jump: None },
+            _ => leg((a, b)),
+        });
+        let legs = legs.collect();
+        return (keys.into_iter().map(|(at, _)| at).collect(), legs);
+    }
+    let keys: Vec<(Point, i64)> = param.key_times().into_iter().take(MAX_KEYFRAMES).filter_map(|t| Some((at(t)?, t.0))).collect();
     let legs = keys.iter().zip(keys.iter().skip(1)).map(leg).collect();
     (keys, legs)
 }
@@ -267,6 +270,33 @@ mod tests {
     fn a_huge_position_does_not_build_millions_of_shapes() {
         assert!(leg_segments(Pos2::ZERO, pos2(1e9, 1e9)).len() <= 1);
         assert!(leg_segments(Pos2::ZERO, pos2(MAX_DOTTED_LEN, 0.0)).len() as f32 <= MAX_DOTTED_LEN / DOT_SPACING + 1.0);
+    }
+
+    /// A steep limb carries the clip past the next keyframe and back: the leg shows it. A leg without slopes is one line,
+    /// also when it is eased.
+    #[test]
+    fn a_leg_that_overshoots_is_drawn_as_far_as_the_picture_goes() {
+        use filmcraft_project::{HandleSide, ParamValue};
+        let at = |x: f64| ParamValue::Vec2(filmcraft_geom::Vec2::new(x, x / 2.0));
+        let mut p = Param::new(at(0.0));
+        for (i, x) in [0.0, 100.0, 200.0].into_iter().enumerate() {
+            p.put_keyframe(Tick::from_seconds_f64(i as f64), at(x));
+        }
+        p.keyframes[1].interp = Interpolation::EaseOut;
+        assert!(route(&p).1.iter().all(|leg| leg.route.len() == 2), "the premise: nothing to sample");
+        assert!(
+            p.move_handle(0, HandleSide::Out, Tick::from_seconds_f64(0.9), 900.0, Default::default()) || {
+                p.set_interpolation(0, Interpolation::Bezier);
+                p.move_handle(0, HandleSide::Out, Tick::from_seconds_f64(0.9), 900.0, Default::default())
+            }
+        );
+        let (keys, legs) = route(&p);
+        assert_eq!(keys.len(), 3);
+        let furthest = (0..=1_000).map(|i| p.vec2_at(Tick::from_seconds_f64(f64::from(i) / 1_000.0)).x).fold(0.0, f64::max);
+        assert!(furthest > 110.0, "the premise: past the keyframe at 100, to {furthest}");
+        let drawn = legs[0].route.iter().map(|p| p.x).fold(0.0, f64::max);
+        assert!((drawn - furthest).abs() < 5.0, "drawn to {drawn}, not {furthest}");
+        assert_eq!((legs[0].jump, legs[1].route.len()), (None, 2));
     }
 
     /// Where X and Y have their own keyframes the path goes through every keyframe of both, on the route the picture
