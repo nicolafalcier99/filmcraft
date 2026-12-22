@@ -1697,7 +1697,8 @@ fn paste_clipboard_media(
     let params = json!({"paths": paths, "insert": insert, "place": app.ui.focused == PanelKind::Timeline, "bin": app.import_bin().0});
     let result = app.session.execute("edit.pasteMedia", params).map_err(|e| e.to_string());
     if let Ok(value) = &result
-        && let Some(errors) = value.get("errors").and_then(Value::as_array)
+        // no errors leaves the status line as it is: it may say which projects were left out
+        && let Some(errors) = value.get("errors").and_then(Value::as_array).filter(|errors| !errors.is_empty())
     {
         app.status(errors.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("; "));
     }
@@ -1714,6 +1715,7 @@ fn paste_effectcraft_projects(app: &mut FilmcraftApp, ctx: &egui::Context, paths
         let place = (app.ui.focused == PanelKind::Timeline).then(|| json!({}));
         let bin = app.import_bin().0;
         crate::panels::craft_link::open_import_placed(app, ctx, project, Some(bin), place)?;
+        app.say_projects_left_out(projects.len());
     }
     Ok(rest)
 }

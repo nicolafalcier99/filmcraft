@@ -465,10 +465,10 @@ fn os_file_hover_of_a_numbered_still_previews_the_image_sequence_it_imports() {
     assert!((placed - width as f32).abs() < 2.0, "the preview is as long as the clip placed: {width} against {placed}");
 }
 
-/// An OS drop imports a file anew, so the settings of an item already made from it do not shape the
-/// preview.
+/// An OS drop places a file the project holds already as its item, so the item's settings shape the
+/// preview: its channel mapping gives the audio tracks, its marks the length.
 #[test]
-fn os_file_hover_of_a_known_file_previews_a_fresh_import() {
+fn os_file_hover_of_a_known_file_previews_its_item() {
     let mut d = Driver::new_sequence();
     d.ok("ui.set", json!({"timeline": {"pps": 50.0, "scroll": 0.0}}));
     d.frames(4);
@@ -481,9 +481,65 @@ fn os_file_hover_of_a_known_file_previews_a_fresh_import() {
     let media = std::sync::Arc::make_mut(&mut session.project).item_mut(item).and_then(|i| i.as_media_mut()).unwrap();
     media.interpret.audio_channels =
         Some(filmcraft_engine::project::AudioChannelMap { format: filmcraft_engine::project::AudioChannels::Mono, clips: vec![vec![0], vec![0]] });
+    media.mark_out = Some(filmcraft_time::FrameRate::FPS_24.tick_of(12));
 
     let (bands, _) = d.hover_files(v1, &[&path], false);
-    assert_eq!(ids(&bands), ["timeline.dropPreview.A1", "timeline.dropPreview.V1"], "{bands:?}");
+    // two mono clips, and the marked frames (0 to 12, the Out frame among them) at 50 px a second
+    let marked = bands.get("timeline.dropPreview.V1").is_some_and(|v| (v[2] - 13.0 / 24.0 * 50.0).abs() < 1.0);
+    assert_eq!((ids(&bands), marked), (vec!["timeline.dropPreview.A1", "timeline.dropPreview.A2", "timeline.dropPreview.V1"], true), "{bands:?}");
+}
+
+/// Imports the file at `path` into the open project, giving its item.
+fn imported(d: &mut Driver, path: &Path) -> filmcraft_engine::project::ItemId {
+    let key = path.to_string_lossy().to_string();
+    d.exec("file.import", json!({"paths": [key]}));
+    filmcraft_engine::media_browser::item_for_path(&d.app().session, &key).expect("imported")
+}
+
+/// The items of the active sequence's video clips, in the order they play.
+fn video_items(d: &mut Driver) -> Vec<filmcraft_engine::project::ItemId> {
+    let q = d.app().session.active_sequence().expect("a sequence");
+    let mut clips: Vec<_> = q.video_tracks.iter().flat_map(|t| t.items.iter()).map(|c| (c.start, c.item)).collect();
+    clips.sort();
+    clips.into_iter().map(|(_, item)| item).collect()
+}
+
+/// A file the project holds already, dropped from the OS onto a row or the empty Timeline, goes in as its item: nothing
+/// is imported, and the Project panel stays where it was.
+#[test]
+fn a_dropped_file_the_project_holds_is_placed_as_its_item() {
+    for (mut d, name, made) in [(Driver::new_sequence(), "drop_known_row.png", 0), (Driver::empty(), "drop_known_empty.png", 1)] {
+        let path = still(name);
+        let item = imported(&mut d, &path);
+        let items = d.app().session.project.items.len();
+        let selected = d.app().session.state.project_selection.clone();
+        if made == 0 {
+            d.drop_on_row("timeline.track.V1.target", &path);
+        } else {
+            d.drop_on_empty_timeline(&path);
+        }
+        let status = d.status();
+        assert_eq!(video_items(&mut d), [item], "{name}: {status}");
+        assert_eq!(d.app().session.project.items.len(), items + made, "{name}: only a new sequence is added: {status}");
+        if made == 0 {
+            assert_eq!(d.app().session.state.project_selection, selected, "{status}");
+        }
+    }
+}
+
+/// A new file and a known one dropped together both land, in the order they were dragged.
+#[test]
+fn a_new_and_a_known_file_dropped_together_both_land_in_order() {
+    let mut d = Driver::new_sequence();
+    let (fresh, known) = (still("drop_mixed_fresh.png"), still("drop_mixed_known.png"));
+    let item = imported(&mut d, &known);
+    let items = d.app().session.project.items.len();
+    let at = d.point_on_row("timeline.track.V1.target");
+    d.drop_files(at, &[fresh.clone(), known]);
+    let status = d.status();
+    let new = filmcraft_engine::media_browser::item_for_path(&d.app().session, &fresh.to_string_lossy()).expect("the fresh file was imported");
+    assert_eq!(video_items(&mut d), [new, item], "{status}");
+    assert_eq!(d.app().session.project.items.len(), items + 1, "{status}");
 }
 
 /// A file re-rendered between two drags previews at its new length, not the first probe's.
