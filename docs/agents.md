@@ -166,8 +166,8 @@ by itself, and nor do keyframes of `scale_width` while `uniform_scale` is on, wh
 pasted whole (`edit.paste` of an effect, `edit.pasteAttributes` with all of `motion` or with `effects`), and
 Motion pasted with `motion_blur` in its list of parameters, has the blur it has in the clip copied from,
 whatever the setting; a `motion` list without `motion_blur` that makes the clip move turns its blur on. Where
-the blur is on, Motion's shutter stays on one side of the jump, while Transform's mixes the places before and
-after it in a frame whose shutter is open across the jump. A drag (`merge`) counts as one edit.
+the blur is on, the shutter stays on the frame's own side of the jump, in Motion and in Transform. A drag
+(`merge`) counts as one edit.
 `clip.motionBlurOn` (`{"clips": [id]?, "angle": deg?}`) turns it on for clips that already move: the given or
 selected ones, else every one on the sequence's unlocked tracks except those switched off by hand. `angle` goes
 into every clip it switches on; without it a clip keeps the angle it was given, or gets the setting's. A blur

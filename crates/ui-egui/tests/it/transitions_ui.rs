@@ -234,6 +234,24 @@ fn set_transition_duration_and_alignment_menu() {
     assert_eq!(d.transition(c.id).unwrap()["reverse"], json!(true));
 }
 
+/// Reverse plays a picture's transition backwards. A sound's has no such thing, so neither Effect Controls nor the popup
+/// offers it there.
+#[test]
+fn an_audio_transition_has_no_reverse() {
+    let mut d = Driver::demo();
+    let q = d.exec("sequence.inspect", json!({}));
+    let fade = q["audio"].as_array().unwrap().iter().flat_map(|t| t["transitions"].as_array().unwrap().clone()).next().expect("the demo has a crossfade");
+    let id = format!("timeline.transition.{}", fade["id"]);
+    d.click(&id);
+    assert!(d.find("effectControls.transition.duration").is_some(), "its settings show");
+    assert!(d.find("effectControls.transition.reverse").is_none(), "without Reverse");
+    let (left, top, w, h, _) = d.find(&id).unwrap();
+    d.ok("ui.click", json!({"x": left + w / 4.0, "y": top + h / 2.0, "button": "right"}));
+    d.frames(4);
+    assert!(d.find("timeline.transitionSettings.duration").is_some(), "the popup shows");
+    assert!(d.find("timeline.transitionSettings.reverse").is_none(), "without Reverse");
+}
+
 /// A transition's own settings are in Effect Controls and change it (Push: Direction, Motion Blur).
 #[test]
 fn transition_settings_in_effect_controls() {

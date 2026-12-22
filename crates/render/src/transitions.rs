@@ -182,6 +182,14 @@ pub fn peak_blur_samples(e: &EffectInstance, frames: Option<f32>, w: usize, h: u
     [0.1, 0.3, 0.5, 0.7, 0.9].into_iter().map(at).max().unwrap_or(1)
 }
 
+/// The gains (out, in) of an audio transition at progress `p`. A clip that fades in from nothing by itself has the
+/// mirror image of a fade-out: an Exponential Fade is as slow at the silent end there. Between two clips that curve
+/// would leave a hole at the cut, so there the incoming clip keeps the crossfade's.
+pub fn fade_gains(tr: &filmcraft_project::Transition, p: f32) -> (f32, f32) {
+    let (outgoing, incoming) = audio_gains(&tr.effect.effect, p);
+    (outgoing, if tr.from.is_none() { audio_gains(&tr.effect.effect, 1.0 - p).0 } else { incoming })
+}
+
 /// Audio crossfade gains (out, in) for progress p.
 pub fn audio_gains(kind: &str, p: f32) -> (f32, f32) {
     match kind {

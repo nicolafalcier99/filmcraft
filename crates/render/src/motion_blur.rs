@@ -17,7 +17,7 @@ use filmcraft_time::Tick;
 
 use crate::image::Image;
 use crate::vfx::chv;
-use crate::vfx::distort::{Placed, blurred, shutter_samples, shutter_times};
+use crate::vfx::distort::{OneSide, Placed, blurred, shutter_samples, shutter_times};
 
 /// A move of fewer output pixels than this, over a whole shutter at the speed of its fastest part, draws no blur anyone
 /// could see: the picture is placed as without a shutter, which the graphics card can do.
@@ -97,19 +97,9 @@ impl<'a> Shutter<'a> {
         }
         let now = item.effect_time_at(t);
         let half = angle / 720.0 * seq.settings.frame_rate.frame_duration().0 as f64;
-        let (mut side, mut from, mut to) = ((Tick::MIN, Tick::MAX), -half, half);
-        for jump in item.effect("motion")?.jumps() {
-            // the value of a keyframe holds from its own time on
-            let last = if jump <= now { jump } else { jump - Tick(1) };
-            if jump <= now {
-                side.0 = side.0.max(last)
-            } else {
-                side.1 = side.1.min(last)
-            }
-            let at = (last - now).0 as f64 / speed;
-            if (jump <= now) == (speed > 0.0) { from = from.max(at) } else { to = to.min(at) }
-        }
-        if to - from < 1.0 {
+        // in ticks
+        let OneSide { open, middle, side } = OneSide::of(half, 1.0, now, speed, item.effect("motion")?.jumps());
+        if open < 1.0 {
             return None;
         }
         let mut shutter = Self {
@@ -119,8 +109,8 @@ impl<'a> Shutter<'a> {
             src,
             par: crate::source_par(project, item.item),
             cover: opts.effects && !adjustment,
-            open: to - from,
-            middle: (from + to) / 2.0,
+            open,
+            middle,
             side,
             scale: opts.scale as f64,
             samples: 1,

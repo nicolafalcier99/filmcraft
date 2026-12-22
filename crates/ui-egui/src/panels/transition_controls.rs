@@ -35,7 +35,7 @@ use craft::ui::popover::Popover;
 use craft::ui::style::TypeRole;
 use egui::Rect;
 use filmcraft_edit::transitions::{self as trn, Alignment};
-use filmcraft_project::{Transition, TransitionId};
+use filmcraft_project::{EffectKind, Transition, TransitionId};
 use filmcraft_time::Tick;
 use serde_json::json;
 
@@ -189,23 +189,26 @@ fn fields(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId, key: &'st
             }
         });
         Divider::horizontal().show(ui);
-        Field::new(tl!("Reverse")).sizing(Sizing::Content).show(ui, |ui, _| {
-            let mut reverse = x.reverse;
-            let shown = Checkbox::new(Bind::bound(&mut reverse)).sizing(Sizing::Content).automation_key(format!("{key}.reverse")).show(ui);
-            for event in &shown.events {
-                let reverse = event.value().copied().unwrap_or(x.reverse);
-                if let Err(error) = crate::value_edit::run(
-                    app,
-                    event,
-                    "sequence.setTransition",
-                    json!({"transition": id.0, "reverse": reverse}),
-                    &format!("transition:{}", id.0),
-                ) {
-                    app.ui.status = error;
+        // a sound has nothing to play backwards: the mixer reads no Reverse
+        if def.is_none_or(|d| d.kind != EffectKind::AudioTransition) {
+            Field::new(tl!("Reverse")).sizing(Sizing::Content).show(ui, |ui, _| {
+                let mut reverse = x.reverse;
+                let shown = Checkbox::new(Bind::bound(&mut reverse)).sizing(Sizing::Content).automation_key(format!("{key}.reverse")).show(ui);
+                for event in &shown.events {
+                    let reverse = event.value().copied().unwrap_or(x.reverse);
+                    if let Err(error) = crate::value_edit::run(
+                        app,
+                        event,
+                        "sequence.setTransition",
+                        json!({"transition": id.0, "reverse": reverse}),
+                        &format!("transition:{}", id.0),
+                    ) {
+                        app.ui.status = error;
+                    }
                 }
-            }
-        });
-        Divider::horizontal().show(ui);
+            });
+            Divider::horizontal().show(ui);
+        }
         for pd in def.map(|d| d.params.as_slice()).unwrap_or(&[]) {
             let value = x.effect.params.get(pd.id).map_or(&pd.default, |p| &p.value);
             Field::new(crate::i18n::t(pd.label).to_string()).show(ui, |ui, _| {
