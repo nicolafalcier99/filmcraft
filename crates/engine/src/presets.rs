@@ -1021,6 +1021,7 @@ fn apply(s: &mut Session, p: &Value) -> Result<Value> {
         clips.iter().filter_map(|c| seq.find_item(*c).map(|(_, it)| (*c, clip_size(s, it)))).collect()
     };
     let label = format!("Apply Preset {}", preset.name);
+    let blur_angle = crate::motion_blur::angle_for_new_moves(s);
     let n = s.edit_sequence(&label, |q, _, _| {
         let mut n = 0;
         let rate = q.settings.frame_rate;
@@ -1036,7 +1037,9 @@ fn apply(s: &mut Session, p: &Value) -> Result<Value> {
                     .filter(|e| e.def().is_some_and(|d| (d.kind == filmcraft_project::EffectKind::Audio) == is_audio_track))
                     .collect();
                 if !fx.is_empty() {
+                    let moved = crate::motion_blur::moving(it);
                     put_effects(it, fx);
+                    crate::motion_blur::switch_on_new_moves(it, &moved, blur_angle);
                     n += 1;
                 }
             }
@@ -1134,8 +1137,10 @@ fn apply_effect(s: &mut Session, p: &Value) -> Result<Value> {
     let extra = effects.len();
     let mut extras = effects;
     let label = format!("Apply Preset {}", preset.name);
+    let blur_angle = crate::motion_blur::angle_for_new_moves(s);
     s.edit_sequence(&label, |q, _, _| {
         let (_, it) = q.find_item_mut(clip).ok_or(filmcraft_edit::EditError::NoItem(clip))?;
+        let moved = crate::motion_blur::moving(it);
         let Some(slot) = it.effects.get_mut(index) else { return Err(bad("presets.applyEffect", "the effect is gone")) };
         if slot.effect != effect {
             return Err(bad("presets.applyEffect", "the effect changed while applying the preset"));
@@ -1235,9 +1240,11 @@ fn apply_effect(s: &mut Session, p: &Value) -> Result<Value> {
         if replacement.def().is_some_and(|d| d.intrinsic) {
             keep_clip_settings(&mut replacement, &*slot);
         }
+        crate::motion_blur::keep_off_by_hand(&mut replacement, slot);
         *slot = replacement;
         slot.enabled = enabled;
         put_effects(it, batch.collect());
+        crate::motion_blur::switch_on_new_moves(it, &moved, blur_angle);
         Ok(())
     })?;
     Ok(json!({"applied": 1, "added": extra}))

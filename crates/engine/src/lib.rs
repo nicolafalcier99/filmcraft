@@ -46,6 +46,7 @@ use media_pool::OfflineChange;
 mod media_queue;
 pub mod media_watch;
 pub mod mixer;
+mod motion_blur;
 pub mod multicam;
 pub mod narration;
 mod palette;
@@ -1955,6 +1956,8 @@ mod media_test_util;
 mod media_watch_tests;
 #[cfg(test)]
 mod mixer_tests;
+#[cfg(test)]
+mod motion_blur_tests;
 #[cfg(test)]
 mod multicam_tests;
 #[cfg(test)]

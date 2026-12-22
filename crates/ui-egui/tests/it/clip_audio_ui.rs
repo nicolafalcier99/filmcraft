@@ -67,6 +67,8 @@ fn centre(r: [f64; 4]) -> (f64, f64) {
 fn effect_controls_show_the_audio_of_a_video_clip() {
     let (mut d, pair) = Driver::demo(&["EffectControls"]);
     d.exec("timeline.select", json!({"clips": [pair.video]}));
+    // folded, so that both headers are in view
+    d.click("effectControls.effect.motion.twirl");
     let motion = d.rect("effectControls.effect.motion");
     let volume = d.rect("effectControls.effect.volume");
     assert!(volume[1] > motion[1], "Audio comes after Video: {volume:?} {motion:?}");
@@ -78,7 +80,7 @@ fn effect_controls_show_the_audio_of_a_video_clip() {
     }
 
     // the audio rows edit the audio clip
-    for fx in ["motion", "opacity", "time_remap"] {
+    for fx in ["opacity", "time_remap"] {
         let id = format!("effectControls.effect.{fx}.twirl");
         reveal_in_effect_controls(&mut d, &id, Driver::rect);
         d.click(&id);

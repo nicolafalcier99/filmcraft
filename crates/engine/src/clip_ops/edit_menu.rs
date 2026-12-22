@@ -264,6 +264,9 @@ fn put_attributes(
             slot.masks = from.masks.clone();
         } else if let Some(param) = from.params.get(id) {
             slot.params.insert(id.clone(), param.clone());
+        } else if slot.def().is_some_and(|d| d.optional(id)) {
+            // not stored is a value too: the default
+            slot.params.remove(id);
         }
     }
 }

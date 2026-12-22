@@ -208,6 +208,12 @@ pub(crate) fn key_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, opener: &egui:
     });
 }
 
+/// Whether a shutter angle does nothing because its shutter is switched off: Motion's.
+pub(crate) fn closed_shutter_ignores(e: &EffectInstance, param: &str) -> bool {
+    use filmcraft_project::effect::{MOTION_BLUR, SHUTTER_ANGLE};
+    e.effect == "motion" && param == SHUTTER_ANGLE && !e.param(MOTION_BLUR).and_then(|p| p.value.as_bool()).unwrap_or(false)
+}
+
 /// Whether Scale Width is ignored, using the same Uniform Scale value as the renderer.
 /// Motion reads the stored value and defaults to on; Transform reads the stored value and
 /// defaults to off. Graphic layers evaluate keyframes at graphic time and use the definition's

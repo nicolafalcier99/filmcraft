@@ -101,11 +101,13 @@ pub(crate) fn param_row(app: &mut FilmcraftApp, b: &mut RowsBuild, at: ParamAt<'
         Some(m) => e.masks.get(m).and_then(|m| m.param(pd.id)),
         None => e.params.get(pd.id),
     };
-    let Some(param) = param else { return };
+    // Motion's blur is only stored once it is set: until then its rows show the default
+    let default = (mask.is_none() && e.def().is_some_and(|d| d.optional(pd.id))).then(|| filmcraft_project::Param::new(pd.default.clone()));
+    let Some(param) = param.or(default.as_ref()) else { return };
     let pkey = mask.map_or_else(|| pd.id.to_owned(), |m| format!("mask{m}.{}", pd.id));
     let graph = graph_key(clip, idx, &pkey);
     let graphable = is_graphable(&param.value);
-    let enabled = mask.is_some() || !super::keys::uniform_scale_ignores(it, e, pd.id, mt);
+    let enabled = mask.is_some() || !super::keys::uniform_scale_ignores(it, e, pd.id, mt) && !super::keys::closed_shutter_ignores(e, pd.id);
     let animated = param.is_animated();
     let open = app.ui.expanded_fx.contains(&graph);
     let navigator = (pd.animatable && animated).then(|| {

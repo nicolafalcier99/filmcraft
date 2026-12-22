@@ -160,3 +160,36 @@ fn fcpxml_has_no_empty_ref_for_a_title() {
     assert!(report.mentions(&format!("{TITLE} is not supported in FCPXML: it is left out")), "{report}");
     assert!(report.mentions(&format!("{LAYER} is not supported in FCPXML: it is written as a gap")), "{report}");
 }
+
+#[test]
+fn an_xml_export_says_that_the_blur_of_a_moving_clip_is_left_out() {
+    let (mut p, s) = project_with_a_title();
+    let about_blur =
+        |p: &Project, format: Format| export_report(p, s, format).1.warnings().filter(|e| e.message.contains("motion blur")).map(|e| e.count).sum::<u32>();
+    let clip = p.sequence(s).unwrap().video_tracks[0].items[0].id;
+    fn edit(p: &mut Project, s: ItemId, clip: filmcraft_project::ClipId, f: impl FnOnce(&mut filmcraft_project::EffectInstance)) {
+        f(p.sequence_mut(s).unwrap().find_item_mut(clip).unwrap().1.effect_mut("motion").unwrap());
+    }
+    edit(&mut p, s, clip, |m| {
+        m.params.insert("motion_blur".into(), filmcraft_project::Param::new(ParamValue::Bool(true)));
+    });
+    for format in [Format::Fcp7Xml, Format::Fcpxml] {
+        assert_eq!(about_blur(&p, format), 0, "{format:?}: a clip that does not move has no blur to lose");
+    }
+    edit(&mut p, s, clip, |m| {
+        let scale = m.param_mut("scale").unwrap();
+        scale.put_keyframe(RATE.tick_of(0), ParamValue::Float(100.0));
+        scale.put_keyframe(RATE.tick_of(24), ParamValue::Float(150.0));
+    });
+    for format in [Format::Fcp7Xml, Format::Fcpxml] {
+        assert_eq!(about_blur(&p, format), 1, "{format:?}");
+    }
+    // OTIO keeps FilmCraft's own parameters
+    let (bytes, report) = export_report(&p, s, Format::Otio);
+    assert!(!report.mentions("motion blur"), "{report}");
+    let (back, _) = import(&bytes, Format::Otio, None).unwrap();
+    let kept = back.project.sequences().filter_map(|i| i.as_sequence()).flat_map(|q| &q.video_tracks).flat_map(|t| &t.items);
+    let kept: Vec<_> = kept.filter_map(|it| it.effect("motion")?.param("motion_blur")).collect();
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].value, ParamValue::Bool(true));
+}

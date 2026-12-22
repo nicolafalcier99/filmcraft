@@ -598,6 +598,8 @@ pub(super) static CATEGORIES: &[Category] = &[
             f("timeline.mouseScrolling", "Timeline Mouse Scrolling", Kind::Choice(MOUSE_SCROLL), true),
             b("timeline.showEffectControls", "Show Effect Controls When a Clip or Transition Is Clicked", true),
             f("timeline.hideKeyframes", "Hide Keyframes When Zoomed Out", Kind::Choice(HIDE_KEYFRAMES), true),
+            b("timeline.motionBlurOnKeyframes", "Turn on motion blur for clips I animate", true),
+            sub("timeline.motionBlurAngle", "Shutter Angle", float(0.0, 360.0, 0, "°"), "timeline.motionBlurOnKeyframes", true),
             Row::Group(
                 "Default Audio Tracks",
                 &[

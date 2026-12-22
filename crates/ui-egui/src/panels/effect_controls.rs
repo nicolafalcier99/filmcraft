@@ -447,6 +447,9 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
                                     Some(m) => e.masks.get(*m).and_then(|m| m.param(param)),
                                     None => e.params.get(*param),
                                 };
+                                let default =
+                                    (mask.is_none() && e.def().is_some_and(|d| d.optional(pd.id))).then(|| filmcraft_project::Param::new(pd.default.clone()));
+                                let p = p.or(default.as_ref());
                                 if let (rows::RowContent::Param { .. }, Cell::Value, Some(p)) = (content, cell, p) {
                                     if mask.is_none() && e.effect == "warp_stabilizer" && pd.id == "stabilize" {
                                         stabilize_button(app, ui, *clip, *effect, e);

@@ -181,20 +181,20 @@ fn category(d: &mut Driver, label: &str) -> Option<bool> {
 
 #[test]
 fn a_category_ticks_all_its_attributes_and_shows_when_only_some_are() {
-    const VIDEO: [&str; 8] = ["position", "scale", "rotation", "anchor", "antiFlicker", "opacity", "blend", "timeRemapping"];
+    const VIDEO: [&str; 9] = ["position", "scale", "rotation", "anchor", "antiFlicker", "motionBlur", "opacity", "blend", "timeRemapping"];
     let mut d = Driver::demo();
     open_paste_attributes(&mut d);
     let ticks = |d: &mut Driver| {
         let fields = d.dialog_fields("pasteAttributes");
         VIDEO.map(|key| fields[key].as_bool().unwrap_or_else(|| panic!("no {key} in {fields}")))
     };
-    assert_eq!((ticks(&mut d), category(&mut d, "Video")), ([true; 8], Some(true)));
+    assert_eq!((ticks(&mut d), category(&mut d, "Video")), ([true; 9], Some(true)));
     d.click("pasteAttributes.category.video");
-    assert_eq!((ticks(&mut d), category(&mut d, "Video")), ([false; 8], Some(false)));
+    assert_eq!((ticks(&mut d), category(&mut d, "Video")), ([false; 9], Some(false)));
     d.click("pasteAttributes.scale");
     assert_eq!(category(&mut d, "Video"), None, "some are ticked");
     d.click("pasteAttributes.category.video");
-    assert_eq!((ticks(&mut d), category(&mut d, "Video")), ([true; 8], Some(true)), "a click on a mixed category ticks the rest");
+    assert_eq!((ticks(&mut d), category(&mut d, "Video")), ([true; 9], Some(true)), "a click on a mixed category ticks the rest");
     // an agent sets a category as it sets one attribute
     d.ok("ui.dialog.set", json!({"dialog": "top", "field": "category.video", "value": false}));
     d.ok("ui.dialog.set", json!({"dialog": "top", "field": "scale", "value": true}));

@@ -4523,6 +4523,7 @@ fn build() -> Vec<CommandSpec> {
                 // works while it is usable); on needs an analysis to show, so the next check can refuse it
                 let stabilize_off = pid == "stabilize" && mask_arg.is_none() && val.as_bool() == Some(false);
                 let stabilize_on = pid == "stabilize" && mask_arg.is_none() && val.as_bool() == Some(true);
+                let blur_angle = crate::motion_blur::angle_for_new_moves(s);
                 let (keyframes, value) = s.edit_sequence_as("Change Effect Parameter", merge.as_deref(), |q, _, _| {
                     let fps = q.settings.frame_rate.as_f64();
                     let (_, it) = q.find_item_mut(c).ok_or(filmcraft_edit::EditError::NoItem(c))?;
@@ -4546,6 +4547,7 @@ fn build() -> Vec<CommandSpec> {
                         }
                     }
                     let mt = it.effect_time_at(at.unwrap_or_else(|| it.held_time(ph, rate)));
+                    let moved = crate::motion_blur::moving(it);
                     let e = match &eff {
                         Value::Number(n) => it.effects.get_mut(n.as_u64().unwrap_or(0) as usize),
                         Value::String(sid) => it.effects.iter_mut().find(|e| &e.effect == sid),
@@ -4617,6 +4619,9 @@ fn build() -> Vec<CommandSpec> {
                         (prm.keyframes.len(), v)
                     };
                     let accepted_value = param_value_to_json(&v);
+                    if mask_arg.is_none() {
+                        crate::motion_blur::switched_by_hand(e, &pid);
+                    }
 
                     if e.effect == "ultra_key"
                         && pid == "setting"
@@ -4632,6 +4637,7 @@ fn build() -> Vec<CommandSpec> {
                             }
                         }
                     }
+                    crate::motion_blur::switch_on_new_moves(it, &moved, blur_angle);
                     Ok((keyframes, accepted_value))
                 })?;
                 // Only a committed edit may stop the running analysis: a request the edit refuses
@@ -5081,7 +5087,15 @@ fn reset_params(e: &mut filmcraft_project::EffectInstance, only: Option<&str>, f
     let Some(d) = e.def() else { return false };
     let mut fresh = d.instance();
     resolve_auto_points(&mut fresh, if d.intrinsic { frame } else { source }, source);
+    // what a new instance leaves out is at its default when it is not there
     let mut any = false;
+    for p in d.params.iter().filter(|p| d.optional(p.id) && only.is_none_or(|o| o == p.id)) {
+        e.params.remove(p.id);
+        any = true;
+    }
+    if only.is_none_or(|o| o == "shutter_override") {
+        e.params.remove(filmcraft_project::effect::SHUTTER_OFF_BY_HAND);
+    }
     for (id, prm) in fresh.params {
         if only.is_some_and(|o| o != id) {
             continue;
@@ -5145,10 +5159,12 @@ fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
     if bool_p(p, "begin").unwrap_or(false) {
         s.history.merge_key = None;
     }
+    let blur_angle = crate::motion_blur::angle_for_new_moves(s);
     s.edit_sequence_as(label, merge.as_deref(), |q, _, _| {
         let mut reply = Value::Null;
         let (_, it) = q.find_item_mut(c).ok_or(filmcraft_edit::EditError::NoItem(c))?;
         let mt_now = it.effect_time_at(at.unwrap_or_else(|| it.held_time(playhead, rate)));
+        let moved = crate::motion_blur::moving(it);
         let e = match &eff {
             Value::Number(n) => it.effects.get_mut(n.as_u64().unwrap_or(0) as usize),
             Value::String(sid) => it.effects.iter_mut().find(|e| &e.effect == sid),
@@ -5230,6 +5246,7 @@ fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
                 k.interp = interpolation_p(p);
             }
         }
+        crate::motion_blur::switch_on_new_moves(it, &moved, blur_angle);
         Ok(reply)
     })
 }

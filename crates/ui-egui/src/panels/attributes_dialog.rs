@@ -24,25 +24,27 @@ const EFFECT: &str = "effect.";
 const CATEGORY: &str = "category.";
 
 /// The ticks that are part of a fixed effect, with the parameters the command takes for each.
-const MOTION: [(&str, &[&str]); 5] = [
+const MOTION: [(&str, &[&str]); 6] = [
     ("position", &["position"]),
     ("scale", &["scale", "scale_width", "uniform_scale"]),
     ("rotation", &["rotation"]),
     ("anchor", &["anchor"]),
     ("antiFlicker", &["anti_flicker"]),
+    ("motionBlur", &["motion_blur", "shutter_angle"]),
 ];
 const OPACITY: [(&str, &[&str]); 3] = [("opacity", &["opacity"]), ("blend", &["blend"]), (MASKS, &["masks"])];
 const MASKS: &str = "opacityMasks";
 /// The ticks the command takes under their own name.
 const PLAIN: [&str; 6] = ["timeRemapping", "volume", "channelVolume", "panner", "label", "markers"];
 
-fn video() -> [(&'static str, &'static str); 9] {
+fn video() -> [(&'static str, &'static str); 10] {
     [
         ("position", tl!("Position")),
         ("scale", tl!("Scale")),
         ("rotation", tl!("Rotation")),
         ("anchor", tl!("Anchor Point")),
         ("antiFlicker", tl!("Anti-flicker Filter")),
+        ("motionBlur", tl!("Motion Blur")),
         ("opacity", tl!("Opacity")),
         ("blend", tl!("Blend Mode")),
         (MASKS, tl!("Masks")),

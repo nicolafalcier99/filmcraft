@@ -269,6 +269,15 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         ),
         spec("clip.fitToFrame", "Fit to frame", &["Clip", "Video Options"], None, r#"{"clips":[id]?}"#, has_selection, |s, p| fit_fill(s, p, false)),
         spec("clip.fillFrame", "Fill frame", &["Clip", "Video Options"], None, r#"{"clips":[id]?}"#, has_selection, |s, p| fit_fill(s, p, true)),
+        spec(
+            "clip.motionBlurOn",
+            "Turn On Motion Blur for Animated Clips",
+            &["Clip", "Video Options"],
+            None,
+            r#"{"clips":[id]?,"angle":0..360?} (Motion and Transform of the clips whose keyframes move them; without `clips` the selected ones, or the whole sequence where nothing is selected. A clip whose blur was switched off by hand is only changed when it is selected or named. `angle`: the shutter angle, default the one in Settings › Timeline)"#,
+            has_seq,
+            crate::motion_blur::switch_on_animated,
+        ),
         spec("clip.breakoutToMono", "Breakout to Mono", &["Clip", "Audio Options"], None, r#"{"items":[id]?}"#, has_audio_items, breakout_to_mono),
         spec("clip.extractAudio", "Extract Audio", &["Clip", "Audio Options"], None, r#"{"items":[id]?,"dir":str?}"#, has_extractable, extract_audio),
         spec("clip.replaceFromSource", "From Source Monitor", &["Clip", "Replace With Clip"], None, r#"{"clips":[id]?}"#, can_replace_from_source, |s, p| {
@@ -353,6 +362,7 @@ pub(crate) fn apply_layout(v: &mut Vec<CommandSpec>) {
                 "clip.scaleToFrameSize",
                 "clip.fitToFrame",
                 "clip.fillFrame",
+                "clip.motionBlurOn",
                 "clip.audioGain",
                 "clip.levelSpeech",
                 "clip.breakoutToMono",

@@ -59,6 +59,7 @@ mod media_ui;
 mod menus_ui;
 mod meters_ui;
 mod mixer_ui;
+mod motion_blur_ui;
 mod mouse_keys_ui;
 mod mouse_shortcuts_ui;
 mod multicam_ui;

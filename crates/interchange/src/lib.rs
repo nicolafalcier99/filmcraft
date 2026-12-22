@@ -56,6 +56,19 @@ use serde::{Deserialize, Serialize};
 pub use common::{file_url_to_path, path_to_file_url, resolve_path};
 pub use comp::ExtractedMedia;
 
+/// Warns about the clips of `sequence` whose Motion is blurred: a format that keeps the move alone draws them sharp.
+fn warn_motion_blur_loss(project: &Project, sequence: ItemId, report: &mut Report) {
+    let on = |it: &&filmcraft_project::TrackItem| {
+        let motion = it.effect("motion").filter(|m| m.enabled && m.moves());
+        motion.and_then(|m| m.param(filmcraft_project::effect::MOTION_BLUR)).and_then(|p| p.value.as_bool()) == Some(true)
+    };
+    let clips = project.sequence(sequence).map_or(0, |q| q.video_tracks.iter().flat_map(|t| &t.items).filter(on).count());
+    if clips > 0 {
+        let text = "This format does not keep the motion blur of a clip's Motion: the clip is written with its keyframes, without the blur.";
+        report.push_n(Level::Warning, text, u32::try_from(clips).unwrap_or(u32::MAX));
+    }
+}
+
 /// Warn once when an export cannot carry exact marker metadata, including nested/source markers.
 fn warn_marker_metadata_loss(project: &Project, sequence: ItemId, report: &mut Report) {
     if !project.custom_colors.is_empty() {
@@ -596,6 +609,9 @@ pub fn export(project: &Project, sequence: ItemId, format: Format, opts: &Export
         return omf::export(project, sequence, &omf::OmfOptions { name: opts.name.clone(), ..Default::default() });
     }
     let mut report = Report::default();
+    if matches!(format, Format::Fcp7Xml | Format::Fcpxml) {
+        warn_motion_blur_loss(project, sequence, &mut report);
+    }
     let text = match format {
         Format::Edl => edl::export(project, sequence, opts, &mut report)?,
         Format::Fcp7Xml => timeline_model::export_fcp7(project, sequence, opts, &mut report)?,

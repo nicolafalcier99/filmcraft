@@ -399,6 +399,11 @@ pub struct TimelinePrefs {
     /// "Hide Keyframes When Zoomed Out": `never` | `late` | `normal` | `early`. Zoomed out, the keyframes of a volume
     /// line stand on one another; past a zoom the line shows without them.
     pub hide_keyframes: String,
+    /// The keyframe that makes a clip's Motion or a Transform move turns its motion blur on. Read while a clip is
+    /// edited, never while it is drawn: the clip stores its own switch and angle.
+    pub motion_blur_on_keyframes: bool,
+    /// The shutter angle it gets, in degrees.
+    pub motion_blur_angle: f64,
 }
 
 impl Default for TimelinePrefs {
@@ -429,6 +434,8 @@ impl Default for TimelinePrefs {
             drop_import_to_timeline: true,
             selection_follows_playhead: false,
             hide_keyframes: "normal".into(),
+            motion_blur_on_keyframes: true,
+            motion_blur_angle: 180.0,
         }
     }
 }
@@ -439,6 +446,10 @@ fn duration_in(value: f64, unit: &str, rate: FrameRate) -> Tick {
 }
 
 impl TimelinePrefs {
+    /// The shutter angle clips get as they start to move, inside its range whatever a file holds.
+    pub fn motion_blur_angle(&self) -> f64 {
+        if self.motion_blur_angle.is_finite() { self.motion_blur_angle.clamp(0.0, 360.0) } else { 180.0 }
+    }
     /// The time one keyframe mark may cover on the Timeline, in seconds, before the lines show without their
     /// keyframes; `None` when they are never hidden.
     pub fn keyframe_cover(&self) -> Option<f32> {
