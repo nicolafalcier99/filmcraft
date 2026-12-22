@@ -335,7 +335,14 @@ fn check_candidate_whole_if(s: &Session, item: ItemId, path: &str, o: &MatchOpti
         let own = c.identity_match == Some(true);
         match s.media.open_input_whole_if(path, input, &mut |len| own || whole(len)).and_then(crate::dolby_vision::showable) {
             Ok(src) => {
-                let info = src.info().clone();
+                let mut info = src.info().clone();
+                // A still has no rate of its own: it takes the Indeterminate Media Timebase, as an import does, and
+                // two stills are not told apart by it (the setting may have changed since the import).
+                let still = info.kind == filmcraft_media::MediaKind::Still;
+                if still && let Some(v) = info.video.as_mut() {
+                    v.frame_rate = crate::settings::timebase_rate(&s.prefs.media.indeterminate_timebase);
+                }
+                let stills = still && m.info.kind == filmcraft_media::MediaKind::Still;
                 let fd = m.info.frame_rate().frame_duration();
                 if o.duration && m.info.duration > Tick::ZERO && (info.duration - m.info.duration).0.abs() > fd.0 {
                     c.problems.push(format!("duration differs ({:.3}s vs {:.3}s)", info.duration.seconds(), m.info.duration.seconds()));
@@ -345,7 +352,7 @@ fn check_candidate_whole_if(s: &Session, item: ItemId, path: &str, o: &MatchOpti
                 }
                 if o.metadata {
                     if let (Some(a), Some(b)) = (&info.video, &m.info.video)
-                        && ((a.width, a.height) != (b.width, b.height) || a.frame_rate != b.frame_rate)
+                        && ((a.width, a.height) != (b.width, b.height) || (!stills && a.frame_rate != b.frame_rate))
                     {
                         c.problems.push(format!(
                             "video differs ({}×{} {} vs {}×{} {})",
@@ -524,6 +531,8 @@ fn apply(s: &mut Session, plans: Vec<Plan>, align_timecode: bool, confirmed_item
                 rename_for_file(proj, users, p.item, &p.cand.path);
             }
             let old_size = proj.source_size(p.item);
+            // The same file, only elsewhere: a start timecode set with Modify Timecode stays, and nothing moves.
+            let by_hand = p.cand.identity_match == Some(true) && proj.item(p.item).is_some_and(|it| it.metadata.contains_key(crate::clip_ops::FILE_TC));
             let Some(m) = proj.item_mut(p.item).and_then(|i| i.as_media_mut()) else { continue };
             let old_tc = m.info.start_timecode;
             let rate = m.info.frame_rate();
@@ -547,12 +556,18 @@ fn apply(s: &mut Session, plans: Vec<Plan>, align_timecode: bool, confirmed_item
             let mut shift = Tick::ZERO;
             if let Some(info) = &p.cand.info {
                 let new_tc = info.start_timecode;
-                if align_timecode && let (Some(a), Some(b)) = (old_tc, new_tc) {
+                if align_timecode
+                    && !by_hand
+                    && let (Some(a), Some(b)) = (old_tc, new_tc)
+                {
                     // what was at old timecode a + t sits at new media time t + (a - b), each
                     // timecode in its own file's frames (an EDL item's are at the list's rate)
                     shift = info.frame_rate().tick_of(b) - rate.tick_of(a);
                 }
                 m.info = info.clone();
+                if by_hand {
+                    m.info.start_timecode = old_tc;
+                }
             }
             proj.shift_media_time(p.item, shift);
             for item in proj.items.values_mut() {
@@ -562,7 +577,7 @@ fn apply(s: &mut Session, plans: Vec<Plan>, align_timecode: bool, confirmed_item
                     std::sync::Arc::make_mut(doc).relink_sources(users, *identity);
                 }
             }
-            if p.cand.info.is_some() {
+            if let Some(info) = &p.cand.info {
                 // The item's size is now the file's own. An anchor that is a number keeps its spot
                 // in the picture (the proxy's centre is the original's centre). Clips that came
                 // from an interchange import while the file was missing still have an "auto" (NaN)
@@ -573,9 +588,14 @@ fn apply(s: &mut Session, plans: Vec<Plan>, align_timecode: bool, confirmed_item
                     rescale_anchors(proj, p.item, from, to);
                 }
                 proj.resolve_placed_anchors(|source| source.id == p.item);
-                // Its start timecode is the file's own too, no longer one set with Modify Timecode.
+                // Another file's start timecode is its own, no longer one set with Modify Timecode. With the same file
+                // the one set by hand stays, and Reset finds the file's.
                 if let Some(it) = proj.item_mut(p.item) {
-                    it.metadata.remove(crate::clip_ops::FILE_TC);
+                    if by_hand {
+                        it.metadata.insert(crate::clip_ops::FILE_TC.to_string(), crate::clip_ops::timecode_entry(info.start_timecode));
+                    } else {
+                        it.metadata.remove(crate::clip_ops::FILE_TC);
+                    }
                 }
             }
         }
@@ -1278,7 +1298,7 @@ pub fn commands() -> Vec<CommandSpec> {
             label: "Replace From Folder…",
             menu: &["File"],
             shortcut: None,
-            params: r#"{"items":[id]?,"folder":str,"dryRun":bool=false}|{"pairs":[{"item":id,"path":str}]}  (each clip takes the newest re-render of its file: the same name, or a higher version ending such as _r3; without `items`, the selected clips, or every clip when none is selected)"#,
+            params: r#"{"items":[id]?,"item":id?,"folder":str,"dryRun":bool=false}|{"pairs":[{"item":id,"path":str}]}  (each clip takes the newest re-render of its file: the same name, or a higher version ending such as _r3; give `items` or `item`, not both; without either, the selected clips, or every clip when none is selected)"#,
             enabled: |s| {
                 let any = s.project.items.values().any(|i| i.as_media().is_some_and(|m| matches!(m.media, MediaRef::File { .. })));
                 if any { Ok(()) } else { Err("the project has no file-based media".into()) }

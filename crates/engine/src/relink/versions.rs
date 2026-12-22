@@ -25,7 +25,7 @@ use filmcraft_time::Tick;
 use serde_json::{Value, json};
 
 use super::{Candidate, MatchOptions, Plan, SCRIPT_MARKS_RELINK_REVIEW, apply, check_candidate, file_name, index_folder, needs_script_review, split_ext};
-use crate::commands::{bad, bool_p, str_p};
+use crate::commands::{bad, bool_p, str_p, target_items_p};
 use crate::{Result, Session};
 
 const ID: &str = "media.replaceFromFolder";
@@ -158,8 +158,8 @@ fn proxy_path(s: &Session, item: ItemId) -> Option<String> {
     }
 }
 
-/// `media.replaceFromFolder {items?, folder, dryRun?}` or `{pairs: [{item, path}]}`. Without `items`: the
-/// selected clips, or every clip of the project when none is selected.
+/// `media.replaceFromFolder {items? | item?, folder, dryRun?}` or `{pairs: [{item, path}]}`. Without `items` or `item`:
+/// the selected clips, or every clip of the project when none is selected. A target that cannot be read is refused.
 pub fn replace_from_folder(s: &mut Session, p: &Value) -> Result<Value> {
     let dry = bool_p(p, "dryRun").unwrap_or(false);
     let mut unmatched = Vec::new();
@@ -188,8 +188,8 @@ pub fn replace_from_folder(s: &mut Session, p: &Value) -> Result<Value> {
             let items: BTreeSet<ItemId> = items.collect();
             items.iter().filter_map(|item| file_path(s, *item).map(|path| (*item, path))).collect()
         };
-        let files = match p.get("items").and_then(Value::as_array) {
-            Some(list) => files_of(&mut list.iter().filter_map(Value::as_u64).map(ItemId)),
+        let files = match target_items_p(p, ID)? {
+            Some(list) => files_of(&mut list.into_iter()),
             None => {
                 // the selected clips, or every clip of the project when none is selected
                 let selected = files_of(&mut s.state.project_selection.iter().copied());

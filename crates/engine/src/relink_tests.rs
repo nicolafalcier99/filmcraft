@@ -1612,3 +1612,27 @@ fn an_edl_imported_again_over_its_file_written_over_is_the_latest_read_of_it() {
     s.undo().unwrap();
     assert!(stale(&mut s), "the list imported again read another file at the clip's path");
 }
+
+/// Linking the same file where it was moved to keeps the start set with Modify Timecode, and Align Timecode, which would
+/// compare it with the file's, moves no clip.
+#[test]
+fn a_start_timecode_set_by_hand_outlives_the_relink_of_the_same_file_moved() {
+    for align in [false, true] {
+        let root = tmp_dir(&format!("relink-hand-timecode-{align}"));
+        let (old, new) = (root.join("a.mxf"), root.join("Moved/a.mxf"));
+        make_movie_at(&old, DemoScene::Aurora, W, H, FrameRate::FPS_24, 24, 100);
+        let (mut s, items, _) = session_with(&[&old]);
+        let item = items[0];
+        let start = |s: &Session| s.project.item(item).unwrap().as_media().unwrap().info.start_timecode;
+        s.execute("clip.modifyTimecode", json!({"item": item.0, "frame": 500})).unwrap();
+        std::fs::create_dir_all(new.parent().unwrap()).unwrap();
+        std::fs::rename(&old, &new).unwrap();
+        let source_in = first_clip(&s).1;
+        s.execute("media.relink", json!({"item": item.0, "path": new.to_string_lossy(), "alignTimecode": align})).unwrap();
+        assert_eq!(start(&s), Some(500), "align {align}");
+        assert_eq!(first_clip(&s).1, source_in, "align {align}: the clip stays");
+        s.execute("clip.modifyTimecode", json!({"item": item.0, "reset": true})).unwrap();
+        assert_eq!(start(&s), Some(100), "align {align}: Reset finds the file's own");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}

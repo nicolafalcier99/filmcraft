@@ -393,3 +393,31 @@ fn a_sequence_without_the_replaced_clip_is_left_as_it_is() {
     assert!(Arc::ptr_eq(&shared(&s, other), &other_before), "the sequence without the clip is the one it was");
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// A still has no rate of its own: its re-render is taken at the Indeterminate Media Timebase, also after the setting
+/// has changed.
+#[test]
+fn a_re_rendered_still_is_replaced_whatever_the_indeterminate_timebase() {
+    let root = tmp_dir("versions-still");
+    let png = |path: &Path, shade: u8| {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        image::RgbaImage::from_pixel(W, H, image::Rgba([shade, 0, 0, 255])).save(path).unwrap();
+    };
+    let old = root.join("Media/card_r1.png");
+    png(&old, 10);
+    let new = root.join("New");
+    png(&new.join("card_r2.png"), 20);
+    let mut s = Session::default();
+    s.prefs.media.indeterminate_timebase = "25".into();
+    let item = ItemId(s.execute("file.import", json!({"paths": [old.to_string_lossy()]})).unwrap()["items"][0].as_u64().unwrap());
+    let rate = |s: &Session| s.project.item(item).unwrap().as_media().unwrap().info.frame_rate();
+    let params = json!({"items": [item.0], "folder": new.to_string_lossy()});
+    for (version, setting, expected) in [(2, "25", FrameRate::FPS_25), (3, "24", FrameRate::FPS_24)] {
+        png(&new.join(format!("card_r{version}.png")), 10 * version);
+        s.prefs.media.indeterminate_timebase = setting.into();
+        let done = s.execute("media.replaceFromFolder", params.clone()).unwrap();
+        assert_eq!(done["replaced"].as_array().map(Vec::len), Some(1), "{setting}: {done}");
+        assert_eq!(rate(&s), expected, "{setting}");
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
