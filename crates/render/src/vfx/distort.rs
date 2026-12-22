@@ -251,7 +251,8 @@ struct Placed {
 fn transform_at(im: &Image, e: &EffectInstance, cx: &FxCtx, k: f64) -> Placed {
     let span = transform_span(e, cx);
     let cx2 = FxCtx {
-        t: cx.t + Tick::from_seconds_f64(k * span),
+        // the keyframes are in media time, which passes faster or slower than the shutter's on a clip at another speed
+        t: cx.t + Tick::from_seconds_f64(k * span * cx.speed),
         px_scale: cx.px_scale,
         mask_scale: cx.mask_scale,
         seconds: cx.seconds + k * span,
@@ -260,6 +261,7 @@ fn transform_at(im: &Image, e: &EffectInstance, cx: &FxCtx, k: f64) -> Placed {
         project: cx.project,
         env: cx.env,
         frame_rate: cx.frame_rate,
+        speed: cx.speed,
         working: cx.working,
     };
     let anchor = crate::effects::point(e, "anchor", &cx2, im);
@@ -299,7 +301,7 @@ pub(crate) fn transform_samples(im: &Image, e: &EffectInstance, cx: &FxCtx) -> u
     // even steps, and the keyframes between them: a move that comes back between two steps shows only there
     let mut times: Vec<f64> = (0..=PIECES).map(|i| i as f64 / PIECES as f64 - 0.5).collect();
     let span = transform_span(e, cx);
-    let keys = e.params.values().flat_map(|p| &p.keyframes).map(|k| (k.time - cx.t).seconds() / span);
+    let keys = e.params.values().flat_map(|p| &p.keyframes).map(|k| (k.time - cx.t).seconds() / (span * cx.speed));
     times.extend(keys.filter(|k| (-0.5..0.5).contains(k)));
     times.sort_by(f64::total_cmp);
     times.dedup();
