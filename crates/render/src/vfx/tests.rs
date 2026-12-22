@@ -709,18 +709,16 @@ fn write_on_follows_the_animated_brush() {
     let p = e.params.get_mut("brush").unwrap();
     p.keyframes = vec![
         Keyframe {
-            time: Tick::ZERO,
-            value: ParamValue::Vec2(Vec2::new(5.0, 10.0)),
             interp: Interpolation::Linear,
             out_influence: 1.0 / 3.0,
             in_influence: 1.0 / 3.0,
+            ..Keyframe::new(Tick::ZERO, ParamValue::Vec2(Vec2::new(5.0, 10.0)))
         },
         Keyframe {
-            time: Tick::from_seconds_f64(1.0),
-            value: ParamValue::Vec2(Vec2::new(35.0, 10.0)),
             interp: Interpolation::Linear,
             out_influence: 1.0 / 3.0,
             in_influence: 1.0 / 3.0,
+            ..Keyframe::new(Tick::from_seconds_f64(1.0), ParamValue::Vec2(Vec2::new(35.0, 10.0)))
         },
     ];
     // half way: painted from x=5 to x=20, not beyond
@@ -840,7 +838,7 @@ fn transform_shutter_override_blurs_moving_position() {
     let a = Keyframe::new(Tick::ZERO, ParamValue::Vec2(filmcraft_geom::Vec2::new(8.0, 16.0)));
     let mut b = Keyframe::new(Tick::from_seconds_f64(1.0), ParamValue::Vec2(filmcraft_geom::Vec2::new(40.0, 16.0)));
     b.interp = Interpolation::Linear;
-    e.params.insert("position".into(), Param { value: ParamValue::Vec2(filmcraft_geom::Vec2::new(8.0, 16.0)), keyframes: vec![a, b] });
+    e.params.insert("position".into(), Param::animated(ParamValue::Vec2(filmcraft_geom::Vec2::new(8.0, 16.0)), vec![a, b]));
     let img = picture(32, 32);
     let cx = FxCtx { t: Tick::from_seconds_f64(0.5), seconds: 0.5, ..cx() };
     let sharp = {
@@ -1861,7 +1859,7 @@ fn transform_shutter_uses_the_sequence_frame_rate_without_env() {
     a.interp = Interpolation::Linear;
     let mut b = Keyframe::new(Tick::from_seconds_f64(2.0), ParamValue::Vec2(filmcraft_geom::Vec2::new(40.0, 16.0)));
     b.interp = Interpolation::Linear;
-    e.params.insert("position".into(), Param { value: ParamValue::Vec2(filmcraft_geom::Vec2::new(8.0, 16.0)), keyframes: vec![a, b] });
+    e.params.insert("position".into(), Param::animated(ParamValue::Vec2(filmcraft_geom::Vec2::new(8.0, 16.0)), vec![a, b]));
     let img = picture(32, 32);
     let mut off = e.clone();
     set(&mut off, "shutter_override", ParamValue::Bool(false));
@@ -2000,11 +1998,10 @@ mod hostile_work {
         setf(&mut e, "spacing", 0.001);
         setf(&mut e, "size", 2.0);
         let key = |t: f64, x: f64| Keyframe {
-            time: Tick::from_seconds_f64(t),
-            value: ParamValue::Vec2(Vec2::new(x, -1e7)),
             interp: Interpolation::Linear,
             out_influence: 1.0 / 3.0,
             in_influence: 1.0 / 3.0,
+            ..Keyframe::new(Tick::from_seconds_f64(t), ParamValue::Vec2(Vec2::new(x, -1e7)))
         };
         e.params.get_mut("brush").unwrap().keyframes = vec![key(0.0, -1e7), key(20.0, 1e7)];
         let c = FxCtx { t: Tick::from_seconds_f64(20.0), seconds: 20.0, ..cx() };
@@ -2085,7 +2082,7 @@ fn sliding_transform() -> (EffectInstance, Image, FxCtx<'static>) {
     };
     e.params.insert(
         "position".into(),
-        Param { value: ParamValue::Vec2(filmcraft_geom::Vec2::new(128.0, 16.0)), keyframes: vec![at(0.0, 128.0), at(1.0, 128.0 + 64.0 * 24.0)] },
+        Param::animated(ParamValue::Vec2(filmcraft_geom::Vec2::new(128.0, 16.0)), vec![at(0.0, 128.0), at(1.0, 128.0 + 64.0 * 24.0)]),
     );
     let mut img = Image::new(256, 32);
     for y in 0..32 {
@@ -2130,8 +2127,7 @@ fn transform_shutter_averages_a_pattern_finer_than_its_sample_spacing() {
         k.interp = Interpolation::Linear;
         k
     };
-    e.params
-        .insert("position".into(), Param { value: ParamValue::Vec2(filmcraft_geom::Vec2::new(960.0, 4.0)), keyframes: vec![at(0.0, 196.0), at(2.0, 1724.0)] });
+    e.params.insert("position".into(), Param::animated(ParamValue::Vec2(filmcraft_geom::Vec2::new(960.0, 4.0)), vec![at(0.0, 196.0), at(2.0, 1724.0)]));
     set(&mut e, "shutter_override", ParamValue::Bool(true));
     setf(&mut e, "shutter_angle", 180.0);
     let cx = FxCtx { t: Tick::from_seconds_f64(1.0 / 24.0), seconds: 1.0 / 24.0, ..cx() };
@@ -2204,7 +2200,7 @@ fn held_transform(param: &str, values: [f64; 3]) -> (EffectInstance, Image, FxCt
         key.interp = Interpolation::Linear;
         key
     });
-    e.params.insert(param.into(), Param { value: ParamValue::Float(values[1]), keyframes: keyframes.collect() });
+    e.params.insert(param.into(), Param::animated(ParamValue::Float(values[1]), keyframes.collect()));
     (e, img, cx)
 }
 
@@ -2260,7 +2256,7 @@ fn transform_shutter_takes_the_samples_of_its_speed_however_its_keyframes_cut_it
     assert_eq!(distort::transform_samples(&img, &e, &cx), 65);
     // keyframes of another value, 64 a shutter: the pieces between them are shorter, the speed is the same
     let opacity = (0..=96).map(|i| Keyframe::new(Tick::from_seconds_f64(f64::from(i) / (64.0 * 24.0)), ParamValue::Float(100.0)));
-    e.params.insert("opacity".into(), Param { value: ParamValue::Float(100.0), keyframes: opacity.collect() });
+    e.params.insert("opacity".into(), Param::animated(ParamValue::Float(100.0), opacity.collect()));
     assert_eq!(distort::transform_samples(&img, &e, &cx), 65);
     // and none of them makes a picture that stands still take more than one
     e.params.get_mut("position").unwrap().keyframes.clear();
@@ -2280,7 +2276,7 @@ fn transform_shutter_sees_a_flash_far_shorter_than_a_frame() {
             key.interp = Interpolation::Linear;
             key
         });
-        e.params.insert(param.into(), Param { value: values[0].clone(), keyframes: keyframes.collect() });
+        e.params.insert(param.into(), Param::animated(values[0].clone(), keyframes.collect()));
         run("transform", &e, &img, &cx).get(64, 16)[0]
     };
     let lit = flash("opacity", [0.0, 100.0, 0.0].map(ParamValue::Float));

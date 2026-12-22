@@ -619,3 +619,22 @@ fn the_longest_ducking_list_reads_back_whole() {
     crate::mixer::set_ducking_listen(&mut duck, &ids);
     assert_eq!(crate::mixer::ducking_listen(&duck), ids);
 }
+
+/// The media's start time changes: the keyframes of clips made from it stay on their pictures, X and Y on their own too.
+#[test]
+fn shifting_the_media_time_takes_separated_keyframes_along() {
+    let (mut p, clip, seq) = demo_project();
+    let rate = p.sequence(seq).unwrap().settings.frame_rate;
+    let mut ti = p.make_track_item(clip, TrackKind::Video, Tick::ZERO, TimeRange::new(Tick::ZERO, Tick(5 * TICKS_PER_SECOND)), rate).unwrap();
+    let position = ti.effect_mut("motion").unwrap().param_mut("position").unwrap();
+    for t in [10, 30] {
+        position.put_keyframe(Tick(t), ParamValue::Vec2(Vec2::new(t as f64, 0.0)));
+    }
+    assert!(position.separate());
+    let place = |p: &Project| p.sequence(seq).unwrap().video_tracks[0].items[0].effect("motion").unwrap().param("position").unwrap().clone();
+    p.sequence_mut(seq).unwrap().video_tracks[0].items.push(ti);
+    let before = place(&p);
+    p.shift_media_time(clip, Tick(5));
+    assert_eq!(place(&p).vec2_at(Tick(15)), before.vec2_at(Tick(20)));
+    assert_ne!(place(&p), before);
+}

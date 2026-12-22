@@ -41,7 +41,7 @@ pub use effect::{EffectDef, EffectInstance, EffectKind, ParamDef, ParamKind, eff
 pub use essential::{AudioType, EssentialSound};
 pub use find::{FindOp, FindQuery, FindRow, SearchBin};
 pub use graphic_design::{CharStyle, GraphicMeta, LayerExtra, Pin, PinTarget, Roll, RollMode, SourceGraphic, StyleRun};
-pub use keyframe::{Interpolation, Keyframe, Param, ParamValue};
+pub use keyframe::{Axis, HandleMode, HandleSide, Interpolation, Keyframe, Limb, Param, ParamValue};
 pub use mask::{Mask, MaskMode, MaskPath, MaskVertex, TrackMethod};
 pub use mixer::{AutomationMode, InputMap, MixerStrip, TrackSend};
 pub use multicam::{Camera, MergedClip, MulticamAudio, MulticamSel, MulticamSource};
@@ -454,9 +454,7 @@ impl Project {
                         }
                         for e in &mut ti.effects {
                             for p in e.params.values_mut() {
-                                for k in &mut p.keyframes {
-                                    k.time -= delta;
-                                }
+                                p.retime(1.0, |t| t - delta);
                             }
                         }
                     }

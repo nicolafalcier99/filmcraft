@@ -8,6 +8,14 @@ use filmcraft_geom::Vec2;
 use filmcraft_time::Tick;
 use serde::{Deserialize, Serialize};
 
+mod axes;
+mod curve;
+#[cfg(test)]
+mod tests;
+
+pub use axes::Axis;
+pub use curve::{HandleMode, HandleSide, Limb};
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum ParamValue {
     Float(f64),
@@ -170,6 +178,16 @@ pub struct Keyframe {
     pub out_influence: f64,
     #[serde(default = "default_influence")]
     pub in_influence: f64,
+    /// Slope of the outgoing/incoming limb, in value units per second of the parameter's time; for a point, a colour
+    /// or a path, the speed along the way between its keyframes. `None` is an eased side as every project before
+    /// slopes has it: flat. Not written while `None`, so a project without slopes keeps its bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "curve::safe_slope")]
+    pub out_slope: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "curve::safe_slope")]
+    pub in_slope: Option<f64>,
+    /// The two limbs move on their own instead of staying in one straight line.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub split: bool,
 }
 
 fn default_influence() -> f64 {
@@ -178,7 +196,16 @@ fn default_influence() -> f64 {
 
 impl Keyframe {
     pub fn new(time: Tick, value: ParamValue) -> Self {
-        Self { time, value, interp: Interpolation::Linear, out_influence: default_influence(), in_influence: default_influence() }
+        Self {
+            time,
+            value,
+            interp: Interpolation::Linear,
+            out_influence: default_influence(),
+            in_influence: default_influence(),
+            out_slope: None,
+            in_slope: None,
+            split: false,
+        }
     }
 }
 
@@ -189,25 +216,63 @@ pub struct Param {
     /// Sorted by time. Empty = static.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub keyframes: Vec<Keyframe>,
+    /// A point whose X and Y are animated apart: each coordinate as a number with its own keyframes. `keyframes` is
+    /// empty then. Not written while the coordinates share their keyframes.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "axes::safe_axes")]
+    pub axes: Option<Box<[Param; 2]>>,
 }
 
 impl Param {
     pub fn new(value: ParamValue) -> Self {
-        Self { value, keyframes: Vec::new() }
+        Self { value, keyframes: Vec::new(), axes: None }
+    }
+    /// A parameter animated by `keyframes` (sorted by time).
+    pub fn animated(value: ParamValue, keyframes: Vec<Keyframe>) -> Self {
+        Self { value, keyframes, axes: None }
     }
     pub fn is_animated(&self) -> bool {
-        !self.keyframes.is_empty()
+        self.lanes().iter().any(|lane| !lane.keyframes.is_empty())
     }
-    /// Apply `f` to the static value and every keyframe value.
+    /// Apply `f` to the static value and every keyframe value. The slopes follow, so a curve keeps its shape.
     pub fn map_values(&mut self, f: impl Fn(ParamValue) -> ParamValue) {
+        if let Some(axes) = self.axes.as_deref_mut() {
+            let ParamValue::Vec2(rest) = self.value else { return };
+            for (i, lane) in axes.iter_mut().enumerate() {
+                // one coordinate goes through as a point, the other one standing still
+                lane.map_lane(|v| {
+                    let number = v.as_f64().unwrap_or(0.0);
+                    let point = if i == 0 { Vec2::new(number, rest.y) } else { Vec2::new(rest.x, number) };
+                    f(ParamValue::Vec2(point)).as_vec2().map_or(v, |p| ParamValue::Float(if i == 0 { p.x } else { p.y }))
+                });
+            }
+        }
+        self.map_lane(f);
+    }
+
+    fn map_lane(&mut self, f: impl Fn(ParamValue) -> ParamValue) {
+        let slopes = self.keyframes.iter().any(|k| k.in_slope.is_some() || k.out_slope.is_some());
+        let before: Vec<ParamValue> = if slopes { self.keyframes.iter().map(|k| k.value.clone()).collect() } else { Vec::new() };
         self.value = f(std::mem::replace(&mut self.value, ParamValue::Float(0.0)));
         for k in &mut self.keyframes {
             k.value = f(std::mem::replace(&mut k.value, ParamValue::Float(0.0)));
+        }
+        if slopes {
+            self.rescale_slopes(&before, &f);
         }
     }
 
     /// Set a value at `t`: updates the static value, or adds/replaces a keyframe when animated.
     pub fn set_at(&mut self, t: Tick, value: ParamValue) {
+        if self.is_separated() {
+            let Some(point) = value.as_vec2() else { return };
+            for (lane, v) in self.lanes_mut().iter_mut().zip([point.x, point.y]) {
+                // a coordinate that stays gets no keyframe of its own
+                if lane.scalar_at(t) != v {
+                    lane.set_at(t, ParamValue::Float(v));
+                }
+            }
+            return;
+        }
         if self.keyframes.is_empty() {
             self.value = value;
             return;
@@ -215,7 +280,7 @@ impl Param {
         match self.keyframes.binary_search_by_key(&t, |k| k.time) {
             Ok(i) => self.keyframes[i].value = value,
             Err(i) => {
-                let interp = i.checked_sub(1).and_then(|j| self.keyframes.get(j)).map(|k| k.interp).unwrap_or_default();
+                let interp = i.checked_sub(1).and_then(|j| self.keyframes.get(j)).filter(|k| k.out_slope.is_none()).map(|k| k.interp).unwrap_or_default();
                 let mut k = Keyframe::new(t, value);
                 k.interp = interp;
                 self.keyframes.insert(i, k);
@@ -225,6 +290,10 @@ impl Param {
 
     /// Toggle animation (the stopwatch): on → one keyframe at `t` with the current value; off → keep value at `t`.
     pub fn toggle_animation(&mut self, t: Tick) {
+        if self.is_separated() {
+            *self = Param::new(self.value_at(t));
+            return;
+        }
         if self.keyframes.is_empty() {
             self.keyframes.push(Keyframe::new(t, self.value.clone()));
         } else {
@@ -247,6 +316,13 @@ impl Param {
     }
 
     fn set_at_force(&mut self, t: Tick, value: ParamValue) {
+        if self.is_separated() {
+            let Some(point) = value.as_vec2() else { return };
+            for (lane, v) in self.lanes_mut().iter_mut().zip([point.x, point.y]) {
+                lane.set_at_force(t, ParamValue::Float(v));
+            }
+            return;
+        }
         match self.keyframes.binary_search_by_key(&t, |k| k.time) {
             Ok(i) => self.keyframes[i].value = value,
             Err(i) => self.keyframes.insert(i, Keyframe::new(t, value)),
@@ -254,6 +330,14 @@ impl Param {
     }
 
     pub fn remove_keyframe_at(&mut self, t: Tick) -> bool {
+        if self.is_separated() {
+            let mut removed = false;
+            for lane in self.lanes_mut() {
+                removed |= lane.remove_keyframe_at(t);
+            }
+            self.rejoin_when_still();
+            return removed;
+        }
         if let Ok(i) = self.keyframes.binary_search_by_key(&t, |k| k.time) {
             let removed = self.keyframes.remove(i);
             if self.keyframes.is_empty() {
@@ -265,8 +349,46 @@ impl Param {
         }
     }
 
+    /// The times of its keyframes, X's and Y's together when they are separated.
+    pub fn key_times(&self) -> Vec<Tick> {
+        let mut times: Vec<Tick> = self.lanes().iter().flat_map(|lane| &lane.keyframes).map(|k| k.time).collect();
+        if self.is_separated() {
+            times.sort();
+            times.dedup();
+        }
+        times
+    }
+
+    pub fn has_keyframe_at(&self, t: Tick) -> bool {
+        self.lanes().iter().any(|lane| lane.keyframes.iter().any(|k| k.time == t))
+    }
+
+    /// Changes the kind of the keyframes at `times`; see [`Self::set_interpolations`].
+    pub fn interpolate_at(&mut self, times: &[Tick], interp: Interpolation) {
+        for lane in self.lanes_mut() {
+            let keys: Vec<usize> = lane.keyframes.iter().enumerate().filter(|(_, k)| times.contains(&k.time)).map(|(i, _)| i).collect();
+            lane.set_interpolations(&keys, interp);
+        }
+    }
+
+    /// Moves the keyframe at `from` to `to`, over one that is there.
+    pub fn move_keyframe(&mut self, from: Tick, to: Tick) {
+        for lane in self.lanes_mut() {
+            if let Some(i) = lane.keyframes.iter().position(|k| k.time == from) {
+                let mut key = lane.keyframes.remove(i);
+                key.time = to;
+                lane.keyframes.retain(|k| k.time != to);
+                let at = lane.keyframes.partition_point(|k| k.time < to);
+                lane.keyframes.insert(at, key);
+            }
+        }
+    }
+
     /// Evaluate at clip time `t`.
     pub fn value_at(&self, t: Tick) -> ParamValue {
+        if let Some([x, y]) = self.separated() {
+            return ParamValue::Vec2(Vec2::new(x.scalar_at(t), y.scalar_at(t)));
+        }
         let k = &self.keyframes;
         if k.is_empty() {
             return self.value.clone();
@@ -288,13 +410,16 @@ impl Param {
         }
         let span = (b.time - a.time).0 as f64;
         let u = (t - a.time).0 as f64 / span;
-        let e = ease(a, b, u);
+        if let (ParamValue::Float(va), ParamValue::Float(vb)) = (&a.value, &b.value) {
+            return ParamValue::Float(between(a, b, u, *va, *vb));
+        }
         let ca = a.value.components();
         let cb = b.value.components();
         if ca.len() != cb.len() {
             // e.g. mask paths with different vertex counts: hold
             return a.value.clone();
         }
+        let e = curve::travelled(a, b, u, &ca, &cb);
         let c: Vec<f64> = ca.iter().zip(&cb).map(|(x, y)| x + (y - x) * e).collect();
         ParamValue::from_components(&a.value, &c)
     }
@@ -360,7 +485,7 @@ impl Param {
             return va;
         }
         let u = (t - a.time).0 as f64 / (b.time - a.time).0 as f64;
-        va + (vb - va) * ease(a, b, u)
+        between(a, b, u, va, vb)
     }
 
     pub fn vec2_at(&self, t: Tick) -> Vec2 {
@@ -369,10 +494,18 @@ impl Param {
 
     /// Previous/next keyframe times for navigation.
     pub fn prev_keyframe(&self, t: Tick) -> Option<Tick> {
-        self.keyframes.iter().rev().map(|k| k.time).find(|&k| k < t)
+        self.lanes().iter().filter_map(|lane| lane.keyframes.iter().rev().map(|k| k.time).find(|&k| k < t)).max()
     }
     pub fn next_keyframe(&self, t: Tick) -> Option<Tick> {
-        self.keyframes.iter().map(|k| k.time).find(|&k| k > t)
+        self.lanes().iter().filter_map(|lane| lane.keyframes.iter().map(|k| k.time).find(|&k| k > t)).min()
+    }
+}
+
+/// The number at `u` (0..1) of the segment `a` to `b`, whose values are `va` and `vb`.
+fn between(a: &Keyframe, b: &Keyframe, u: f64, va: f64, vb: f64) -> f64 {
+    match curve::travel(a, b, u, vb - va) {
+        Some(way) => va + way,
+        None => va + (vb - va) * ease(a, b, u),
     }
 }
 
@@ -394,8 +527,13 @@ fn ease(a: &Keyframe, b: &Keyframe, u: f64) -> f64 {
 
 /// Solve a CSS-style cubic-bezier(x1,y1,x2,y2) for y at x (Newton + bisection).
 pub fn cubic_bezier_y_for_x(x1: f64, y1: f64, x2: f64, y2: f64, x: f64) -> f64 {
+    let s = curve_parameter(x1, x2, x);
+    3.0 * (1.0 - s) * (1.0 - s) * s * y1 + 3.0 * (1.0 - s) * s * s * y2 + s * s * s
+}
+
+/// Where along a cubic with the inner control points `x1` and `x2` its x is `x`.
+fn curve_parameter(x1: f64, x2: f64, x: f64) -> f64 {
     let bx = |s: f64| 3.0 * (1.0 - s) * (1.0 - s) * s * x1 + 3.0 * (1.0 - s) * s * s * x2 + s * s * s;
-    let by = |s: f64| 3.0 * (1.0 - s) * (1.0 - s) * s * y1 + 3.0 * (1.0 - s) * s * s * y2 + s * s * s;
     let dbx = |s: f64| 3.0 * (1.0 - s) * (1.0 - s) * x1 + 6.0 * (1.0 - s) * s * (x2 - x1) + 3.0 * s * s * (1.0 - x2);
     let mut s = x;
     for _ in 0..8 {
@@ -416,77 +554,5 @@ pub fn cubic_bezier_y_for_x(x1: f64, y1: f64, x2: f64, y2: f64, x: f64) -> f64 {
             if bx(s) < x { lo = s } else { hi = s }
         }
     }
-    by(s)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn linear_and_hold() {
-        let mut p = Param::new(ParamValue::Float(0.0));
-        p.toggle_animation(Tick(0));
-        p.set_at(Tick(100), ParamValue::Float(10.0));
-        assert_eq!(p.f64_at(Tick(50)), 5.0);
-        assert_eq!(p.f64_at(Tick(-5)), 0.0);
-        assert_eq!(p.f64_at(Tick(500)), 10.0);
-        p.keyframes[0].interp = Interpolation::Hold;
-        assert_eq!(p.f64_at(Tick(99)), 0.0);
-    }
-
-    #[test]
-    fn set_at_before_first_keyframe_uses_default_interp() {
-        let mut p = Param::new(ParamValue::Float(0.0));
-        p.toggle_animation(Tick(100));
-        p.keyframes[0].interp = Interpolation::Hold;
-        p.set_at(Tick(0), ParamValue::Float(5.0));
-        assert_eq!(p.keyframes[0].interp, Interpolation::Linear);
-        assert_eq!(p.keyframes[1].interp, Interpolation::Hold);
-        p.set_at(Tick(200), ParamValue::Float(7.0));
-        assert_eq!(p.keyframes[2].interp, Interpolation::Hold);
-    }
-
-    #[test]
-    fn bezier_eases() {
-        let mut p = Param::new(ParamValue::Vec2(Vec2::new(0.0, 0.0)));
-        p.toggle_animation(Tick(0));
-        p.set_at(Tick(1000), ParamValue::Vec2(Vec2::new(100.0, 50.0)));
-        p.keyframes[0].interp = Interpolation::Bezier;
-        p.keyframes[1].interp = Interpolation::Bezier;
-        let early = p.vec2_at(Tick(100)).x;
-        let mid = p.vec2_at(Tick(500)).x;
-        assert!(early < 10.0, "ease-in start should be slow: {early}");
-        assert!((mid - 50.0).abs() < 1.0, "symmetric ease midpoint: {mid}");
-        // monotonic
-        let mut last = -1.0;
-        for i in 0..=100 {
-            let v = p.vec2_at(Tick(i * 10)).x;
-            assert!(v >= last - 1e-9);
-            last = v;
-        }
-    }
-
-    #[test]
-    fn text_ref_at_borrows_without_cloning_and_holds_non_interpolating_values() {
-        let p = Param::new(ParamValue::Text("abc".into()));
-        assert_eq!(p.text_ref_at(Tick(0)), Some("abc"));
-        let f = Param::new(ParamValue::Float(1.0));
-        assert_eq!(f.text_ref_at(Tick(0)), None);
-        let mut p = Param::new(ParamValue::Text("a".into()));
-        p.toggle_animation(Tick(0));
-        p.set_at(Tick(100), ParamValue::Text("b".into()));
-        assert_eq!(p.text_ref_at(Tick(50)), Some("a"), "text does not interpolate");
-        assert_eq!(p.text_ref_at(Tick(100)), Some("b"));
-    }
-
-    #[test]
-    fn toggle_off_keeps_value() {
-        let mut p = Param::new(ParamValue::Float(1.0));
-        p.toggle_animation(Tick(0));
-        p.set_at(Tick(10), ParamValue::Float(3.0));
-        p.toggle_animation(Tick(5));
-        assert!(!p.is_animated());
-        assert_eq!(p.value, ParamValue::Float(2.0));
-    }
+    s
 }

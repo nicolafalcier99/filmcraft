@@ -235,7 +235,11 @@ impl EffectInstance {
             "transform" => &["anchor", "position", "scale_height", "scale_width", "skew", "skew_axis", "rotation"],
             _ => return false,
         };
-        places.iter().filter_map(|id| self.params.get(*id)).any(|p| p.keyframes.windows(2).any(|k| k[0].value != k[1].value))
+        places
+            .iter()
+            .filter_map(|id| self.params.get(*id))
+            .flat_map(Param::lanes)
+            .any(|p| p.keyframes.windows(2).any(|k| k[0].value != k[1].value || k[0].out_slope.is_some_and(|s| s != 0.0)))
     }
     pub fn is_animated(&self) -> bool {
         self.params.values().any(Param::is_animated) || self.masks.iter().any(Mask::is_animated)
@@ -1075,6 +1079,12 @@ mod tests {
             e.moves()
         };
         assert!(keyed("motion", "scale", &[100.0, 120.0]) && keyed("transform", "rotation", &[0.0, 0.0, 5.0]));
+        let mut apart = find_effect("motion").unwrap().instance();
+        let position = apart.param_mut("position").unwrap();
+        for (t, x) in [(0, 100.0), (1, 300.0)] {
+            position.put_keyframe(Tick(t), ParamValue::Vec2(Vec2::new(x, 50.0)));
+        }
+        assert!(position.separate() && apart.moves(), "X with its own keyframes moves the picture");
         assert!(!keyed("motion", "scale", &[100.0]), "one keyframe holds");
         assert!(!keyed("motion", "scale", &[100.0, 100.0]), "so do two of the same value");
         assert!(!keyed("transform", "opacity", &[0.0, 100.0]), "a fade is no move");

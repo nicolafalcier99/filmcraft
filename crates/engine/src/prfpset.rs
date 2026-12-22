@@ -1002,11 +1002,13 @@ fn parse_param(pdef: &ParamDef, effect_id: &str, premiere_id: i32, raw: &RawPara
                 for k in &raw_keys {
                     let Some(value) = parse_f64(&k.value) else { continue };
                     keys.push(Keyframe {
-                        time: Tick(relative_time(k.time, anchor_in)),
-                        value: ParamValue::Float(clamp_float(convert_float(effect_id, premiere_id, value), *min, *max)),
                         interp: k.interp,
                         in_influence: k.in_influence,
                         out_influence: k.out_influence,
+                        ..Keyframe::new(
+                            Tick(relative_time(k.time, anchor_in)),
+                            ParamValue::Float(clamp_float(convert_float(effect_id, premiere_id, value), *min, *max)),
+                        )
                     });
                 }
             }
@@ -1019,11 +1021,10 @@ fn parse_param(pdef: &ParamDef, effect_id: &str, premiere_id: i32, raw: &RawPara
                 for k in &raw_keys {
                     let Some(value) = parse_f64(&k.value) else { continue };
                     keys.push(Keyframe {
-                        time: Tick(relative_time(k.time, anchor_in)),
-                        value: ParamValue::Float(value),
                         interp: k.interp,
                         in_influence: k.in_influence,
                         out_influence: k.out_influence,
+                        ..Keyframe::new(Tick(relative_time(k.time, anchor_in)), ParamValue::Float(value))
                     });
                 }
             }
@@ -1036,11 +1037,10 @@ fn parse_param(pdef: &ParamDef, effect_id: &str, premiere_id: i32, raw: &RawPara
                 for k in &raw_keys {
                     let Some(value) = parse_point(&k.value) else { continue };
                     keys.push(Keyframe {
-                        time: Tick(relative_time(k.time, anchor_in)),
-                        value: ParamValue::Vec2(value),
                         interp: k.interp,
                         in_influence: k.in_influence,
                         out_influence: k.out_influence,
+                        ..Keyframe::new(Tick(relative_time(k.time, anchor_in)), ParamValue::Vec2(value))
                     });
                 }
             }
@@ -1053,11 +1053,10 @@ fn parse_param(pdef: &ParamDef, effect_id: &str, premiere_id: i32, raw: &RawPara
                 for k in &raw_keys {
                     let Some(value) = parse_color(&k.value) else { continue };
                     keys.push(Keyframe {
-                        time: Tick(relative_time(k.time, anchor_in)),
-                        value: ParamValue::Color(value),
                         interp: k.interp,
                         in_influence: k.in_influence,
                         out_influence: k.out_influence,
+                        ..Keyframe::new(Tick(relative_time(k.time, anchor_in)), ParamValue::Color(value))
                     });
                 }
             }
@@ -1091,7 +1090,7 @@ fn finish_param(mut base: ParamValue, mut keys: Vec<Keyframe>) -> Option<Param> 
     if let Some(first) = keys.first() {
         base = first.value.clone();
     }
-    Some(Param { value: base, keyframes: keys })
+    Some(Param::animated(base, keys))
 }
 
 /// Unit conversions between Premiere's stored ranges and FilmCraft's.
