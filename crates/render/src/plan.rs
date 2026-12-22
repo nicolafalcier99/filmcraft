@@ -350,7 +350,7 @@ fn adjustment_ops(project: &Project, seq: &Sequence, it: &TrackItem, t: Tick, sc
         || op < 1.0 - 1e-6
         || bl != Blend::Normal
         || it.has_opacity_masks()
-        || !crate::adjustment_covers_output(seq, it, project, mt, scale, w, h)
+        || !crate::adjustment_covers_output(seq, it, project, t, scale, w, h)
     {
         return None;
     }
@@ -551,6 +551,11 @@ fn push_item(sc: Scene, item: &TrackItem, extra_opacity: f32, blend: Option<Blen
     let mt = item.effect_time_at(t);
     let (op, own) = crate::opacity_blend(item, mt);
     let bl = blend.unwrap_or(own);
+    // While Motion's shutter blurs the clip, no single matrix places it: the CPU draws the layer, and the GPU
+    // composites it like any other.
+    if crate::motion_blur::Shutter::new(project, seq, item, t, opts).is_some() {
+        return push_cpu_layer(sc, item, extra_opacity, bl, out);
+    }
     // A multi-camera clip that only shows its angle (no effects, untransformed, same frame size)
     // draws the angle's clip directly: no CPU pass over the nested sequence.
     if let Some(ItemKind::Sequence(nested)) = project.item(item.item).map(|p| &p.kind)
@@ -681,7 +686,12 @@ fn push_item(sc: Scene, item: &TrackItem, extra_opacity: f32, blend: Option<Blen
             return true;
         }
     }
-    // CPU-rendered layer (standard effects): drawn by the GPU as a pre-rendered canvas image.
+    push_cpu_layer(sc, item, extra_opacity, bl, out)
+}
+
+/// Push `item` as a CPU-rendered layer (standard effects, motion blur): drawn by the GPU as a pre-rendered canvas image.
+fn push_cpu_layer(sc: Scene, item: &TrackItem, extra_opacity: f32, bl: Blend, out: &mut PlanStack) -> bool {
+    let Scene { project, seq, t, opts, sources, .. } = sc;
     let tc = filmcraft_time::format_time(t, seq.settings.frame_rate, seq.settings.drop_frame, filmcraft_time::TimeDisplay::Timecode, 48_000);
     if let Some((img, op2, _)) = crate::item_layer(project, seq, item, t, opts, sources, &tc) {
         out.push(PlanLayer::new(cpu_frame(img), Affine::IDENTITY, op2 * extra_opacity, bl));

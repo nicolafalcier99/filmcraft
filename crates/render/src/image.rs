@@ -110,40 +110,19 @@ impl Image {
         if self.w == 0 || self.h == 0 || w == 0 || h == 0 {
             return Image::new(w, h);
         }
-        let Some(inv) = m.inverse() else { return Image::new(w, h) };
-        // minification factor
-        let sx = (m.a * m.a + m.b * m.b).sqrt();
-        let sy = (m.c * m.c + m.d * m.d).sqrt();
-        let minify = 1.0 / sx.min(sy).max(1e-6);
-        if minify >= 2.0 && self.w >= 4 && self.h >= 4 {
-            let half = self.downsample2();
-            let m2 = m.then_apply(&Affine::scale(2.0, 2.0));
-            return half.transformed(w, h, &m2);
+        if m.inverse().is_none() {
+            return Image::new(w, h);
         }
-        if w == 0 || h == 0 {
-            return Image::new(0, 0);
+        if minifies(self, m) {
+            return self.downsample2().transformed(w, h, &m.then_apply(&Affine::scale(2.0, 2.0)));
         }
         let mut out = Image::new(w, h);
-        // Destination bounds of the source rect, to skip empty rows/cols.
-        let b = m.bounds(&filmcraft_geom::Rect::new(0.0, 0.0, self.w as f64, self.h as f64));
-        let y0 = (b.y.floor().max(0.0) as usize).min(h);
-        let y1 = (b.bottom().ceil().max(0.0) as usize).min(h);
-        let x0 = (b.x.floor().max(0.0) as usize).min(w);
-        let x1 = (b.right().ceil().max(0.0) as usize).min(w);
-        let axis_aligned = m.b == 0.0 && m.c == 0.0;
-        out.px.par_chunks_mut(w * 4).enumerate().skip(y0).take(y1.saturating_sub(y0)).for_each(|(y, row)| {
-            let py = y as f64 + 0.5;
-            for x in x0..x1 {
-                let px = x as f64 + 0.5;
-                let (u, v) =
-                    if axis_aligned { (inv.a * px + inv.e, inv.d * py + inv.f) } else { (inv.a * px + inv.c * py + inv.e, inv.b * px + inv.d * py + inv.f) };
-                if u < -1.0 || v < -1.0 || u > self.w as f64 + 1.0 || v > self.h as f64 + 1.0 {
-                    continue;
-                }
-                let s = self.sample_bilinear(u as f32, v as f32);
-                row[x * 4..x * 4 + 4].copy_from_slice(&s);
-            }
-        });
+        if let Some(warp) = Warp::new(self, (w, h), m) {
+            let rows = warp.y.clone();
+            out.px.par_chunks_mut(w * 4).enumerate().skip(rows.start).take(rows.len()).for_each(|(y, row)| {
+                warp.row(self, y, |x, s| row[x * 4..x * 4 + 4].copy_from_slice(&s));
+            });
+        }
         out
     }
 
@@ -243,6 +222,116 @@ impl Image {
         let mut out = vec![0u8; self.w * self.h * 4];
         out.par_chunks_mut(self.w * 4).zip(self.px.par_chunks(self.w * 4)).for_each(|(o, s)| over_black_row(s, o, true));
         out
+    }
+}
+
+/// Whether `m` shrinks `img` so far that it is read from its half-size picture.
+fn minifies(img: &Image, m: &Affine) -> bool {
+    let sx = (m.a * m.a + m.b * m.b).sqrt();
+    let sy = (m.c * m.c + m.d * m.d).sqrt();
+    1.0 / sx.min(sy).max(1e-6) >= 2.0 && img.w >= 4 && img.h >= 4
+}
+
+/// How an image is read through one placement on a canvas.
+struct Warp {
+    inv: Affine,
+    axis_aligned: bool,
+    /// The part of the canvas the image can reach.
+    x: std::ops::Range<usize>,
+    y: std::ops::Range<usize>,
+}
+
+impl Warp {
+    /// `None` where `m` cannot be turned round: nothing is drawn.
+    fn new(img: &Image, (w, h): (usize, usize), m: &Affine) -> Option<Self> {
+        let inv = m.inverse()?;
+        // Destination bounds of the source rect, to skip empty rows/cols.
+        let b = m.bounds(&filmcraft_geom::Rect::new(0.0, 0.0, img.w as f64, img.h as f64));
+        let y0 = (b.y.floor().max(0.0) as usize).min(h);
+        let y1 = (b.bottom().ceil().max(0.0) as usize).min(h);
+        let x0 = (b.x.floor().max(0.0) as usize).min(w);
+        let x1 = (b.right().ceil().max(0.0) as usize).min(w);
+        Some(Self { inv, axis_aligned: m.b == 0.0 && m.c == 0.0, x: x0..x1.max(x0), y: y0..y1.max(y0) })
+    }
+
+    /// The pixels of row `y` of the canvas that `img` reaches, as `(x, colour)`.
+    #[inline]
+    fn row(&self, img: &Image, y: usize, mut put: impl FnMut(usize, [f32; 4])) {
+        let inv = &self.inv;
+        let py = y as f64 + 0.5;
+        for x in self.x.clone() {
+            let px = x as f64 + 0.5;
+            let (u, v) =
+                if self.axis_aligned { (inv.a * px + inv.e, inv.d * py + inv.f) } else { (inv.a * px + inv.c * py + inv.e, inv.b * px + inv.d * py + inv.f) };
+            if u < -1.0 || v < -1.0 || u > img.w as f64 + 1.0 || v > img.h as f64 + 1.0 {
+                continue;
+            }
+            put(x, img.sample_bilinear(u as f32, v as f32));
+        }
+    }
+}
+
+/// One picture placed many times on a canvas, to be added up without holding the placed pictures. Each is what
+/// [`Image::transformed`] gives.
+pub(crate) struct Warps<'a> {
+    src: &'a Image,
+    /// `src` at half its size, half of that and so on, as far as a placement reads it.
+    halves: Vec<Image>,
+    /// Of each placement: the picture it reads (0 `src`, then `halves`), how, and its opacity. No warp: `src` as it is.
+    each: Vec<(usize, Option<Warp>, f32)>,
+    size: (usize, usize),
+}
+
+impl<'a> Warps<'a> {
+    pub fn new(src: &'a Image, size: (usize, usize), placed: &[(Affine, f32)]) -> Self {
+        let mut warps = Self { src, halves: Vec::new(), each: Vec::with_capacity(placed.len()), size };
+        for (m, opacity) in placed {
+            if m.is_identity() && size == (src.w, src.h) {
+                warps.each.push((0, None, *opacity));
+                continue;
+            }
+            if src.w == 0 || src.h == 0 || m.inverse().is_none() {
+                // draws nothing, but keeps its place in the order
+                warps.each.push((0, Some(Warp { inv: Affine::IDENTITY, axis_aligned: true, x: 0..0, y: 0..0 }), 0.0));
+                continue;
+            }
+            let (mut m, mut level) = (*m, 0);
+            while minifies(warps.level(level), &m) {
+                if warps.halves.len() == level {
+                    let half = warps.level(level).downsample2();
+                    warps.halves.push(half);
+                }
+                level += 1;
+                m = m.then_apply(&Affine::scale(2.0, 2.0));
+            }
+            let warp = Warp::new(warps.level(level), size, &m).unwrap_or(Warp { inv: m, axis_aligned: true, x: 0..0, y: 0..0 });
+            warps.each.push((level, Some(warp), *opacity));
+        }
+        warps
+    }
+
+    fn level(&self, i: usize) -> &Image {
+        if i == 0 { self.src } else { &self.halves[i - 1] }
+    }
+
+    /// Add the placements `which` to `sum`, a picture of the canvas's size, in their order.
+    pub fn add_to(&self, sum: &mut Image, which: std::ops::Range<usize>) {
+        let w = sum.w;
+        if w == 0 || (sum.w, sum.h) != self.size {
+            return;
+        }
+        let each = &self.each[which.start.min(self.each.len())..which.end.min(self.each.len())];
+        sum.px.par_chunks_mut(w * 4).enumerate().for_each(|(y, row)| {
+            for (level, warp, opacity) in each {
+                match warp {
+                    None => row.iter_mut().zip(&self.src.px[y * w * 4..]).for_each(|(s, v)| *s += *v * opacity),
+                    Some(warp) if warp.y.contains(&y) => warp.row(self.level(*level), y, |x, c| {
+                        row[x * 4..x * 4 + 4].iter_mut().zip(c).for_each(|(s, v)| *s += v * opacity);
+                    }),
+                    Some(_) => {}
+                }
+            }
+        });
     }
 }
 

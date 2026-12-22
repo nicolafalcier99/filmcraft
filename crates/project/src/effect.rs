@@ -84,15 +84,30 @@ pub struct EffectDef {
     pub yuv: bool,
 }
 
+/// Motion's switch for the motion blur of its keyframes ([`EffectDef::optional`]).
+pub const MOTION_BLUR: &str = "motion_blur";
+/// The degrees the shutter of that blur is open for, 180 being half a frame of the sequence. Transform has its own.
+pub const SHUTTER_ANGLE: &str = "shutter_angle";
+/// Kept in a Transform whose own shutter someone switched off. Its switch is always stored, so without this an off one
+/// looks like one nobody touched. No definition has it: nothing draws or shows it.
+pub const SHUTTER_OFF_BY_HAND: &str = "shutter_off_by_hand";
+
 impl EffectDef {
     pub fn param(&self, id: &str) -> Option<&ParamDef> {
         self.params.iter().find(|p| p.id == id)
     }
+    /// Whether `id` is left out of a new instance ([`Self::instance`]) and only stored once it is set. Without it the
+    /// effect works by the default. Motion's blur is stored this way, so a clip that never had it saves as before, and
+    /// one that has it says so itself: a stored `false` is a switch someone turned off.
+    pub fn optional(&self, id: &str) -> bool {
+        self.id == "motion" && matches!(id, MOTION_BLUR | SHUTTER_ANGLE)
+    }
+    /// The effect at its defaults, without its [`optional`](Self::optional) parameters.
     pub fn instance(&self) -> EffectInstance {
         EffectInstance {
             effect: self.id.to_string(),
             enabled: true,
-            params: self.params.iter().map(|p| (p.id.to_string(), Param::new(p.default.clone()))).collect(),
+            params: self.params.iter().filter(|p| !self.optional(p.id)).map(|p| (p.id.to_string(), Param::new(p.default.clone()))).collect(),
             masks: Vec::new(),
             post_fader: false,
             essential: false,
@@ -211,6 +226,16 @@ impl EffectInstance {
     }
     pub fn vec2_at(&self, id: &str, t: filmcraft_time::Tick) -> Vec2 {
         self.params.get(id).map(|p| p.vec2_at(t)).unwrap_or_default()
+    }
+    /// Whether keyframes of Motion or Transform move the picture: a parameter that places it goes from one value to
+    /// another. False for every other effect.
+    pub fn moves(&self) -> bool {
+        let places: &[&str] = match self.effect.as_str() {
+            "motion" => &["position", "scale", "scale_width", "rotation", "anchor"],
+            "transform" => &["anchor", "position", "scale_height", "scale_width", "skew", "skew_axis", "rotation"],
+            _ => return false,
+        };
+        places.iter().filter_map(|id| self.params.get(*id)).any(|p| p.keyframes.windows(2).any(|k| k[0].value != k[1].value))
     }
     pub fn is_animated(&self) -> bool {
         self.params.values().any(Param::is_animated) || self.masks.iter().any(Mask::is_animated)
@@ -350,6 +375,8 @@ fn build_effects() -> Vec<EffectDef> {
                 ang("rotation", "Rotation", 0.0),
                 pt("anchor", "Anchor Point", f64::NAN, f64::NAN),
                 fs("anti_flicker", "Anti-flicker Filter", 0.0, (0.0, 1.0), (0.0, 1.0), "", 2),
+                b(MOTION_BLUR, "Motion Blur", false),
+                f(SHUTTER_ANGLE, "Shutter Angle", 180.0, 0.0, 360.0, ""),
             ],
             intrinsic: true,
             accelerated: true,
@@ -1018,11 +1045,40 @@ mod tests {
         for e in effect_defs() {
             assert!(ids.insert(e.id), "duplicate {}", e.id);
             let inst = e.instance();
-            assert_eq!(inst.params.len(), e.params.len());
+            assert_eq!(inst.params.len(), e.params.iter().filter(|p| !e.optional(p.id)).count());
         }
         assert!(effect_defs().len() > 90);
         assert_eq!(find_effect_by_name("Gaussian Blur").unwrap().id, "gaussian_blur");
         assert_eq!(intrinsic_video().len(), 3);
+    }
+
+    #[test]
+    fn a_new_motion_stores_no_blur_and_reads_it_as_off() {
+        let def = find_effect("motion").unwrap();
+        let motion = def.instance();
+        assert!(def.param(MOTION_BLUR).is_some() && def.param(SHUTTER_ANGLE).is_some());
+        let saved = serde_json::to_string(&motion).unwrap();
+        assert!(!saved.contains(MOTION_BLUR) && !saved.contains(SHUTTER_ANGLE), "{saved}");
+        assert_eq!(motion.f64_at(SHUTTER_ANGLE, filmcraft_time::Tick::ZERO), 180.0);
+        // Transform's own shutter angle is stored as it always was
+        assert!(find_effect("transform").unwrap().instance().param(SHUTTER_ANGLE).is_some());
+    }
+
+    #[test]
+    fn an_effect_moves_when_its_keyframes_place_the_picture_elsewhere() {
+        use filmcraft_time::Tick;
+        let keyed = |id: &str, param: &str, values: &[f64]| {
+            let mut e = find_effect(id).unwrap().instance();
+            for (i, v) in values.iter().enumerate() {
+                e.param_mut(param).unwrap().put_keyframe(Tick(i as i64), ParamValue::Float(*v));
+            }
+            e.moves()
+        };
+        assert!(keyed("motion", "scale", &[100.0, 120.0]) && keyed("transform", "rotation", &[0.0, 0.0, 5.0]));
+        assert!(!keyed("motion", "scale", &[100.0]), "one keyframe holds");
+        assert!(!keyed("motion", "scale", &[100.0, 100.0]), "so do two of the same value");
+        assert!(!keyed("transform", "opacity", &[0.0, 100.0]), "a fade is no move");
+        assert!(!keyed("gaussian_blur", "blurriness", &[0.0, 100.0]));
     }
 
     #[test]

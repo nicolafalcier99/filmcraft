@@ -25,6 +25,7 @@ pub mod lumetri_presets;
 pub mod luts;
 pub mod mask;
 pub mod mixer;
+mod motion_blur;
 pub mod multicam;
 pub mod offline;
 pub mod plan;
@@ -385,7 +386,7 @@ fn adjustment_layer(project: &Project, seq: &Sequence, item: &TrackItem, t: Tick
     let mut weight = Image::filled(w, h, [op; 4]);
     mask::apply_opacity_masks(&mut weight, item, mt, opts.scale);
     // Motion moves / scales the adjustment layer's frame: it only applies inside it.
-    if let Some(region) = adjustment_region(seq, item, project, mt, opts.scale, w, h) {
+    if let Some(region) = adjustment_region(seq, item, project, t, opts, w, h) {
         let cov: Vec<f32> = region.px.as_chunks::<4>().0.iter().map(|p| p[3]).collect();
         mask::scale_by(&mut weight, &cov);
     }
@@ -402,8 +403,11 @@ fn adjustment_layer(project: &Project, seq: &Sequence, item: &TrackItem, t: Tick
 
 /// Coverage of an adjustment layer's (Motion-transformed) frame in output pixels, or `None` when
 /// it covers the whole output.
-fn adjustment_region(seq: &Sequence, item: &TrackItem, project: &Project, mt: Tick, scale: f32, w: usize, h: usize) -> Option<Image> {
-    let (fw, fh, m) = adjustment_frame(seq, item, project, mt, scale);
+fn adjustment_region(seq: &Sequence, item: &TrackItem, project: &Project, t: Tick, opts: RenderOptions, w: usize, h: usize) -> Option<Image> {
+    let (fw, fh, m) = adjustment_frame(seq, item, project, item.effect_time_at(t), opts.scale);
+    if let Some(shutter) = motion_blur::Shutter::new(project, seq, item, t, opts) {
+        return Some(shutter.place(&Image::filled(fw, fh, [1.0; 4]), w, h));
+    }
     if covers_output(fw, fh, &m, w, h) {
         return None;
     }
@@ -412,9 +416,10 @@ fn adjustment_region(seq: &Sequence, item: &TrackItem, project: &Project, mt: Ti
 
 /// Whether an adjustment layer's (Motion-transformed) frame covers the whole `w`×`h` output
 /// ([`adjustment_region`] is `None`), without building its coverage.
-pub(crate) fn adjustment_covers_output(seq: &Sequence, item: &TrackItem, project: &Project, mt: Tick, scale: f32, w: usize, h: usize) -> bool {
-    let (fw, fh, m) = adjustment_frame(seq, item, project, mt, scale);
-    covers_output(fw, fh, &m, w, h)
+pub(crate) fn adjustment_covers_output(seq: &Sequence, item: &TrackItem, project: &Project, t: Tick, scale: f32, w: usize, h: usize) -> bool {
+    let (fw, fh, m) = adjustment_frame(seq, item, project, item.effect_time_at(t), scale);
+    let moving = motion_blur::Shutter::new(project, seq, item, t, RenderOptions { scale, ..Default::default() }).is_some();
+    !moving && covers_output(fw, fh, &m, w, h)
 }
 
 /// An adjustment layer's frame size at `scale` and its Motion map into output pixels.
@@ -614,14 +619,22 @@ pub(crate) fn item_layer_ex(
     let motion = motion_matrix(seq, item, src_size, source_par(project, item.item), mt);
     let motion = if opts.effects { reframe_cover(seq, item, src_size, motion) } else { motion };
     // How many output pixels one source pixel covers → request a reduced frame when possible.
-    let lin = ((motion.a * motion.a + motion.b * motion.b).sqrt()).max((motion.c * motion.c + motion.d * motion.d).sqrt());
-    let want = (lin * opts.scale as f64).clamp(1.0 / 64.0, 1.0) as f32;
+    // While Motion's shutter is open the clip can be larger than at the frame's time.
+    let shutter = motion_blur::Shutter::new(project, seq, item, t, opts);
+    let stretch = shutter.as_ref().map_or_else(|| motion_blur::stretch(&motion) * opts.scale as f64, motion_blur::Shutter::stretch);
+    let want = stretch.clamp(1.0 / 64.0, 1.0) as f32;
     let pi = project.item(item.item)?;
     if matches!(pi.kind, ItemKind::Graphic { .. }) && !(item.has_opacity_masks() || opts.effects && item.has_standard_effects()) {
         // vectors straight to the output: no resampling, crisp at any Motion scale
-        let m = Affine::scale(opts.scale as f64, opts.scale as f64).then_apply(&motion);
-        let mut canvas = Image::new(w, h);
-        graphic_clip::render_graphic(item, mt, src_size, &m, &mut canvas);
+        let draw = |m: &Affine, canvas: &mut Image| graphic_clip::render_graphic(item, mt, src_size, m, canvas);
+        let canvas = match &shutter {
+            Some(shutter) => shutter.place_drawn(w, h, draw),
+            None => {
+                let mut canvas = Image::new(w, h);
+                draw(&Affine::scale(opts.scale as f64, opts.scale as f64).then_apply(&motion), &mut canvas);
+                canvas
+            }
+        };
         let (op, bl) = opacity_blend(item, mt);
         return Some(Layer::Full { image: canvas, opacity: op, blend: bl, opaque: false });
     }
@@ -630,7 +643,7 @@ pub(crate) fn item_layer_ex(
         && !(opts.effects && item.has_standard_effects())
         && !item.effect("opacity").is_some_and(|e| e.enabled && !e.masks.is_empty());
     let mut fetched = None;
-    if allow_region && plain_media {
+    if allow_region && plain_media && shutter.is_none() {
         let (src, frame, n) = media_frame(item, t, sources, want, src_size)?;
         let (lw, lh) = frame.decimated_size(n);
         let px_scale = lw as f32 / src_size.0.max(1) as f32;
@@ -680,7 +693,11 @@ pub(crate) fn item_layer_ex(
         }
     }
     mask::apply_opacity_masks(&mut layer, item, mt, mask_scale);
-    let placed = if layer.w == w && layer.h == h && identity_placement(&m) { layer } else { layer.transformed(w, h, &m) };
+    let placed = match &shutter {
+        Some(shutter) => shutter.place(&layer, w, h),
+        None if layer.w == w && layer.h == h && identity_placement(&m) => layer,
+        None => layer.transformed(w, h, &m),
+    };
     let (op, bl) = opacity_blend(item, mt);
     Some(Layer::Full { image: placed, opacity: op, blend: bl, opaque: false })
 }

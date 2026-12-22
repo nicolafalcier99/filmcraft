@@ -238,13 +238,14 @@ fn transform_span(e: &EffectInstance, cx: &FxCtx) -> f64 {
     (fv(e, "shutter_angle", cx) as f64 / 360.0) / cx.frame_rate.max(1.0)
 }
 
-/// How Transform places `im` at one time.
-struct Placed {
-    m: Affine,
-    opacity: f32,
+/// How a picture is placed at one time of a shutter.
+#[derive(Clone, Copy)]
+pub(crate) struct Placed {
+    pub m: Affine,
+    pub opacity: f32,
     /// Rotation in degrees, whole turns included, and the point it turns about in the picture.
-    rotation: f64,
-    anchor: Vec2,
+    pub rotation: f64,
+    pub anchor: Vec2,
 }
 
 /// Transform's placement and opacity of `im` at `k` of the shutter's time, −0.5 (open) to 0.5 (close).
@@ -281,31 +282,32 @@ fn transform_at(im: &Image, e: &EffectInstance, cx: &FxCtx, k: f64) -> Placed {
     Placed { m, opacity: op, rotation: rot, anchor }
 }
 
-/// The motion-blur samples Transform takes of a picture the size of `im` (its pixels are not read): one a pixel of the
-/// way a corner goes while the shutter is open, at the speed of its fastest part, so the samples read as one smear. A
-/// picture that only changes its opacity takes a few, and one that does not change takes one.
+/// The motion-blur samples Transform takes of a picture the size of `im` (its pixels are not read; see
+/// [`shutter_samples`]).
 pub(crate) fn transform_samples(im: &Image, e: &EffectInstance, cx: &FxCtx) -> usize {
-    /// Samples that average a changing opacity, or a move too short to tell its speed.
-    const FEWEST: usize = 7;
-    const PIECES: usize = crate::transitions::SHUTTER_PIECES;
     if !bv(e, "shutter_override") || fv(e, "shutter_angle", cx) <= 0.5 {
         return 1;
     }
-    let (w, h) = (im.w as f64, im.h as f64);
+    let span = transform_span(e, cx);
+    let keys = e.params.values().flat_map(|p| &p.keyframes).map(|k| (k.time - cx.t).seconds() / (span * cx.speed));
+    shutter_samples((im.w as f64, im.h as f64), keys, |k| transform_at(im, e, cx, k)).0
+}
+
+/// The motion-blur samples of a picture of `w` × `h` that `at` places at a share of the shutter's time, −0.5 (open) to
+/// 0.5 (close), and the pixels it goes over a whole shutter: one sample a pixel of the way a corner goes while the
+/// shutter is open, at the speed of its fastest part, so the samples read as one smear. A picture that only changes its
+/// opacity takes a few, and one that does not change takes one. `keys` are the times of the keyframes (those outside
+/// the shutter are left out).
+pub(crate) fn shutter_samples((w, h): (f64, f64), keys: impl Iterator<Item = f64>, at: impl Fn(f64) -> Placed) -> (usize, f64) {
+    /// Samples that average a changing opacity, or a move too short to tell its speed.
+    const FEWEST: usize = 7;
     let corners = [Vec2::new(0.0, 0.0), Vec2::new(w, 0.0), Vec2::new(0.0, h), Vec2::new(w, h)];
     let distance = |a: Vec2, b: Vec2| (b.x - a.x).hypot(b.y - a.y);
     /// In a piece shorter than this share of the shutter, a move under `LEAST` pixels can be rounding, and says nothing
     /// of the speed: it is measured with the piece after it.
     const SHORT: f64 = 1.0 / 512.0;
     const LEAST: f64 = 0.5;
-    // even steps, and the keyframes between them: a move that comes back between two steps shows only there
-    let mut times: Vec<f64> = (0..=PIECES).map(|i| i as f64 / PIECES as f64 - 0.5).collect();
-    let span = transform_span(e, cx);
-    let keys = e.params.values().flat_map(|p| &p.keyframes).map(|k| (k.time - cx.t).seconds() / (span * cx.speed));
-    times.extend(keys.filter(|k| (-0.5..0.5).contains(k)));
-    times.sort_by(f64::total_cmp);
-    times.dedup();
-    let at = |k: f64| transform_at(im, e, cx, k);
+    let times = shutter_times(keys);
     let (mut from, mut since) = (at(times[0]), times[0]);
     // pixels a whole shutter at the speed of the fastest piece, which are not all as long
     let (mut travel, mut varies) = (0.0f64, false);
@@ -325,7 +327,18 @@ pub(crate) fn transform_samples(im: &Image, e: &EffectInstance, cx: &FxCtx) -> u
         (from, since) = (to, k);
     }
     let moving = if travel < 1e-3 { 1 } else { crate::transitions::samples_for(travel as f32) };
-    if varies { moving.max(FEWEST) } else { moving }
+    (if varies { moving.max(FEWEST) } else { moving }, travel)
+}
+
+/// Times of a shutter that show how a picture moves in it, −0.5 (open) to 0.5 (close): even steps, and the keyframes
+/// between them, as a move that comes back between two steps shows only there.
+pub(crate) fn shutter_times(keys: impl Iterator<Item = f64>) -> Vec<f64> {
+    const PIECES: usize = crate::transitions::SHUTTER_PIECES;
+    let mut times: Vec<f64> = (0..=PIECES).map(|i| i as f64 / PIECES as f64 - 0.5).collect();
+    times.extend(keys.filter(|k| (-0.5..0.5).contains(k)));
+    times.sort_by(f64::total_cmp);
+    times.dedup();
+    times
 }
 
 /// Transform: affine place, with optional shutter-angle motion blur when the override is on.
@@ -346,20 +359,8 @@ pub fn grow(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     place(img, c, Vec2::ZERO, s.max(1e-4), 0.0);
 }
 
-/// Accumulate `n` renders of `f(img, k)` for k in −0.5..0.5 (motion blur). The renders are made
-/// a few at a time and summed in order, so many samples do not hold many pictures.
-///
-/// `placed` gives where the picture is at a time and how opaque. Each sample is warped straight from the one source
-/// picture: nothing is copied only to be replaced, and a sample that stays in place is the source itself.
-///
-/// Where the samples are capped ([`crate::transitions::MAX_BLUR_SAMPLES`]) they can land over a pixel apart: then
-/// each batch is spread over the way the picture goes from one sample to the next at the batch's time
-/// ([`crate::transitions::smear`]), so a fast move is one smear and a fine pattern averages out. Each batch on its own:
-/// a move that lasts far less than the shutter (a flash, a jump at a held keyframe) spreads only the batch around it.
+/// Accumulate `n` samples of `img` as `placed` places it (motion blur), over the picture itself ([`blurred`]).
 fn motion_blurred(img: &mut Image, n: usize, placed: impl Fn(&Image, f64) -> (Affine, f32) + Sync) {
-    /// Pictures alive at once.
-    const BATCH: usize = 8;
-    let dimmed = |opacity: f32| opacity < 1.0 - 1e-5;
     if n <= 1 {
         let (m, opacity) = placed(img, 0.0);
         affine_warp(img, &m);
@@ -368,55 +369,71 @@ fn motion_blurred(img: &mut Image, n: usize, placed: impl Fn(&Image, f64) -> (Af
         }
         return;
     }
+    *img = blurred(img, (img.w, img.h), n, |k| placed(img, k));
+}
+
+fn dimmed(opacity: f32) -> bool {
+    opacity < 1.0 - 1e-5
+}
+
+/// The mean of `n` samples (at least two) of `src` on a canvas of `w` × `h`: motion blur.
+///
+/// `placed` gives where the picture is and how opaque, at a share of the shutter's time, −0.5 to 0.5. Each sample is
+/// warped straight from the one source picture into the sum, a row of the canvas at a time, so many samples hold no
+/// pictures. One that stays in place on a canvas of its own size is the source itself.
+///
+/// Where the samples are capped ([`crate::transitions::MAX_BLUR_SAMPLES`]) they can land over a pixel apart: then
+/// each batch is spread over the way the picture goes from one sample to the next at the batch's time
+/// ([`crate::transitions::smear`]), so a fast move is one smear and a fine pattern averages out. Each batch on its own:
+/// a move that lasts far less than the shutter (a flash, a jump at a held keyframe) spreads only the batch around it.
+pub(crate) fn blurred(src: &Image, (w, h): (usize, usize), n: usize, placed: impl Fn(f64) -> (Affine, f32) + Sync) -> Image {
+    /// Samples spread together.
+    const BATCH: usize = 8;
     let at = |i: usize| i as f64 / (n - 1) as f64 - 0.5;
-    let capped = n >= crate::transitions::MAX_BLUR_SAMPLES;
-    let mut sum = vec![0.0f32; img.px.len()];
-    {
-        let src = &*img;
-        let add = |sum: &mut [f32], px: &[f32], opacity: f32| {
-            if dimmed(opacity) {
-                sum.par_iter_mut().zip(px.par_iter()).for_each(|(s, v)| *s += *v * opacity);
-            } else {
-                sum.par_iter_mut().zip(px.par_iter()).for_each(|(s, v)| *s += *v);
-            }
-        };
-        // the batch's sum spread over the move from one sample to the next around its middle time, `None` where the
-        // picture cannot be placed back
-        let spread = |batch: &Image, mid: f64| {
+    let samples: Vec<(Affine, f32)> = (0..n).map(|i| placed(at(i))).map(|(m, o)| (m, if dimmed(o) { o } else { 1.0 })).collect();
+    let warps = crate::image::Warps::new(src, (w, h), &samples);
+    let mut sum = Image::new(w, h);
+    if n < crate::transitions::MAX_BLUR_SAMPLES {
+        warps.add_to(&mut sum, 0..n);
+    } else {
+        // how the picture goes from one sample to the next around a time, `None` where it cannot be placed back
+        let step_at = |mid: f64| {
             let half = 0.5 / (n - 1) as f64;
-            let [open, close] = [mid - half, mid + half].map(|k| placed(src, k.clamp(-0.5, 0.5)).0);
-            let step = close.then_apply(&open.inverse()?);
-            Some(crate::transitions::smear(batch, |x, y| {
-                let p = Vec2::new(f64::from(x), f64::from(y));
-                let gap = step.apply(p) - p;
-                (gap.x as f32, gap.y as f32)
-            }))
+            let [open, close] = [mid - half, mid + half].map(|k| placed(k.clamp(-0.5, 0.5)).0);
+            Some(close.then_apply(&open.inverse()?))
         };
-        for first in (0..n).step_by(BATCH) {
-            let last = (first + BATCH).min(n) - 1;
-            let parts: Vec<(Option<Image>, f32)> = (first..=last)
-                .into_par_iter()
-                .map(|i| {
-                    let (m, opacity) = placed(src, at(i));
-                    ((!m.is_identity()).then(|| src.transformed(src.w, src.h, &m)), opacity)
-                })
-                .collect();
-            if capped {
-                let mut batch = Image::new(src.w, src.h);
-                for (part, opacity) in &parts {
-                    add(&mut batch.px, &part.as_ref().unwrap_or(src).px, *opacity);
-                }
-                let spread = spread(&batch, (at(first) + at(last)) / 2.0).unwrap_or(batch);
-                add(&mut sum, &spread.px, 1.0);
-            } else {
-                for (part, opacity) in &parts {
-                    add(&mut sum, &part.as_ref().unwrap_or(src).px, *opacity);
-                }
-            }
+        let end = |first: usize| (first + BATCH).min(n);
+        let batches: Vec<(usize, Option<Affine>)> = (0..n).step_by(BATCH).map(|first| (first, step_at((at(first) + at(end(first) - 1)) / 2.0))).collect();
+        // batches in a row with the same step are spread in one go: spreading is by far the slowest part
+        for run in batches.chunk_by(|a, b| same_step(a.1.as_ref(), b.1.as_ref(), w, h)) {
+            let mut batch = Image::new(w, h);
+            warps.add_to(&mut batch, run[0].0..end(run[run.len() - 1].0));
+            let spread = match run[0].1 {
+                Some(step) => crate::transitions::smear(&batch, |x, y| {
+                    let p = Vec2::new(f64::from(x), f64::from(y));
+                    let gap = step.apply(p) - p;
+                    (gap.x as f32, gap.y as f32)
+                }),
+                None => batch,
+            };
+            sum.px.par_iter_mut().zip(spread.px.par_iter()).for_each(|(s, v)| *s += *v);
         }
     }
     let inv = 1.0 / n as f32;
-    img.px.par_iter_mut().zip(sum.par_iter()).for_each(|(v, s)| *v = *s * inv);
+    sum.px.par_iter_mut().for_each(|v| *v *= inv);
+    sum
+}
+
+/// Whether two steps move every pixel of a `w` × `h` canvas alike, as far as an eye can tell.
+fn same_step(a: Option<&Affine>, b: Option<&Affine>, w: usize, h: usize) -> bool {
+    /// Pixels. A run of batches adds up to 24 of them, so under half a pixel.
+    const NEAR: f64 = 0.02;
+    let (Some(a), Some(b)) = (a, b) else { return false };
+    let (w, h) = (w as f64, h as f64);
+    [(0.0, 0.0), (w, 0.0), (0.0, h), (w, h)].into_iter().all(|(x, y)| {
+        let d = a.apply(Vec2::new(x, y)) - b.apply(Vec2::new(x, y));
+        d.x.hypot(d.y) < NEAR
+    })
 }
 
 /// The motion-blur samples a picture of `w` × `h` takes that `at` places at a share of the shutter's time, −0.5 (open)

@@ -31,6 +31,7 @@
 //!   fast path and pays 10 ms (1080p) for linear conversion, transform and compositing;
 //! * **effects**: per enabled standard effect, a measured tier cost at 1080p (6 / 20 / 50 ms, see
 //!   [`effect_cost_ms`]), scaled by sequence pixels / 1080p pixels;
+//! * **motion blur** of a clip's Motion: the CPU layer path plus [`MOTION_SAMPLE_MS`] a sample of its shutter;
 //! * **transitions**: dissolves/dips 1 ms (GPU), any other transition renders both sides on the
 //!   CPU: 12 ms plus the CPU path of both layers;
 //! * **adjustment layers**: whole-frame CPU render (10 ms) plus their effects.
@@ -51,7 +52,7 @@ pub const HASH_VERSION: &str = "filmcraft-preview-v1";
 /// Bump when motion-blurred pictures change. It goes only into the hash of a segment that draws a
 /// shutter, so every other preview stays valid. 2: a real shutter replaced the stack of copies. 3: also in Block
 /// Motion, Motion Camera, Move and Camera Shake. 4: capped samples are spread over the gap between them. 5: Transform's
-/// shutter follows the clip's speed.
+/// shutter follows the clip's speed, and Motion has one.
 const SHUTTER_VERSION: u32 = 5;
 
 /// Multiple of the frame duration a frame may take before a segment is marked red. Playback
@@ -343,8 +344,14 @@ fn hash_item(h: &mut Fnv128, project: &Project, it: &TrackItem, origin: Tick, ki
     if !c.effects.iter().any(|e| e.effect == "clip_name") {
         c.name.clear();
     }
+    let blurs = kind == TrackKind::Video && crate::motion_blur::blurs(it);
+    // a Motion shutter that draws nothing leaves the picture and its name as they are without one
+    if !blurs && let Some(m) = c.effect_mut("motion") {
+        let def = m.def();
+        m.params.retain(|id, _| !def.is_some_and(|d| d.optional(id)));
+    }
     h.json(&c);
-    hash_shutter(h, kind == TrackKind::Video && it.effects.iter().any(|e| shutter_samples_covered(e).is_some()));
+    hash_shutter(h, blurs || kind == TrackKind::Video && it.effects.iter().any(|e| shutter_samples_covered(e).is_some()));
     hash_source(h, project, it.item, kind, depth);
 }
 
@@ -535,12 +542,29 @@ fn decode_cost_ms(project: &Project, id: ItemId, depth: u32, loads: &ShutterLoad
     }
 }
 
+/// The cost of one sample of a Motion shutter for a clip that fills a 1080p frame, in ms: 0.4 for a slide, 1.4 for a
+/// zoom or a turn (`cargo test -p filmcraft-render --release -- --ignored motion_blur_times --nocapture`).
+const MOTION_SAMPLE_MS: f64 = 0.7;
+
 fn item_fx_cost(project: &Project, it: &TrackItem, px: f64, seq: &Sequence, loads: &ShutterLoads) -> f64 {
-    it.effects
+    let blur = match it.effect("motion").filter(|_| crate::motion_blur::blurs(it)) {
+        Some(m) => loads.of(m, || motion_shutter_load(project, it, m, seq)) * MOTION_SAMPLE_MS * px,
+        None => 0.0,
+    };
+    let effects: f64 = it
+        .effects
         .iter()
         .filter(|e| e.enabled && e.def().is_some_and(|d| !d.intrinsic))
         .map(|e| effect_cost_ms(&e.effect) * px * loads.of(e, || shutter_load(project, it, e, seq)))
-        .sum()
+        .sum();
+    blur + effects
+}
+
+/// The most samples the shutter of a clip's Motion takes at the times [`shutter_load`] looks at.
+fn motion_shutter_load(project: &Project, it: &TrackItem, motion: &filmcraft_project::EffectInstance, seq: &Sequence) -> f64 {
+    let samples = |t: Tick| crate::motion_blur::Shutter::new(project, seq, it, t, crate::RenderOptions::default()).map_or(0, |s| s.samples());
+    let even = (0..=8).map(|i| it.start + Tick((it.duration.0 as f64 * f64::from(i) / 8.0) as i64));
+    even.chain(keyframe_frames(it, motion, seq.settings.frame_rate)).map(samples).max().unwrap_or(0) as f64
 }
 
 /// The [`shutter_load`] of each effect met while one sequence's segments are cut. A load is the same for every segment
@@ -642,6 +666,9 @@ fn keyframe_frames(it: &TrackItem, e: &filmcraft_project::EffectInstance, rate: 
 }
 
 fn cpu_layer(project: &Project, it: &TrackItem) -> bool {
+    if crate::motion_blur::blurs(it) {
+        return true;
+    }
     let fx = it.effects.iter().any(|e| e.enabled && e.def().is_some_and(|d| !d.intrinsic)) || it.has_opacity_masks();
     let blend = crate::opacity_blend(it, it.source_in).1 != crate::Blend::Normal;
     let nested = project.item(it.item).is_some_and(|p| matches!(p.kind, ItemKind::Sequence(_)));
