@@ -244,7 +244,8 @@ fn the_command_refuses_what_it_cannot_blur() {
         .unwrap();
     assert!(locked.execute(CMD, json!({"clips": [ids[0]]})).is_err());
     locked.state.selection.clear();
-    let _ = locked.execute(CMD, json!({}));
+    let error = locked.execute(CMD, json!({})).unwrap_err();
+    assert!(matches!(error, crate::EngineError::Edit(filmcraft_edit::EditError::Locked)), "its moving clips are all on the locked track: {error}");
     assert_eq!(blur(&locked, ids[0]), (None, None), "a locked track stays as it is");
     assert_eq!(s.project, before);
     assert_eq!(crate::commands::find(CMD).unwrap().menu, ["Clip", "Video Options"]);
@@ -294,4 +295,301 @@ fn the_shutter_angle_can_be_animated_before_it_is_stored() {
     s.execute("effects.toggleAnimation", json!({"clip": c, "effect": "motion", "param": SHUTTER_ANGLE})).unwrap();
     let keys = effect(&s, c, "motion").param(SHUTTER_ANGLE).unwrap().keyframes.clone();
     assert_eq!(keys.iter().map(|k| k.value.as_f64()).collect::<Vec<_>>(), [Some(180.0)]);
+}
+
+/// Put the playhead at `part` of the clip's length and select the clip.
+fn stand(s: &mut Session, clip: u64, part: f64) {
+    let it = s.active_sequence().unwrap().find_item(ClipId(clip)).unwrap().1;
+    let at = it.start.0 + (it.duration.0 as f64 * part) as i64;
+    s.execute("playhead.set", json!({"time": at})).unwrap();
+    s.execute("timeline.select", json!({"clips": [clip]})).unwrap();
+}
+
+fn effect_index(s: &Session, clip: u64, id: &str) -> usize {
+    s.active_sequence().unwrap().find_item(ClipId(clip)).unwrap().1.effects.iter().position(|e| e.effect == id).unwrap()
+}
+
+/// The media times of a parameter's keyframes.
+fn key_times(s: &Session, clip: u64, id: &str, param: &str) -> Vec<i64> {
+    effect(s, clip, id).param(param).unwrap().keyframes.iter().map(|k| k.time.0).collect()
+}
+
+fn key_values(s: &Session, clip: u64, id: &str, param: &str) -> Vec<f64> {
+    effect(s, clip, id).param(param).unwrap().keyframes.iter().map(|k| k.value.as_f64().unwrap()).collect()
+}
+
+#[test]
+fn an_edit_at_the_playhead_that_makes_a_clip_move_turns_its_blur_on() {
+    // each writes a second keyframe, at the playhead, into a parameter that has one
+    let edits: [(&str, &str, Value, &str, Value); 4] = [
+        ("motion", "position", json!([500.0, 300.0]), "graphics.nudgeRight", json!({})),
+        ("motion", "position", json!([500.0, 300.0]), "graphics.alignFrame.left", json!({})),
+        ("motion", "scale", json!(130.0), "effects.resetParam", json!({"effect": "motion", "param": "scale"})),
+        ("motion", "scale", json!(130.0), "effects.reset", json!({})),
+    ];
+    for (id, param, value, command, args) in edits {
+        for off in [false, true] {
+            let mut s = demo();
+            let c = still_clips(&s, 1)[0];
+            if off {
+                s.execute("effects.setParam", json!({"clip": c, "effect": id, "param": MOTION_BLUR, "value": false})).unwrap();
+            }
+            key(&mut s, c, id, param, 0.1, value.clone());
+            stand(&mut s, c, 0.6);
+            let mut args = args.clone();
+            args["clip"] = json!(c);
+            args["index"] = json!(effect_index(&s, c, id));
+            let (steps, before) = (s.history.undo.len(), s.project.clone());
+            s.execute(command, args).unwrap();
+            assert!(effect(&s, c, id).moves(), "premise: {command} makes the clip move");
+            // Reset takes the choice back with the rest, so the clip is like one nobody touched
+            let want = if off && command != "effects.reset" { (Some(false), None) } else { (Some(true), Some(180.0)) };
+            assert_eq!(blur(&s, c), want, "{command}, switched off by hand: {off}");
+            assert_eq!(s.history.undo.len(), steps + 1, "{command}");
+            s.undo();
+            assert_eq!(s.project, before, "{command}");
+        }
+    }
+    // Transform, with its own switch
+    for command in ["effects.resetParam", "effects.reset"] {
+        let mut s = demo();
+        let c = still_clips(&s, 1)[0];
+        s.execute("effects.apply", json!({"clips": [c], "effect": "transform"})).unwrap();
+        key(&mut s, c, "transform", "rotation", 0.1, json!(45.0));
+        stand(&mut s, c, 0.6);
+        let index = effect_index(&s, c, "transform");
+        s.execute(command, json!({"clip": c, "index": index, "effect": "transform", "param": "rotation"})).unwrap();
+        assert_eq!(transform_shutter(&s, c), (true, 180.0), "{command}");
+    }
+}
+
+#[test]
+fn a_drag_is_judged_by_the_clip_as_it_was_before_it() {
+    for by_keyframe in [false, true] {
+        let drag = |s: &mut Session, c: u64, values: &[f64]| {
+            let media = key_times(s, c, "motion", "scale")[1];
+            let it = s.active_sequence().unwrap().find_item(ClipId(c)).unwrap().1;
+            let at = it.start.0 + it.duration.0 / 2;
+            for (i, v) in values.iter().enumerate() {
+                let (command, p) = if by_keyframe { ("effects.setKeyframe", json!({"mediaTime": media})) } else { ("effects.setParam", json!({"time": at})) };
+                let mut p = p;
+                for (k, v) in [("clip", json!(c)), ("effect", json!("motion")), ("param", json!("scale")), ("value", json!(v))] {
+                    p[k] = v;
+                }
+                (p["merge"], p["begin"]) = (json!(true), json!(i == 0));
+                s.execute(command, p).unwrap();
+            }
+        };
+        let clip = |second: f64| {
+            let mut s = demo();
+            let c = still_clips(&s, 1)[0];
+            set(&mut s, "timeline.motionBlurOnKeyframes", json!(false));
+            key(&mut s, c, "motion", "scale", 0.1, json!(100.0));
+            key(&mut s, c, "motion", "scale", 0.5, json!(second));
+            set(&mut s, "timeline.motionBlurOnKeyframes", json!(true));
+            (s, c)
+        };
+        // a clip that moves already keeps what it has, also where the drag passes the other keyframe's value
+        let (mut s, c) = clip(120.0);
+        let steps = s.history.undo.len();
+        drag(&mut s, c, &[110.0, 100.0, 90.0]);
+        assert_eq!(key_values(&s, c, "motion", "scale"), [100.0, 90.0], "premise");
+        assert_eq!(blur(&s, c), (None, None), "by keyframe: {by_keyframe}");
+        assert_eq!(s.history.undo.len(), steps + 1);
+        // there and back leaves a still clip as it was
+        let (mut s, c) = clip(100.0);
+        let (steps, before) = (s.history.undo.len(), s.project.clone());
+        drag(&mut s, c, &[100.5, 109.0]);
+        assert_eq!(blur(&s, c), (Some(true), Some(180.0)), "premise: it moves on the way");
+        s.undo();
+        drag(&mut s, c, &[109.0, 100.0]);
+        assert_eq!(blur(&s, c), (None, None), "by keyframe: {by_keyframe}");
+        assert_eq!(s.project, before);
+        assert_eq!(s.history.undo.len(), steps + 1);
+        // and out again it blurs
+        drag(&mut s, c, &[109.0, 100.0, 95.0]);
+        assert_eq!(blur(&s, c), (Some(true), Some(180.0)));
+    }
+}
+
+#[test]
+fn a_drag_back_never_takes_back_a_blur_set_by_hand_in_it() {
+    let mut s = demo();
+    let c = still_clips(&s, 1)[0];
+    key(&mut s, c, "motion", "scale", 0.1, json!(100.0));
+    key(&mut s, c, "motion", "scale", 0.5, json!(100.0));
+    let it = s.active_sequence().unwrap().find_item(ClipId(c)).unwrap().1;
+    let at = it.start.0 + it.duration.0 / 2;
+    // one gesture over several parameters
+    let step = |s: &mut Session, param: &str, value: Value| {
+        s.execute("effects.setParam", json!({"clip": c, "effect": "motion", "param": param, "value": value, "time": at, "merge": "g"})).unwrap();
+    };
+    step(&mut s, "scale", json!(120.0));
+    step(&mut s, SHUTTER_ANGLE, json!(90.0));
+    step(&mut s, "scale", json!(100.0));
+    assert_eq!(blur(&s, c), (None, Some(90.0)), "the angle was set by hand, the switch was not");
+    s.undo();
+    step(&mut s, "scale", json!(120.0));
+    step(&mut s, MOTION_BLUR, json!(true));
+    step(&mut s, "scale", json!(100.0));
+    assert_eq!(blur(&s, c).0, Some(true));
+}
+
+#[test]
+fn held_keyframes_are_no_move_until_they_are_held_no_more() {
+    let hold = |s: &mut Session, c: u64| {
+        let it = s.active_sequence().unwrap().find_item(ClipId(c)).unwrap().1;
+        let (a, b) = (it.start.0 + it.duration.0 / 10, it.start.0 + it.duration.0 / 2);
+        for (at, value) in [(a, 100.0), (b, 130.0)] {
+            let p = json!({"clip": c, "effect": "motion", "param": "scale", "value": value, "time": at, "keyframe": true, "interp": "hold"});
+            s.execute("effects.setParam", p).unwrap();
+        }
+    };
+    let mut s = demo();
+    let ids = still_clips(&s, 3);
+    for &c in &ids {
+        hold(&mut s, c);
+        assert_eq!(blur(&s, c), (None, None), "a jump is no move");
+    }
+    // one keyframe, a list of them, and a held one deleted from in front of a moving one
+    let times = key_times(&s, ids[0], "motion", "scale");
+    let p = json!({"clip": ids[0], "effect": "motion", "param": "scale", "mediaTime": times[0], "interpolation": "linear"});
+    s.execute("effects.setInterpolation", p).unwrap();
+    assert_eq!(blur(&s, ids[0]).0, Some(true));
+    let reference = |s: &Session, c: u64, i: usize| json!({"clip": c, "effect": effect_index(s, c, "motion"), "param": "scale", "time": key_times(s, c, "motion", "scale")[i]});
+    let steps = s.history.undo.len();
+    let list = json!({"keyframes": [reference(&s, ids[1], 0), reference(&s, ids[1], 1)], "interpolation": "bezier"});
+    s.execute("effects.setInterpolation", list).unwrap();
+    assert_eq!(blur(&s, ids[1]).0, Some(true));
+    assert_eq!(s.history.undo.len(), steps + 1);
+    let c = ids[2];
+    key(&mut s, c, "motion", "scale", 0.05, json!(100.0));
+    assert_eq!(blur(&s, c), (None, None), "premise: 100, 100 held, 130");
+    let held = reference(&s, c, 1);
+    s.execute("effects.deleteKeyframes", json!({"keyframes": [held]})).unwrap();
+    assert_eq!(blur(&s, c).0, Some(true));
+}
+
+#[test]
+fn moving_a_list_of_keyframes_can_make_a_clip_move() {
+    // 100 held, then 130 going nowhere: with the held one moved behind it, 130 goes to 100
+    let mut s = demo();
+    let c = still_clips(&s, 1)[0];
+    key(&mut s, c, "motion", "scale", 0.1, json!(100.0));
+    let first = key_times(&s, c, "motion", "scale")[0];
+    s.execute("effects.setInterpolation", json!({"clip": c, "effect": "motion", "param": "scale", "mediaTime": first, "interpolation": "hold"})).unwrap();
+    key(&mut s, c, "motion", "scale", 0.3, json!(130.0));
+    assert_eq!(blur(&s, c), (None, None), "premise: a jump");
+    let far = s.active_sequence().unwrap().find_item(ClipId(c)).unwrap().1.duration.0 / 2;
+    let held = json!({"clip": c, "effect": effect_index(&s, c, "motion"), "param": "scale", "time": first});
+    s.execute("effects.moveKeyframes", json!({"keyframes": [held], "delta": far})).unwrap();
+    assert_eq!(key_values(&s, c, "motion", "scale"), [130.0, 100.0], "premise");
+    assert_eq!(blur(&s, c).0, Some(true));
+}
+
+#[test]
+fn the_command_refuses_clips_that_name_none() {
+    const CMD: &str = "clip.motionBlurOn";
+    let (mut s, ids) = moving_clips();
+    s.execute("timeline.select", json!({"clips": [ids[0]]})).unwrap();
+    let before = s.project.clone();
+    for clips in [json!([]), json!([ids[0].to_string()]), json!(ids[0]), json!([ids[0], 999_999_999u64])] {
+        assert!(s.execute(CMD, json!({"clips": clips})).is_err(), "{clips}");
+        assert_eq!(s.project, before, "{clips}");
+    }
+    assert_eq!(s.execute(CMD, json!({"clips": [ids[0], ids[0]]})).unwrap(), json!({"clips": 1, "unchanged": 0}), "one clip named twice");
+}
+
+#[test]
+fn a_shutter_angle_set_by_hand_stays_also_at_the_default() {
+    let (mut s, ids) = moving_clips();
+    set(&mut s, "timeline.motionBlurAngle", json!(90.0));
+    for angle in [180.0, 181.0] {
+        let c = ids[0];
+        s.execute("effects.setParam", json!({"clip": c, "effect": "motion", "param": SHUTTER_ANGLE, "value": angle})).unwrap();
+        s.execute("effects.setParam", json!({"clip": c, "effect": "motion", "param": MOTION_BLUR, "value": false})).unwrap();
+        s.execute("clip.motionBlurOn", json!({"clips": [c]})).unwrap();
+        assert_eq!(blur(&s, c), (Some(true), Some(angle)));
+    }
+}
+
+#[test]
+fn an_angle_given_to_the_command_goes_into_every_clip_it_switches_on() {
+    const CMD: &str = "clip.motionBlurOn";
+    let (mut s, ids) = moving_clips();
+    s.execute("effects.setParam", json!({"clip": ids[0], "effect": "motion", "param": SHUTTER_ANGLE, "value": 45.0})).unwrap();
+    let before = s.project.clone();
+    for angle in [json!("90"), json!(null), json!(true)] {
+        assert!(s.execute(CMD, json!({"clips": [ids[0]], "angle": angle})).is_err(), "{angle}");
+        assert_eq!(s.project, before);
+    }
+    s.execute(CMD, json!({"clips": [ids[0]], "angle": 270})).unwrap();
+    assert_eq!(blur(&s, ids[0]), (Some(true), Some(270.0)));
+    // one that is on already keeps its own
+    assert_eq!(s.execute(CMD, json!({"clips": [ids[0]], "angle": 20.0})).unwrap(), json!({"clips": 0, "unchanged": 1}));
+    assert_eq!(blur(&s, ids[0]), (Some(true), Some(270.0)));
+}
+
+#[test]
+fn a_keyframe_can_be_added_to_the_shutter_angle_before_it_is_stored() {
+    let mut s = demo();
+    let c = still_clips(&s, 1)[0];
+    for (value, want) in [(None, 180.0), (Some(90.0), 90.0)] {
+        s.execute("effects.setParam", json!({"clip": c, "effect": "motion", "param": MOTION_BLUR, "value": true})).unwrap();
+        assert_eq!(blur(&s, c), (Some(true), None), "premise");
+        let mut p = json!({"clip": c, "effect": "motion", "param": SHUTTER_ANGLE});
+        if let Some(v) = value {
+            p["value"] = json!(v);
+        }
+        assert_eq!(s.execute("effects.addKeyframe", p).unwrap()["added"], json!(true));
+        assert_eq!(key_values(&s, c, "motion", SHUTTER_ANGLE), [want]);
+        s.undo();
+    }
+    // a switch is no parameter with keyframes
+    s.execute("effects.resetParam", json!({"clip": c, "effect": "motion", "param": MOTION_BLUR})).unwrap();
+    assert!(s.execute("effects.addKeyframe", json!({"clip": c, "effect": "motion", "param": MOTION_BLUR})).is_err());
+}
+
+#[test]
+fn resetting_an_animated_shutter_angle_keeps_its_keyframes() {
+    for command in ["effects.resetParam", "effects.reset"] {
+        let mut s = demo();
+        let c = still_clips(&s, 1)[0];
+        key(&mut s, c, "motion", SHUTTER_ANGLE, 0.1, json!(90.0));
+        key(&mut s, c, "motion", SHUTTER_ANGLE, 0.9, json!(270.0));
+        stand(&mut s, c, 0.5);
+        let index = effect_index(&s, c, "motion");
+        s.execute(command, json!({"clip": c, "index": index, "effect": "motion", "param": SHUTTER_ANGLE})).unwrap();
+        assert_eq!(key_values(&s, c, "motion", SHUTTER_ANGLE), [90.0, 180.0, 270.0], "{command}");
+    }
+}
+
+/// A clip with a Transform on which a preset with a moving Transform is applied.
+fn transform_preset(off_by_hand: bool) -> (bool, f64) {
+    let mut s = demo();
+    let ids = still_clips(&s, 2);
+    set(&mut s, "timeline.motionBlurOnKeyframes", json!(false));
+    s.execute("effects.apply", json!({"clips": ids, "effect": "transform"})).unwrap();
+    key(&mut s, ids[0], "transform", "rotation", 0.1, json!(0.0));
+    key(&mut s, ids[0], "transform", "rotation", 0.5, json!(45.0));
+    let index = effect_index(&s, ids[0], "transform");
+    s.execute("presets.save", json!({"clip": ids[0], "effects": [index], "name": "Turn"})).unwrap();
+    set(&mut s, "timeline.motionBlurOnKeyframes", json!(true));
+    if off_by_hand {
+        s.execute("effects.setParam", json!({"clip": ids[1], "effect": "transform", "param": "shutter_override", "value": false})).unwrap();
+    }
+    let index = effect_index(&s, ids[1], "transform");
+    s.execute("presets.applyEffect", json!({"preset": "Turn", "clip": ids[1], "index": index})).unwrap();
+    assert!(effect(&s, ids[1], "transform").moves(), "premise");
+    transform_shutter(&s, ids[1])
+}
+
+#[test]
+fn a_preset_applied_to_one_effect_turns_its_shutter_on() {
+    assert_eq!(transform_preset(false), (true, 180.0));
+}
+
+#[test]
+fn a_preset_applied_to_one_effect_leaves_a_shutter_off_that_was_switched_off_by_hand() {
+    assert!(!transform_preset(true).0);
 }

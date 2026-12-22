@@ -644,13 +644,16 @@ fn align_clips(s: &mut Session, clips: &[ClipId], how: &str, mode: AlignTo) -> R
         };
         moves.extend(clips.get(*i).map(|c| (*c, Vec2::new(pos.x + dx, pos.y + dy))));
     }
+    let blur_angle = crate::motion_blur::angle_for_new_moves(s);
     s.edit_sequence("Align Clips", |q, _, _| {
         for (c, pos) in &moves {
             let Some((_, it)) = q.find_item_mut(*c) else { continue };
             let mt = at(it);
+            let moved = crate::motion_blur::moving(it);
             if let Some(prm) = it.effects.iter_mut().find(|e| e.effect == "motion").and_then(|e| e.params.get_mut("position")) {
                 prm.set_at(mt, ParamValue::Vec2(*pos));
             }
+            crate::motion_blur::switch_on_new_moves(it, &moved, blur_angle);
         }
         Ok(())
     })?;

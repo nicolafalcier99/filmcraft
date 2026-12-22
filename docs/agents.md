@@ -143,8 +143,11 @@ returns `{"removed": true}` or `{"removed": false}` (no keyframe sat exactly at 
 `motion` has two parameters a clip stores only once they are set: `motion_blur` (bool, off) and `shutter_angle`
 (0 to 360, 180). With the setting `timeline.motionBlurOnKeyframes` on (the default), the edit that makes a clip's
 Motion or a Transform effect move also turns its blur on, at `timeline.motionBlurAngle`; a blur that was set to
-`false` stays off. `clip.motionBlurOn` (`{"clips": [id]?, "angle": deg?}`) turns it on for clips that already move:
-the given or selected ones, else every one in the sequence except those switched off by hand. It returns
+`false` stays off. A `hold` keyframe jumps to the next one: that is no move, and is not blurred. A drag
+(`merge`) counts as one edit. `clip.motionBlurOn` (`{"clips": [id]?, "angle": deg?}`) turns it on for clips that
+already move: the given or selected ones, else every one on the sequence's unlocked tracks except those switched
+off by hand. `angle` goes into every clip it switches on; without it a clip keeps the angle it was given, or gets
+the setting's. A blur that is on already keeps its angle and counts as unchanged. It returns
 `{"clips": changed, "unchanged": n}`.
 
 Use the optional `interp` argument to set interpolation when `effects.addKeyframe` adds a key,
