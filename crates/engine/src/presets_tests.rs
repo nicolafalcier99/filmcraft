@@ -812,6 +812,43 @@ fn bypassed_parameterless_effect_remains_disabled_on_import() {
 }
 
 #[test]
+fn a_motion_preset_with_unnamed_parameters_keeps_them_by_their_place() {
+    // Scale (place 1) from 100 to 120, Uniform Scale (place 3) off, and one past what the preset format's Motion has
+    let params = r#"<Params Version="1">
+			<Param Index="1" ObjectRef="11"/>
+			<Param Index="3" ObjectRef="13"/>
+			<Param Index="7" ObjectRef="17"/>
+		</Params>"#;
+    let values = r#"<VideoComponentParam ObjectID="11">
+		<ParameterID>2</ParameterID>
+		<StartKeyframe>0,100.,0,0,0,0,0,0</StartKeyframe>
+		<Keyframes>0,100.,0,0,0,0,0,0;254016000000,120.,0,0,0,0,0,0;</Keyframes>
+	</VideoComponentParam>
+	<VideoComponentParam ObjectID="13">
+		<ParameterID>4</ParameterID>
+		<StartKeyframe>0,false,0,0,0,0,0,0</StartKeyframe>
+	</VideoComponentParam>
+	<VideoComponentParam ObjectID="17">
+		<ParameterID>8</ParameterID>
+		<StartKeyframe>0,true,0,0,0,0,0,0</StartKeyframe>
+	</VideoComponentParam>
+</PremiereData>"#;
+    let xml = SAMPLE_PRFPSET_XML
+        .replace("ae.adbe black and white", "AE.ADBE Motion")
+        .replace("<Component Version=\"6\">", &format!("<Component Version=\"6\">{params}"))
+        .replace("</PremiereData>", values);
+    let parsed = crate::presets::parse_file_detailed(xml.as_bytes()).expect("parse motion prfpset");
+    let motion = &parsed.presets[0].effects[0];
+    assert_eq!(motion.effect, "motion");
+    let scale: Vec<_> = motion.param("scale").unwrap().keyframes.iter().map(|k| k.value.as_f64().unwrap()).collect();
+    assert_eq!(scale, [100.0, 120.0], "{:?}", parsed.warnings);
+    assert_eq!(motion.param("uniform_scale").unwrap().value.as_bool(), Some(false));
+    assert!(motion.param(filmcraft_project::effect::MOTION_BLUR).is_none(), "no place stands for the motion blur");
+    let dropped: Vec<_> = parsed.warnings.iter().filter(|w| w.contains("parameter ")).collect();
+    assert!(dropped.len() == 1 && dropped[0].contains("parameter 8") && !dropped[0].contains("parameter 2"), "{dropped:?}");
+}
+
+#[test]
 fn import_collision_picks_suffixed_filename() {
     let dir = std::env::temp_dir().join(format!("filmcraft-import-collision-test-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
