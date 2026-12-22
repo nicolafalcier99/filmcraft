@@ -265,7 +265,8 @@ fn lossless_roundtrip_with_filmcraft_metadata() {
 }
 
 /// An OTIO written before the Hard Limiter had Link Channels holds a boost and a ceiling that were not played as they
-/// say; one written since is kept as it is.
+/// say, on a clip, a track or the Mix; one written since is kept as it is. The first versions wrote a clip's effects as
+/// the project file does, without the fields that hold nothing.
 #[test]
 fn a_limiter_of_an_old_file_comes_in_as_it_was_heard() {
     let (mut p, s) = project();
@@ -278,12 +279,34 @@ fn a_limiter_of_an_old_file_comes_in_as_it_was_heard() {
         }
         fx
     };
-    p.sequence_mut(s).unwrap().audio_tracks[0].items[0].effects.extend([limiter(true), limiter(false)]);
-    let (imp, _, _) = roundtrip(&p, s, Format::Otio, &ExportOptions::default());
-    let clip = &imp.project.sequence(only_seq(&imp)).unwrap().audio_tracks[0].items[0];
-    let levels: Vec<_> =
-        clip.effects.iter().filter(|e| e.effect == "hard_limiter").map(|e| ["boost", "max"].map(|id| e.param(id).unwrap().value.as_f64().unwrap())).collect();
-    assert_eq!(levels, [[0.0, -24.0], [-6.0, -30.0]]);
+    let limiters = [limiter(true), limiter(false)];
+    let sequence = p.sequence_mut(s).unwrap();
+    sequence.audio_tracks[0].items[0].effects.extend(limiters.clone());
+    sequence.audio_tracks[0].effects.extend(limiters.clone());
+    sequence.master_effects.extend(limiters);
+    let clip_effects = serde_json::to_value(&sequence.audio_tracks[0].items[0].effects).unwrap();
+    assert!(!clip_effects.to_string().contains("post_fader"));
+
+    let (_, text, _) = roundtrip(&p, s, Format::Otio, &ExportOptions::default());
+    let mut first_version: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let tracks = first_version["tracks"]["children"].as_array_mut().unwrap();
+    let audio = tracks.iter_mut().find(|t| t["kind"] == "Audio").unwrap();
+    let clip = audio["children"].as_array_mut().unwrap().iter_mut().find(|c| c["OTIO_SCHEMA"] == "Clip.2").unwrap();
+    clip["metadata"]["filmcraft"]["effects"] = clip_effects;
+
+    for text in [text, first_version.to_string()] {
+        let (imp, _) = import(text.as_bytes(), Format::Otio, None).unwrap();
+        let sequence = imp.project.sequence(only_seq(&imp)).unwrap();
+        let track = &sequence.audio_tracks[0];
+        for (place, effects) in [("clip", &track.items[0].effects), ("track", &track.effects), ("mix", &sequence.master_effects)] {
+            let levels: Vec<_> = effects
+                .iter()
+                .filter(|e| e.effect == "hard_limiter")
+                .map(|e| ["boost", "max"].map(|id| e.param(id).unwrap().value.as_f64().unwrap()))
+                .collect();
+            assert_eq!(levels, [[0.0, -24.0], [-6.0, -30.0]], "{place}");
+        }
+    }
 }
 
 #[test]
