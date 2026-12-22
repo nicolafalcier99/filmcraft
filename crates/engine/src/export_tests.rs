@@ -2410,6 +2410,58 @@ fn resolve_names_the_path_the_export_writes() {
     assert!(plain.get("versionNumber").is_none(), "{plain}");
 }
 
+/// A bin's exports are named by the app, so the setting puts a version ending on each of them too, `versionNumber`
+/// decides over it, and stills, which number their own files, get none from the setting and are refused when asked.
+#[test]
+fn a_bin_export_follows_the_version_number_setting() {
+    let dir = Scratch::new("version-bin");
+    std::fs::write(dir.path("Shot_r1.wav"), b"keep").unwrap();
+    let mut s = Session::default();
+    let bin = s.execute("file.newBin", json!({"name": "Shots"})).unwrap()["bin"].clone();
+    for _ in 0..2 {
+        s.execute("file.newBarsAndTone", json!({"bin": bin, "name": "Shot", "width": 64, "height": 36, "seconds": 0.125})).unwrap();
+    }
+    s.execute("prefs.set", json!({"key": "media.exportVersionNumber", "value": true})).unwrap();
+    let add = |s: &mut Session, extra: Value| {
+        let mut p = json!({"bin": bin, "path": dir.0, "format": "wav"});
+        for (k, v) in extra.as_object().unwrap() {
+            p[k] = v.clone();
+        }
+        s.execute("export.queue.addBin", p)
+    };
+    let versions = |added: &Value| -> Vec<(String, Option<u32>)> {
+        added["items"].as_array().unwrap().iter().map(|item| version_of(item["path"].as_str().unwrap())).collect()
+    };
+    let added = add(&mut s, json!({})).unwrap();
+    assert_eq!(versions(&added), [("Shot".to_string(), Some(2)), ("Shot".to_string(), Some(3))], "{added}");
+    assert_eq!(added["items"][1]["versionNumber"], json!(3), "{added}");
+    let ran = s.execute("export.queue.start", json!({"wait": true})).unwrap();
+    assert!(ran["items"].as_array().unwrap().iter().all(|item| item["status"] == "done"), "{ran}");
+    assert_eq!(files_in(&dir.0), ["Shot_r1.wav", "Shot_r2.wav", "Shot_r3.wav"]);
+    assert_eq!(std::fs::read(dir.path("Shot_r1.wav")).unwrap(), b"keep");
+
+    // a retry keeps the file that was written and takes the next number, not a name without one
+    let first = ran["items"][0]["id"].clone();
+    let retried = s.execute("export.queue.retry", json!({"id": first, "start": true, "wait": true})).unwrap();
+    assert_eq!((versions(&retried)[0].clone(), retried["items"][0]["versionNumber"].clone()), (("Shot".to_string(), Some(4)), json!(4)), "{retried}");
+    assert_eq!(retried["items"][0]["status"], "done", "{retried}");
+    s.execute("export.queue.clear", json!({"all": true})).unwrap();
+
+    let plain = add(&mut s, json!({"versionNumber": false})).unwrap();
+    assert!(versions(&plain).iter().all(|(_, number)| number.is_none()), "{plain}");
+    s.execute("export.queue.clear", json!({"all": true})).unwrap();
+    let stills = add(&mut s, json!({"format": "png"})).unwrap();
+    assert!(versions(&stills).iter().all(|(_, number)| number.is_none()), "{stills}");
+    s.execute("export.queue.clear", json!({"all": true})).unwrap();
+
+    // refused before anything is queued: stills, a number that is none, a typed number with a file or for two items
+    for extra in [json!({"format": "png", "versionNumber": true}), json!({"versionNumber": "x"}), json!({"versionNumber": 2}), json!({"versionNumber": 9})] {
+        let refused = add(&mut s, extra.clone());
+        assert!(refused.is_err(), "{extra}: {refused:?}");
+        assert_eq!(queue(&mut s), Vec::<Value>::new(), "{extra}");
+    }
+}
+
 /// Settings ▸ Media ▸ "Add version number to export file names": names the app picks itself (no
 /// `path`, or a `path` that is only a folder) get a version ending. A file path a command passes
 /// is used as it is, `versionNumber: false` wins, and an image sequence is left alone.
