@@ -748,3 +748,191 @@ fn a_preset_takes_the_shutter_as_it_has_it_while_the_setting_is_off() {
     set(&mut s, "timeline.motionBlurOnKeyframes", json!(false));
     assert!(!turn(&mut s, c).0);
 }
+
+/// Two keyframes of `param` at a third and two thirds of the clip, the playhead on the second one, and their media times.
+fn two_keys(s: &mut Session, c: u64, param: &str, values: [Value; 2]) -> [i64; 2] {
+    for (part, value) in [1.0, 2.0].into_iter().zip(values) {
+        let it = s.active_sequence().unwrap().find_item(ClipId(c)).unwrap().1;
+        let at = s.sequence_rate().snap(it.start + filmcraft_time::Tick((it.duration.0 as f64 * part / 3.0) as i64));
+        s.set_playhead(at);
+        s.execute("effects.setParam", json!({"clip": c, "effect": "motion", "param": param, "value": value, "time": at.0, "keyframe": true})).unwrap();
+    }
+    let times = effect(s, c, "motion").param(param).unwrap().key_times();
+    [times[0].0, times[1].0]
+}
+
+/// One edit of the clip `c`, as `(command, parameters)`, that makes it move; the function prepares the clip, still.
+type Begins = fn(&mut Session, u64) -> (&'static str, Value);
+
+/// Every command that writes keyframes of Motion, each as the edit with which a still clip begins to move.
+const WRITERS: [(&str, Begins); 24] = [
+    ("a value on the playhead's keyframe", |s, c| {
+        two_keys(s, c, "scale", [json!(100.0), json!(100.0)]);
+        ("effects.setParam", json!({"clip": c, "effect": "motion", "param": "scale", "value": 130.0}))
+    }),
+    ("a value on a keyframe beside the playhead's frame", |s, c| {
+        let [_, b] = two_keys(s, c, "scale", [json!(100.0), json!(100.0)]);
+        let beside = json!({"clip": c, "effect": "motion", "param": "scale", "mediaTime": b, "to": b - s.sequence_rate().frame_duration().0 / 5});
+        s.execute("effects.moveKeyframe", beside).unwrap();
+        ("effects.setParam", json!({"clip": c, "effect": "motion", "param": "scale", "value": 130.0}))
+    }),
+    ("a new keyframe with a value", |s, c| {
+        two_keys(s, c, "scale", [json!(100.0), json!(100.0)]);
+        let at = s.playhead() + s.sequence_rate().frame_duration();
+        ("effects.setParam", json!({"clip": c, "effect": "motion", "param": "scale", "value": 130.0, "keyframe": true, "time": at.0}))
+    }),
+    ("X alone", |s, c| {
+        two_keys(s, c, "position", [json!([10.0, 20.0]), json!([10.0, 20.0])]);
+        ("effects.setParam", json!({"clip": c, "effect": "motion", "param": "position.x", "value": 90.0}))
+    }),
+    ("Y alone of a separated point", |s, c| {
+        two_keys(s, c, "position", [json!([10.0, 20.0]), json!([10.0, 20.0])]);
+        let first = effect(s, c, "motion").param("position").unwrap().keyframes[0].time.0;
+        for value in [11.0, 10.0] {
+            let p = json!({"clip": c, "effect": "motion", "param": "position.x", "mediaTime": first, "value": value, "merge": true});
+            s.execute("effects.setKeyframe", p).unwrap();
+        }
+        ("effects.setParam", json!({"clip": c, "effect": "motion", "param": "position.y", "value": 90.0}))
+    }),
+    ("the keyframe button, with a value", |s, c| {
+        two_keys(s, c, "scale", [json!(100.0), json!(100.0)]);
+        s.set_playhead(s.playhead() + s.sequence_rate().frame_duration());
+        ("effects.addKeyframe", json!({"clip": c, "effect": "motion", "param": "scale", "value": 130.0}))
+    }),
+    ("the keyframe button, that removes a held keyframe", |s, c| {
+        held_before_another(s, c);
+        ("effects.addKeyframe", json!({"clip": c, "effect": "motion", "param": "scale"}))
+    }),
+    ("a keyframe deleted", |s, c| {
+        let [_, b] = held_before_another(s, c);
+        ("effects.deleteKeyframe", json!({"clip": c, "effect": "motion", "param": "scale", "mediaTime": b}))
+    }),
+    ("a list of keyframes deleted", |s, c| {
+        let [_, b] = held_before_another(s, c);
+        ("effects.deleteKeyframes", json!({"keyframes": [named(s, c, "scale", b)]}))
+    }),
+    ("a keyframe's value", |s, c| {
+        let [a, _] = two_keys(s, c, "rotation", [json!(0.0), json!(0.0)]);
+        ("effects.setKeyframe", json!({"clip": c, "effect": "motion", "param": "rotation", "mediaTime": a, "value": 20.0}))
+    }),
+    ("X of a keyframe", |s, c| {
+        let [a, _] = two_keys(s, c, "position", [json!([10.0, 20.0]), json!([10.0, 20.0])]);
+        ("effects.setKeyframe", json!({"clip": c, "effect": "motion", "param": "position.x", "mediaTime": a, "value": 90.0}))
+    }),
+    ("a limb pulled up between equal values", |s, c| limb(s, c, "scale", "out", "keep")),
+    ("a limb pulled up on its own", |s, c| limb(s, c, "scale", "in", "split")),
+    ("limbs put back in one line", |s, c| limb(s, c, "scale", "out", "join")),
+    ("a limb of Y", |s, c| limb(s, c, "position.y", "out", "keep")),
+    ("a keyframe moved", |s, c| {
+        let [a, b] = held_before_another(s, c);
+        ("effects.moveKeyframe", json!({"clip": c, "effect": "motion", "param": "scale", "mediaTime": b, "to": a - (b - a) / 2}))
+    }),
+    ("a list of keyframes moved", |s, c| {
+        let [a, b] = held_before_another(s, c);
+        let keys = json!([named(s, c, "scale", b)]);
+        ("effects.moveKeyframes", json!({"keyframes": keys, "delta": (a - b) / 2 * 3}))
+    }),
+    ("a list of keyframes copied", |s, c| {
+        let [a, b] = held_before_another(s, c);
+        ("effects.moveKeyframes", json!({"keyframes": [named(s, c, "scale", a)], "delta": (b - a) / 4 * 5, "copy": true}))
+    }),
+    ("the kind of a held keyframe", |s, c| {
+        let [a, _] = held(s, c);
+        ("effects.setInterpolation", json!({"clip": c, "effect": "motion", "param": "scale", "mediaTime": a, "interpolation": "bezier"}))
+    }),
+    ("the kind of a list of held keyframes", |s, c| {
+        let [a, _] = held(s, c);
+        ("effects.setInterpolation", json!({"keyframes": [named(s, c, "scale", a)], "interpolation": "bezier"}))
+    }),
+    ("a parameter reset", |s, c| {
+        two_keys(s, c, "scale", [json!(130.0), json!(130.0)]);
+        ("effects.resetParam", json!({"clip": c, "effect": "motion", "param": "scale"}))
+    }),
+    ("an effect reset", |s, c| {
+        two_keys(s, c, "scale", [json!(130.0), json!(130.0)]);
+        let index = effect_index(s, c, "motion");
+        ("effects.reset", json!({"clip": c, "index": index}))
+    }),
+    ("a nudge", |s, c| {
+        two_keys(s, c, "position", [json!([10.0, 20.0]), json!([10.0, 20.0])]);
+        s.execute("timeline.select", json!({"clips": [c]})).unwrap();
+        ("graphics.nudgeRight5", json!({}))
+    }),
+    ("an alignment", |s, c| {
+        two_keys(s, c, "position", [json!([10.0, 20.0]), json!([10.0, 20.0])]);
+        s.execute("timeline.select", json!({"clips": [c]})).unwrap();
+        ("graphics.alignFrame.left", json!({}))
+    }),
+];
+
+fn named(s: &Session, c: u64, param: &str, time: i64) -> Value {
+    json!({"clip": c, "effect": effect_index(s, c, "motion"), "param": param, "time": time})
+}
+
+/// Two keyframes of Scale with different values, the first one held: a jump, no move.
+fn held(s: &mut Session, c: u64) -> [i64; 2] {
+    let keys = two_keys(s, c, "scale", [json!(100.0), json!(100.0)]);
+    s.execute("effects.setInterpolation", json!({"clip": c, "effect": "motion", "param": "scale", "mediaTime": keys[0], "interpolation": "hold"})).unwrap();
+    s.execute("effects.setKeyframe", json!({"clip": c, "effect": "motion", "param": "scale", "mediaTime": keys[1], "value": 130.0})).unwrap();
+    keys
+}
+
+/// Two keyframes of one value, the second one held and followed by one of another value: a jump, no move, until
+/// nothing is held between the two values. The playhead stands on the held one.
+fn held_before_another(s: &mut Session, c: u64) -> [i64; 2] {
+    let [a, b] = two_keys(s, c, "scale", [json!(100.0), json!(100.0)]);
+    s.execute("effects.setInterpolation", json!({"clip": c, "effect": "motion", "param": "scale", "mediaTime": b, "interpolation": "hold"})).unwrap();
+    let later = s.playhead() + filmcraft_time::Tick((b - a) / 2);
+    s.execute("effects.setParam", json!({"clip": c, "effect": "motion", "param": "scale", "value": 130.0, "time": later.0, "keyframe": true})).unwrap();
+    [a, b]
+}
+
+/// A steep limb of the first or, going in, of the second of two equal keyframes.
+fn limb(s: &mut Session, c: u64, param: &str, side: &str, mode: &str) -> (&'static str, Value) {
+    let equal = if param == "scale" { json!(100.0) } else { json!([10.0, 20.0]) };
+    let keys = two_keys(s, c, param.split('.').next().unwrap(), [equal.clone(), equal]);
+    for t in keys {
+        s.execute("effects.setInterpolation", json!({"clip": c, "effect": "motion", "param": param, "mediaTime": t, "interpolation": "bezier"})).unwrap();
+    }
+    let at = keys[usize::from(side == "in")];
+    let handle = json!({"side": side, "length": (keys[1] - keys[0]) / 3, "slope": 40.0, "mode": mode});
+    ("effects.setKeyframe", json!({"clip": c, "effect": "motion", "param": param, "mediaTime": at, "handle": handle}))
+}
+
+#[test]
+fn every_command_that_writes_keyframes_turns_the_blur_on_when_it_begins_a_move() {
+    for (what, prepare) in WRITERS {
+        for on in [true, false] {
+            let mut s = demo();
+            set(&mut s, "timeline.motionBlurOnKeyframes", json!(on));
+            let c = still_clips(&s, 1)[0];
+            let (command, p) = prepare(&mut s, c);
+            assert!(!effect(&s, c, "motion").moves(), "{what}: still before");
+            assert_eq!(blur(&s, c), (None, None), "{what}: no blur before");
+            let (steps, before) = (s.history.undo.len(), s.project.clone());
+            s.execute(command, p).unwrap_or_else(|e| panic!("{what}: {e}"));
+            assert!(effect(&s, c, "motion").moves(), "{what}: moves after");
+            assert_eq!(blur(&s, c), if on { (Some(true), Some(180.0)) } else { (None, None) }, "{what}, with the setting {on}");
+            assert_eq!(s.history.undo.len(), steps + 1, "{what}: one step");
+            s.undo();
+            assert_eq!(s.project, before, "{what}: one undo takes both back");
+        }
+    }
+}
+
+/// X jumps while Y stands: linked, the two have one kind of keyframe, and what comes out is judged like any other edit.
+#[test]
+fn linking_x_and_y_turns_the_blur_on_where_it_begins_a_move() {
+    for hold in ["position.x", "position.y"] {
+        let mut s = demo();
+        let c = still_clips(&s, 1)[0];
+        let keys = two_keys(&mut s, c, "position", [json!([10.0, 20.0]), json!([10.0, 20.0])]);
+        for t in keys {
+            s.execute("effects.setInterpolation", json!({"clip": c, "effect": "motion", "param": hold, "mediaTime": t, "interpolation": "hold"})).unwrap();
+        }
+        s.execute("effects.setKeyframe", json!({"clip": c, "effect": "motion", "param": hold, "mediaTime": keys[1], "value": 90.0})).unwrap();
+        assert!(!effect(&s, c, "motion").moves(), "{hold}: a jump");
+        s.execute("effects.linkCoordinates", json!({"clip": c, "effect": "motion", "param": "position"})).unwrap();
+        assert_eq!(blur(&s, c).0.is_some(), effect(&s, c, "motion").moves(), "{hold}");
+    }
+}

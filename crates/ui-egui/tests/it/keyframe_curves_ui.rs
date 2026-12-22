@@ -344,3 +344,37 @@ fn a_linear_keyframe_gets_joined_limbs_when_it_becomes_bezier() {
     let (into, out) = d.limbs(clip, "rotation");
     assert!(into.slope > 0.0 && alike(into.slope, out.slope));
 }
+
+/// A clip whose keyframes all have one value stands still: a drag in the graph that makes it move turns its motion
+/// blur on in the same step, and Escape takes that back too.
+#[test]
+fn a_drag_that_begins_a_move_turns_the_motion_blur_on_in_its_step() {
+    let param = "rotation";
+    for part in ["handle", "keyframe"] {
+        let (mut d, clip) = Driver::demo();
+        d.animate(clip, param, [json!(40.0), json!(40.0), json!(40.0)]);
+        d.click("effectControls.motion.rotation.graphs");
+        d.pick(clip, param, ROTATION);
+        let blurs = |d: &Driver| d.item(clip).effect("motion").unwrap().motion_blurs();
+        let (before, undo) = (d.project(), d.undo_len());
+        let grab = |d: &mut Driver| {
+            let id = d.part(clip, param, ROTATION, part);
+            d.rect(&id).center()
+        };
+        let from = grab(&mut d);
+        d.press_drag(from, egui::vec2(0.0, -20.0), NONE);
+        assert!(blurs(&d), "{part}: on while it is dragged");
+        for pressed in [true, false] {
+            d.push(egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed, repeat: false, modifiers: NONE });
+            d.frames(1);
+        }
+        d.button(from + egui::vec2(0.0, -20.0), false, NONE);
+        assert_eq!((d.project() == before, d.undo_len()), (true, undo), "{part}: Escape restores it, blur and all");
+        let from = grab(&mut d);
+        d.drag(from, egui::vec2(0.0, -20.0), NONE);
+        assert!(blurs(&d), "{part}: on afterwards");
+        assert_eq!(d.undo_len(), undo + 1, "{part}: one step");
+        d.exec("edit.undo", json!({}));
+        assert!(d.project() == before, "{part}: one undo takes both back");
+    }
+}
