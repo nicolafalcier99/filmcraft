@@ -115,18 +115,29 @@ pub(crate) fn keep<T: Clone + Send + Sync + 'static>(app: &FilmcraftApp, ctx: &e
     }
 }
 
-/// The coordinate of a point that the control `id` does not change, for its `event`: `seen` as the drag began, through the
-/// whole drag. What the frame shows of it can move while a keyframe beside the frame takes the drag, and only the value
-/// from the start says that this one stays.
-pub(crate) fn other_coordinate<V>(ctx: &egui::Context, id: egui::Id, event: &EditEvent<V>, seen: f64) -> f64 {
+/// The coordinate of a point that the control `id` does not change, for its `event` with the playhead at `playhead`: `seen`
+/// as the drag came to that frame, as long as the playhead stays there. What the frame shows of it can move while a
+/// keyframe beside the frame takes the drag, and only the value from before says that this one stays. On another frame
+/// that value would be a change: there it is `seen` anew.
+pub(crate) fn other_coordinate<V>(ctx: &egui::Context, id: egui::Id, event: &EditEvent<V>, seen: f64, playhead: Tick) -> f64 {
     let id = id.with("other coordinate");
-    ctx.data_mut(|d| match event {
-        EditEvent::Begin { .. } => {
-            d.insert_temp(id, seen);
-            seen
+    ctx.data_mut(|d| {
+        let kept = d.get_temp::<(Tick, f64)>(id).filter(|(at, _)| *at == playhead).map(|(_, value)| value);
+        match event {
+            EditEvent::Begin { .. } => {
+                d.insert_temp(id, (playhead, seen));
+                seen
+            }
+            EditEvent::Update { .. } => {
+                let value = kept.unwrap_or(seen);
+                d.insert_temp(id, (playhead, value));
+                value
+            }
+            _ => {
+                d.remove::<(Tick, f64)>(id);
+                kept.unwrap_or(seen)
+            }
         }
-        EditEvent::Update { .. } => d.get_temp(id).unwrap_or(seen),
-        _ => d.remove_temp(id).unwrap_or(seen),
     })
 }
 

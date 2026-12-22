@@ -124,7 +124,7 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, target: &ParamTarg
                         .edit
                         .events;
                     for event in events {
-                        let other = other_coordinate(&ctx, field(axis), &event, other);
+                        let other = other_coordinate(&ctx, field(axis), &event, other, now.1);
                         let pair = |v| if axis == "x" { json!([v, other]) } else { json!([other, v]) };
                         drag(app, &ctx, field(axis), (target, pd.id), event.into(), |v| v.map(pair), json!([p.x, p.y]));
                     }

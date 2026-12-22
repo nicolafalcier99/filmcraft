@@ -469,6 +469,46 @@ fn a_drag_of_one_coordinate_keeps_the_other_one_where_the_keyframe_has_slopes() 
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// The sequence plays on while a field of X is dragged: Y, which moves by its own keyframes, gets none from the drag.
+#[test]
+fn a_drag_of_x_leaves_the_keyframes_of_y_while_the_playhead_moves() {
+    let properties_x = Control { id: "properties.motion.position.value.x", open: properties, ..*control("effectControls.motion.position.x") };
+    let mut wrong = Vec::new();
+    for control in CONTROLS.iter().filter(|c| c.id.ends_with("position.x")).chain([&properties_x]) {
+        let (mut d, clip) = Driver::keyed(control, 0);
+        let effect = d.item(clip).effects.iter().position(|e| e.effect == control.effect).unwrap();
+        let edit = d.app().session.edit_sequence("test", |q, _, _| {
+            let param = q.find_item_mut(ClipId(clip)).unwrap().1.effects[effect].param_mut("position").unwrap();
+            assert!(param.separate());
+            // X stands still past its last keyframe, Y goes on
+            let [x, y] = param.lanes_mut() else { panic!("X and Y") };
+            x.keyframes.truncate(1);
+            y.put_keyframe(y.keyframes[1].time + Tick(TICKS_PER_SECOND), ParamValue::Float(500.0));
+            Ok(())
+        });
+        edit.unwrap();
+        d.frames(2);
+        let lanes = |d: &Driver| d.param(clip, control).lanes().to_vec();
+        let (before, undo) = (lanes(&d), d.undo_len());
+        let (from, frame) = (d.grab(control), d.harness.state().session.sequence_rate().frame_duration());
+        d.push(egui::Event::PointerMoved(from));
+        d.button(from, true);
+        for i in 1..=6 {
+            d.push(egui::Event::PointerMoved(from + control.by * (i as f32 / 6.0)));
+            let next = d.harness.state().session.playhead() + frame;
+            d.app().session.set_playhead(next);
+            d.frames(1);
+        }
+        d.button(from + control.by, false);
+        d.frames(2);
+        let after = lanes(&d);
+        if after[1] != before[1] || after[0].keyframes.len() < 4 || d.undo_len() != undo + 1 {
+            wrong.push(format!("{}: X {:?}, Y {:?} from {:?}", control.id, after[0].keyframes, after[1].keyframes, before[1].keyframes));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 fn control(id: &str) -> &'static Control {
     CONTROLS.iter().find(|c| c.id == id).unwrap()
 }

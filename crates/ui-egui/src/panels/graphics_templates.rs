@@ -409,7 +409,7 @@ pub(crate) fn template_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip:
                                             .show(ui);
                                         for event in &out.edit.events {
                                             let value = event.value().copied().flatten().unwrap_or(seen);
-                                            let other = other_coordinate(&ctx, kept, event, other);
+                                            let other = other_coordinate(&ctx, kept, event, other, now.1);
                                             send!(kept, event, if axis == "x" { json!([value, other]) } else { json!([other, value]) });
                                         }
                                     }

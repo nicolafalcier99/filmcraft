@@ -268,8 +268,8 @@ impl Param {
 
     /// [`Self::set_at`] of a value seen at `shown`, in the keyframe `time` picks: X and Y can have one at other times. A
     /// coordinate of a point that is given as it is seen changes in no keyframe. What is seen depends on both coordinates
-    /// where the keyframes have slopes: through a drag of one, the other is given as the drag's start showed it
-    /// ([`Self::rewind_beside`]).
+    /// where the keyframes have slopes: through a drag of one, the other is given as it was seen when the drag came to
+    /// `shown` ([`Self::rewind_beside`]).
     pub fn set_each_at(&mut self, shown: Tick, value: ParamValue, time: impl Fn(&Param) -> Tick) {
         if self.is_separated() {
             let Some(point) = value.as_vec2() else { return };

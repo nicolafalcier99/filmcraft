@@ -271,7 +271,7 @@ impl Ctx<'_> {
                         .automation_key(format!("graphics.prop.{id}.{axis}"))
                         .show(ui);
                     for event in out.edit.events {
-                        let other = other_coordinate(ui.ctx(), control, &event, other);
+                        let other = other_coordinate(ui.ctx(), control, &event, other, self.now.1);
                         let as_point = |value: Option<f64>| {
                             let value = value.unwrap_or(current);
                             if axis == "x" { json!([value, other]) } else { json!([other, value]) }
