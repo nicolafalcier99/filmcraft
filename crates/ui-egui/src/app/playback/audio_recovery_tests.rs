@@ -509,3 +509,129 @@ fn playback_gives_the_scrub_device_back_before_it_opens_its_stream() {
     assert!(!app.scrub.is_open(), "the scrub stream counts as closed");
     app.stop();
 }
+
+/// Bluetooth headphones: the clock stands at 0 while they wake.
+struct Waking(Arc<AtomicBool>);
+
+impl AudioOut for Waking {
+    fn start(&mut self, _: Box<dyn FnMut(&mut [f32], usize) + Send>) -> Result<u32, String> {
+        Ok(48_000)
+    }
+    fn stop(&mut self) {}
+    fn sample_rate(&self) -> u32 {
+        48_000
+    }
+    fn played_frames(&self) -> Option<u64> {
+        Some(0)
+    }
+    fn waking(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
+    }
+}
+
+/// Playback waits for waking headphones, however long they take; once awake, a clock that stands
+/// still is a stall as before.
+#[test]
+fn playback_waits_for_headphones_to_wake() {
+    let mut session = Session::default();
+    session.execute("file.openDemoProject", json!({})).unwrap();
+    let ctx = egui::Context::default();
+    let mut app = FilmcraftApp::new(session, &egui::Context::default());
+    let waking = Arc::new(AtomicBool::new(true));
+    app.audio = Some(Box::new(Waking(waking.clone())));
+    app.set_now_for_test(10.0);
+    app.play(1.0);
+    app.end_preroll(10.0);
+    let start = app.session.playhead();
+    let step = |app: &mut FilmcraftApp, now: f64| {
+        app.set_now_for_test(now);
+        let mut output = ctx.run_ui(egui::RawInput { time: Some(now), ..Default::default() }, |ui| app.advance_playback(ui.ctx()));
+        output.textures_delta.clear();
+    };
+    for now in [10.1, 10.2, 11.0, 11.5] {
+        step(&mut app, now);
+        assert!(app.playback.audio_clock, "waking is not a stall ({now})");
+        assert_eq!((app.session.playhead(), app.shown_playhead()), (start, start), "the picture waits with the sound ({now})");
+    }
+    waking.store(false, Ordering::Relaxed);
+    step(&mut app, 11.6);
+    assert!(app.playback.audio_clock);
+    step(&mut app, 11.5 + AUDIO_STALL_S + 0.1);
+    assert!(!app.playback.audio_clock, "a device that never plays still gives up its clock");
+    app.stop();
+}
+
+/// The Source monitor waits for waking headphones too.
+#[test]
+fn source_playback_waits_for_headphones_to_wake() {
+    let mut session = Session::default();
+    session.execute("file.openDemoProject", json!({})).unwrap();
+    let sequence = session.state.active_sequence.unwrap();
+    session.execute("source.open", json!({"item": sequence.0})).unwrap();
+    let ctx = egui::Context::default();
+    let mut app = FilmcraftApp::new(session, &egui::Context::default());
+    app.audio = Some(Box::new(Waking(Arc::new(AtomicBool::new(true)))));
+    app.set_now_for_test(10.0);
+    app.shuttle_source(1.0).unwrap();
+    for now in [10.0, 10.5, 11.5] {
+        app.set_now_for_test(now);
+        let mut output = ctx.run_ui(egui::RawInput { time: Some(now), ..Default::default() }, |ui| app.advance_source_playback(ui.ctx()));
+        output.textures_delta.clear();
+        assert!(app.source_playback.clock.audio_clock, "waking is not a stall ({now})");
+    }
+    app.stop_source();
+}
+
+/// A microphone that counts how often its capture starts over.
+struct Microphone(Arc<AtomicUsize>);
+
+impl filmcraft_engine::voiceover::AudioInput for Microphone {
+    fn devices(&self) -> Vec<String> {
+        vec!["Microphone".into()]
+    }
+    fn channels(&self, _: &str) -> u16 {
+        1
+    }
+    fn start(&mut self, _: &str, sample_rate: u32) -> Result<filmcraft_engine::voiceover::InputFormat, String> {
+        Ok(filmcraft_engine::voiceover::InputFormat { sample_rate, channels: 1 })
+    }
+    fn read(&mut self, frames: usize) -> Vec<Vec<f32>> {
+        vec![vec![0.0; frames]]
+    }
+    fn discard(&mut self) {
+        self.0.fetch_add(1, Ordering::Relaxed);
+    }
+    fn stop(&mut self) {}
+}
+
+/// A voice-over captures from where the sound starts: what the microphone took while the
+/// headphones woke is dropped, or the take would land late.
+#[test]
+fn a_voice_over_captures_from_when_the_headphones_are_awake() {
+    let mut session = Session::default();
+    session.execute("file.openDemoProject", json!({})).unwrap();
+    let discards = Arc::new(AtomicUsize::new(0));
+    session.voiceover.input = Some(Box::new(Microphone(discards.clone())));
+    session.execute("audio.voiceover.start", json!({})).unwrap();
+    let ctx = egui::Context::default();
+    let mut app = FilmcraftApp::new(session, &egui::Context::default());
+    let waking = Arc::new(AtomicBool::new(true));
+    app.audio = Some(Box::new(Waking(waking.clone())));
+    app.set_now_for_test(10.0);
+    app.play(1.0);
+    app.end_preroll(10.0);
+    let synced = discards.load(Ordering::Relaxed);
+    let step = |app: &mut FilmcraftApp, now: f64| {
+        app.set_now_for_test(now);
+        let mut output = ctx.run_ui(egui::RawInput { time: Some(now), ..Default::default() }, |ui| app.advance_playback(ui.ctx()));
+        output.textures_delta.clear();
+    };
+    step(&mut app, 10.4);
+    assert_eq!(discards.load(Ordering::Relaxed), synced);
+    waking.store(false, Ordering::Relaxed);
+    step(&mut app, 10.8);
+    step(&mut app, 10.9);
+    assert_eq!(discards.load(Ordering::Relaxed), synced + 1, "the capture starts over once, with the sound");
+    app.session.execute("audio.voiceover.stop", json!({"discard": true})).unwrap();
+    app.stop();
+}

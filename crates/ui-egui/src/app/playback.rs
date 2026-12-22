@@ -73,6 +73,7 @@ impl FilmcraftApp {
         self.playback.anchor_time = now;
         self.playback.anchor_tick = self.session.playhead();
         self.playback.audio_seen = (0, now);
+        self.playback.audio_waking = false;
         self.start_audio(now);
         // Export preview is read-only: never arm editing/recording passes from its transport.
         if self.ui.mode != state::Mode::Export {
@@ -262,6 +263,20 @@ impl FilmcraftApp {
         Tick::from_seconds_f64(next)
     }
 
+    /// Holds playback while the output wakes its device (see [`crate::AudioOut::waking`]).
+    fn wait_for_device(&mut self, now: f64) {
+        let waking = self.playback.audio_clock && self.audio.as_ref().is_some_and(|a| a.waking());
+        if waking {
+            // waiting for the headphones is no stall, and the drawn playhead waits with the clock
+            self.playback.audio_seen.1 = now;
+            self.playback.smooth_playhead = None;
+        } else if self.playback.audio_waking {
+            // what the microphone took meanwhile lies before the first sound
+            panels::voiceover::on_play(self);
+        }
+        self.playback.audio_waking = waking;
+    }
+
     /// Advance the Program playhead only while playing; owns preroll completion, audio-clock anchoring, output retry and the fallback to wall time when audio
     /// is lost or stalls.
     pub(crate) fn advance_playback(&mut self, ctx: &egui::Context) {
@@ -332,6 +347,7 @@ impl FilmcraftApp {
             log::warn!("audio output lost its playback clock; playing without sound");
             self.ui.status = tl!("Audio output failed: playing without sound (check Settings > Audio Hardware)").into();
         }
+        self.wait_for_device(now);
         if let Some((f, sr)) = reading {
             if f != self.playback.audio_seen.0 {
                 self.playback.audio_seen = (f, now);
