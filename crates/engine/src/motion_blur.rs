@@ -169,7 +169,13 @@ pub(crate) fn switch_on_animated(s: &mut Session, p: &Value) -> Result<Value> {
         }
         open
     } else {
-        unlocked_effect_targets(s, &picked)?.iter().filter_map(|c| q.find_item(*c)).map(|(_, it)| it).filter(moves).collect()
+        let moving = |clips: &[ClipId]| -> Vec<&TrackItem> { clips.iter().filter_map(|c| q.find_item(*c)).map(|(_, it)| it).filter(moves).collect() };
+        let open = moving(&unlocked_effect_targets(s, &picked)?);
+        // the clips on locked tracks are left out: where one of them is what moves, the lock is the reason
+        if open.is_empty() && !moving(&picked).is_empty() {
+            return Err(filmcraft_edit::EditError::Locked.into());
+        }
+        open
     };
     if clips.is_empty() {
         let none = if all { "no clip in this sequence has keyframes that move it" } else { "no selected clip has keyframes that move it" };

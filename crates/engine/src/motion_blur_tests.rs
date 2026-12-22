@@ -252,6 +252,34 @@ fn the_command_refuses_what_it_cannot_blur() {
 }
 
 #[test]
+fn the_command_names_the_lock_when_it_is_what_keeps_the_moving_clip_out() {
+    const CMD: &str = "clip.motionBlurOn";
+    let (mut s, ids) = moving_clips();
+    let still = still_clips(&s, 1)[0];
+    let q = s.active_sequence().unwrap();
+    let sound = q.audio_tracks.iter().flat_map(|t| &t.items).next().unwrap().id.0;
+    let (track, other) =
+        (q.video_tracks[0].id, q.video_tracks.iter().skip(1).flat_map(|t| &t.items).find(|it| !it.effects.iter().any(EffectInstance::moves)).unwrap().id.0);
+    s.edit_sequence("lock", |q, _, _| {
+        q.video_tracks.iter_mut().find(|t| t.id == track).unwrap().locked = true;
+        Ok(())
+    })
+    .unwrap();
+    let before = s.project.clone();
+    for with in [other, sound] {
+        let error = s.execute(CMD, json!({"clips": [ids[0], with]})).unwrap_err();
+        assert!(matches!(error, crate::EngineError::Edit(filmcraft_edit::EditError::Locked)), "{error}");
+        s.execute("timeline.select", json!({"clips": [ids[0], with]})).unwrap();
+        let error = s.execute(CMD, json!({})).unwrap_err();
+        assert!(matches!(error, crate::EngineError::Edit(filmcraft_edit::EditError::Locked)), "selected: {error}");
+        // the lock is not the reason where the locked clip does not move either
+        let error = s.execute(CMD, json!({"clips": [still, with]})).unwrap_err().to_string();
+        assert!(error.contains("keyframes"), "{error}");
+    }
+    assert_eq!(s.project, before);
+}
+
+#[test]
 fn pasted_and_removed_attributes_take_the_blur_along() {
     let (mut s, ids) = moving_clips();
     set(&mut s, "timeline.motionBlurOnKeyframes", json!(true));
