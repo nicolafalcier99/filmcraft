@@ -1,5 +1,6 @@
 //! Inline value and velocity graphs for an effect parameter.
 
+use craft::behavior::EditEvent;
 use craft::timeline::ui::{
     Cell, DragEvent, GraphCurve, GraphEditor, GraphKey, GraphKeyMove, GraphLayout, GraphMode, GraphRange, GraphResize, GraphScale, HandleMove, HandleSide,
     KeyframeId,
@@ -208,7 +209,11 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, cell: Cell, at: Pa
     let vmax = velocity.iter().filter(|v| v.is_finite()).fold(1e-6_f64, |a, v| a.max(v.abs())) * 1.15;
     let mut range = app.ui.graph_ranges.get(&range_key).copied().unwrap_or_default();
     range.mode = if speed { GraphMode::Speed } else { GraphMode::Value };
-    let mut height = GraphResize::height(ui, range.mode, app.ui.graph_heights[usize::from(speed)]);
+    // The graphs of a kind have one height. While a grip is dragged the new one is its own graph's alone: the graphs above
+    // would push the grip away from the pointer.
+    let dragged = egui::Id::unique("effect controls graph height");
+    let own = ui.data(|d| d.get_temp::<(String, f32)>(dragged)).filter(|(graph, _)| *graph == range_key).map(|(_, height)| height);
+    let mut height = GraphResize::height(ui, range.mode, own.unwrap_or(app.ui.graph_heights[usize::from(speed)]));
     if cell == Cell::DetailList {
         // The graph's scale beside it: its name and the legend of its curves, and the ends of its range.
         let scale = if speed {
@@ -301,12 +306,21 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, cell: Cell, at: Pa
             .show(ui);
         let grip = format!("effectControls.{}.graph.{}", pd.id, if speed { "velocityHeight" } else { "height" });
         let resized = GraphResize::new(tl!("Graph Height"), Bind::bound(&mut height)).automation_key(grip).show(ui);
-        // Escape puts the height back, which is no value the drag proposes
-        (output, resized.events.iter().any(|event| event.landed().is_some()))
+        (output, resized.events)
     });
     let Some((output, resized)) = shown.inner else { return };
-    if resized {
-        app.ui.graph_heights[usize::from(speed)] = height;
+    for event in &resized {
+        match event {
+            EditEvent::Update { .. } => {
+                ui.data_mut(|d| d.insert_temp(dragged, (range_key.clone(), height)));
+            }
+            EditEvent::Begin { .. } => {}
+            // it ended: an Escape leaves the graphs as they were
+            _ => ui.data_mut(|d| d.remove::<(String, f32)>(dragged)),
+        }
+        if matches!(event, EditEvent::Commit { .. } | EditEvent::Set { .. }) {
+            app.ui.graph_heights[usize::from(speed)] = height;
+        }
     }
     app.ui.graph_ranges.insert(range_key, range);
     if !speed {

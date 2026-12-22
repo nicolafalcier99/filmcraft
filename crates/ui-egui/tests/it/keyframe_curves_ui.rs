@@ -15,7 +15,16 @@ const NONE: egui::Modifiers = egui::Modifiers::NONE;
 impl Driver {
     /// The demo project with its first video clip selected and Effect Controls showing.
     fn demo() -> (Self, u64) {
-        let mut d = Driver::open(demo_session(), with_shots(builder().with_step_dt(1.0 / 60.0)));
+        Self::demo_with(builder())
+    }
+
+    /// [`Self::demo`] in a window of `size`.
+    fn demo_in(size: egui::Vec2) -> (Self, u64) {
+        Self::demo_with(builder().with_size(size))
+    }
+
+    fn demo_with(builder: egui_kittest::HarnessBuilder<filmcraft_ui_egui::FilmcraftApp>) -> (Self, u64) {
+        let mut d = Driver::open(demo_session(), with_shots(builder.with_step_dt(1.0 / 60.0)));
         let clip = d.exec("sequence.inspect", json!({}))["video"][0]["items"][0]["clip"].as_u64().unwrap();
         d.exec("timeline.select", json!({"clips": [clip]}));
         d.ok("ui.panel.show", json!({"panel": "EffectControls"}));
@@ -606,12 +615,42 @@ fn a_graph_can_be_made_taller_and_stays_so() {
     let grip = d.rect("effectControls.scale.graph.height").center();
     let kept = d.harness.state().ui.graph_heights;
     d.press_drag(grip, egui::vec2(0.0, 40.0), NONE);
-    assert_ne!(d.harness.state().ui.graph_heights, kept, "the premise: it follows");
+    assert!(d.rect("effectControls.scale.graph").height() > other + 30.0, "the premise: it follows");
     d.push(egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: NONE });
     d.frames(1);
     d.button(grip + egui::vec2(0.0, 40.0), false, NONE);
     d.frames(2);
     assert_eq!(d.harness.state().ui.graph_heights, kept);
+    assert!((d.rect("effectControls.scale.graph").height() - other).abs() < 1.0);
+}
+
+/// With two graphs of a kind open, a drag of the lower one's grip makes only that graph taller, so the grip stays under
+/// the pointer; let go, the graphs of the kind have one height again.
+#[test]
+fn the_grip_stays_at_the_pointer_with_a_graph_above_it() {
+    // tall enough for every graph of both at once
+    let (mut d, clip) = Driver::demo_in(egui::vec2(1600.0, 2400.0));
+    for param in ["scale", "rotation"] {
+        d.animate(clip, param, [json!(50.0), json!(80.0), json!(100.0)]);
+        d.click(&format!("effectControls.motion.{param}.graphs"));
+    }
+    let grips = |d: &mut Driver| ["scale", "rotation"].map(|param| d.rect(&format!("effectControls.{param}.graph.height")).center());
+    let before = grips(&mut d);
+    let from = before[1];
+    let went = |d: &mut Driver| [0, 1].map(|i| grips(d)[i].y - before[i].y);
+    let near = |a: [f32; 2], b: [f32; 2]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 2.0);
+    for escape in [true, false] {
+        d.press_drag(from, egui::vec2(0.0, 60.0), NONE);
+        assert!(near(went(&mut d), [0.0, 60.0]), "during the drag: {:?}", went(&mut d));
+        if escape {
+            d.push(egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: NONE });
+            d.frames(1);
+        }
+        d.button(from + egui::vec2(0.0, 60.0), false, NONE);
+        d.frames(2);
+        let after = if escape { [0.0, 0.0] } else { [60.0, 120.0] };
+        assert!(near(went(&mut d), after), "escape {escape}, after it: {:?}", went(&mut d));
+    }
 }
 
 /// A new keyframe is Linear and has no limbs; made Bezier it is smooth.
