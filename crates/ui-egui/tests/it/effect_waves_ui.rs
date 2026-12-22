@@ -334,6 +334,53 @@ fn at_a_close_zoom_the_samples_are_those_after_the_effects() {
     assert!((d.swing(clip) - near).abs() < 1e-3, "and back");
 }
 
+/// A clip replaced by another item gets that item's wave, also after Generate Audio Waveform read the item again.
+#[test]
+fn a_replaced_clip_gets_the_wave_of_its_new_item() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut d, item) = Driver::with_sound(&dir, 4.0, |i| tone(i, 100.0));
+    let clip = d.place(&item, "A1", 0.0);
+    d.view(0.0, 5.0);
+    d.apply(clip, "lowpass", &[("cutoff", 600.0)]);
+    d.settle();
+    assert!(loudest(&d.wave(clip).unwrap()) > 0.4, "the premise: a low tone passes");
+    let high = dir.path().join("high.wav");
+    let samples: Vec<f32> = (0..4 * SR).map(|i| tone(i, 8_000.0)).flat_map(|v| [v, v]).collect();
+    std::fs::write(&high, filmcraft_engine::previews::write_wav_f32(&samples, SR as u32)).unwrap();
+    let other = d.exec("file.import", json!({"paths": [high]}))["items"][0].clone();
+    d.exec("clip.replaceFromBin", json!({"clips": [clip], "item": other}));
+    assert_eq!(json!(d.item(clip).item.0), other, "the premise");
+    d.settle();
+    let first = d.wave(clip).expect("a wave of the new item");
+    assert!(loudest(&first[50..]) < 0.1, "a high one does not");
+    d.exec("clip.generateAudioWaveform", json!({"items": [other]}));
+    d.settle();
+    assert_eq!(d.wave(clip), Some(first), "made again");
+}
+
+/// An edit inside a nested sequence makes one new wave of the nest's clip.
+#[test]
+fn an_edit_inside_a_nest_makes_one_new_wave() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut d, item) = Driver::with_sound(&dir, 4.0, |i| tone(i, 100.0));
+    let inner = d.place(&item, "A1", 0.0);
+    d.exec("timeline.select", json!({"clips": [inner]}));
+    d.exec("clip.nest", json!({"name": "Inner"}));
+    let nest = d.app().session.active_sequence().unwrap().audio_tracks.iter().flat_map(|t| &t.items).next().expect("the nest").clone();
+    d.view(0.0, 5.0);
+    d.apply(nest.id.0, "lowpass", &[("cutoff", 600.0)]);
+    d.settle();
+    let (jobs, before) = (d.jobs(), loudest(&d.wave(nest.id.0).unwrap()));
+    let edit = |p: &mut filmcraft_project::Project, _: &mut _| {
+        p.sequence_mut(nest.item).unwrap().audio_tracks.iter_mut().flat_map(|t| &mut t.items).for_each(|it| it.gain_db = -12.0);
+        Ok(())
+    };
+    d.app().session.edit("Audio Gain", edit).unwrap();
+    d.settle();
+    assert_eq!(d.jobs(), jobs + 1);
+    assert!(loudest(&d.wave(nest.id.0).unwrap()) < 0.5 * before, "quieter");
+}
+
 /// The switch is on at first and in a set-up saved before it was there, and one that was turned off stays off.
 #[test]
 fn the_switch_is_kept_and_on_in_older_settings() {

@@ -432,7 +432,7 @@ pub fn process(item: &TrackItem, a0: i64, n: usize, sr: u32, read: &dyn Fn(i64, 
 }
 
 /// [`process`] for a reader that keeps its chain to itself: a read that starts where the last one ended goes on with
-/// `own`, any other starts a new chain. The chains the mixer shares are neither used nor pushed out.
+/// `own`, any other starts a new chain. The item's chains the mixer shares are neither used nor pushed out.
 pub(crate) fn process_own(own: &mut Option<Chain>, item: &TrackItem, a0: i64, n: usize, sr: u32, read: &dyn Fn(i64, usize) -> Vec<Vec<f32>>) -> Vec<Vec<f32>> {
     let width = read(a0, 0).len().max(1);
     let (out, chain) = advance(own.take().filter(|c| c.next_out == a0), item, a0, n, sr, width, read);

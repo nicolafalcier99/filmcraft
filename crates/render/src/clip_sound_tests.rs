@@ -1,10 +1,10 @@
 //! The sound a clip's waveform is drawn from is the sound the mixer plays of the clip.
 
-use filmcraft_project::{AudioChannels, EffectInstance, ItemId, ParamValue, TrackItem, find_effect};
-use filmcraft_time::{TICKS_PER_SECOND, Tick};
+use filmcraft_project::{AudioChannels, EffectInstance, ParamValue, TrackItem, TrackKind, find_effect};
+use filmcraft_time::{FrameRate, TICKS_PER_SECOND, Tick, TimeRange};
 
 use crate::audio_fx::shapes_sound;
-use crate::clip_sound::{ClipSound, sound_key};
+use crate::clip_sound::{ClipSound, same_sound, sound_key};
 use crate::mixer_tests::support::{Rig, SR, kf, noise};
 
 fn tone(i: i64, hz: f64) -> f32 {
@@ -68,8 +68,35 @@ fn a_low_pass_lowers_a_high_tone_and_leaves_a_low_one() {
     assert!((low - 0.5).abs() < 0.02, "100 Hz is as it was: {low}");
 }
 
-/// Trimmed, retimed and reversed, through effects with and without memory and latency: sample for sample what comes out
-/// of the mixer, however the two cut their reads.
+/// The rig's clip in a sequence of its own, which a clip of another one plays from half a second in: 2 s at 2.5 s.
+fn nested(signal: fn(i64, usize) -> f32) -> Rig {
+    let mut r = Rig::new(&[signal]);
+    let settings = r.p.sequence(r.seq).unwrap().settings.clone();
+    let outer = r.p.new_sequence("outer", settings, 0, 1, None);
+    let range = TimeRange::new(seconds(0.5), seconds(2.0));
+    let nest = r.p.make_track_item(r.seq, TrackKind::Audio, seconds(2.5), range, FrameRate::FPS_24).unwrap();
+    clip(&mut r).effects.push(effect("distortion", &[]));
+    r.seq = outer;
+    r.track(0).items.push(nest);
+    r
+}
+
+/// The wave's samples are those the mixer plays, however the two cut their reads.
+fn drawn_as_played(r: &Rig, what: &str) {
+    let first = (2.5 * SR as f64) as i64;
+    let played = r.mix_cut(first, 2 * SR as usize, &[512, 1_000, 37], None);
+    let drawn = read(r, 30_000);
+    assert_eq!(drawn.len(), 2);
+    assert!(loudest(&played[0]) > 0.01, "{what} is heard");
+    for (played, drawn) in played.iter().zip(&drawn) {
+        assert_eq!(played.len(), drawn.len());
+        let off = played.iter().zip(drawn).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+        assert!(off < 1e-4, "{what}: {off} off");
+    }
+}
+
+/// Trimmed, retimed and reversed, through effects with and without memory and latency, a file's sound and a nested
+/// sequence's: sample for sample what comes out of the mixer.
 #[test]
 fn it_is_what_the_mixer_plays_of_the_clip() {
     let chains: [&[(&str, &[(&str, f64)])]; 7] = [
@@ -92,18 +119,36 @@ fn it_is_what_the_mixer_plays_of_the_clip() {
             let it = clip(&mut r);
             (it.speed, it.reverse, it.maintain_pitch) = (speed, reverse, maintain_pitch);
             it.effects.extend(chain.iter().map(|(id, params)| effect(id, params)));
-            let first = (2.5 * SR as f64) as i64;
-            let played = r.mix_cut(first, 2 * SR as usize, &[512, 1_000, 37], None);
-            let drawn = read(&r, 30_000);
-            assert_eq!(drawn.len(), 2);
-            assert!(loudest(&played[0]) > 0.01, "{chain:?} is heard");
-            for (played, drawn) in played.iter().zip(&drawn) {
-                assert_eq!(played.len(), drawn.len());
-                let off = played.iter().zip(drawn).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
-                assert!(off < 1e-4, "{chain:?} at speed {speed}, reversed {reverse}, pitch kept {maintain_pitch}: {off} off");
-            }
+            drawn_as_played(&r, &format!("{chain:?} at speed {speed}, reversed {reverse}, pitch kept {maintain_pitch}"));
         }
     }
+    let mut r = nested(noise);
+    let dry = read(&r, 30_000);
+    clip(&mut r).effects.push(effect("lowpass", &[("cutoff", 1_200.0)]));
+    assert!(loudest(&read(&r, 30_000)[0]) < 0.7 * loudest(&dry[0]), "the premise: the low-pass on the nest is heard");
+    drawn_as_played(&r, "a nest with a low-pass");
+}
+
+/// While a clip plays, a waveform job reads on from the very sample the mixer needs next: the mixer still finds its own
+/// running effects there, and plays the same samples as without the job.
+#[test]
+fn a_read_for_the_waveform_leaves_the_playing_clips_effects_alone() {
+    let (first, half) = ((2.5 * SR as f64) as i64, SR);
+    let played = |disturbed: bool| {
+        let mut r = trimmed(noise);
+        // its sweep goes on from where it was started, so a chain started again sounds other
+        clip(&mut r).effects.push(effect("phaser", &[]));
+        let id = clip(&mut r).id;
+        r.mix(first, half as usize);
+        if disturbed {
+            let mut sound = ClipSound::of(&r.p, r.seq, id, &r.map).unwrap();
+            assert!(loudest(&sound.read(half, 10_000).unwrap()[0]) > 0.01);
+        }
+        r.mix(first + half, 10_000)
+    };
+    let (alone, disturbed) = (played(false), played(true));
+    assert!(loudest(&alone[0]) > 0.01);
+    assert!(alone == disturbed, "the mixer had to start its effects again");
 }
 
 /// An effect that hands its sound out late does not shift the wave: a click stays at its time.
@@ -184,8 +229,10 @@ type Change = fn(&mut TrackItem);
 fn the_key_follows_the_sound_and_not_the_clips_place_or_gains() {
     let mut r = trimmed(noise);
     clip(&mut r).effects.extend([effect("lowpass", &[]), effect("distortion", &[])]);
-    let key = |r: &Rig, seq: ItemId| sound_key(&r.p, seq, r.p.sequence(seq).unwrap().audio_tracks[0].items[0].id).unwrap();
-    let before = key(&r, r.seq);
+    let key = |r: &mut Rig| sound_key(SR as u32, 2, clip(r));
+    let before = key(&mut r);
+    assert_ne!(sound_key(44_100, 2, clip(&mut r)), before, "another rate");
+    assert_ne!(sound_key(SR as u32, 6, clip(&mut r)), before, "a 5.1 track");
     let same: [(&str, Change); 5] = [
         ("moved", |it| it.start = seconds(7.0)),
         ("gain", |it| it.gain_db = -4.0),
@@ -213,7 +260,8 @@ fn the_key_follows_the_sound_and_not_the_clips_place_or_gains() {
     let stored = clip(&mut r).clone();
     let mut changed = |change: Change| {
         change(clip(&mut r));
-        let now = key(&r, r.seq);
+        let now = key(&mut r);
+        assert_eq!(same_sound(&stored, clip(&mut r)), now == before, "told apart without the key as well");
         *clip(&mut r) = stored.clone();
         now
     };

@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use craft::host::queue::Priority;
 use filmcraft_project::{ClipId, TrackItem};
-use filmcraft_render::clip_sound::{ClipSound, sound_key};
+use filmcraft_render::clip_sound::{ClipSound, same_sound, sound_key};
 use filmcraft_time::Tick;
 
 use super::waveforms::{Lane, Peaks, Repaint, grid_peaks};
@@ -79,9 +79,12 @@ pub(super) struct Shown<'a> {
 
 /// What is known of a clip that was painted.
 struct Watch {
-    item: ItemId,
-    /// The session revision `sound` was worked out for: working it out goes through every effect value.
+    /// The clip `sound` was worked out for, the session revision it was last compared at, and the rate and width of its
+    /// track then.
+    clip: TrackItem,
     revision: u64,
+    played: (u32, usize),
+    /// The key of what the clip plays through its effects: working it out goes through every effect value.
     sound: u64,
     /// The key of the clip's sound now, and the time it has been that since.
     key: u64,
@@ -140,7 +143,7 @@ impl EffectWaves {
     pub(super) fn forget(&mut self, item: ItemId) {
         let watched = self.watched.get_mut().unwrap_or_else(|e| e.into_inner());
         if let Some(queue) = self.lane.existing() {
-            queue.reprioritize(|clip, priority| watched.get(clip).is_none_or(|watch| watch.item != item).then_some(priority));
+            queue.reprioritize(|clip, priority| watched.get(clip).is_none_or(|watch| watch.clip.item != item).then_some(priority));
             while let Some(done) = queue.try_recv() {
                 if let Some(wave) = done.result {
                     self.shown.insert(done.key, wave);
@@ -148,7 +151,7 @@ impl EffectWaves {
             }
         }
         self.shown.retain(|_, wave| wave.clip.item != item);
-        watched.retain(|_, watch| watch.item != item);
+        watched.retain(|_, watch| watch.clip.item != item);
     }
 
     /// The peaks on show of `clip` after its effects.
@@ -168,15 +171,22 @@ impl EffectWaves {
         self.lane.idle() && watched.iter().all(|(clip, watch)| watch.sent == Some(watch.key) || shown(clip, watch.key))
     }
 
-    /// The wave to paint of `it`, a clip of `sequence` with effects that shape its sound, sending the job that makes a new
-    /// one when its sound changed and has settled. `ctx` is what the finished job wakes.
-    pub(super) fn request(&self, app: &FilmcraftApp, ctx: &egui::Context, sequence: ItemId, it: &TrackItem) -> Option<Shown<'_>> {
+    /// The wave to paint of `it`, a clip with effects that shape its sound, sending the job that makes a new one when its
+    /// sound changed and has settled. `sequence` is the one it is in, with the rate and width (channels) its track plays
+    /// at; `ctx` is what the finished job wakes.
+    pub(super) fn request(&self, app: &FilmcraftApp, ctx: &egui::Context, (sequence, played): (ItemId, (u32, usize)), it: &TrackItem) -> Option<Shown<'_>> {
         let queue = self.lane.existing()?;
         let project = &app.session.project;
         let (now, revision) = (ctx.input(|i| i.time), app.session.revision);
         let mut watched = self.watched.lock().unwrap_or_else(|e| e.into_inner());
-        let known = watched.get(&it.id).filter(|watch| watch.revision == revision).map(|watch| watch.sound);
-        let sound = known.or_else(|| sound_key(project, sequence, it.id))?;
+        // Replaced by another item: nothing known of the old one holds, and its job makes a sound the clip no longer has.
+        if watched.get(&it.id).is_some_and(|watch| watch.clip.item != it.item) {
+            watched.remove(&it.id);
+            queue.reprioritize(|clip, priority| (*clip != it.id).then_some(priority));
+        }
+        let same = |watch: &&Watch| watch.revision == revision || (watch.played == played && same_sound(&watch.clip, it));
+        let known = watched.get(&it.id).filter(same).map(|watch| watch.sound);
+        let sound = known.unwrap_or_else(|| sound_key(played.0, played.1, it));
         let nested = project.sequence(it.item).is_some();
         let inside = if nested { app.tl.peaks.sequence_content(app, it.item) } else { app.tl.peaks.source_generation(app, it.item) };
         let key = {
@@ -186,8 +196,20 @@ impl EffectWaves {
             h.finish()
         };
         // a clip seen for the first time has nothing to wait out
-        let watch = watched.entry(it.id).or_insert(Watch { item: it.item, revision, sound, key, since: f64::NEG_INFINITY, sent: None, asked: self.pass });
-        (watch.revision, watch.sound, watch.asked) = (revision, sound, self.pass);
+        let watch = watched.entry(it.id).or_insert_with(|| Watch {
+            clip: it.clone(),
+            revision,
+            played,
+            sound,
+            key,
+            since: f64::NEG_INFINITY,
+            sent: None,
+            asked: self.pass,
+        });
+        if known.is_none() {
+            (watch.clip, watch.played, watch.sound) = (it.clone(), played, sound);
+        }
+        (watch.revision, watch.asked) = (revision, self.pass);
         if watch.key != key {
             (watch.key, watch.since) = (key, now);
             // the job on its way makes a sound the clip no longer has
@@ -195,7 +217,7 @@ impl EffectWaves {
                 queue.reprioritize(|clip, priority| (*clip != it.id).then_some(priority));
             }
         }
-        let have = self.shown.get(&it.id).or_else(|| self.shown.values().find(|wave| wave.has_sound_of(it)));
+        let have = self.shown.get(&it.id).filter(|wave| wave.clip.item == it.item).or_else(|| self.shown.values().find(|wave| wave.has_sound_of(it)));
         let shown = have.map(|wave| Shown { wave, current: wave.key == key && wave.clip.id == it.id });
         if shown.is_some_and(|shown| shown.current) || watch.sent == Some(key) {
             return shown;
@@ -291,7 +313,7 @@ mod tests {
             waves.shown.insert(ClipId(id), wave(TrackItem { id: ClipId(id), ..it.clone() }, 1_000));
         }
         let one = waves.shown[&ClipId(0)].peaks.bytes();
-        let watch = Watch { item: it.item, revision: 0, sound: 0, key: 1, since: 0.0, sent: None, asked: 1 };
+        let watch = Watch { clip: it.clone(), revision: 0, played: (48_000, 2), sound: 0, key: 1, since: 0.0, sent: None, asked: 1 };
         waves.watched.get_mut().unwrap().insert(ClipId(2), watch);
         waves.pump_to(&ctx, 2 * one);
         assert_eq!(waves.shown.len(), 2);

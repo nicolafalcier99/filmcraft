@@ -5,8 +5,9 @@
 //! those gains after every effect, wherever Volume stands in the rack, so a painter multiplies them in and a change of
 //! Volume needs no new sound.
 //!
-//! A reader keeps its effect chain to itself, so drawing a waveform neither takes nor pushes out the chain of a
-//! clip that plays.
+//! A reader keeps the chain of the clip's own effects to itself, so drawing a waveform neither takes nor pushes out the
+//! chain a playing clip goes on with. The clips inside a nested sequence are mixed as the mixer does it, through the
+//! chains all readers share: reading a nest while it plays can make the effects in it settle again.
 
 use filmcraft_audio_dsp::channels as chans;
 use filmcraft_project::{ClipId, ItemId, Project, TrackItem};
@@ -73,7 +74,7 @@ impl<'a> ClipSound<'a> {
 
     /// `frames` samples from sample `start` of the clip, of each channel the clip's own sound is on (on a 5.1 track a
     /// mono clip is on the centre alone); silent before the clip and past its end. A read that starts where the last one
-    /// ended goes on with the running effects, any other lets them settle first, as playback started there does.
+    /// ended goes on with the clip's running effects, any other lets them settle first, as playback started there does.
     /// `None` when the clip has no sound to read.
     pub fn read(&mut self, start: i64, frames: usize) -> Option<Vec<Vec<f32>>> {
         let mut out = vec![vec![0.0f32; frames]; self.carriers.len()];
@@ -97,22 +98,30 @@ impl<'a> ClipSound<'a> {
     }
 }
 
-/// A key that changes when the sound a [`ClipSound`] of the clip reads does: with its effects and their settings, what it
-/// plays of its item and how, and the rate and channels it is played at. It stays the same when the clip moves, and with
-/// its gain, Volume, Channel Volume and Panner. A change inside the item itself (a file read again, an edit in a
-/// nested sequence) is not in it.
-pub fn sound_key(project: &Project, sequence: ItemId, clip: ClipId) -> Option<u64> {
-    let seq = project.sequence(sequence)?;
-    let (track, it) = seq.find_item(clip)?;
-    let effects: Vec<_> = it
-        .effects
-        .iter()
-        .filter(|e| e.enabled && (crate::audio_fx::supported(&e.effect) || e.effect == crate::remix::EFFECT))
-        .map(|e| (&e.effect, &e.params))
-        .collect();
+/// The effects of a clip that make its sound another one, with their settings.
+fn shaping(it: &TrackItem) -> impl Iterator<Item = (&String, &std::collections::BTreeMap<String, filmcraft_project::Param>)> {
+    let shapes = |e: &&filmcraft_project::EffectInstance| e.enabled && (crate::audio_fx::supported(&e.effect) || e.effect == crate::remix::EFFECT);
+    it.effects.iter().filter(shapes).map(|e| (&e.effect, &e.params))
+}
+
+/// What a clip plays of its item, and how.
+fn played(it: &TrackItem) -> impl PartialEq + serde::Serialize + '_ {
+    let part = (it.source_in, it.duration, it.speed, it.reverse, it.maintain_pitch, it.frame_hold);
+    ((it.item, it.audio_stream, &it.source_channels, &it.multicam), part)
+}
+
+/// A key that changes when the sound a [`ClipSound`] of clip `it` reads does: with its effects and their settings, what
+/// it plays of its item and how, and the `rate` and `width` (channels) of the track it is played at. It stays the same
+/// when the clip moves, and with its gain, Volume, Channel Volume and Panner. A change inside the item itself (a file read
+/// again, an edit in a nested sequence) is not in it.
+pub fn sound_key(rate: u32, width: usize, it: &TrackItem) -> u64 {
     let mut h = crate::preview::Fnv128::new();
-    h.json(&(seq.settings.sample_rate, crate::mixer::width_of(seq.track(track)?.channels), effects));
-    h.json(&(it.item, it.audio_stream, &it.source_channels, &it.multicam));
-    h.json(&(it.source_in, it.duration, it.speed, it.reverse, it.maintain_pitch, it.frame_hold));
-    Some((h.0 ^ (h.0 >> 64)) as u64)
+    h.json(&(rate, width, shaping(it).collect::<Vec<_>>()));
+    h.json(&played(it));
+    (h.0 ^ (h.0 >> 64)) as u64
+}
+
+/// Whether [`sound_key`] is the same for two clips at one rate and width, told without writing out their effects.
+pub fn same_sound(a: &TrackItem, b: &TrackItem) -> bool {
+    played(a) == played(b) && shaping(a).eq(shaping(b))
 }
