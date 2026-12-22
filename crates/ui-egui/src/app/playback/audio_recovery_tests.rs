@@ -4,7 +4,7 @@ use filmcraft_engine::Session;
 use serde_json::json;
 use std::sync::{
     Arc,
-    atomic::{AtomicBool, AtomicUsize, Ordering},
+    atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
 };
 
 struct Device {
@@ -634,4 +634,145 @@ fn a_voice_over_captures_from_when_the_headphones_are_awake() {
     assert_eq!(discards.load(Ordering::Relaxed), synced + 1, "the capture starts over once, with the sound");
     app.session.execute("audio.voiceover.stop", json!({"discard": true})).unwrap();
     app.stop();
+}
+
+/// Bluetooth headphones whose output can fail, and whose clock starts over with each stream.
+#[derive(Default)]
+struct Headset {
+    waking: AtomicBool,
+    lost: AtomicBool,
+    played: AtomicU64,
+}
+
+impl AudioOut for Arc<Headset> {
+    fn start(&mut self, _: Box<dyn FnMut(&mut [f32], usize) + Send>) -> Result<u32, String> {
+        self.played.store(0, Ordering::Relaxed);
+        self.lost.store(false, Ordering::Relaxed);
+        Ok(48_000)
+    }
+    fn stop(&mut self) {}
+    fn sample_rate(&self) -> u32 {
+        48_000
+    }
+    fn played_frames(&self) -> Option<u64> {
+        (!self.lost.load(Ordering::Relaxed)).then(|| self.played.load(Ordering::Relaxed))
+    }
+    fn waking(&self) -> bool {
+        self.waking.load(Ordering::Relaxed)
+    }
+}
+
+/// A voice-over take from time 0 that plays on a [`Headset`] since the host time 10 s.
+struct Take {
+    app: FilmcraftApp,
+    ctx: egui::Context,
+    headset: Arc<Headset>,
+    discards: Arc<AtomicUsize>,
+}
+
+impl Take {
+    fn start(waking: bool) -> Self {
+        let mut session = Session::default();
+        session.execute("file.openDemoProject", json!({})).unwrap();
+        let discards = Arc::new(AtomicUsize::new(0));
+        session.voiceover.input = Some(Box::new(Microphone(discards.clone())));
+        session.set_playhead(Tick::ZERO);
+        session.execute("audio.voiceover.start", json!({})).unwrap();
+        let mut app = FilmcraftApp::new(session, &egui::Context::default());
+        let headset = Arc::new(Headset::default());
+        headset.waking.store(waking, Ordering::Relaxed);
+        app.audio = Some(Box::new(headset.clone()));
+        app.set_now_for_test(10.0);
+        app.play(1.0);
+        app.end_preroll(10.0);
+        Self { app, ctx: egui::Context::default(), headset, discards }
+    }
+
+    fn step(&mut self, now: f64) {
+        self.app.set_now_for_test(now);
+        let mut output = self.ctx.run_ui(egui::RawInput { time: Some(now), ..Default::default() }, |ui| self.app.advance_playback(ui.ctx()));
+        output.textures_delta.clear();
+    }
+
+    /// The microphone runs on whatever the output does, so the playhead has to be where it is
+    /// (each change of the clock may cost the part of a frame the playhead does not show).
+    fn assert_in_step(&mut self, now: f64) {
+        self.step(now);
+        let (shown, wall) = (self.app.session.playhead().seconds(), now - 10.0);
+        assert!((shown - wall).abs() < 0.2, "at {now} the playhead shows {shown}, the microphone is at {wall}");
+    }
+
+    fn discards(&self) -> usize {
+        self.discards.load(Ordering::Relaxed)
+    }
+
+    fn end(mut self) {
+        self.app.session.execute("audio.voiceover.stop", json!({"discard": true})).unwrap();
+        self.app.stop();
+    }
+}
+
+/// Headphones that fail in the middle of a take and wake again on the retry: what was said is
+/// kept, and the timeline runs on with the microphone, not with the headphones.
+#[test]
+fn headphones_that_wake_in_the_middle_of_a_take_keep_it() {
+    let mut take = Take::start(false);
+    let synced = take.discards();
+    take.headset.played.store(48_000, Ordering::Relaxed);
+    take.assert_in_step(11.0);
+    take.headset.lost.store(true, Ordering::Relaxed);
+    take.step(11.01);
+    assert!(!take.app.playback.audio_clock, "premise: the output is lost");
+    take.assert_in_step(11.0 + AUDIO_RETRY_S);
+    take.headset.waking.store(true, Ordering::Relaxed);
+    for now in [11.02, 11.4, 11.8] {
+        take.assert_in_step(now + AUDIO_RETRY_S);
+        assert!(take.app.playback.audio_clock, "the retry opened the headphones, and waking is no stall");
+    }
+    take.headset.waking.store(false, Ordering::Relaxed);
+    take.assert_in_step(11.9 + AUDIO_RETRY_S);
+    take.headset.played.store(48_000, Ordering::Relaxed);
+    take.assert_in_step(12.9 + AUDIO_RETRY_S);
+    assert!(take.app.playback.audio_clock, "the sound is back");
+    assert_eq!(take.discards(), synced, "nothing that was recorded is dropped");
+    take.end();
+}
+
+/// The same when the output restarts its stream by itself after a gap: the clock stood still
+/// since the last sample, the microphone did not.
+#[test]
+fn a_restarted_stream_that_wakes_the_headphones_does_not_shift_the_take() {
+    let mut take = Take::start(false);
+    let synced = take.discards();
+    take.headset.played.store(48_000, Ordering::Relaxed);
+    take.assert_in_step(11.0);
+    take.headset.waking.store(true, Ordering::Relaxed);
+    take.assert_in_step(11.6);
+    take.assert_in_step(12.3);
+    take.headset.waking.store(false, Ordering::Relaxed);
+    take.assert_in_step(12.4);
+    assert!(take.app.playback.audio_clock);
+    assert_eq!(take.discards(), synced, "nothing that was recorded is dropped");
+    take.end();
+}
+
+/// Headphones that fail while they wake for the first time: the capture starts over when the
+/// timeline starts to move, and never again.
+#[test]
+fn headphones_lost_while_they_wake_start_the_capture_over_only_once() {
+    let mut take = Take::start(true);
+    let synced = take.discards();
+    take.step(10.4);
+    assert_eq!((take.app.session.playhead(), take.discards()), (Tick::ZERO, synced), "premise: the picture waits");
+    take.headset.lost.store(true, Ordering::Relaxed);
+    take.step(10.5);
+    assert_eq!(take.discards(), synced + 1, "playback goes on from here without sound");
+    // the last frame before the retry, and the retry
+    take.step(10.49 + AUDIO_RETRY_S);
+    take.step(10.5 + AUDIO_RETRY_S);
+    take.headset.waking.store(false, Ordering::Relaxed);
+    take.step(11.3 + AUDIO_RETRY_S);
+    assert!(take.app.session.playhead().seconds() > AUDIO_RETRY_S, "the playhead ran on while the headphones woke again");
+    assert_eq!(take.discards(), synced + 1, "the second wake drops nothing");
+    take.end();
 }

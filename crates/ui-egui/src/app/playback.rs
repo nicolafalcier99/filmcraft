@@ -73,7 +73,7 @@ impl FilmcraftApp {
         self.playback.anchor_time = now;
         self.playback.anchor_tick = self.session.playhead();
         self.playback.audio_seen = (0, now);
-        self.playback.audio_waking = false;
+        self.playback.audio_first_wake = false;
         self.start_audio(now);
         // Export preview is read-only: never arm editing/recording passes from its transport.
         if self.ui.mode != state::Mode::Export {
@@ -87,6 +87,7 @@ impl FilmcraftApp {
             // voice-over: the capture starts with the audio clock
             panels::voiceover::on_play(self);
         }
+        self.playback.audio_first_wake = self.playback.audio_clock && self.audio.as_ref().is_some_and(|a| a.waking());
     }
 
     /// Play the last Text to Speech preview (`Session::tts_preview`) on the audio output, stopping
@@ -151,6 +152,8 @@ impl FilmcraftApp {
         }
         self.scrub.device_stopped();
         self.playback.audio_clock = false;
+        self.playback.audio_first_wake = false;
+        self.playback.audio_behind = false;
         self.playback.audio_retry_at = 0.0;
         if self.session.mixrec.active() {
             let t = self.session.playhead();
@@ -195,9 +198,12 @@ impl FilmcraftApp {
         }
     }
 
+    /// Open the output at the clock's anchor, which the caller has set.
     pub(super) fn start_audio(&mut self, now: f64) {
+        self.end_first_wake();
+        self.playback.audio_behind = false;
         let Some(seq_id) = self.session.state.active_sequence else { return };
-        let start_tick = self.session.playhead();
+        let start_tick = self.playback.anchor_tick;
         self.release_scrub_output();
         let Some(a) = self.audio.as_mut() else { return };
         let sr = a.sample_rate();
@@ -263,18 +269,53 @@ impl FilmcraftApp {
         Tick::from_seconds_f64(next)
     }
 
-    /// Holds playback while the output wakes its device (see [`crate::AudioOut::waking`]).
+    /// What playback does while the output wakes its device (see [`crate::AudioOut::waking`]): at
+    /// the start of a play the picture waits with the sound. In the middle of a voice-over take the
+    /// microphone does not wait, so the timeline runs on with the wall clock and the sound comes in
+    /// where it got to.
     fn wait_for_device(&mut self, now: f64) {
-        let waking = self.playback.audio_clock && self.audio.as_ref().is_some_and(|a| a.waking());
-        if waking {
+        let Some(audio) = self.audio.as_mut().filter(|a| self.playback.audio_clock && a.played_frames().is_some()) else { return };
+        let waking = audio.waking();
+        if self.playback.audio_behind {
+            if waking {
+                self.playback.audio_seen.1 = now;
+            } else {
+                self.playback.anchor_tick += Tick::from_seconds_f64((now - self.playback.anchor_time) * self.playback.speed);
+                self.playback.anchor_time = now;
+                self.playback.audio_seen = (0, now);
+                self.start_audio(now);
+            }
+        } else if waking && !self.playback.audio_first_wake && self.session.voiceover.recording() {
+            // the wall clock takes over from when the audio clock last moved
+            let (played, at) = self.playback.audio_seen;
+            let played = played as f64 / f64::from(audio.sample_rate().max(1));
+            self.playback.anchor_tick += Tick::from_seconds_f64(played * self.playback.speed);
+            self.playback.anchor_time = at;
+            self.playback.audio_seen = (0, now);
+            // silence wakes the device: the mix of this stream would come in late
+            match audio.start(Box::new(|buf, _| buf.fill(0.0))) {
+                Ok(_) => self.playback.audio_behind = true,
+                Err(e) => {
+                    log::warn!("audio output unavailable: {e}");
+                    self.playback.audio_clock = false;
+                    self.playback.audio_retry_at = now + AUDIO_RETRY_S;
+                }
+            }
+        } else if waking {
             // waiting for the headphones is no stall, and the drawn playhead waits with the clock
             self.playback.audio_seen.1 = now;
             self.playback.smooth_playhead = None;
-        } else if self.playback.audio_waking {
-            // what the microphone took meanwhile lies before the first sound
+        } else {
+            self.end_first_wake();
+        }
+    }
+
+    /// The timeline starts to move after it waited for the output's device: a voice-over captures
+    /// from here, because what the microphone took meanwhile lies before the first sound.
+    fn end_first_wake(&mut self) {
+        if std::mem::take(&mut self.playback.audio_first_wake) {
             panels::voiceover::on_play(self);
         }
-        self.playback.audio_waking = waking;
     }
 
     /// Advance the Program playhead only while playing; owns preroll completion, audio-clock anchoring, output retry and the fallback to wall time when audio
@@ -333,6 +374,7 @@ impl FilmcraftApp {
         {
             audio.recover();
         }
+        self.wait_for_device(now);
         let reading = if self.playback.audio_clock { self.audio.as_ref().and_then(|a| a.played_frames().map(|f| (f, a.sample_rate()))) } else { None };
         if self.playback.audio_clock && reading.is_none() {
             // A device error relinquishes its clock immediately. Resume from the displayed
@@ -340,14 +382,15 @@ impl FilmcraftApp {
             self.playback.anchor_tick = self.session.playhead();
             self.playback.anchor_time = now;
             self.playback.audio_clock = false;
+            self.playback.audio_behind = false;
             self.playback.audio_retry_at = now + AUDIO_RETRY_S;
+            self.end_first_wake();
             if let Some(audio) = self.audio.as_mut() {
                 audio.stop();
             }
             log::warn!("audio output lost its playback clock; playing without sound");
             self.ui.status = tl!("Audio output failed: playing without sound (check Settings > Audio Hardware)").into();
         }
-        self.wait_for_device(now);
         if let Some((f, sr)) = reading {
             if f != self.playback.audio_seen.0 {
                 self.playback.audio_seen = (f, now);
@@ -366,7 +409,7 @@ impl FilmcraftApp {
             }
         }
         let elapsed = match reading {
-            Some((f, sr)) if self.playback.audio_clock && sr > 0 => f as f64 / sr as f64,
+            Some((f, sr)) if self.playback.audio_clock && !self.playback.audio_behind && sr > 0 => f as f64 / sr as f64,
             _ => now - self.playback.anchor_time,
         };
         let t = self.playback.anchor_tick + Tick::from_seconds_f64(elapsed * self.playback.speed);
