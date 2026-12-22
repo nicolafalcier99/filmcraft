@@ -134,10 +134,17 @@ fn rows(app: &FilmcraftApp) -> Vec<Row> {
     }
     // `WindowMenuRows` draws check rows into a `Ui` rather than giving model rows, so the bar's panel rows are
     // plain commands whose check state is the command's (`menus::state_of`: open or not).
-    for p in PanelKind::ALL {
-        let label = menus::panel_menu_label(p);
-        rows.push(Row::new(&["Window"], menus::panel_command_id(p).as_str(), translate(label)).english(label));
-    }
+    // The panels are listed A to Z by the label shown (Nick, 2026-12-22), in the language of the menu.
+    let mut panels: Vec<(String, Row)> = PanelKind::ALL
+        .into_iter()
+        .map(|p| {
+            let label = menus::panel_menu_label(p);
+            let shown = translate(label);
+            (shown.to_lowercase(), Row::new(&["Window"], menus::panel_command_id(p).as_str(), shown).english(label))
+        })
+        .collect();
+    panels.sort_by(|a, b| a.0.cmp(&b.0));
+    rows.extend(panels.into_iter().map(|(_, row)| row));
     // Window ▸ Workspaces: every workspace, then the layout commands the command table gave.
     let workspaces = crate::panels::workspaces::workspace_rows(app);
     let actions = rows.iter().position(|r| r.path == ["Window", "Workspaces"]).unwrap_or(rows.len());
@@ -417,6 +424,23 @@ mod tests {
         let editing = position(&|it: &Item| it.english.as_deref().unwrap_or(&it.label) == "Editing");
         let reset = position(&|it: &Item| it.command.id == "window.workspace.reset");
         assert!(matches!((editing, reset), (Some(e), Some(r)) if e < r), "workspaces come before the layout commands: {editing:?} {reset:?}");
+    }
+
+    /// Window lists its panels A to Z by the label shown, so a panel is found by its name; a panel
+    /// added later lands in its place instead of at the end.
+    #[test]
+    fn window_menu_lists_the_panels_alphabetically() {
+        let _english = crate::i18n::English::hold();
+        let bar = build(&default_app());
+        let labels: Vec<String> = rows(&bar, &["Window"])
+            .iter()
+            .filter_map(|n| match n {
+                Node::Item(it) if it.command.id.starts_with("window.panel.") => Some(it.label.to_lowercase()),
+                _ => None,
+            })
+            .collect();
+        assert!(labels.len() >= crate::dock::PanelKind::ALL.len(), "the premise: every panel has a row: {labels:?}");
+        assert!(labels.is_sorted(), "Window panels are not A to Z: {labels:?}");
     }
 
     /// Edit ▸ Label rows carry the colour Settings ▸ Labels gives the label now; other Edit rows
