@@ -225,10 +225,13 @@ mod on_unix {
 
     static NO_PS: Once = Once::new();
 
-    /// The helper under a path of this test's own.
+    /// The helper under a path of this test's own. On macOS a file of its own too: the system checks a program as it
+    /// starts, may look it up under any of its names, and kills it when that name went with another test's folder.
+    /// Elsewhere a second name will do, and a copy could still be open for writing in a process forked meanwhile, which
+    /// refuses its start.
     fn own_copy(helper: &Path, scratch: &Scratch) -> PathBuf {
         let own = scratch.dir.join("fake_helper_of_this_test");
-        if std::fs::hard_link(helper, &own).is_err() {
+        if cfg!(target_os = "macos") || std::fs::hard_link(helper, &own).is_err() {
             std::fs::copy(helper, &own).unwrap();
         }
         own
