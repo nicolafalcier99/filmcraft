@@ -220,10 +220,13 @@ pub(crate) fn open_add(app: &mut FilmcraftApp, ctx: &egui::Context, for_: ColorF
         ColorFor::Label(_) => None,
     };
     let host = super::dialogs::host(ctx);
-    // A marker's editor starts from the colour its dialog shows: its custom colour, else its label's.
+    // A marker's editor starts from the colour its dialog shows: its custom colour, else its label's marker colour.
+    let light = super::labels::light_marks(app);
     let seed = parent
         .and_then(|id| host.with(|h| h.get_by_id::<craft::timeline::ui::MarkerDialog>(id).map(|d| (d.draft_value().custom, d.draft_value().color))))
-        .and_then(|(custom, color)| custom.or_else(|| super::labels::label_of(color).map(|label| app.session.prefs.labels.rgb(label))))
+        .and_then(|(custom, color)| {
+            custom.or_else(|| super::labels::label_of(color).map(|label| if light { label.marker_rgb_light() } else { label.marker_rgb() }))
+        })
         .unwrap_or([128, 128, 128]);
     let dialog = AddCustomColorDialog {
         project: app.session.project_instance.clone(),

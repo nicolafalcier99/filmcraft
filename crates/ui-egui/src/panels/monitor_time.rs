@@ -51,7 +51,10 @@ pub(crate) fn strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, ctx
         monitor::runtime_mut(app, which).range = None;
     }
     let owner = super::marker_properties::Owner::current(app, which == Which::Source);
-    let markers = owner.and_then(|o| o.details(app)).map(|(_, _, _, m)| m).unwrap_or_default();
+    let details = owner.and_then(|o| o.details(app));
+    // The owner's frames, which `markers.edit` counts lengths in: the strip may count samples.
+    let marker_rate = details.as_ref().map_or(ctx.rate, |d| d.1);
+    let markers = details.map(|d| d.3).unwrap_or_default();
     let shown: Vec<_> = markers
         .iter()
         .map(|m| craft::timeline::Marker {
@@ -166,7 +169,10 @@ pub(crate) fn strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, ctx
             let mut params = owner.params();
             params["marker"] = json!(span.id.0);
             params["time"] = json!(start.0);
-            params["durationFrames"] = json!(ctx.rate.frame_at(span.duration));
+            // a length the drag left alone is not sent: one between two frames stays as it is
+            if !markers.iter().any(|m| m.id.0 == span.id.0 && m.duration == span.duration) {
+                params["durationFrames"] = json!(marker_rate.frame_at(span.duration));
+            }
             exec(app, "markers.edit", params);
         }
         if let Some(id) = output.context {
@@ -359,8 +365,10 @@ fn range_event(
                         params["in"] = json!(draft.preview.start.0);
                     }
                     if edge != RangeEdge::In {
-                        // the stored Out counts a frame of the clip, also while the strip counts samples
-                        params["out"] = json!(draft.preview.end().0.saturating_sub(view.rate.frame_duration().0).max(view.start.0));
+                        // the stored Out counts a frame of the clip, also while the strip counts samples; an Out in the
+                        // first frame then lies before the clip's start, as the O key stores it
+                        let out = draft.preview.end().0.saturating_sub(view.rate.frame_duration().0);
+                        params["out"] = json!(if ctx.rate == view.rate { out.max(view.start.0) } else { out });
                     }
                     if let Err(error) = app.session.execute("project.setMarks", params) {
                         app.ui.status = error.to_string();

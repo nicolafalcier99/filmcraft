@@ -404,6 +404,19 @@ fn custom_marker_color_adds_the_shown_color_without_an_edit() {
     assert_eq!(marker(&mut d), before, "and does not edit the marker");
 }
 
+/// Markers have colours of their own: the editor opens on the one the marker shows, not on the clip label's.
+#[test]
+fn custom_marker_color_starts_from_the_marker_colour_not_the_label_colour() {
+    let mut d = Driver::demo();
+    d.app().session.prefs.labels.colors.get_mut("yellow").unwrap().color = "#112233".into();
+    d.exec("markers.clearAll", json!({}));
+    let id = d.exec("markers.add", json!({"frame":30,"color":"Yellow"}))["marker"].as_u64().unwrap();
+    d.right_marker(id, false);
+    d.click("timeline.markerMenu.properties");
+    d.click("markerProperties.addColor");
+    assert_eq!(color_dialog_value(&d), filmcraft_project::HexColor(filmcraft_project::Label::Yellow.marker_rgb()));
+}
+
 #[test]
 fn custom_marker_properties_preserve_presets_and_commit_once() {
     let mut d = Driver::demo();

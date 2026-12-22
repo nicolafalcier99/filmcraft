@@ -181,12 +181,14 @@ pub(crate) fn route(s: &mut Session, id: &str, p: &Value) -> Result<Option<Value
             s.execute("project.setMarks", marks)?;
         }
         "markers.goNext" | "markers.goPrev" => {
-            // compared by frame: a marker between two frames stands on the frame the playhead lands on
-            let f = view.rate.frame_at(cursor);
+            // compared on the grid the playhead lands on (frames, or samples): a marker between two of its steps
+            // stands on the one before it
+            let grid = crate::clip_ops::source_sample_grid(s, item).unwrap_or(view.rate);
+            let f = grid.frame_at(cursor);
             let time = if id.ends_with("Next") {
-                view.markers.iter().map(|m| m.start).filter(|t| view.rate.frame_at(*t) > f).min()
+                view.markers.iter().map(|m| m.start).filter(|t| grid.frame_at(*t) > f).min()
             } else {
-                view.markers.iter().map(|m| m.start).filter(|t| view.rate.frame_at(*t) < f).max()
+                view.markers.iter().map(|m| m.start).filter(|t| grid.frame_at(*t) < f).max()
             };
             if let Some(t) = time {
                 s.execute("source.setPlayhead", json!({"time":t.0}))?;
@@ -230,13 +232,14 @@ pub(crate) fn route(s: &mut Session, id: &str, p: &Value) -> Result<Option<Value
             return Ok(Some(json!({"marker":marker.0})));
         }
         "markers.clearCurrent" | "markers.clearAll" => {
+            let grid = crate::clip_ops::source_sample_grid(s, item).unwrap_or(view.rate);
             s.edit("Clear Source Markers", |pr, _| {
                 let list = marker_list(pr, view.media)?;
                 if id.ends_with("All") {
                     list.clear();
                 } else {
-                    let f = view.rate.frame_at(cursor);
-                    list.retain(|m| view.rate.frame_at(m.start) != f);
+                    let f = grid.frame_at(cursor);
+                    list.retain(|m| grid.frame_at(m.start) != f);
                 }
                 Ok(())
             })?;
@@ -440,6 +443,28 @@ mod tests {
         let left = source_view(&s, ItemId(5)).unwrap().markers;
         assert_eq!(left.len() + 1, markers.len(), "Clear Selected Marker removes the marker on the playhead's frame");
         assert!(left.iter().all(|m| rate.frame_at(m.start) != rate.frame_at(s.state.source_playhead)));
+
+        // a sound-only source counts in samples: two markers inside one frame are two places
+        s.execute("source.open", json!({"item":11})).unwrap();
+        let item = s.state.source_item.unwrap();
+        let rate = source_view(&s, item).unwrap().rate;
+        let grid = crate::clip_ops::source_sample_grid(&s, item).expect("a sound-only source counts in samples");
+        let first = grid.snap(rate.tick_of(24) + Tick(rate.frame_duration().0 / 4));
+        let second = grid.snap(rate.tick_of(24) + Tick(rate.frame_duration().0 / 2));
+        for time in [first, second] {
+            s.execute("markers.add", json!({"target":"source","time":time.0})).unwrap();
+        }
+        let put = |s: &mut Session, time: Tick| s.execute("source.setPlayhead", json!({"time":time.0})).unwrap();
+        put(&mut s, Tick::ZERO);
+        for expected in [first, second] {
+            s.execute("markers.goNext", json!({"target":"source"})).unwrap();
+            assert_eq!(s.state.source_playhead, expected);
+        }
+        s.execute("markers.goPrev", json!({"target":"source"})).unwrap();
+        assert_eq!(s.state.source_playhead, first);
+        s.execute("markers.clearCurrent", json!({"target":"source"})).unwrap();
+        let left: Vec<Tick> = source_view(&s, item).unwrap().markers.iter().map(|m| m.start).collect();
+        assert_eq!(left, [second], "only the marker under the playhead goes");
     }
     /// #313: the Source monitor remembers the clips opened in it, most recent first; Close shows
     /// the next most recent one and Close All empties the monitor.
