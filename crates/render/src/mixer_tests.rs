@@ -1355,16 +1355,19 @@ fn a_ducker_keeps_listening_while_its_strip_is_muted() {
 fn a_ducker_lets_go_while_its_strip_and_its_voice_are_both_muted() {
     let full = full_level();
     let mut r = duck_rig(1_680_000);
-    assert!(r.mix(0, at(2.5))[0][at(2.4)] < 0.6 * full, "the premise: ducked under the voice");
+    // as playback, which keeps one state through the edits
+    let live = LiveMix::new();
+    let play = |r: &Rig, start: f64, seconds: f64| r.mix_cut(at(start) as i64, at(seconds), &[at(seconds)], Some(&live));
+    assert!(play(&r, 0.0, 2.5)[0][at(2.4)] < 0.6 * full, "the premise: ducked under the voice");
     // both muted in the middle of the phrase, for 7 s of requests that follow on from each other
     r.track(0).muted = true;
     r.track(1).muted = true;
-    assert!(r.mix(at(2.5) as i64, at(3.5))[0].iter().all(|&s| s == 0.0), "the premise: the muted music is not heard");
-    r.mix(at(6.0) as i64, at(3.5));
+    assert!(play(&r, 2.5, 3.5)[0].iter().all(|&s| s == 0.0), "the premise: the muted music is not heard");
+    play(&r, 6.0, 3.5);
     // only the music back on, 6.5 s after the voice was last heard: long past hold and release. Up to the end of the
     // rig's 10 s clip, which is as long as a stale dip would take to let go (Release, 500 ms).
     r.track(1).muted = false;
-    let back = r.mix(at(9.5) as i64, at(0.5));
+    let back = play(&r, 9.5, 0.5);
     assert_eq!(back[0][0], full, "full level right when it is back on");
     assert!(back[0].iter().all(|&s| s == full), "and no dip lets go after it");
 }
@@ -1492,4 +1495,322 @@ fn wild_stored_values_play_like_the_clamped_ones() {
     let long = format!("{}7", "1,".repeat(167)); // 335 characters, then an id cut in two by the limit
     assert_eq!(read(&format!("{long}77")), vec![TrackId(1)], "an id cut by the 335 character limit is dropped, not read as a shorter one");
     assert_eq!(read(&"é".repeat(400)), Vec::<TrackId>::new(), "text of many bytes per character is cut safely");
+}
+
+/// Threshold sets which key is loud: at 0 dB a voice at −6 dB does not duck, and a voice at −50 dB ducks only when the
+/// threshold is under it.
+#[test]
+fn the_threshold_decides_which_voice_ducks() {
+    let full = full_level();
+    let under = |base: u64, threshold: f64, clip_db: f64| {
+        let mut r = duck_rig(base);
+        duck_param(&mut r, "threshold", ParamValue::Float(threshold));
+        r.track(0).items[0].effect_mut("volume").unwrap().param_mut("level").unwrap().value = ParamValue::Float(clip_db);
+        left(&r, 3.0)[at(2.5)]
+    };
+    let low = under(3_000_000, -40.0, 0.0);
+    assert!(low < 0.6 * full, "the premise: a voice at −6 dB is over −40 dB");
+    assert_eq!(under(3_010_000, 0.0, 0.0), full, "a voice at −6 dB is under 0 dB");
+    assert_eq!(under(3_020_000, -40.0, -44.0), full, "a voice at −50 dB is under −40 dB");
+    assert_eq!(under(3_030_000, -60.0, -44.0), low, "and over −60 dB");
+}
+
+/// A Ducking on a submix goes on hearing its tracks while the submix is muted, as one on a track does.
+#[test]
+fn a_ducker_keeps_listening_while_its_submix_is_muted() {
+    let full = full_level();
+    let rig = |base: u64| {
+        let mut r = Rig::new(&[voice, dc]);
+        own_ids(&mut r, base);
+        r.track(0).volume_db = -96.0;
+        let voice_id = r.track(0).id;
+        let bus = filmcraft_project::TrackId(base + 9_999);
+        r.p.sequence_mut(r.seq).unwrap().submix_tracks.push(filmcraft_project::Track::new(bus, TrackKind::Audio, "Music".into()));
+        r.track(1).mixer.output = Some(bus);
+        r.submix(bus).effects.push(ducking(&[voice_id]));
+        (r, bus)
+    };
+    let never_muted = left(&rig(3_100_000).0, 7.0);
+    // muted while the voice speaks (2 s to 3 s), back on long after it
+    let (mut r, bus) = rig(3_110_000);
+    assert!(r.mix(0, at(2.5))[0][at(2.4)] < 0.6 * full, "the premise: ducked under the voice");
+    r.submix(bus).muted = true;
+    assert!(r.mix(at(2.5) as i64, at(3.5))[0].iter().all(|&s| s == 0.0), "the premise: the muted submix is not heard");
+    r.submix(bus).muted = false;
+    assert_eq!(r.mix(at(6.0) as i64, at(1.0))[0][..], never_muted[at(6.0)..], "back on after the voice: as if it was never muted");
+    // muted before the voice, back on in the middle of it
+    let (mut r, bus) = rig(3_120_000);
+    r.submix(bus).muted = true;
+    r.mix(0, at(2.5));
+    r.submix(bus).muted = false;
+    let back = r.mix(at(2.5) as i64, at(1.0));
+    assert!(back[0][0] < 0.6 * full, "down right when it is back on, in the middle of the phrase");
+    assert_eq!(back[0][..], never_muted[at(2.5)..at(3.5)], "and from there on as if it was never muted");
+}
+
+/// Mute keyed on until the middle of the phrase: the voice is first heard there, so the music starts to fall one Attack
+/// before that moment and is fully down at it.
+#[test]
+fn ducking_hears_the_voice_from_the_moment_its_mute_automation_opens() {
+    let full = full_level();
+    let low = left(&duck_rig(3_200_000), 3.0)[at(2.5)];
+    let mut r = duck_rig(3_210_000);
+    let t = r.track(0);
+    t.mixer.mode = AutomationMode::Read;
+    t.lane_mut(LANE_MUTE).unwrap().keyframes = vec![kf(0, 1.0), kf(at(2.5) as i64, 0.0)];
+    let l = left(&r, 3.0);
+    assert!(l[..=at(2.4)].iter().all(|&s| s == full), "full level up to one Attack (100 ms) before the voice opens");
+    assert!(l[at(2.45)] < full && l[at(2.45)] > low, "on its way down in between");
+    assert!(l[at(2.5) - 1] > low, "not fully down before the voice opens");
+    assert_eq!(l[at(2.5)], low, "fully down when it opens");
+}
+
+/// Two music tracks that duck on one voice each get the curve they have when they duck alone, with different Attacks
+/// (each reads the voice at its own look-ahead) and with equal ones (they share one read).
+#[test]
+fn two_duckings_on_one_voice_do_not_disturb_each_other() {
+    let mut base = 3_300_000;
+    let mut curve = |attacks: [Option<f64>; 2], heard: usize| {
+        base += 10_000;
+        let mut r = Rig::new(&[voice, dc, dc]);
+        own_ids(&mut r, base);
+        r.track(0).volume_db = -96.0;
+        let voice_id = r.track(0).id;
+        for (k, attack) in attacks.into_iter().enumerate() {
+            if let Some(attack) = attack {
+                let mut e = ducking(&[voice_id]);
+                e.param_mut("attack").unwrap().value = ParamValue::Float(attack);
+                r.track(k + 1).effects.push(e);
+            }
+            if k != heard {
+                r.track(k + 1).volume_db = -96.0;
+            }
+        }
+        left(&r, 5.0)
+    };
+    let (short, long) = (curve([Some(10.0), None], 0), curve([Some(200.0), None], 0));
+    assert!(short != long, "the premise: the Attack changes the curve");
+    for (attacks, alone) in [([10.0, 200.0], [&short, &long]), ([200.0, 10.0], [&long, &short]), ([200.0, 200.0], [&long, &long])] {
+        for (heard, alone) in alone.into_iter().enumerate() {
+            assert!(curve(attacks.map(Some), heard) == *alone, "Attacks {attacks:?}: track {heard} plays as it does alone");
+        }
+    }
+}
+
+/// Noise that counts the long reads: a chain or graph that goes on reads one block, a fresh one reads its pre-roll too.
+struct CountsLongReads {
+    info: MediaInfo,
+    long: std::sync::atomic::AtomicUsize,
+}
+
+impl MediaSource for CountsLongReads {
+    fn info(&self) -> &MediaInfo {
+        &self.info
+    }
+    fn video_frame(&self, _: FrameRequest) -> filmcraft_media::Result<Arc<VideoFrame>> {
+        Err(MediaError::NoStream("video"))
+    }
+    fn audio(&self, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<AudioBuffer> {
+        if frames > 10_000 {
+            self.long.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        Ok(AudioBuffer { sample_rate, channels: (0..2).map(|c| (0..frames as i64).map(|i| noise(start + i, c)).collect()).collect() })
+    }
+}
+
+/// Two Duckings read a voice clip beside its own output, for playback and for the meters: six streams of one clip with
+/// different Attacks, four with equal ones, which share one read. Each goes on with its own saved effect state from
+/// block to block; none is built again with its whole pre-roll. The same for a voice that is a nested sequence with a
+/// track effect.
+#[test]
+fn ducking_reads_go_on_with_their_saved_effect_state() {
+    for (base, nested, attacks, streams) in
+        [(3_500_000, false, [100.0, 50.0], 6), (3_550_000, true, [100.0, 50.0], 6), (3_850_000, false, [100.0, 100.0], 4), (3_900_000, true, [100.0, 100.0], 4)]
+    {
+        let mut r = Rig::new(&[noise, dc, dc]);
+        let clip = r.track(0).items[0].clone();
+        let counter = Arc::new(CountsLongReads { info: r.map.0[&clip.item].info().clone(), long: Default::default() });
+        r.map.0.insert(clip.item, counter.clone());
+        let denoise = filmcraft_project::find_effect("denoise").unwrap().instance();
+        if nested {
+            let nest = r.p.new_sequence("nest", SequenceSettings::default(), 0, 1, None);
+            let mut next = base + 20_000;
+            let q = r.p.sequence_mut(nest).unwrap();
+            q.audio_tracks[0].items.push(clip.clone());
+            q.audio_tracks[0].effects.push(denoise);
+            q.reassign_ids(&mut || {
+                next += 1;
+                next
+            });
+            r.track(0).items[0].item = nest;
+        } else {
+            r.track(0).items[0].effects.push(denoise);
+        }
+        own_ids(&mut r, base);
+        let voice_id = r.track(0).id;
+        for (k, attack) in [(1, attacks[0]), (2, attacks[1])] {
+            let mut e = ducking(&[voice_id]);
+            e.param_mut("attack").unwrap().value = ParamValue::Float(attack);
+            r.track(k).effects.push(e);
+        }
+        const BLOCK: i64 = 480;
+        let mut block = 0;
+        // the number of chains built again in `n` blocks of both consumers, which play at different places
+        let mut built = |n: i64| {
+            let before = counter.long.load(std::sync::atomic::Ordering::Relaxed);
+            for _ in 0..n {
+                for start in [at(1.0) as i64, at(5.0) as i64] {
+                    r.mix(start + block * BLOCK, BLOCK as usize);
+                }
+                block += 1;
+            }
+            counter.long.load(std::sync::atomic::Ordering::Relaxed) - before
+        };
+        assert!(built(3) >= streams, "the premise: each stream is built once with its pre-roll (nested {nested}, Attacks {attacks:?})");
+        // other tests of this process share the caches and can empty them at any moment, so one quiet run is enough
+        let runs: Vec<usize> = (0..6).map(|_| built(5)).collect();
+        assert!(runs.contains(&0), "built again in every run of 5 blocks: {runs:?} (nested {nested}, Attacks {attacks:?})");
+    }
+}
+
+/// A start from nowhere in a short Release, with an effect with latency on the Mix: as far down as the mix that
+/// plays through.
+#[test]
+fn a_jump_into_a_short_release_with_latency_after_it_is_right() {
+    let full = full_level();
+    let mut r = duck_rig(3_600_000);
+    duck_param(&mut r, "attack", ParamValue::Float(10.0));
+    duck_param(&mut r, "release", ParamValue::Float(50.0));
+    r.p.sequence_mut(r.seq).unwrap().master_effects.push(filmcraft_project::find_effect("fft_filter").unwrap().instance());
+    assert!(graph_latency(r.p.sequence(r.seq).unwrap()) > at(0.02), "the premise: more latency than the pre-roll has to spare");
+    let through = r.mix_cut(0, at(4.5), &[8_000], None);
+    assert!(through[0][at(3.848)] < 0.8 * full, "the premise: still in the release (the voice ended at 3 s, Hold 800 ms)");
+    for jump in [3.81, 3.83, 3.848, 3.86] {
+        let fresh = r.mix(at(jump) as i64, 4_800);
+        for (k, (a, b)) in fresh[0].iter().zip(&through[0][at(jump)..]).enumerate() {
+            assert!(close(*a, *b, 1e-3), "jump to {jump} s, sample {k}: {a}, playing through {b}");
+        }
+    }
+}
+
+/// Ducking's numbers take no automation: keyframes in a file change nothing, the plain values play.
+#[test]
+fn stored_keyframes_on_ducking_settings_are_not_played() {
+    let want = left(&duck_rig(3_700_000), 5.0);
+    for (base, id, keyed) in
+        [(3_710_000, "amount", 0.0), (3_720_000, "threshold", 0.0), (3_730_000, "attack", 200.0), (3_740_000, "hold", 0.0), (3_750_000, "release", 50.0)]
+    {
+        let mut r = duck_rig(base);
+        r.track(1).mixer.mode = AutomationMode::Read;
+        r.track(1).effects[0].param_mut(id).unwrap().keyframes = vec![kf(0, keyed), kf(at(4.0) as i64, keyed)];
+        assert!(left(&r, 5.0) == want, "{id}: the plain value plays");
+    }
+}
+
+/// Put the clip of audio track `k` into a nested sequence of its own, which takes its place.
+fn nest_clip(r: &mut Rig, k: usize, base: u64) -> ItemId {
+    let clip = r.track(k).items[0].clone();
+    let nest = r.p.new_sequence("nest", SequenceSettings::default(), 0, 1, None);
+    let mut next = base;
+    let q = r.p.sequence_mut(nest).unwrap();
+    q.audio_tracks[0].items.push(clip);
+    q.reassign_ids(&mut || {
+        next += 1;
+        next
+    });
+    r.track(k).items[0].item = nest;
+    nest
+}
+
+/// A render that stopped under the voice leaves a ducker state that is fully down. After an edit that takes the dip
+/// away, a render that comes to the same sample, or starts there, plays the music at full level.
+#[test]
+fn a_render_after_an_edit_does_not_get_the_dip_of_the_render_before() {
+    let full = full_level();
+    let second = SR as usize;
+    let edits: [(&str, bool, fn(&mut Rig, ItemId)); 4] = [
+        ("the voice clip deleted", false, |r, _| r.track(0).items.clear()),
+        ("the clip in the nested voice deleted", true, |r, nest| r.p.sequence_mut(nest).unwrap().audio_tracks[0].items.clear()),
+        ("the Threshold over the voice", false, |r, _| duck_param(r, "threshold", ParamValue::Float(0.0))),
+        ("nothing listened to", false, |r, _| duck_param(r, "listen", ParamValue::Text(String::new()))),
+    ];
+    let mut base = 3_950_000;
+    for (what, nested, edit) in edits {
+        for start in [0, 3] {
+            base += 10_000;
+            let mut r = duck_rig(base);
+            let nest = if nested { nest_clip(&mut r, 0, base + 5_000) } else { r.seq };
+            let before = r.mix_cut(0, 3 * second, &[second], None);
+            assert!(before[0][at(2.5)] < 0.6 * full, "the premise: ducked under the voice");
+            edit(&mut r, nest);
+            let after = r.mix_cut(start * SR, (5 - start as usize) * second, &[second], None);
+            let wrong = after[0].iter().position(|&s| s != full);
+            assert_eq!(wrong, None, "{what}, rendered again from {start} s: full level all the way");
+        }
+    }
+}
+
+/// An edit during playback does not jump: the ducker goes on from the level it has, also in a nested sequence. That
+/// state is playback's own: a render that starts at the same sample does not take it.
+#[test]
+fn an_edit_during_playback_glides_and_a_render_does_not_take_its_state() {
+    let full = full_level();
+    for (base, nested) in [(4_050_000, false), (4_070_000, true)] {
+        let mut r = duck_rig(base);
+        let inner = r.seq;
+        if nested {
+            let outer = r.p.new_sequence("outer", SequenceSettings::default(), 0, 1, None);
+            let ti =
+                r.p.make_track_item(inner, TrackKind::Audio, Tick::ZERO, TimeRange::new(Tick::ZERO, Tick(10 * TICKS_PER_SECOND)), FrameRate::FPS_24).unwrap();
+            r.p.sequence_mut(outer).unwrap().audio_tracks[0].items.push(ti);
+            r.seq = outer;
+            own_ids(&mut r, base + 10_000);
+        }
+        let live = LiveMix::new();
+        let before = r.mix_cut(0, at(2.5), &[4_800], Some(&live));
+        let low = before[0][at(2.5) - 1];
+        assert!(low < 0.6 * full, "the premise: ducked under the voice (nested {nested})");
+        r.p.sequence_mut(inner).unwrap().audio_tracks[0].items.clear();
+        let after = r.mix_cut(at(2.5) as i64, 4_800, &[4_800], Some(&live));
+        assert_eq!(after[0][0], low, "no jump at the edit (nested {nested})");
+        let render = r.mix(at(2.5) as i64 + 4_800, 4_800);
+        assert!(render[0].iter().all(|&s| close(s, full, 1e-3)), "a render there has no dip (nested {nested})");
+    }
+}
+
+/// Two saved states of a clip's effects wait at one sample, from before and after an edit: the newest goes on.
+#[test]
+fn a_clip_effect_goes_on_from_the_newest_state() {
+    let rig = |base: u64| {
+        let mut r = Rig::new(&[noise]);
+        own_ids(&mut r, base);
+        r.track(0).items[0].effects.push(filmcraft_project::find_effect("delay").unwrap().instance());
+        r
+    };
+    let trim = |r: &mut Rig| r.track(0).items[0].source_in = Tick(5 * TICKS_PER_SECOND);
+    let second = SR as usize;
+    let mut edited = rig(4_100_000);
+    let before = edited.mix(0, second);
+    trim(&mut edited);
+    let mut never = rig(4_110_000);
+    trim(&mut never);
+    let want = never.mix_cut(0, 2 * second, &[second], None);
+    assert!(before[0][..] != want[0][..second], "the premise: the edit changes the sound");
+    assert!(edited.mix_cut(0, 2 * second, &[second], None) == want, "the echo is the edited clip's");
+}
+
+/// Without a Ducking, plays from many places leave only a few saved states behind, for the clip and for the graph.
+#[test]
+fn a_mix_without_ducking_keeps_few_saved_states() {
+    let mut r = Rig::new(&[noise]);
+    own_ids(&mut r, 4_120_000);
+    let echo = filmcraft_project::find_effect("delay").unwrap().instance();
+    r.track(0).items[0].effects.push(echo.clone());
+    r.track(0).effects.push(echo);
+    for k in 0..10 {
+        r.mix(k * 10_000, 480);
+    }
+    let clip = r.track(0).items[0].id;
+    let (chains, graphs) = (crate::audio_fx::saved_chains(clip), mixer::saved_graphs(r.p.sequence(r.seq).unwrap()));
+    assert!(chains <= 4 && graphs <= 4, "{chains} clip states, {graphs} graph states");
 }
