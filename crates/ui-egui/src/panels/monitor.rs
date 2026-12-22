@@ -768,11 +768,14 @@ fn source_name(ui: &mut egui::Ui, name: &str, folder: Option<&str>) {
     use craft::ui::contract::{Pad, PadEdges};
     let whole = folder.map_or_else(|| name.to_owned(), |folder| format!("{name}\n{folder}"));
     let tip = craft::ui::contract::Tooltip::from(whole.clone());
-    Stack::new().fill_width().pad(Pad::Regular).pad_edges(PadEdges::Inline).show(ui, |ui, _| {
-        let line = Text::new(name.to_owned()).elide(Elide::Middle).description(whole.clone()).automation_key("source.name").show(ui);
-        let (at, pressed) = ui.input(|i| (i.pointer.hover_pos(), i.pointer.any_down()));
-        let at = at.filter(|at| line.rect.contains(*at));
-        craft::ui::contract::tooltip::at_pointer(ui, ui.scope_id().with("source.name"), at.map(|_| &tip), at, pressed);
+    // clear of the tabs above and the picture under it
+    Stack::new().fill_width().pad(Pad::Control).pad_edges(PadEdges::Block).show(ui, |ui, _| {
+        Stack::new().fill_width().pad(Pad::Regular).pad_edges(PadEdges::Inline).show(ui, |ui, _| {
+            let line = Text::new(name.to_owned()).elide(Elide::Middle).description(whole.clone()).automation_key("source.name").show(ui);
+            let (at, pressed) = ui.input(|i| (i.pointer.hover_pos(), i.pointer.any_down()));
+            let at = at.filter(|at| line.rect.contains(*at));
+            craft::ui::contract::tooltip::at_pointer(ui, ui.scope_id().with("source.name"), at.map(|_| &tip), at, pressed);
+        });
     });
 }
 
