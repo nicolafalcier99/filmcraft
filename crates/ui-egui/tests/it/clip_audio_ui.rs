@@ -688,7 +688,7 @@ fn a_shift_drag_moves_a_trimmed_off_keyframe_beside_the_playhead() {
 
 /// The Level field is typed into as a plain number, in Properties and in Effect Controls: the edit starts without
 /// " dB", so a sum typed after the number is worked out (-6 and "+2" give -4), and the unit is back once the value is
-/// entered.
+/// entered. The value a screen reader reads keeps the unit through the edit.
 #[test]
 fn the_level_field_is_typed_as_a_plain_number_that_takes_a_sum() {
     for (panel, field) in [("Properties", "properties.volume.level.value"), ("EffectControls", "effectControls.volume.level")] {
@@ -706,7 +706,7 @@ fn the_level_field_is_typed_as_a_plain_number_that_takes_a_sum() {
         assert!(d.harness.ctx.text_edit_focused(), "{panel}: the click starts an edit");
         let editing = shown(&mut d);
         assert!(editing.contains("-6"), "{panel}: the edit starts from the number: {editing}");
-        assert!(!editing.contains("dB"), "{panel}: and without its unit: {editing}");
+        assert_eq!(editing.matches("dB").count(), 1, "{panel}: the value read while editing names its unit once: {editing}");
         d.ok("ui.key", json!({"key": "End"}));
         d.ok("ui.type", json!({"text": "+2"}));
         d.ok("ui.key", json!({"key": "Enter"}));
@@ -717,7 +717,8 @@ fn the_level_field_is_typed_as_a_plain_number_that_takes_a_sum() {
 }
 
 /// An angle in Effect Controls is typed as a plain number, as the other number fields are: the edit starts without the
-/// degree sign, so a sum typed after the number is worked out (30 and "+2" give 32).
+/// degree sign, so a sum typed after the number is worked out (30 and "+2" give 32). The value a screen reader reads keeps
+/// the unit through the edit.
 #[test]
 fn an_angle_in_effect_controls_is_typed_as_a_plain_number_that_takes_a_sum() {
     const FIELD: &str = "effectControls.motion.rotation";
@@ -733,7 +734,7 @@ fn an_angle_in_effect_controls_is_typed_as_a_plain_number_that_takes_a_sum() {
     d.frames(2);
     assert!(d.harness.ctx.text_edit_focused(), "the click starts an edit");
     let editing = shown(&mut d);
-    assert!(editing.contains("30") && !editing.contains('°'), "the edit starts from the number, without its unit: {editing}");
+    assert!(editing.contains("30") && editing.matches('°').count() == 1, "the value read while editing names its unit once: {editing}");
     d.ok("ui.key", json!({"key": "End"}));
     d.ok("ui.type", json!({"text": "+2"}));
     d.ok("ui.key", json!({"key": "Enter"}));
