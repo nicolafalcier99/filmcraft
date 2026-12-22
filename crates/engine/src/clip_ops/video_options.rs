@@ -229,10 +229,7 @@ pub(super) fn fit_fill(s: &mut Session, p: &Value, fill: bool) -> Result<Value> 
                 ("anchor", ParamValue::Vec2(filmcraft_geom::Vec2::new(*w as f64 / 2.0, *h as f64 / 2.0))),
             ] {
                 match m.param_mut(k) {
-                    Some(prm) => {
-                        prm.keyframes.clear();
-                        prm.value = v;
-                    }
+                    Some(prm) => *prm = filmcraft_project::Param::new(v),
                     None => {
                         m.params.insert(k.to_string(), filmcraft_project::Param::new(v));
                     }

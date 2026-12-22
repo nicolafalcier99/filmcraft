@@ -463,7 +463,7 @@ fn export_template(s: &mut Session, p: &Value) -> Result<Value> {
     if it.source_in != Tick::ZERO {
         for l in &mut layers {
             for prm in l.params.values_mut() {
-                prm.keyframes.iter_mut().for_each(|k| k.time -= it.source_in);
+                prm.retime(1.0, |t| t - it.source_in);
             }
         }
     }

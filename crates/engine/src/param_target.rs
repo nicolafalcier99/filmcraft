@@ -1,0 +1,57 @@
+//! The parameter a command names: an effect's, a mask's, or one coordinate of a point (`position.x`).
+use std::borrow::Cow;
+
+use filmcraft_project::{Axis, EffectInstance, Param, ParamValue};
+
+use crate::Result;
+
+/// The id of the parameter that holds `pid`: `position` for `position.x`, and `pid` itself for any other.
+pub(crate) fn base<'a>(e: &EffectInstance, pid: &'a str) -> &'a str {
+    match Axis::split_id(pid) {
+        Some((point, _)) if !e.params.contains_key(pid) => point,
+        _ => pid,
+    }
+}
+
+fn is_point(param: &Param) -> bool {
+    matches!(param.value, ParamValue::Vec2(_))
+}
+
+/// The parameter named, to read. A coordinate reads as a number with its own keyframes, separated or not.
+pub(crate) fn read<'a>(e: &'a EffectInstance, mask: Option<usize>, pid: &str) -> Option<Cow<'a, Param>> {
+    if let Some(mask) = mask {
+        return e.masks.get(mask)?.param(pid).map(Cow::Borrowed);
+    }
+    if let Some(param) = e.params.get(pid) {
+        return Some(Cow::Borrowed(param));
+    }
+    let (point, axis) = Axis::split_id(pid)?;
+    e.params.get(point).filter(|p| is_point(p))?.axis(axis).map(Cow::Owned)
+}
+
+/// Changes the parameter named with `edit`. The first change to one coordinate of an animated point gives X and Y their
+/// own keyframes; an edit that changes nothing leaves the point as it is, and a point left without keyframes has one
+/// value again. `None` when there is no such parameter.
+pub(crate) fn edit<R>(e: &mut EffectInstance, mask: Option<usize>, pid: &str, edit: impl FnOnce(&mut Param) -> Result<R>) -> Option<Result<R>> {
+    if let Some(mask) = mask {
+        return e.masks.get_mut(mask)?.param_mut(pid).map(edit);
+    }
+    if let Some(param) = e.params.get_mut(pid) {
+        let result = edit(param);
+        param.rejoin_when_still();
+        return Some(result);
+    }
+    let (point, axis) = Axis::split_id(pid)?;
+    let param = e.params.get_mut(point).filter(|p| is_point(p))?;
+    let mut apart = param.clone();
+    apart.separate();
+    let [x, y] = apart.lanes_mut() else { return None };
+    let lane = if axis == Axis::X { x } else { y };
+    let before = lane.clone();
+    let result = edit(lane);
+    if result.is_ok() && *lane != before {
+        apart.rejoin_when_still();
+        *param = apart;
+    }
+    Some(result)
+}

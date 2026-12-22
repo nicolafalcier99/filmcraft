@@ -3,7 +3,7 @@
 //! itself is a UI concern.
 use std::collections::{BTreeMap, HashSet};
 
-use filmcraft_project::{ClipId, Keyframe, Param, Sequence, TrackItem};
+use filmcraft_project::{Axis, ClipId, Keyframe, Param, Sequence, TrackItem};
 use filmcraft_time::Tick;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -26,14 +26,36 @@ struct Key {
 
 type Lane = (u64, usize, Option<usize>, String);
 
-fn param_mut<'a>(sequence: &'a mut Sequence, lane: &Lane, command: &str) -> Result<&'a mut Param> {
+fn edit_lane(sequence: &mut Sequence, lane: &Lane, command: &str, edit: impl FnOnce(&mut Param) -> Result<()>) -> Result<()> {
     let (_, it) = sequence.find_item_mut(ClipId(lane.0)).ok_or_else(|| bad(command, "clip does not exist"))?;
     let effect = it.effects.get_mut(lane.1).ok_or_else(|| bad(command, "effect does not exist"))?;
-    match lane.2 {
-        Some(mask) => effect.masks.get_mut(mask).and_then(|m| m.param_mut(&lane.3)),
-        None => effect.params.get_mut(&lane.3),
+    crate::param_target::edit(effect, lane.2, &lane.3, edit).ok_or_else(|| bad(command, "parameter does not exist"))?
+}
+
+/// The keyframes `key` names, with the lanes they are in. A point whose X and Y have their own keyframes has one or two
+/// at a time.
+fn found(it: &TrackItem, key: &Key, command: &str) -> Result<Vec<(Lane, Keyframe)>> {
+    let effect = it.effects.get(key.effect).ok_or_else(|| bad(command, "effect does not exist"))?;
+    let param = crate::param_target::read(effect, key.mask, &key.param).ok_or_else(|| bad(command, "parameter does not exist"))?;
+    let lane = |id: String| (key.clip, key.effect, key.mask, id);
+    let at = |param: &Param| param.keyframes.iter().find(|k| k.time == key.time).cloned();
+    let keys: Vec<_> = match param.lanes() {
+        [x, y] => [(x, Axis::X), (y, Axis::Y)].into_iter().filter_map(|(p, axis)| Some((lane(format!("{}.{}", key.param, axis.id())), at(p)?))).collect(),
+        _ => at(&param).map(|k| (lane(key.param.clone()), k)).into_iter().collect(),
+    };
+    if keys.is_empty() { Err(bad(command, "keyframe does not exist")) } else { Ok(keys) }
+}
+
+/// The times in every lane that `keys` name.
+fn lanes_of(sequence: &Sequence, keys: &[Key], command: &str) -> Result<BTreeMap<Lane, Vec<Tick>>> {
+    let mut lanes: BTreeMap<Lane, Vec<Tick>> = BTreeMap::new();
+    for key in keys {
+        let (_, it) = sequence.find_item(ClipId(key.clip)).ok_or_else(|| bad(command, "clip does not exist"))?;
+        for (lane, k) in found(it, key, command)? {
+            lanes.entry(lane).or_default().push(k.time);
+        }
     }
-    .ok_or_else(|| bad(command, "parameter does not exist"))
+    Ok(lanes)
 }
 
 fn direction(it: &TrackItem) -> f64 {
@@ -59,13 +81,7 @@ pub(crate) fn move_many(s: &mut Session, p: &Value) -> Result<Value> {
             return Err(bad(COMMAND, "duplicate or invalid keyframe reference"));
         }
         let (_, it) = q.find_item(ClipId(key.clip)).ok_or_else(|| bad(COMMAND, "clip does not exist"))?;
-        let effect = it.effects.get(key.effect).ok_or_else(|| bad(COMMAND, "effect does not exist"))?;
-        let param = match key.mask {
-            Some(mask) => effect.masks.get(mask).and_then(|m| m.param(&key.param)),
-            None => effect.params.get(&key.param),
-        }
-        .ok_or_else(|| bad(COMMAND, "parameter does not exist"))?;
-        let k = param.keyframes.iter().find(|k| k.time == key.time).ok_or_else(|| bad(COMMAND, "keyframe does not exist"))?;
+        let named = found(it, key, COMMAND)?;
         let speed = direction(it);
         if !speed.is_finite() || speed == 0.0 || it.duration < frame {
             return Err(bad(COMMAND, "clip has no movable keyframe range"));
@@ -85,7 +101,7 @@ pub(crate) fn move_many(s: &mut Session, p: &Value) -> Result<Value> {
         let db = (first.max(b).max(key.time) - key.time).0 as f64 / speed;
         low = low.max(da.min(db).ceil() as i64);
         high = high.min(da.max(db).floor() as i64);
-        saved.push((k.clone(), speed));
+        saved.push((named, speed));
     }
     if low > high {
         return Err(bad(COMMAND, "keyframes have no common movement range"));
@@ -95,28 +111,36 @@ pub(crate) fn move_many(s: &mut Session, p: &Value) -> Result<Value> {
         return Ok(json!({"delta":0,"keyframes":keys}));
     }
     let mut lanes: BTreeMap<Lane, Vec<(Tick, Keyframe)>> = BTreeMap::new();
-    for (key, (mut k, speed)) in keys.iter_mut().zip(saved) {
+    for (key, (named, speed)) in keys.iter_mut().zip(saved) {
         let from = key.time;
-        k.time += Tick((delta as f64 * speed).round() as i64);
-        key.time = k.time;
-        lanes.entry((key.clip, key.effect, key.mask, key.param.clone())).or_default().push((from, k));
+        key.time += Tick((delta as f64 * speed).round() as i64);
+        for (lane, mut k) in named {
+            k.time = key.time;
+            let moved = lanes.entry(lane).or_default();
+            // a point's keyframe and that of its X name the same one
+            if moved.iter().all(|(t, _)| *t != from) {
+                moved.push((from, k));
+            }
+        }
     }
     let action = if copy { "Copy Keyframes" } else { "Move Keyframes" };
     s.edit_sequence(action, |sequence, _, _| {
         for (lane, moved) in lanes {
-            let param = param_mut(sequence, &lane, COMMAND)?;
-            let to: HashSet<_> = moved.iter().map(|(_, k)| k.time).collect();
-            if copy {
-                // When copying, keep originals intact and overwrite any colliding keyframes at destination.
-                param.keyframes.retain(|k| !to.contains(&k.time));
-            } else {
-                let from: HashSet<_> = moved.iter().map(|(t, _)| *t).collect();
-                // Remove all originals before inserting any destination: selected keys can move into
-                // each other's old positions without overwriting a key still waiting to be moved.
-                param.keyframes.retain(|k| !from.contains(&k.time) && !to.contains(&k.time));
-            }
-            param.keyframes.extend(moved.into_iter().map(|(_, k)| k));
-            param.keyframes.sort_by_key(|k| k.time);
+            edit_lane(sequence, &lane, COMMAND, |param| {
+                let to: HashSet<_> = moved.iter().map(|(_, k)| k.time).collect();
+                if copy {
+                    // When copying, keep originals intact and overwrite any colliding keyframes at destination.
+                    param.keyframes.retain(|k| !to.contains(&k.time));
+                } else {
+                    let from: HashSet<_> = moved.iter().map(|(t, _)| *t).collect();
+                    // Remove all originals before inserting any destination: selected keys can move into
+                    // each other's old positions without overwriting a key still waiting to be moved.
+                    param.keyframes.retain(|k| !from.contains(&k.time) && !to.contains(&k.time));
+                }
+                param.keyframes.extend(moved.into_iter().map(|(_, k)| k));
+                param.keyframes.sort_by_key(|k| k.time);
+                Ok(())
+            })?;
         }
         Ok(())
     })?;
@@ -134,11 +158,11 @@ pub(crate) fn interpolate_many(s: &mut Session, p: &Value) -> Result<Value> {
     let keys: Vec<Key> = serde_json::from_value(Value::Array(raw.clone())).map_err(|_| bad(SET, "invalid keyframe reference"))?;
     let kind = crate::commands::interpolation_p(p);
     s.edit_sequence("Keyframe Interpolation", |sequence, _, _| {
-        for key in &keys {
-            let lane = (key.clip, key.effect, key.mask, key.param.clone());
-            let param = param_mut(sequence, &lane, SET)?;
-            let k = param.keyframes.iter_mut().find(|k| k.time == key.time).ok_or_else(|| bad(SET, "keyframe does not exist"))?;
-            k.interp = kind;
+        for (lane, times) in lanes_of(sequence, &keys, SET)? {
+            edit_lane(sequence, &lane, SET, |param| {
+                param.interpolate_at(&times, kind);
+                Ok(())
+            })?;
         }
         Ok(())
     })?;
@@ -158,12 +182,13 @@ pub(crate) fn delete_many(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad(DELETE, "duplicate or invalid keyframe reference"));
     }
     s.edit_sequence("Delete Keyframes", |sequence, _, _| {
-        for key in &keys {
-            let lane = (key.clip, key.effect, key.mask, key.param.clone());
-            let param = param_mut(sequence, &lane, DELETE)?;
-            if !param.remove_keyframe_at(key.time) {
-                return Err(bad(DELETE, "keyframe does not exist"));
-            }
+        for (lane, times) in lanes_of(sequence, &keys, DELETE)? {
+            edit_lane(sequence, &lane, DELETE, |param| {
+                for t in times {
+                    param.remove_keyframe_at(t);
+                }
+                Ok(())
+            })?;
         }
         Ok(())
     })?;

@@ -145,6 +145,19 @@ fn transpose_point(param: &mut Param, stored: (u32, u32), orientation: Orientati
         }
     }
     transpose(&mut param.value, stored, orientation);
+    if param.is_separated() {
+        let turn = |x: f64, y: f64| turn_point(x, y, stored, orientation);
+        // turned by a quarter, what was the height is the width
+        let swaps = (turn(0.0, 1.0).0 - turn(0.0, 0.0).0).abs() > 0.5;
+        if let [x, y] = param.lanes_mut() {
+            if swaps {
+                std::mem::swap(x, y);
+            }
+            let number = |v: &ParamValue| v.as_f64().unwrap_or(0.0);
+            x.map_values(|v| ParamValue::Float(if swaps { turn(0.0, number(&v)).0 } else { turn(number(&v), 0.0).0 }));
+            y.map_values(|v| ParamValue::Float(if swaps { turn(number(&v), 0.0).1 } else { turn(0.0, number(&v)).1 }));
+        }
+    }
     for k in &mut param.keyframes {
         transpose(&mut k.value, stored, orientation);
     }

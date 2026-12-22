@@ -223,16 +223,14 @@ pub(super) fn retimed(from: &TrackItem, to: &TrackItem, scale: bool) -> impl Fn(
 /// Keyframe times of an effect instance shifted / scaled from clip `from` to clip `to` (media time).
 pub(super) fn retime_effect(e: &mut filmcraft_project::EffectInstance, from: &TrackItem, to: &TrackItem, scale: bool) {
     let map = retimed(from, to, scale);
+    let (was, is) = (from.source_out() - from.source_in, to.source_out() - to.source_in);
+    let speed = if scale && was.0 > 0 && is.0 > 0 { was.0 as f64 / is.0 as f64 } else { 1.0 };
     for p in e.params.values_mut() {
-        for k in &mut p.keyframes {
-            k.time = map(k.time);
-        }
+        p.retime(speed, &map);
     }
     for m in &mut e.masks {
         for p in [&mut m.path, &mut m.feather, &mut m.opacity, &mut m.expansion] {
-            for k in &mut p.keyframes {
-                k.time = map(k.time);
-            }
+            p.retime(speed, &map);
         }
     }
 }

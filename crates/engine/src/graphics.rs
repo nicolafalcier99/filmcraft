@@ -270,7 +270,7 @@ fn apply_props(e: &mut EffectInstance, props: &serde_json::Map<String, Value>, m
         let old = prm.value_at(mt);
         if keyframe {
             prm.put_keyframe(mt, pv.clone());
-            counts.push((k.clone(), prm.keyframes.len()));
+            counts.push((k.clone(), prm.key_times().len()));
         } else {
             prm.set_at(mt, pv.clone());
         }

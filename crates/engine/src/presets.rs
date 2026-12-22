@@ -692,14 +692,9 @@ pub fn capture(it: &TrackItem, idx: &[usize], name: &str, description: &str, mod
             match mode {
                 None => {
                     // without keyframes: the value at the playhead
-                    p.value = p.value_at(mt);
-                    p.keyframes.clear();
+                    *p = Param::new(p.value_at(mt));
                 }
-                Some(_) => {
-                    for k in &mut p.keyframes {
-                        k.time -= it.source_in;
-                    }
-                }
+                Some(_) => p.retime(1.0, |t| t - it.source_in),
             }
         }
     }
@@ -759,7 +754,18 @@ fn place_keyframe(rel: Tick, p: &EffectPreset, target: &TrackItem, rate: FrameRa
 /// the later one, so the value the preset reaches from there on survives (Scale onto a much shorter clip can put
 /// several keys on one frame), except over a key exactly at the held time of a clip holding its filters: that time is
 /// the only one evaluated, and a later key only snapped onto it would change the value the preset has there.
-fn place_keyframes(keys: &mut Vec<Keyframe>, p: &EffectPreset, target: &TrackItem, rate: FrameRate) {
+fn place_keyframes(param: &mut Param, p: &EffectPreset, target: &TrackItem, rate: FrameRate) {
+    // scaled onto a shorter clip the values change faster
+    let length = media_len(target);
+    if p.keyframes == KeyframeMode::Scale && p.source_duration.0 > 0 && length.0 > 0 {
+        param.retime(p.source_duration.0 as f64 / length.0 as f64, |t| t);
+    }
+    for lane in param.lanes_mut() {
+        place_lane(&mut lane.keyframes, p, target, rate);
+    }
+}
+
+fn place_lane(keys: &mut Vec<Keyframe>, p: &EffectPreset, target: &TrackItem, rate: FrameRate) {
     let mut placed: Vec<(Keyframe, bool)> = keys
         .drain(..)
         .map(|mut k| {
@@ -780,12 +786,12 @@ fn place_keyframes(keys: &mut Vec<Keyframe>, p: &EffectPreset, target: &TrackIte
 }
 
 /// Scale geometric parameter values to fit target sequence dimensions.
-fn scale_value(v: &mut ParamValue, sx: f64, sy: f64) {
-    match v {
-        ParamValue::Vec2(p) if !p.x.is_nan() => *p = Vec2::new(p.x * sx, p.y * sy),
-        ParamValue::Path(path) => *path = path.transformed(&Affine::scale(sx, sy)),
-        _ => {}
-    }
+fn scale_values(param: &mut Param, sx: f64, sy: f64) {
+    param.map_values(|v| match v {
+        ParamValue::Vec2(p) if !p.x.is_nan() => ParamValue::Vec2(Vec2::new(p.x * sx, p.y * sy)),
+        ParamValue::Path(path) => ParamValue::Path(path.transformed(&Affine::scale(sx, sy))),
+        other => other,
+    });
 }
 
 /// The preset's effects prepared for `target` (keyframes re-timed onto frames of a sequence at
@@ -806,36 +812,26 @@ pub fn instantiate(p: &EffectPreset, target: &TrackItem, size: (u32, u32), rate:
             .map(|d| d.params.iter().filter(|q| matches!(q.kind, filmcraft_project::ParamKind::Point)).map(|q| q.id.to_string()).collect())
             .unwrap_or_default();
         for (id, prm) in e.params.iter_mut() {
-            place_keyframes(&mut prm.keyframes, p, target, rate);
+            place_keyframes(prm, p, target, rate);
             if geometric && point_ids.contains(id) {
-                scale_value(&mut prm.value, sx, sy);
-                for k in &mut prm.keyframes {
-                    scale_value(&mut k.value, sx, sy);
-                }
+                scale_values(prm, sx, sy);
             }
         }
         for m in &mut e.masks {
             for prm in m.params_mut() {
-                place_keyframes(&mut prm.keyframes, p, target, rate);
+                place_keyframes(prm, p, target, rate);
                 if geometric {
-                    scale_value(&mut prm.value, sx, sy);
-                    for k in &mut prm.keyframes {
-                        scale_value(&mut k.value, sx, sy);
-                    }
+                    scale_values(prm, sx, sy);
                 }
             }
             if geometric {
                 // feather / expansion are lengths: scale by the mean factor
                 let s = (sx * sy).sqrt();
                 for prm in [&mut m.feather, &mut m.expansion] {
-                    if let ParamValue::Float(v) = &mut prm.value {
-                        *v *= s;
-                    }
-                    for k in &mut prm.keyframes {
-                        if let ParamValue::Float(v) = &mut k.value {
-                            *v *= s;
-                        }
-                    }
+                    prm.map_values(|v| match v {
+                        ParamValue::Float(v) => ParamValue::Float(v * s),
+                        other => other,
+                    });
                 }
             }
         }
@@ -847,10 +843,18 @@ pub fn instantiate(p: &EffectPreset, target: &TrackItem, size: (u32, u32), rate:
 /// parameter at different times (Fade In, then Fade Out) add up instead of replacing each other.
 fn merge_keyframes(new: &mut EffectInstance, old: &EffectInstance) {
     for (id, p) in new.params.iter_mut() {
-        let (Some(first), Some(last)) = (p.keyframes.first().map(|k| k.time), p.keyframes.last().map(|k| k.time)) else { continue };
         let Some(o) = old.params.get(id) else { continue };
-        p.keyframes.extend(o.keyframes.iter().filter(|k| k.time < first || k.time > last).cloned());
-        p.keyframes.sort_by_key(|k| k.time);
+        // X and Y apart on one side only: apart on both, so that every keyframe has its place
+        let mut o = std::borrow::Cow::Borrowed(o);
+        if o.is_animated() && p.is_animated() && o.is_separated() != p.is_separated() {
+            o.to_mut().separate();
+            p.separate();
+        }
+        for (p, o) in p.lanes_mut().iter_mut().zip(o.lanes()) {
+            let (Some(first), Some(last)) = (p.keyframes.first().map(|k| k.time), p.keyframes.last().map(|k| k.time)) else { continue };
+            p.keyframes.extend(o.keyframes.iter().filter(|k| k.time < first || k.time > last).cloned());
+            p.keyframes.sort_by_key(|k| k.time);
+        }
     }
 }
 
@@ -860,7 +864,7 @@ fn merge_keyframes(new: &mut EffectInstance, old: &EffectInstance) {
 fn keep_clip_settings(new: &mut EffectInstance, old: &EffectInstance) {
     let def = new.def();
     for (id, p) in new.params.iter_mut() {
-        let untouched = p.keyframes.is_empty() && def.and_then(|d| d.param(id)).is_some_and(|q| q.default == p.value);
+        let untouched = !p.is_animated() && def.and_then(|d| d.param(id)).is_some_and(|q| q.default == p.value);
         if untouched && let Some(o) = old.params.get(id) {
             *p = o.clone();
         }

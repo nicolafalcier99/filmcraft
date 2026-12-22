@@ -570,8 +570,7 @@ fn match_clip(s: &mut Session, p: &Value) -> Result<Value> {
         let e = it.effects.get_mut(idx).ok_or_else(|| bad("lumetri.applyMatch", "no Color Grading"))?;
         for (k, v) in &values {
             let prm = e.params.entry(k.to_string()).or_insert_with(|| filmcraft_project::Param::new(v.clone()));
-            prm.keyframes.clear();
-            prm.value = v.clone();
+            *prm = filmcraft_project::Param::new(v.clone());
         }
         e.enabled = true;
         Ok(())

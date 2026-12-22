@@ -40,6 +40,7 @@ mod marker_find;
 pub mod masks;
 pub mod media_browser;
 pub mod media_pool;
+mod param_target;
 
 use media_pool::OfflineChange;
 #[cfg(not(target_arch = "wasm32"))]
@@ -1938,6 +1939,8 @@ mod interchange_auto_points_tests;
 mod interchange_bin_tests;
 #[cfg(test)]
 mod keyboard_tests;
+#[cfg(test)]
+mod keyframe_curve_tests;
 #[cfg(test)]
 mod level_speech_tests;
 #[cfg(test)]

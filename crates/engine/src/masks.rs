@@ -580,14 +580,6 @@ fn list(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"masks": out}))
 }
 
-/// The parameter a keyframe / setParam command addresses: a mask parameter when `mask` is given.
-pub(crate) fn target_param<'a>(e: &'a mut EffectInstance, p: &Value, pid: &str) -> Option<&'a mut filmcraft_project::Param> {
-    match u64_p(p, "mask") {
-        Some(mi) => e.masks.get_mut(mi as usize)?.param_mut(pid),
-        None => e.params.get_mut(pid),
-    }
-}
-
 // ---------------------------------------------------------------- tracking
 
 /// A running mask-tracking job: tracked paths are written as Mask Path keyframes as they arrive
