@@ -390,6 +390,52 @@ fn rounding_an_animated_mask_rounds_every_keyframe_and_only_the_chosen_corners()
     assert!((v[0]["p"][0].as_f64().unwrap() - 450.0).abs() < 1e-6, "{}", v[0]);
 }
 
+/// A mask moves through a smooth keyframe. Rounded corners, a vertex more or one less change its shape, not when it is
+/// where.
+#[test]
+fn a_shape_change_keeps_the_timing_of_a_path_with_slopes() {
+    let path = |s: &Session, clip: ClipId| {
+        let it = s.active_sequence().unwrap().find_item(clip).unwrap().1;
+        it.effects.iter().find(|e| e.effect == "opacity").unwrap().masks[0].path.clone()
+    };
+    for (command, params) in [
+        ("masks.roundCorners", json!({"radius": 30, "vertices": [0, 1, 2]})),
+        ("masks.addVertex", json!({"after": 0})),
+        ("masks.removeVertex", json!({"vertex": 0})),
+    ] {
+        let (mut s, clip) = demo();
+        let it = s.active_sequence().unwrap().find_item(clip).unwrap().1.clone();
+        let rate = s.sequence_rate();
+        let frame = |n: i64| rate.tick_of(rate.frame_at(it.start) + n);
+        s.set_playhead(frame(1));
+        s.execute("masks.add", json!({"effect": "opacity", "shape": "polygon", "center": [400, 400], "size": [200, 200]})).unwrap();
+        s.execute("effects.toggleAnimation", json!({"clip": clip.0, "effect": "opacity", "mask": 0, "param": "path"})).unwrap();
+        for at in [31, 61] {
+            s.set_playhead(frame(at));
+            s.execute("masks.translate", json!({"delta": [if at == 31 { 100 } else { 300 }, 0]})).unwrap();
+        }
+        s.set_playhead(frame(31));
+        s.execute("effects.setInterpolation", json!({"clip": clip.0, "effect": "opacity", "mask": 0, "param": "path", "interpolation": "bezier"})).unwrap();
+        let before = path(&s, clip);
+        assert!(before.keyframes[1].out_slope.is_some_and(|slope| slope > 0.0), "the premise");
+        let mut params = params.clone();
+        if command == "masks.addVertex" {
+            // the middle of the upper edge, where the other keyframes get theirs
+            params["at"] = json!([500, 300]);
+        }
+        s.execute(command, params).unwrap();
+        let after = path(&s, clip);
+        assert_ne!(after.keyframes[0].value.as_path().unwrap().len(), 4, "the premise");
+        // the last corner, which none of them touches
+        let corner = |p: &filmcraft_project::Param, t: Tick| p.value_at(t).as_path().unwrap().vertices.last().unwrap().p.x;
+        let (from, to) = (before.keyframes[0].time, before.keyframes[2].time);
+        for i in 0..=20 {
+            let t = from + Tick((to - from).0 / 20 * i);
+            assert!((corner(&before, t) - corner(&after, t)).abs() < 1e-6, "{command} at {i}: {} is {}", corner(&before, t), corner(&after, t));
+        }
+    }
+}
+
 /// `path_to_json` → `path_from_json` keeps the Bézier tangents (they used to come back as zero, so
 /// a pen mask's dragged-out curves were committed as corners; #853).
 #[test]

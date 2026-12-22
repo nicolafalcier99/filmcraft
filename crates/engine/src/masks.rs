@@ -432,19 +432,19 @@ fn add_vertex(s: &mut Session, p: &Value) -> Result<Value> {
             if n == 0 {
                 return Err(bad("masks.addVertex", "the animated mask path has no vertices to insert after"));
             }
-            // keep every keyframe interpolable: insert the vertex into all of them
-            for k in &mut m.path.keyframes {
-                if let ParamValue::Path(path) = &mut k.value {
-                    let len = path.vertices.len();
-                    if len == 0 {
-                        continue;
-                    }
-                    let at_i = i.min(len);
-                    let a = path.vertices[after.min(len - 1)].p;
-                    let b = path.vertices[at_i % len].p;
-                    path.vertices.insert(at_i, MaskVertex::corner(a.lerp(b, 0.5)));
+            // keep every keyframe interpolable: insert the vertex into all of them; the still path stays as it is
+            let still = m.path.value.clone();
+            reshape(m, |path| {
+                let len = path.vertices.len();
+                if len == 0 {
+                    return;
                 }
-            }
+                let at_i = i.min(len);
+                let a = path.vertices[after.min(len - 1)].p;
+                let b = path.vertices[at_i % len].p;
+                path.vertices.insert(at_i, MaskVertex::corner(a.lerp(b, 0.5)));
+            });
+            m.path.value = still;
         }
         let mut path = m.path_at(t);
         if m.path.keyframes.len() > 1 {
@@ -472,22 +472,20 @@ fn remove_vertex(s: &mut Session, p: &Value) -> Result<Value> {
                 path.vertices.remove(vi);
             }
         };
-        drop_all(m, t, drop);
+        reshape(m, drop);
         Ok(())
     })?;
     Ok(Value::Null)
 }
 
-/// Apply a topology change to the path value and every path keyframe.
-fn drop_all(m: &mut Mask, _t: Tick, f: impl Fn(&mut MaskPath)) {
-    if let ParamValue::Path(p) = &mut m.path.value {
-        f(p);
-    }
-    for k in &mut m.path.keyframes {
-        if let ParamValue::Path(p) = &mut k.value {
-            f(p);
+/// Apply a topology change to the path value and every path keyframe. The slopes follow, so the path keeps its timing.
+fn reshape(m: &mut Mask, f: impl Fn(&mut MaskPath)) {
+    m.path.map_values(|mut value| {
+        if let ParamValue::Path(path) = &mut value {
+            f(path);
         }
-    }
+        value
+    });
 }
 
 fn toggle_smooth(s: &mut Session, p: &Value) -> Result<Value> {
@@ -544,7 +542,7 @@ fn round_corners(s: &mut Session, p: &Value) -> Result<Value> {
         if corners.is_empty() {
             return Err(bad(ID, "no sharp corner between straight edges to round"));
         }
-        drop_all(m, t, |path| *path = path.with_rounded_corners(radius, &corners));
+        reshape(m, |path| *path = path.with_rounded_corners(radius, &corners));
         Ok(corners.len())
     })?;
     Ok(json!({"corners": rounded}))
