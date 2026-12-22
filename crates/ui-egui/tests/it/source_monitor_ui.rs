@@ -225,8 +225,10 @@ fn a_long_source_name_is_cut_in_the_middle_and_told_whole_on_hover() {
         h.render().expect("wgpu render").save(dir.join("source-name-narrow.png")).unwrap();
     }
     h.input_mut().events.push(egui::Event::PointerMoved(line.center()));
-    // the tooltip is a node of its own, with its text as the label
-    let told = |h: &Harness<'static, FilmcraftApp>| h.query_all(By::new()).any(|n| n.accesskit_node().label().is_some_and(|l| l.contains(&whole)));
+    // the tooltip is a node of its own, with its text as the label; the line itself has no folder in its label
+    let told = |h: &Harness<'static, FilmcraftApp>| {
+        h.query_all(By::new()).any(|n| n.accesskit_node().label().is_some_and(|l| whole.lines().all(|part| l.contains(part))))
+    };
     assert!(!told(&h));
     for _ in 0..200 {
         if told(&h) {
@@ -235,5 +237,5 @@ fn a_long_source_name_is_cut_in_the_middle_and_told_whole_on_hover() {
         std::thread::sleep(std::time::Duration::from_millis(10));
         step(&mut h);
     }
-    assert!(told(&h), "the whole name and the folder");
+    assert!(told(&h), "the whole name and the folder: {:?}", h.query_all(By::new()).filter_map(|n| n.accesskit_node().label()).collect::<Vec<_>>());
 }
