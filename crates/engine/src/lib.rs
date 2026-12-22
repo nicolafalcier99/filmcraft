@@ -442,6 +442,8 @@ struct Checkpoint {
     state: EditorState,
     undo: usize,
     redo: Vec<HistoryStep>,
+    /// The saved revision, while the project was the saved one.
+    clean_at: Option<u64>,
 }
 
 /// Undo history of whole-project snapshots. Each step is its label, the project before (undo) or
@@ -1609,7 +1611,13 @@ impl Session {
     }
 
     fn checkpoint(&self) -> Checkpoint {
-        Checkpoint { project: self.project.clone(), state: self.state.clone(), undo: self.history.undo.len(), redo: self.history.redo.clone() }
+        Checkpoint {
+            project: self.project.clone(),
+            state: self.state.clone(),
+            undo: self.history.undo.len(),
+            redo: self.history.redo.clone(),
+            clean_at: (!self.is_dirty()).then_some(self.saved_revision),
+        }
     }
 
     /// Take back the edits made since `to`, and their undo steps. No step from before it may have
@@ -1624,6 +1632,10 @@ impl Session {
         self.fix_media_after_history_change(None, &previous);
         self.state = to.state;
         self.bump();
+        // the project is the saved one again, unless something was saved since
+        if to.clean_at == Some(self.saved_revision) {
+            self.saved_revision = self.revision;
+        }
     }
 
     /// Where the undo history stands now, for [`Session::revert_to`].
