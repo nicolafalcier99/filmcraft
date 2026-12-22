@@ -1,7 +1,7 @@
 //! The parameter a command names: an effect's, a mask's, or one coordinate of a point (`position.x`).
 use std::borrow::Cow;
 
-use filmcraft_project::{Axis, EffectInstance, Param, ParamDef, ParamValue};
+use filmcraft_project::{Axis, EffectInstance, Param, ParamDef, ParamValue, TrackItem};
 
 use crate::Result;
 
@@ -35,6 +35,11 @@ pub fn read<'a>(e: &'a EffectInstance, mask: Option<usize>, pid: &str) -> Option
     }
     let (point, axis) = Axis::split_id(pid)?;
     e.params.get(point).filter(|p| is_point(p))?.axis(axis).map(Cow::Owned)
+}
+
+/// [`read`] of the effect at `index` of `start`, an earlier state of a clip; `None` when another effect stood there.
+pub(crate) fn read_before<'a>(start: &'a TrackItem, index: usize, effect: &str, mask: Option<usize>, pid: &str) -> Option<Cow<'a, Param>> {
+    read(start.effects.get(index).filter(|e| e.effect == effect)?, mask, pid)
 }
 
 /// Whether the parameter named has a keyframe at `time`, told without copying the curve of a coordinate.

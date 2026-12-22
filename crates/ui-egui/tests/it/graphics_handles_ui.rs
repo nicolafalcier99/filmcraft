@@ -807,3 +807,75 @@ fn a_drag_of_a_layer_goes_into_the_keyframe_beside_the_frame() {
         assert!(on > 20.0 && (on - beside).abs() < 0.1 * on, "{param}: {beside} points, not {on}");
     }
 }
+
+/// With a held keyframe before the playhead's frame and the next one just after it, what the monitor shows of a layer
+/// stays while its controls change that next keyframe. It goes as far as with the keyframe on the frame, and a drag that
+/// comes back to where it began leaves it as it was.
+#[test]
+fn a_drag_of_a_layer_past_a_held_keyframe_goes_as_far_as_the_pointer() {
+    use filmcraft_time::Tick;
+    let way = |param: &str, own: &Value, first: &Value, part: &str, by: (f64, f64), held: bool| {
+        let mut d = Driver::new();
+        let pre = if param == "corner_radius" { d.shape() } else { d.point_text().1 };
+        let clip: u64 = pre.split('.').nth(2).unwrap().parse().unwrap();
+        let read = |d: &Driver| {
+            let s = &d.harness.state().session;
+            let (_, it) = s.active_sequence().unwrap().find_item(filmcraft_project::ClipId(clip)).unwrap();
+            let (at, e) = it.effects.iter().enumerate().find(|(_, e)| e.effect.starts_with("graphic_")).unwrap();
+            (at, e.param(param).unwrap().clone(), it.start)
+        };
+        let (index, _, start) = read(&d);
+        let rate = d.harness.state().session.sequence_rate();
+        let frame = rate.tick_of(rate.frame_at(start) + 20);
+        let ms = |ms: i64| (frame + Tick(filmcraft_time::TICKS_PER_SECOND / 1000 * ms)).0;
+        for (time, value) in [(ms(-100), if held { first } else { own }), (ms(if held { 4 } else { 0 }), own)] {
+            let key = json!({"clip": clip, "effect": index, "param": param, "time": time, "value": value, "keyframe": true, "interp": "hold"});
+            d.exec("effects.setParam", key);
+        }
+        d.exec("playhead.set", json!({"time": frame.0}));
+        d.frames(4);
+        let (before, undo) = (read(&d).1, d.harness.state().session.history.undo.len());
+        let from = if part.is_empty() {
+            let b = d.rect(pre.trim_end_matches('.'));
+            (b[0] + b[2] * 0.3, b[1] + b[3] * 0.4)
+        } else {
+            d.at(&pre, part)
+        };
+        let numbers = |d: &Driver| match read(d).1.keyframes[1].value.clone() {
+            filmcraft_project::ParamValue::Vec2(v) => vec![v.x, v.y],
+            v => vec![v.as_f64().unwrap()],
+        };
+        let own = numbers(&d);
+        d.drag(from, by);
+        let after = read(&d).1;
+        assert_eq!(after.key_times(), before.key_times(), "{param}, held {held}");
+        assert_eq!(after.keyframes[0], before.keyframes[0], "{param}, held {held}");
+        assert_eq!(d.harness.state().session.history.undo.len(), undo + 1, "{param}, held {held}");
+        let landed = numbers(&d);
+        d.exec("edit.undo", json!({}));
+        assert_eq!(read(&d).1, before, "{param}, held {held}");
+        if !part.is_empty() {
+            // there and back again
+            d.frames(4);
+            d.ok("ui.click", json!({"x": from.0, "y": from.1, "hold": true}));
+            for share in [0.5, 1.0, 0.5, 0.0] {
+                d.ok("ui.move", json!({"x": from.0 + by.0 * share, "y": from.1 + by.1 * share}));
+                d.frames(1);
+            }
+            d.ok("ui.release", json!({"x": from.0, "y": from.1}));
+            d.frames(4);
+            let far = landed.iter().zip(&own).fold(0.0_f64, |far, (a, b)| far.max((a - b).abs()));
+            assert!(numbers(&d).iter().zip(&own).all(|(a, b)| (a - b).abs() < 0.02 * far), "{param}, held {held}: {:?} from {own:?}", numbers(&d));
+        }
+        landed.into_iter().zip(own).map(|(a, b)| a - b).collect::<Vec<_>>()
+    };
+    for (param, own, first, part, by) in [
+        ("corner_radius", json!(40.0), json!(50.0), "corner.widget.0", (20.0, 20.0)),
+        ("scale", json!(100.0), json!(100.0), "handle.2", (60.0, 7.0)),
+        ("position", json!([500.0, 300.0]), json!([540.0, 320.0]), "", (43.0, 21.0)),
+    ] {
+        let (on, past) = (way(param, &own, &first, part, by, false), way(param, &own, &first, part, by, true));
+        let far = on.iter().fold(0.0_f64, |far, v| far.max(v.abs()));
+        assert!(far > 5.0 && on.iter().zip(&past).all(|(a, b)| (a - b).abs() < 0.1 * far), "{param}: {past:?}, not {on:?}");
+    }
+}

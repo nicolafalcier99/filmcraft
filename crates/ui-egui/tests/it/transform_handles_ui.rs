@@ -709,6 +709,58 @@ fn corner_pin_handles_move_its_corners() {
     assert_eq!(after, pins);
 }
 
+/// A held keyframe before the playhead's frame keeps the picture still while the one just after the frame is dragged. That
+/// one still goes exactly as far as the pointer, and one undo takes the drag back.
+#[test]
+fn a_drag_past_a_held_keyframe_goes_as_far_as_the_pointer() {
+    for (effect, param, part, by) in
+        [("motion", "position", "program.transform.box", (50.0, 15.0)), ("corner_pin", "upper_left", "program.cornerPin.handle.0", (40.0, 25.0))]
+    {
+        // the first keyframe is held, or runs to the second: the way of a drag from a keyframe on the frame is the measure
+        let way = |held: bool| {
+            let mut d = Driver::demo();
+            let (clip, mid) = d.first_clip();
+            let frame = d.harness.state().session.sequence_rate().snap(Tick(mid)).0;
+            let near = frame + if held { filmcraft_time::TICKS_PER_SECOND / 250 } else { 0 };
+            d.exec("effects.setParam", json!({"clip": clip, "effect": "motion", "param": "scale", "value": 50.0}));
+            if effect == "corner_pin" {
+                d.exec("effects.apply", json!({"clips": [clip], "effect": effect}));
+            }
+            let own = if effect == "motion" { [700.0, 400.0] } else { [10.0, 10.0] };
+            let first = if held { [own[0] + 40.0, own[1] + 30.0] } else { own };
+            for (time, value) in [(frame - filmcraft_time::TICKS_PER_SECOND / 10, first), (near, own)] {
+                let key = json!({"clip": clip, "effect": effect, "param": param, "time": time, "value": value, "keyframe": true, "interp": "hold"});
+                d.exec("effects.setParam", key);
+            }
+            d.exec("playhead.set", json!({"time": frame}));
+            d.exec("effects.select", json!({"clip": clip, "effect": effect}));
+            d.frames(3);
+            let read = |d: &Driver| {
+                let it = d.harness.state().session.active_sequence().unwrap().find_item(ClipId(clip)).unwrap().1;
+                it.effect(effect).unwrap().param(param).unwrap().clone()
+            };
+            let (before, undo) = (read(&d), d.undo_len());
+            let from = if part.ends_with("box") {
+                let b = d.rect(part);
+                (b[0] + b[2] * 0.3, b[1] + b[3] * 0.3)
+            } else {
+                d.center(part)
+            };
+            d.drag_from(from, by.0, by.1);
+            let after = read(&d);
+            assert_eq!(after.key_times(), before.key_times(), "{param}, held {held}");
+            assert_eq!(after.keyframes[0], before.keyframes[0], "{param}, held {held}");
+            assert_eq!(d.undo_len(), undo + 1, "{param}, held {held}");
+            let moved = after.keyframes[1].value.as_vec2().unwrap() - before.keyframes[1].value.as_vec2().unwrap();
+            d.exec("edit.undo", json!({}));
+            assert_eq!(read(&d), before, "{param}, held {held}");
+            moved
+        };
+        let (on, past) = (way(false), way(true));
+        assert!(on.length() > 20.0 && (on - past).length() < 0.05 * on.length(), "{param}: {past:?}, not {on:?}");
+    }
+}
+
 /// A keyframe a few milliseconds beside the playhead's frame has another value than the one shown there. A drag on the
 /// monitor moves that keyframe by its way: the box stays at the pointer to the end, no keyframe is added, and the drag
 /// is one undo step.

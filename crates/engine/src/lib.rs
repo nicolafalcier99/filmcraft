@@ -1369,6 +1369,14 @@ impl Session {
         self.history.merge_key.as_deref() == Some(key) && self.history.undo.last().is_some_and(|u| u.0 == label)
     }
 
+    /// `clip` as it was before the last undo step, where an [`Session::edit_merged`] with this label and key joins that
+    /// step: for an update of a drag, the clip as the drag began.
+    pub(crate) fn clip_before_step(&self, clip: ClipId, label: &str, key: Option<&str>) -> Option<&filmcraft_project::TrackItem> {
+        let joined = key.is_some_and(|key| self.joins_last_step(label, key));
+        let (_, before, _) = self.history.undo.last().filter(|_| joined)?;
+        before.sequence(self.state.active_sequence?)?.find_item(clip).map(|(_, it)| it)
+    }
+
     /// Like [`Session::edit`], but consecutive calls with the same `key` (and no other edit in
     /// between) share one undo step: dragging a control is one undoable change.
     pub fn edit_merged<R>(&mut self, label: &str, key: &str, f: impl FnOnce(&mut Project, &mut EditorState) -> Result<R>) -> Result<R> {

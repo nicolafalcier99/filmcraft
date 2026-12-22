@@ -320,3 +320,80 @@ fn the_kind_of_the_key_beside_the_frame_changes_without_a_time() {
         assert_eq!(kinds, [filmcraft_project::Interpolation::Hold, filmcraft_project::Interpolation::Linear]);
     }
 }
+
+/// A drag of what is shown takes the key beside the frame exactly as far, also while a held key before it keeps the
+/// picture still: each update says where the drag is by now, not how much further.
+#[test]
+fn a_drag_past_a_held_key_ends_its_own_way_from_the_keys_value() {
+    let points = || Some([json!([300.0, 200.0]), json!([700.0, 450.0])]);
+    for (on_title, effect, param) in [(false, "motion", "position"), (true, "graphic_text", "position"), (true, "graphic_shape", "corner_radius")] {
+        for apart in [false, true] {
+            if apart && param != "position" {
+                continue;
+            }
+            let what = format!("{effect} {param}, apart {apart}");
+            let (mut s, spot, frame) = if effect == "graphic_shape" { held_corner_radius() } else { keyed(on_title, effect, param, points(), false) };
+            s.edit_sequence("test", |q, _, _| {
+                let it = q.find_item_mut(spot.clip).unwrap().1;
+                let early = it.effect_time_at(frame) - Tick(filmcraft_time::TICKS_PER_SECOND / 4);
+                let prm = it.effects[spot.effect].param_mut(param).unwrap();
+                let first = if param == "position" { ParamValue::Vec2(filmcraft_geom::Vec2::new(100.0, 90.0)) } else { ParamValue::Float(10.0) };
+                prm.put_keyframe(early, first);
+                prm.interpolate_at(&[early], filmcraft_project::Interpolation::Hold);
+                if apart {
+                    assert!(prm.separate());
+                }
+                Ok(())
+            })
+            .unwrap();
+            let own = |s: &Session| {
+                let p = spot.read(s);
+                match p.value_at(p.key_times()[1]) {
+                    ParamValue::Vec2(v) => vec![v.x, v.y],
+                    v => vec![v.as_f64().unwrap()],
+                }
+            };
+            let shown = match spot.read(&s).value_at(item(&s, spot.clip).effect_time_at(frame)) {
+                ParamValue::Vec2(v) => vec![v.x, v.y],
+                v => vec![v.as_f64().unwrap()],
+            };
+            let (was, steps) = (own(&s), s.history.undo.len());
+            let first = spot.read(&s);
+            assert_ne!(was, shown, "premise, {what}");
+            for (i, way) in [[4.0, 0.0], [9.0, 3.0], [9.0, 3.0], [0.0, 7.0], [6.0, 0.0]].into_iter().enumerate() {
+                let to: Vec<f64> = shown.iter().zip(way).map(|(v, d)| v + d).collect();
+                let value = if to.len() == 2 { json!(to) } else { json!(to[0]) };
+                let mut p = if on_title {
+                    json!({"clip": spot.clip.0, "layer": 0, "props": {param: value}, "fromShown": true, "merge": true})
+                } else {
+                    spot.on(json!({"value": value, "fromShown": true, "merge": true}))
+                };
+                p["begin"] = json!(i == 0);
+                s.execute(if on_title { "graphics.set" } else { "effects.setParam" }, p).unwrap();
+                let far = own(&s).iter().zip(&was).map(|(a, b)| a - b).zip(way).all(|(d, w)| (d - w).abs() < 1e-9);
+                assert!(far, "{what}, update {i}: {:?} from {was:?} by {way:?}", own(&s));
+            }
+            assert_eq!(spot.read(&s).key_times(), first.key_times(), "{what}");
+            assert_eq!(s.history.undo.len(), steps + 1, "{what}");
+            s.undo();
+            assert_eq!(spot.read(&s), first, "{what}");
+        }
+    }
+}
+
+/// A rectangle whose corner radius has a key 4 ms after the playhead's frame and one a second later.
+fn held_corner_radius() -> (Session, Spot, Tick) {
+    let mut s = Session::default();
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    let made = s.execute("graphics.newRectangle", json!({"time": 0})).unwrap();
+    let clip = ClipId(made["clip"].as_u64().unwrap());
+    let effect = item(&s, clip).effects.iter().position(|e| e.effect == "graphic_shape").unwrap();
+    let spot = Spot { clip, effect, param: "corner_radius", mask: false };
+    let rate = s.sequence_rate();
+    let frame = rate.tick_of(rate.frame_at(item(&s, clip).start) + 20);
+    for (time, value) in [(frame + NEAR, 40.0), (frame + Tick(filmcraft_time::TICKS_PER_SECOND), 80.0)] {
+        s.execute("effects.addKeyframe", spot.on(json!({"time": time.0, "value": value}))).unwrap();
+    }
+    s.execute("playhead.set", json!({"time": frame.0})).unwrap();
+    (s, spot, frame)
+}

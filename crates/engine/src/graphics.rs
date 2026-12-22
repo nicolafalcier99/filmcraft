@@ -267,12 +267,15 @@ pub(crate) enum Write {
 /// With [`Write::Keyframe`], each property gets a keyframe at `mt` (it becomes animated, the same as
 /// `effects.setParam` with `keyframe: true`) instead of changing its static value when it is not
 /// animated yet; the result lists each such property's keyframe count (#1877).
+///
+/// `start` is the layer as a drag began, for the drag's later updates ([`Param::rewind_beside`]).
 fn apply_props(
     e: &mut EffectInstance,
     props: &serde_json::Map<String, Value>,
     mt: Tick,
     clock: Option<&KeyClock>,
     write: Write,
+    start: Option<&EffectInstance>,
 ) -> Result<Vec<(String, usize)>> {
     let time = |lane: &Param| clock.and_then(|clock| clock.here(lane)).unwrap_or(mt);
     let mut counts = Vec::new();
@@ -289,13 +292,16 @@ fn apply_props(
         let prm = param_entry(e, id).ok_or_else(|| bad("graphics.set", format!("no property `{k}`")))?;
         let pv = to_param(&prm.value, id, v).ok_or_else(|| bad("graphics.set", format!("`{k}`: value has the wrong type")))?;
         let old = prm.value_at(mt);
+        if let Some(start) = start.and_then(|e| e.param(id)) {
+            prm.rewind_beside(start, mt, time);
+        }
         match write {
             Write::Keyframe => {
                 prm.put_each_at(pv.clone(), time);
                 counts.push((k.clone(), prm.key_times().len()));
             }
             Write::FromShown => {
-                let shown = def.map_or_else(|| old.clone(), |d| d.value_at(prm, mt));
+                let shown = def.map_or_else(|| prm.value_at(mt), |d| d.value_at(prm, mt));
                 prm.change_each_at(mt, &shown, pv.clone(), def.and_then(filmcraft_project::ParamDef::range), time);
             }
             Write::Value => prm.set_each_at(mt, pv.clone(), time),
@@ -339,14 +345,17 @@ fn set_props_on(
     let props = props.clone();
     let mut counts = Vec::new();
     let (playhead, rate) = (s.playhead(), s.sequence_rate());
+    let starts: Vec<Option<EffectInstance>> =
+        targets.iter().map(|&(clip, eidx)| s.clip_before_step(clip, label, merge).and_then(|it| it.effects.get(eidx)).cloned()).collect();
     s.edit_sequence_as(label, merge, |q, _, _| {
-        for (i, &(clip, eidx)) in targets.iter().enumerate() {
+        for (i, (&(clip, eidx), start)) in targets.iter().zip(&starts).enumerate() {
             let (_, it) = q.find_item_mut(clip).ok_or(filmcraft_edit::EditError::NoItem(clip))?;
             let mt = it.source_time_at(tl.unwrap_or(playhead).clamp(it.start, it.end() - Tick(1)));
             let placed = it.clone();
             let clock = placed.key_clock(playhead, rate);
             let e = it.effects.get_mut(eidx).ok_or_else(|| bad("graphics.set", "no such layer"))?;
-            let c = apply_props(e, &props, mt, tl.is_none().then_some(&clock), write)?;
+            let start = start.as_ref().filter(|start| start.effect == e.effect);
+            let c = apply_props(e, &props, mt, tl.is_none().then_some(&clock), write, start)?;
             if i == 0 {
                 counts = c;
             }
@@ -426,7 +435,7 @@ fn set_text_type(s: &mut Session, p: &Value) -> Result<Value> {
         let placed = it.clone();
         let clock = placed.key_clock(ph, rate);
         let e = it.effects.get_mut(ei).ok_or_else(|| bad(ID, "no such layer"))?;
-        apply_props(e, &props, mt, Some(&clock), Write::Value)?;
+        apply_props(e, &props, mt, Some(&clock), Write::Value, None)?;
         if let Some(a) = param_entry(e, "anchor") {
             a.map_values(|v| match v.as_vec2() {
                 Some(a) => ParamValue::Vec2(Vec2::new(a.x + shift.0 as f64, a.y + shift.1 as f64)),
@@ -1114,7 +1123,7 @@ pub fn commands() -> Vec<CommandSpec> {
                 if shape == "polygon"
                     && let Some(n) = f64_p(p, "sides")
                 {
-                    apply_props(&mut layer, &serde_json::Map::from_iter([("sides".into(), json!(n))]), Tick::ZERO, None, Write::Value)?;
+                    apply_props(&mut layer, &serde_json::Map::from_iter([("sides".into(), json!(n))]), Tick::ZERO, None, Write::Value, None)?;
                 }
                 let into = u64_p(p, "clip").map(ClipId).filter(|c| s.active_sequence().is_some_and(|q| is_graphic(s, q, *c)));
                 let (clip, layer_i) = match into {

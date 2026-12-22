@@ -308,6 +308,20 @@ impl Param {
         self.keyframes.get(i)
     }
 
+    /// Puts the keyframe `time` picks back to its value in `start`, this parameter as a drag began, where it stands at
+    /// another time than `shown`. Each update of the drag then goes on from what was there and what was seen at the
+    /// start: a keyframe held before it can keep what is seen the same however far the drag went.
+    pub fn rewind_beside(&mut self, start: &Param, shown: Tick, time: impl Fn(&Param) -> Tick) {
+        for (lane, was) in self.lanes_mut().iter_mut().zip(start.lanes()) {
+            let t = time(lane);
+            if let Some(own) = was.keyframe_beside(shown, t)
+                && let Ok(i) = lane.keyframes.binary_search_by_key(&t, |k| k.time)
+            {
+                lane.keyframes[i].value = own.value.clone();
+            }
+        }
+    }
+
     /// Changes what is seen at `shown` from `from` to `to`, in the keyframe `time` picks. A keyframe at another time than
     /// `shown` has a value of its own: that one moves as far, each coordinate of a point by its own way, and a number no
     /// further than its `range`. So a step and the same step back give the first value again. A value that is no number

@@ -20,13 +20,16 @@ use craft::behavior::kurbo::Point;
 ///
 /// No rotation or skew: the box keeps the layer's axes, so in the layer's pixels both boxes are
 /// rectangles from corner 0 to corner 2.
-pub(super) fn props_for(v: &LayerView, before: &BoxState, after: &BoxState) -> Value {
+///
+/// With `resized` the drag has already changed the box's size: every number a resize sets is there, also when the box
+/// is back at `before`.
+pub(super) fn props_for(v: &LayerView, before: &BoxState, after: &BoxState, resized: bool) -> Value {
     let Some(inverse) = v.to_screen.inverse() else { return json!({}) };
     let local = |p: Point| inverse.apply(Vec2::new(p.x, p.y));
     let tr = &v.spec.transform;
     // a move on the view's units, in the graphic canvas's units
     let on_canvas = |from: Vec2, to: Vec2| unscale(&v.canvas_to_screen, egui::vec2((to.x - from.x) as f32, (to.y - from.y) as f32));
-    if before.quad == after.quad {
+    if before.quad == after.quad && !resized {
         let (from, to) = (local(before.pivot), local(after.pivot));
         let delta = on_canvas(Vec2::new(before.pivot.x, before.pivot.y), Vec2::new(after.pivot.x, after.pivot.y));
         return json!({
@@ -45,7 +48,7 @@ pub(super) fn props_for(v: &LayerView, before: &BoxState, after: &BoxState) -> V
     let kept = (carried.x - anchor.x).abs() < 1e-3 && (carried.y - anchor.y).abs() < 1e-3;
     let delta = if kept { Vec2::new(0.0, 0.0) } else { on_canvas(v.to_screen.apply(anchor), v.to_screen.apply(carried)) };
     let position = json!([tr.position.x + delta.x, tr.position.y + delta.y]);
-    if (fx - 1.0).abs() < 1e-9 && (fy - 1.0).abs() < 1e-9 {
+    if (fx - 1.0).abs() < 1e-9 && (fy - 1.0).abs() < 1e-9 && !resized {
         return json!({"position": position});
     }
 
@@ -65,6 +68,8 @@ pub(super) fn props_for(v: &LayerView, before: &BoxState, after: &BoxState) -> V
             props["box_height"] = json!(f64::from(text.box_height) + new_height - height);
         } else if (new_height - height).abs() > 1e-4 {
             props["box_height"] = json!(new_height);
+        } else if resized {
+            props["box_height"] = json!(0.0);
         }
         return props;
     }

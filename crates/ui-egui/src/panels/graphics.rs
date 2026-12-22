@@ -61,6 +61,7 @@ pub(super) fn text_of(spec: &LayerSpec) -> Option<&filmcraft_project::graphic::T
 }
 
 /// A graphic layer visible at the playhead, with its layer→screen transform.
+#[derive(Clone)]
 pub struct LayerView {
     pub clip: ClipId,
     pub layer: usize,

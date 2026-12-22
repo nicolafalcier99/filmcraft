@@ -183,8 +183,14 @@ impl SelectedLayer<'_> {
             .overflow(paragraph.is_some_and(|t| text_layout(t).overflow))
             .overflow_mark(OverflowMark::Alert)
             .reach(self.reach)
+            .press_data(v.clone())
             .show_at(ui, box_rect);
         let merge = self.merge_key();
+        // every pass of a drag maps the box's way from the press onto the layer at the press
+        let start = output.press_state.unwrap_or(shown);
+        let pressed = output.press_data::<LayerView>();
+        let from = pressed.as_ref().unwrap_or(v);
+        let mut last = shown;
         // A press on the reference point that never moved is a click on the layer: the box takes
         // that press, so the selection the tool would make is made here (Shift or ⌘/Ctrl takes the
         // layer out of the selection, a plain click selects only it).
@@ -195,8 +201,11 @@ impl SelectedLayer<'_> {
             run_actions(app, vec![("graphics.selectLayer".into(), json!({"clip": v.clip.0, "layers": layers}))]);
         }
         for event in output.edit.events {
-            let after = event.value().copied().unwrap_or(shown);
-            let params = json!({"clip": v.clip.0, "layer": v.layer, "props": props_for(v, &shown, &after), "fromShown": true});
+            let after = event.value().copied().unwrap_or(start);
+            // a box that was another size before this pass gives all it changed back, also where it is as at the press
+            let resized = last.quad != start.quad;
+            last = after;
+            let params = json!({"clip": v.clip.0, "layer": v.layer, "props": props_for(from, &start, &after, resized), "fromShown": true});
             match &event {
                 craft::behavior::EditEvent::Begin { .. } | craft::behavior::EditEvent::Update { .. } => {
                     ui.ctx().data_mut(|d| d.insert_temp(kept_id, after));

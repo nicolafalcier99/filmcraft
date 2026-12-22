@@ -149,7 +149,9 @@ stand closer together than a frame. `effects.setInterpolation` without any time 
 A keyframe of the playhead's frame that stands at another time has a value of its own, not quite the one the playhead
 shows. A `value` replaces it; a coordinate of a point given as the playhead shows it leaves that coordinate as it is. With
 `"fromShown": true` (`effects.setParam`, `graphics.set`) `value` says where a drag or a step takes the shown value, and
-the keyframe's own value changes by as much. The nudge, align, move, font size and leading commands always work that way.
+the keyframe's own value changes by as much. With `merge` too, the way is counted from the start of the undo step, so every
+change of a drag says where the drag stands, not how far it went since the last one. The nudge, align, move, font size and
+leading commands always change that keyframe by their step.
 
 `effects.setKeyframe` shapes the curve at a keyframe. Its `handle` is one limb: `side` (`in` or `out`, in media time),
 `length` (media ticks; left out, each limb keeps the length it has and only the slope changes), `slope` (the parameter's

@@ -57,11 +57,14 @@ pub(crate) struct NewMoves {
 impl NewMoves {
     /// For the edit of `clip` about to be made with this `label` and `merge` key.
     pub fn of(s: &Session, clip: ClipId, label: &str, merge: Option<&str>) -> Self {
-        let joined = merge.is_some_and(|key| s.joins_last_step(label, key));
-        let before = s.history.undo.last().filter(|_| joined).map(|u| &u.1);
-        let start = before.zip(s.state.active_sequence).and_then(|(p, q)| p.sequence(q)?.find_item(clip)).map(|(_, it)| it.clone());
+        let start = s.clip_before_step(clip, label, merge).cloned();
         let on = if start.is_some() { s.history.blur_switched_on.clone() } else { Vec::new() };
         Self { angle: angle_for_new_moves(s), start, on }
+    }
+
+    /// The clip before the step, where this edit joins one.
+    pub fn start(&self) -> Option<&TrackItem> {
+        self.start.as_ref()
     }
 
     /// Which effects moved before the step; `it` is the clip before this edit.

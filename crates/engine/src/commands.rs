@@ -4482,7 +4482,7 @@ fn build() -> Vec<CommandSpec> {
             "Set Effect Parameter",
             [],
             None,
-            r##"{"clip":id,"effect":"motion"|index,"param":str (`position.x` or `position.y` is one coordinate of a point: its first edit gives an animated X and Y keyframes of their own),"mask":n?,"value":num|[x,y]|"#rrggbb"|bool|path|"option name" (a choice takes its index or its name),"time":ticks? (where the keyframe goes when the parameter is animated, kept there even outside the clip; default: the playhead, pinned to the clip, or the keyframe that stands on its frame, less than half a frame away; a parameter that is not animated gets a new static value whatever the time),"keyframe":bool? (true: write a keyframe at `time` and animate the parameter),"fromShown":bool? (true: `value` is where a drag or a step takes what the playhead shows; a keyframe on the playhead's frame but at another time then changes its own value by as much, instead of getting `value`),"interp":"linear|bezier|autoBezier|continuousBezier|hold|easeIn|easeOut"? (new keys only),"merge":bool|key?,"begin":bool?}"##,
+            r##"{"clip":id,"effect":"motion"|index,"param":str (`position.x` or `position.y` is one coordinate of a point: its first edit gives an animated X and Y keyframes of their own),"mask":n?,"value":num|[x,y]|"#rrggbb"|bool|path|"option name" (a choice takes its index or its name),"time":ticks? (where the keyframe goes when the parameter is animated, kept there even outside the clip; default: the playhead, pinned to the clip, or the keyframe that stands on its frame, less than half a frame away; a parameter that is not animated gets a new static value whatever the time),"keyframe":bool? (true: write a keyframe at `time` and animate the parameter),"fromShown":bool? (true: `value` is where a drag or a step takes what the playhead shows; a keyframe on the playhead's frame but at another time then changes its own value by as much, instead of getting `value`; with `merge` counted from the start of the undo step, so each update of a drag gives where the drag is by now),"interp":"linear|bezier|autoBezier|continuousBezier|hold|easeIn|easeOut"? (new keys only),"merge":bool|key?,"begin":bool?}"##,
             has_seq,
             |s, p| {
                 let c = clip_p(p, "clip").ok_or_else(|| bad("effects.setParam", "need `clip`"))?;
@@ -4591,6 +4591,7 @@ fn build() -> Vec<CommandSpec> {
                         e.enabled = true;
                     }
                     add_missing_param(e, &pid);
+                    let start = blur.start().zip(effect_at).and_then(|(it, index)| crate::param_target::read_before(it, index, &e.effect, mask_arg, &pid));
                     let (keyframes, v) = crate::param_target::edit(e, mask_arg, &pid, |prm| {
                         let v = json_to_param(&prm.value, &val).ok_or_else(|| bad("effects.setParam", "value has the wrong type"))?;
                         // the parameter's hard range, which `effects.list` publishes: a value outside it
@@ -4604,6 +4605,10 @@ fn build() -> Vec<CommandSpec> {
                         let before: Vec<usize> = prm.lanes().iter().map(|lane| lane.keyframes.len()).collect();
                         // without a `time` the playhead's frame has the keyframe nearest to it
                         let time = |lane: &filmcraft_project::Param| if at.is_some() { mt } else { clock.time_in(lane) };
+                        // each update of a drag says where it is by now, counted from its beginning
+                        if let Some(start) = &start {
+                            prm.rewind_beside(start, mt, time);
+                        }
                         if keyframe {
                             // the stopwatch and the value in one step
                             prm.put_each_at(v.clone(), time);
