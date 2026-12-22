@@ -180,6 +180,10 @@ leaves the other side of the keyframe alone.
 `effects.linkCoordinates` (`{"clip": id, "effect": n, "param": "position"}`) puts them back on one set; where the two had
 differently shaped curves, the move between keyframes is the nearest one curve can make.
 
+`edit.paste` of a copied effect, `edit.pasteAttributes` and `edit.removeAttributes` leave clips on locked tracks as
+they are and count them in `skippedLocked`; with only locked clips to change, the command is refused and leaves no
+undo step. A pasted effect never replaces one that Essential Sound manages.
+
 `motion` has two parameters a clip stores only once they are set: `motion_blur` (bool, off) and `shutter_angle`
 (0 to 360, 180). With the setting `timeline.motionBlurOnKeyframes` on (the default), the edit that makes a
 clip's Motion or a Transform effect move also turns its blur on, at `timeline.motionBlurAngle`; a blur that was

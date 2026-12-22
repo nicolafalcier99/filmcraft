@@ -2457,3 +2457,42 @@ fn set_transition_reports_the_span_left_after_crossing_fades_are_pulled_apart() 
         assert_eq!((answer["start"].as_i64(), answer["duration"].as_i64()), (Some(stored.start.0), Some(stored.duration.0)), "merged: {merge}");
     }
 }
+
+/// Essential Sound's own effect is never pasted over, not even while it is the selected one, and a copy of it is pasted
+/// as the clip's own effect.
+#[test]
+fn pasting_an_audio_effect_leaves_the_ones_essential_sound_manages() {
+    let mut s = demo();
+    s.state.linked_selection = false;
+    let sounds = s.active_sequence().unwrap().audio_tracks[0].items.clone();
+    let (a, b, c) = (sounds[0].id, sounds[1].id, sounds[2].id);
+    let managed = |s: &mut Session, clip: ClipId| {
+        s.execute("effects.apply", json!({"clips": [clip.0], "effect": "highpass"})).unwrap();
+        s.edit_sequence("test", |q, _, _| {
+            q.find_item_mut(clip).unwrap().1.effects.iter_mut().find(|e| e.effect == "highpass").unwrap().essential = true;
+            Ok(())
+        })
+        .unwrap();
+    };
+    let highpasses = |s: &Session, id: ClipId| -> Vec<(bool, f64)> {
+        let effects = clip(s, id.0).effects;
+        effects.iter().filter(|e| e.effect == "highpass").map(|e| (e.essential, e.f64_at("cutoff", Tick::ZERO))).collect()
+    };
+    s.execute("effects.apply", json!({"clips": [a.0], "effect": "highpass"})).unwrap();
+    s.execute("effects.setParam", json!({"clip": a.0, "effect": "highpass", "param": "cutoff", "value": 500.0})).unwrap();
+    managed(&mut s, b);
+    let kept = highpasses(&s, b)[0];
+    s.execute("effects.select", json!({"clip": a.0, "effect": "highpass"})).unwrap();
+    s.execute("effects.copy", json!({})).unwrap();
+    select(&mut s, &[b.0]);
+    s.execute("effects.select", json!({"clip": b.0, "effect": "highpass"})).unwrap();
+    s.execute("edit.paste", json!({})).unwrap();
+    assert_eq!(highpasses(&s, b), [kept, (false, 500.0)], "added beside the managed one");
+
+    // the other way round: what is copied from a managed effect is not managed
+    s.execute("effects.select", json!({"clip": b.0, "effect": "highpass"})).unwrap();
+    s.execute("effects.copy", json!({})).unwrap();
+    select(&mut s, &[c.0]);
+    s.execute("edit.paste", json!({})).unwrap();
+    assert_eq!(highpasses(&s, c), [(false, kept.1)]);
+}

@@ -201,3 +201,65 @@ fn a_mixed_selection_changes_only_its_unlocked_clips() {
     assert_eq!(*s.project, *snap, "the refused preset leaves the project unchanged");
     assert_eq!(s.history.undo.len(), undo_len, "the refused preset adds no undo step");
 }
+
+/// Paste with a copied effect, Paste Attributes and Remove Attributes leave clips on locked tracks as they are: a locked
+/// linked sound is skipped and counted, and with only locked clips to change the command is refused with no undo step.
+#[test]
+fn pasting_and_removing_attributes_leave_locked_clips_alone() {
+    let mut s = Session::default();
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    let (a, b, upper, v1, a1) = {
+        let q = s.active_sequence().unwrap();
+        let partner = |link| q.audio_tracks[0].items.iter().find(|i| i.link == link).unwrap().id;
+        let (a, b) = (&q.video_tracks[0].items[0], &q.video_tracks[0].items[2]);
+        assert!(a.link.is_some() && b.link.is_some(), "premise: both have linked sound");
+        ([a.id, partner(a.link)], [b.id, partner(b.link)], q.video_tracks[1].items[0].id, q.video_tracks[0].id.0, q.audio_tracks[0].id.0)
+    };
+    let effects = |s: &Session, c: ClipId| s.active_sequence().unwrap().find_item(c).unwrap().1.effects.clone();
+    let lock = |s: &mut Session, track: u64, locked: bool| {
+        s.execute("timeline.setTrack", json!({"track": track, "locked": locked})).unwrap();
+    };
+    s.execute("effects.setParam", json!({"clip": a[0].0, "effect": "motion", "param": "rotation", "value": 30.0})).unwrap();
+    s.execute("effects.setParam", json!({"clip": a[1].0, "effect": "volume", "param": "level", "value": -3.0})).unwrap();
+    s.state.selection = a.to_vec();
+    s.execute("edit.copy", json!({})).unwrap();
+    s.state.selection = b.to_vec();
+
+    lock(&mut s, a1, true);
+    for command in ["edit.pasteAttributes", "edit.removeAttributes"] {
+        let (picture, sound) = (effects(&s, b[0]), effects(&s, b[1]));
+        let answer = s.execute(command, json!({})).unwrap();
+        assert_eq!((answer["clips"].as_u64(), answer["skippedLocked"].as_u64()), (Some(1), Some(1)), "{command}: {answer}");
+        assert_ne!(effects(&s, b[0]), picture, "{command} changes the unlocked picture");
+        assert_eq!(effects(&s, b[1]), sound, "{command} leaves the locked sound alone");
+    }
+    lock(&mut s, v1, true);
+    for command in ["edit.pasteAttributes", "edit.removeAttributes"] {
+        let steps = s.history.undo.len();
+        let err = s.execute(command, json!({})).unwrap_err();
+        assert!(err.to_string().contains("locked"), "{command}: {err}");
+        assert_eq!(s.history.undo.len(), steps, "{command}: no undo step");
+    }
+    lock(&mut s, v1, false);
+    lock(&mut s, a1, false);
+
+    // a copied sound effect has only the locked sound to go to
+    s.execute("effects.select", json!({"clip": a[1].0, "effect": "volume"})).unwrap();
+    s.execute("effects.copy", json!({})).unwrap();
+    s.state.selection = b.to_vec();
+    lock(&mut s, a1, true);
+    let (sound, steps) = (effects(&s, b[1]), s.history.undo.len());
+    let err = s.execute("edit.paste", json!({})).unwrap_err();
+    assert!(err.to_string().contains("locked"), "{err}");
+    assert_eq!((effects(&s, b[1]), s.history.undo.len()), (sound, steps));
+
+    // a copied picture effect goes to the unlocked clip of two
+    s.execute("effects.select", json!({"clip": a[0].0, "effect": "motion"})).unwrap();
+    s.execute("effects.copy", json!({})).unwrap();
+    s.state.selection = vec![b[0], upper];
+    lock(&mut s, v1, true);
+    let kept = effects(&s, b[0]);
+    let answer = s.execute("edit.paste", json!({})).unwrap();
+    assert_eq!((answer["clips"].as_u64(), answer["skippedLocked"].as_u64()), (Some(1), Some(1)), "{answer}");
+    assert_eq!(effects(&s, b[0]), kept);
+}
