@@ -529,6 +529,41 @@ fn a_double_click_in_the_graph_of_a_point_leaves_the_other_coordinate() {
     }
 }
 
+/// An arrow key pressed while a keyframe is dragged in the graph leaves the drag to the pointer: it ends where the pointer
+/// does in one undo step, and Escape still takes it back.
+#[test]
+fn an_arrow_key_does_not_end_a_drag_in_the_graph() {
+    let by = egui::vec2(0.0, -20.0);
+    let drag = |arrow: bool, escape: bool| {
+        let (mut d, clip) = Driver::rotation();
+        let (before, undo) = (d.param(clip, "rotation"), d.undo_len());
+        let id = d.part(clip, "rotation", ROTATION, "keyframe");
+        let grab = d.rect(&id).center();
+        d.press_drag(grab, by * 0.5, NONE);
+        let key = |d: &mut Driver, key| {
+            for pressed in [true, false] {
+                d.push(egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: NONE });
+                d.frames(1);
+            }
+        };
+        if arrow {
+            key(&mut d, egui::Key::ArrowUp);
+        }
+        d.push(egui::Event::PointerMoved(grab + by));
+        d.frames(2);
+        if escape {
+            key(&mut d, egui::Key::Escape);
+        }
+        d.button(grab + by, false, NONE);
+        d.frames(2);
+        assert_eq!(d.undo_len(), undo + usize::from(!escape), "arrow {arrow}, escape {escape}");
+        assert_eq!(d.param(clip, "rotation") == before, escape, "arrow {arrow}, escape {escape}");
+        d.param(clip, "rotation")
+    };
+    assert_eq!(drag(true, false), drag(false, false));
+    drag(true, true);
+}
+
 /// Between two keyframes a curve can go below what the parameter takes: the field shows what the picture has.
 #[test]
 fn the_field_of_a_parameter_shows_what_the_picture_has() {
