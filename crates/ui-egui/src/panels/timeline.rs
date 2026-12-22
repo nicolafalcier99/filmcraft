@@ -25,6 +25,7 @@ pub(crate) use audio_units::key_grid;
 mod clips;
 mod drops;
 mod edits;
+mod effect_waves;
 pub(crate) use edits::switch_range;
 mod empty;
 pub(super) mod lines;

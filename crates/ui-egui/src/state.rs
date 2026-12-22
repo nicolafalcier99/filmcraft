@@ -240,6 +240,7 @@ pub struct TimelineSetup {
     pub dynamic_waveforms: bool,
     pub centered_waveforms: bool,
     pub boosted_waveforms: bool,
+    pub effects_in_waveforms: bool,
     pub audio_between_frames: bool,
     /// Where the user sent the source (the V and A buttons) and which tracks they targeted, by the tracks' places: the
     /// project does not keep it, and the next sequence opens with it. `None` until the user sets it somewhere.
@@ -276,6 +277,7 @@ impl TimelineSetup {
             dynamic_waveforms: extras.dynamic_waveforms,
             centered_waveforms: extras.centered_waveforms,
             boosted_waveforms: extras.boosted_waveforms,
+            effects_in_waveforms: extras.effects_in_waveforms,
             audio_between_frames: extras.audio_between_frames,
             source_patching: None,
             graph_heights: [0.0; 2],
@@ -289,6 +291,7 @@ impl TimelineSetup {
         (v.show_video_names, v.show_audio_names) = (self.show_video_names, self.show_audio_names);
         (extras.dynamic_waveforms, extras.centered_waveforms, extras.boosted_waveforms) =
             (self.dynamic_waveforms, self.centered_waveforms, self.boosted_waveforms);
+        extras.effects_in_waveforms = self.effects_in_waveforms;
         extras.audio_between_frames = self.audio_between_frames;
     }
 

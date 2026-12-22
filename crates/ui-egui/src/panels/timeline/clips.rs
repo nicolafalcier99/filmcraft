@@ -144,6 +144,7 @@ impl DuplicateCache {
 pub(crate) fn pump(app: &mut FilmcraftApp, ctx: &egui::Context) {
     waveforms::pump_peaks(app, ctx);
     app.tl.peaks.samples.pump(ctx);
+    app.tl.peaks.effects.pump(ctx);
     let wanted = app.tl.thumbs.wanted.take();
     let mut shown = HashMap::with_capacity(wanted.len());
     for key in wanted {
@@ -322,7 +323,11 @@ pub(super) fn paint(app: &FilmcraftApp, cx: &ContentPainterCx<'_>, face: &ClipFa
             && w > 3.0
             && let Some(peaks) = app.tl.peaks.peaks_for(app, Some(cx.painter.ctx()), it.item, it.audio_stream)
         {
-            waveforms::paint(app, cx, face, visible, (it, info.range), peaks);
+            // the sound of the clip as it is stored: a gesture that changes it here has not changed what plays
+            let effects = (app.ui.extras.effects_in_waveforms && filmcraft_render::audio_fx::shapes_sound(stored))
+                .then(|| app.tl.peaks.effects.request(app, cx.painter.ctx(), app.session.state.active_sequence?, stored))
+                .flatten();
+            waveforms::paint(app, cx, face, visible, (it, info.range), peaks, effects);
         }
         let sx = cx.style_cx();
         let tokens = &sx.tokens;

@@ -12,6 +12,7 @@
 pub mod audio;
 pub mod audio_fx;
 pub mod blend;
+pub mod clip_sound;
 pub mod color_match;
 pub mod colorman;
 pub mod effects;
@@ -954,6 +955,8 @@ mod motion_blur_tests;
 #[path = "adjustment_tests.rs"]
 mod adjustment_tests;
 
+#[cfg(test)]
+mod clip_sound_tests;
 #[cfg(test)]
 #[path = "mixer_tests.rs"]
 mod mixer_tests;

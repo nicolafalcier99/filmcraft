@@ -18,6 +18,8 @@ pub struct Extras {
     pub centered_waveforms: bool,
     /// Whether the waveform of a quiet recording is drawn louder than it is, by up to 12 dB.
     pub boosted_waveforms: bool,
+    /// Whether the waveform of a clip with audio effects shows the sound after them.
+    pub effects_in_waveforms: bool,
     /// Whether a drag in the Timeline that takes audio clips alone lands on the audio samples of the sequence, between
     /// its frames (View ▸ Edit Audio Between Frames).
     pub audio_between_frames: bool,
@@ -25,7 +27,7 @@ pub struct Extras {
 
 impl Default for Extras {
     fn default() -> Self {
-        Self { dynamic_waveforms: false, centered_waveforms: true, boosted_waveforms: false, audio_between_frames: false }
+        Self { dynamic_waveforms: false, centered_waveforms: true, boosted_waveforms: false, effects_in_waveforms: true, audio_between_frames: false }
     }
 }
 
@@ -40,6 +42,7 @@ pub(crate) fn checked(app: &FilmcraftApp, id: &str) -> Option<bool> {
         "view.dynamicAudioWaveforms" => Some(app.ui.extras.dynamic_waveforms),
         "view.centeredAudioWaveforms" => Some(app.ui.extras.centered_waveforms),
         "view.boostQuietAudioWaveforms" => Some(app.ui.extras.boosted_waveforms),
+        "view.effectsInAudioWaveforms" => Some(app.ui.extras.effects_in_waveforms),
         "view.editAudioBetweenFrames" => Some(app.ui.extras.audio_between_frames),
         "mixer.meterInputOnly" => Some(app.ui.mixer_meter_input_only),
         _ => None,
@@ -119,6 +122,10 @@ pub(crate) fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, param
         "view.boostQuietAudioWaveforms" => {
             app.ui.extras.boosted_waveforms = params.get("on").and_then(Value::as_bool).unwrap_or(!app.ui.extras.boosted_waveforms);
             Some(Ok(json!({"boostQuietAudioWaveforms": app.ui.extras.boosted_waveforms})))
+        }
+        "view.effectsInAudioWaveforms" => {
+            app.ui.extras.effects_in_waveforms = params.get("on").and_then(Value::as_bool).unwrap_or(!app.ui.extras.effects_in_waveforms);
+            Some(Ok(json!({"effectsInAudioWaveforms": app.ui.extras.effects_in_waveforms})))
         }
         "help.revealLogFiles" => Some(write_session_log(app).map(|path| {
             let s = path.to_string_lossy().to_string();

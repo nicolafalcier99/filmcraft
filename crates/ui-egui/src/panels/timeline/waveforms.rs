@@ -8,10 +8,11 @@ use craft::ui::primitives::ContentPainterCx;
 use egui::{Color32, Rect, Shape, pos2};
 
 use filmcraft_engine::peak_cache;
-use filmcraft_project::TrackItem;
+use filmcraft_project::{ClipId, TrackItem};
 use filmcraft_time::{Tick, TimeRange};
 
-use super::waveform_samples::{CLOSE, SampleCache};
+use super::effect_waves::{EffectWaves, Shown};
+use super::waveform_samples::{CLOSE, SampleCache, Samples};
 use super::{FilmcraftApp, ItemId, PeakKey};
 
 /// A job queue on the context host's job runner, built by the pump (`ready`) because the painter, which only submits
@@ -45,11 +46,17 @@ impl Drop for Repaint {
 impl<K: Clone + Eq + std::hash::Hash + Send + 'static, R: Send + 'static> Lane<K, R> {
     /// The queue, built now from the host of `ctx` if it was not; `None` while the context has no host.
     pub(super) fn ready(&self, ctx: &egui::Context) -> Option<&JobQueue<K, R>> {
+        self.ready_with(ctx, QueueOptions::default_lanes())
+    }
+
+    /// [`ready`](Self::ready) for a queue that runs at most `lanes` jobs at once.
+    pub(super) fn ready_with(&self, ctx: &egui::Context, lanes: usize) -> Option<&JobQueue<K, R>> {
         if let Some(queue) = self.queue.get() {
             return Some(queue);
         }
         let host = Host::try_of_ctx(ctx)?;
-        Some(self.queue.get_or_init(|| JobQueue::new(host.jobs_shared().clone(), Wake::new(|| {}), QueueOptions::default())))
+        let options = QueueOptions { lanes: lanes.min(QueueOptions::default_lanes()), ..QueueOptions::default() };
+        Some(self.queue.get_or_init(|| JobQueue::new(host.jobs_shared().clone(), Wake::new(|| {}), options)))
     }
 
     /// The queue, once a pump has built it.
@@ -58,7 +65,6 @@ impl<K: Clone + Eq + std::hash::Hash + Send + 'static, R: Send + 'static> Lane<K
     }
 
     /// Whether nothing waits, runs or has finished unread.
-    #[cfg(test)]
     pub(super) fn idle(&self) -> bool {
         self.existing().is_none_or(|q| {
             let c = q.counts();
@@ -78,6 +84,27 @@ pub(super) struct Peaks {
     /// for a nested sequence, whose list goes by its content key.
     generation: u64,
 }
+
+impl Peaks {
+    pub(super) fn new(list: Vec<(f32, f32)>, generation: u64) -> Self {
+        let max = list.iter().fold(0f32, |m, (a, b)| m.max(a.abs()).max(b.abs()));
+        let coarse = list.chunks(COARSE).map(|peaks| peaks.iter().fold((0.0, 0.0), |(l, h): (f32, f32), (lo, hi)| (l.min(*lo), h.max(*hi)))).collect();
+        Peaks { list: Arc::new(list), coarse, max, generation }
+    }
+
+    /// The memory its lists take.
+    pub(super) fn bytes(&self) -> usize {
+        size_of_val(&self.list[..]) + size_of_val(&self.coarse[..])
+    }
+
+    /// The lowest and highest level between the positions `from` and `to` (seconds into the sound, either way round).
+    fn span(&self, from: f64, to: f64) -> (f32, f32) {
+        span_coarse(&self.list, &self.coarse, from * PEAKS_PER_SECOND, to * PEAKS_PER_SECOND)
+    }
+}
+
+/// The grid of every peak list.
+const PEAKS_PER_SECOND: f64 = 48_000.0 / 256.0;
 
 /// How many peaks one entry of [`Peaks::coarse`] stands for.
 const COARSE: usize = 64;
@@ -106,6 +133,8 @@ pub struct PeakCache {
     inks: Mutex<HashMap<Color32, Color32>>,
     /// The samples of the sounds shown at a close zoom.
     pub(super) samples: SampleCache,
+    /// The peaks of clips whose effects change their sound.
+    pub(super) effects: EffectWaves,
 }
 
 impl PeakCache {
@@ -114,13 +143,29 @@ impl PeakCache {
         self.shown.get(&key).map(|p| p.list.clone())
     }
 
+    /// The peaks on show of `clip` after its audio effects, `None` while its source's stand for it.
+    pub fn effect_peaks(&self, clip: ClipId) -> Option<Arc<Vec<(f32, f32)>>> {
+        self.effects.peaks(clip).map(|p| p.list.clone())
+    }
+
+    /// How many times the sound of a clip was sent to be read through its effects.
+    pub fn effect_jobs(&self) -> u64 {
+        self.effects.sent()
+    }
+
+    /// Whether the clips last painted show their sound as it is now, or have no job left that would bring it.
+    pub fn effects_settled(&self) -> bool {
+        self.effects.settled()
+    }
+
     /// Drops one item's peaks and samples, and the jobs still making them: those waiting or running, and those that
     /// finished but were not taken yet, which the next pump would otherwise put back on show. Its peaks are then made
     /// from its sound, not from the media cache.
     pub fn forget(&mut self, item: ItemId) {
-        let PeakCache { shown, made_from, seen, lane, anew, samples, .. } = self;
+        let PeakCache { shown, made_from, seen, lane, anew, samples, effects, .. } = self;
         anew.insert(item);
         samples.forget(item);
+        effects.forget(item);
         if let Some(queue) = lane.existing() {
             queue.reprioritize(|key, priority| (key.0 != item).then_some(priority));
             while let Some(done) = queue.try_recv() {
@@ -253,9 +298,7 @@ pub(super) fn pump_peaks(app: &mut FilmcraftApp, ctx: &egui::Context) {
 /// Puts a finished peak job's list on show.
 fn take(shown: &mut HashMap<PeakKey, Peaks>, made_from: &mut HashMap<ItemId, u64>, key: PeakKey, made: Option<Made>) {
     let Some(made) = made else { return };
-    let max = made.list.iter().fold(0f32, |m, (a, b)| m.max(a.abs()).max(b.abs()));
-    let coarse = made.list.chunks(COARSE).map(|peaks| peaks.iter().fold((0.0, 0.0), |(l, h): (f32, f32), (lo, hi)| (l.min(*lo), h.max(*hi)))).collect();
-    shown.insert(key, Peaks { list: Arc::new(made.list), coarse, max, generation: made.generation });
+    shown.insert(key, Peaks::new(made.list, made.generation));
     if let Some(from) = made.from {
         made_from.insert(key.0, from);
     }
@@ -264,9 +307,17 @@ fn take(shown: &mut HashMap<PeakKey, Peaks>, made_from: &mut HashMap<ItemId, u64
 /// Paints the waveform of `it`, shown over `range` of the timeline, in the picture of `face`, inside `visible`: the lower
 /// part of the clip under the name band. One shape stands for every channel, at the clip's Volume, in a lighter tone of
 /// the clip's colour, one column a device pixel, drawn from `peaks` and at a close zoom from the
-/// samples themselves. The columns are counted from the clip's head, so a scroll moves the shape without reshaping it.
-pub(super) fn paint(app: &FilmcraftApp, cx: &ContentPainterCx<'_>, face: &ClipFace, visible: Rect, (it, range): (&TrackItem, TimeRange), peaks: &Peaks) {
-    const PEAKS_PER_SECOND: f64 = 48_000.0 / 256.0;
+/// samples themselves, or from `effects`, the clip's sound after its audio effects, as far as that goes. The columns are
+/// counted from the clip's head, so a scroll moves the shape without reshaping it.
+pub(super) fn paint(
+    app: &FilmcraftApp,
+    cx: &ContentPainterCx<'_>,
+    face: &ClipFace,
+    visible: Rect,
+    (it, range): (&TrackItem, TimeRange),
+    peaks: &Peaks,
+    effects: Option<Shown<'_>>,
+) {
     let extras = &app.ui.extras;
     let body = face.picture;
     let area = Rect::from_min_max(pos2(body.min.x + 1.0, body.min.y), pos2(body.max.x - 1.0, body.max.y - 1.0));
@@ -277,7 +328,7 @@ pub(super) fn paint(app: &FilmcraftApp, cx: &ContentPainterCx<'_>, face: &ClipFa
     }
     let ctx = cx.painter.ctx();
     let step = 1.0 / ctx.pixels_per_point().max(0.1);
-    let gain = waveform_display_gain(peaks.max, it.gain_db, extras.boosted_waveforms);
+    let gain = waveform_display_gain(effects.map_or(peaks.max, |e| e.wave.peaks.max), it.gain_db, extras.boosted_waveforms);
     // a column's time is counted in f64 from the view's start: the body's left edge can be too far off for an f32
     let head = (range.start - face.view.start).seconds();
     let width = f64::from(step) / per_second;
@@ -288,24 +339,36 @@ pub(super) fn paint(app: &FilmcraftApp, cx: &ContentPainterCx<'_>, face: &ClipFa
     let stretch = it.duration.seconds() / range.duration.seconds().max(1e-9);
     let time_at = |k: i64| it.start + Tick::from_seconds_f64(k as f64 * width * stretch);
     let media_at = |k: i64| it.source_time_at(time_at(k)).seconds();
-    let samples = if (media_at(first + 1) - media_at(first)).abs() < CLOSE {
-        let (from, to) = (media_at(first), media_at(last + 1));
-        app.tl.peaks.samples.request(app, ctx, it.item, it.audio_stream, from.min(to)..=from.max(to))
-    } else {
-        None
+    let cache = &app.tl.peaks.samples;
+    let close = |from: f64, to: f64| (to - from).abs() < CLOSE;
+    // where a column begins in the clip's sound after its effects, which counts from the clip's start
+    let wave_at = |k: i64| effects.map(|e| e.wave.position(it, time_at(k)));
+    let samples = match (effects, wave_at(first), wave_at(first + 1), wave_at(last + 1)) {
+        (Some(e), Some(from), Some(next), Some(to)) => close(from, next).then(|| cache.request_clip(app, ctx, e, from.min(to)..=from.max(to))).flatten(),
+        _ if close(media_at(first), media_at(first + 1)) => {
+            let (from, to) = (media_at(first), media_at(last + 1));
+            cache.request(app, ctx, it.item, it.audio_stream, from.min(to)..=from.max(to))
+        }
+        _ => None,
     };
     // single samples make a line, which a hairline on a dense display would leave too faint
     let thin = if samples.is_some() { step.max(1.0) } else { step };
     // what is the same for every column is found once: the clip's Volume (one gain unless it has keyframes), and where
     // a column begins, which is where the one before it ended
     let volume = crate::panels::timeline_volume::waveform_gain(it);
-    let mut from = media_at(first);
+    let mut from = (media_at(first), wave_at(first));
     let columns: Vec<[f32; 3]> = (first..=last)
         .map(|k| {
-            let to = media_at(k + 1);
-            let (low, high) = samples
-                .and_then(|samples| samples.span(from, to))
-                .unwrap_or_else(|| span_coarse(&peaks.list, &peaks.coarse, from * PEAKS_PER_SECOND, to * PEAKS_PER_SECOND));
+            let to = (media_at(k + 1), wave_at(k + 1));
+            let read = |peaks: &Peaks, samples: Option<Samples<'_>>, from: f64, to: f64| {
+                samples.and_then(|samples| samples.span(from, to)).unwrap_or_else(|| peaks.span(from, to))
+            };
+            let (low, high) = match (effects, from.1, to.1) {
+                (Some(e), Some(from), Some(to)) if e.wave.covers(from, to) => read(&e.wave.peaks, samples, from, to),
+                // a clip just made longer has no sound after its effects there yet
+                (Some(_), ..) => read(peaks, None, from.0, to.0),
+                _ => read(peaks, samples, from.0, to.0),
+            };
             from = to;
             let gain = volume(time_at(k)) * gain;
             let on_scale = |level: f32| on_scale(level * gain, extras.dynamic_waveforms);
@@ -464,7 +527,7 @@ impl Spans {
 /// channel from `start`, on the grid media peaks use: one per 256 samples at 48 kHz, whatever the rate. Peak `k` holds the samples from `k·256·sr/48000` to the next
 /// peak's, so a painter that reads 256/48000 s a peak finds a sound where it is at 44.1 kHz too, not later and later.
 /// `None` when a read fails.
-fn grid_peaks(sr: u32, samples: i64, mut read: impl FnMut(i64, usize) -> Option<Vec<Vec<f32>>>) -> Option<Vec<(f32, f32)>> {
+pub(super) fn grid_peaks(sr: u32, samples: i64, mut read: impl FnMut(i64, usize) -> Option<Vec<Vec<f32>>>) -> Option<Vec<(f32, f32)>> {
     let sr = u64::from(sr.max(1));
     let edge = |k: u64| k.saturating_mul(256).saturating_mul(sr) / 48_000;
     let total = u64::try_from(samples).unwrap_or(0).min(edge(MAX_PEAKS as u64));

@@ -27,6 +27,7 @@ mod drop_preview_ui;
 mod edit_point_menu_ui;
 mod effect_cut_paste_ui;
 mod effect_reorder_ui;
+mod effect_waves_ui;
 mod effects_drop_ui;
 mod effects_presets_ui;
 mod engine_toast_ui;

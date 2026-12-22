@@ -747,15 +747,15 @@ fn native(project: &Project, seq: &Sequence, it: &TrackItem) -> bool {
 // ---------------------------------------------------------------- hashing
 
 /// 128-bit FNV-1a over the serde JSON form of values.
-struct Fnv128(u128);
+pub(crate) struct Fnv128(pub(crate) u128);
 
 impl Fnv128 {
     const OFFSET: u128 = 0x6c62272e07bb014262b821756295c58d;
     const PRIME: u128 = 0x0000000001000000000000000000013B;
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self(Self::OFFSET)
     }
-    fn json<T: Serialize + ?Sized>(&mut self, v: &T) {
+    pub(crate) fn json<T: Serialize + ?Sized>(&mut self, v: &T) {
         let _ = serde_json::to_writer(&mut *self, v);
         self.0 ^= 0xff; // value separator
         self.0 = self.0.wrapping_mul(Self::PRIME);

@@ -15,7 +15,7 @@ use crate::mixer::{LiveMix, balance, graph_latency, mix_graph, pan_law_mono};
 use crate::{SourceMap, mixer};
 
 #[path = "../tests/support/mixer.rs"]
-mod support;
+pub(crate) mod support;
 use support::{Rig, SR, busy_rig, kf, noise};
 
 fn dc(_: i64, _: usize) -> f32 {

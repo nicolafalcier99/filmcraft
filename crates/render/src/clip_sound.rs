@@ -1,0 +1,118 @@
+//! The sound of one clip after its speed, reverse and audio effects, for its waveform.
+//!
+//! It is what the mixer plays of the clip before clip gain, Volume, Channel Volume, Panner, transitions and the track: the
+//! same reads, effects, pre-roll and latency compensation ([`crate::audio`], [`crate::audio_fx`]). The mixer applies
+//! those gains after every effect, wherever Volume stands in the rack, so a painter multiplies them in and a change of
+//! Volume needs no new sound.
+//!
+//! A reader keeps its effect chain to itself, so drawing a waveform neither takes nor pushes out the chain of a
+//! clip that plays.
+
+use filmcraft_audio_dsp::channels as chans;
+use filmcraft_project::{ClipId, ItemId, Project, TrackItem};
+
+use crate::SourceProvider;
+use crate::audio::{self, Window};
+use crate::audio_fx::Chain;
+
+/// The most samples of its source one step reads: a clip played fast reads many for each of its own.
+const STEP: f64 = 48_000.0;
+
+/// Reads the sound of one clip after its effects, in samples of its sequence counted from the clip's start.
+pub struct ClipSound<'a> {
+    project: &'a Project,
+    item: &'a TrackItem,
+    sources: &'a dyn SourceProvider,
+    rate: u32,
+    width: usize,
+    /// The channels the clip's own sound is on.
+    carriers: Vec<usize>,
+    chain: Option<Chain>,
+}
+
+impl<'a> ClipSound<'a> {
+    /// The sound of clip `clip` of sequence `sequence`, which gives the sample rate and, by the clip's track, the number
+    /// of channels its effects run on. `None` for a clip that is not there or has no sound.
+    pub fn of(project: &'a Project, sequence: ItemId, clip: ClipId, sources: &'a dyn SourceProvider) -> Option<Self> {
+        let seq = project.sequence(sequence)?;
+        let (track, item) = seq.find_item(clip)?;
+        let width = crate::mixer::width_of(seq.track(track)?.channels);
+        let available = match project.sequence(item.item) {
+            Some(nested) => audio::master_layout(nested).channels(),
+            None => sources.source(item.item)?.info().audio_streams.get(item.audio_stream)?.channels as usize,
+        };
+        let carriers = match (width, audio::source_51(item, available).len()) {
+            (6, 1) => vec![chans::C],
+            (6, 2) => vec![chans::L, chans::R],
+            _ => (0..width).collect(),
+        };
+        Some(ClipSound { project, item, sources, rate: audio::bounded_sample_rate(seq.settings.sample_rate), width, carriers, chain: None })
+    }
+
+    /// Samples a second.
+    pub fn sample_rate(&self) -> u32 {
+        self.rate
+    }
+
+    /// The timeline samples the clip starts and ends at.
+    fn span(&self) -> (i64, i64) {
+        let at = |t: filmcraft_time::Tick| t.to_units_floor(i64::from(self.rate));
+        (at(self.item.start), at(self.item.end()))
+    }
+
+    /// How many samples the clip lasts.
+    pub fn len(&self) -> i64 {
+        let (first, end) = self.span();
+        (end - first).max(0)
+    }
+
+    /// Whether the clip lasts no sample.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// `frames` samples from sample `start` of the clip, of each channel the clip's own sound is on (on a 5.1 track a
+    /// mono clip is on the centre alone); silent before the clip and past its end. A read that starts where the last one
+    /// ended goes on with the running effects, any other lets them settle first, as playback started there does.
+    /// `None` when the clip has no sound to read.
+    pub fn read(&mut self, start: i64, frames: usize) -> Option<Vec<Vec<f32>>> {
+        let mut out = vec![vec![0.0f32; frames]; self.carriers.len()];
+        let first = self.span().0;
+        let end = start.saturating_add(frames as i64).min(self.len());
+        let step = ((STEP / audio::read_speed(self.item)) as i64).max(256);
+        let mut at = start.max(0);
+        while at < end {
+            let n = step.min(end - at);
+            let win = Window { start: first + at, frames: n as usize, sr: self.rate };
+            let read = audio::effected_clip(self.project, self.item, win, self.sources, self.width, 0, Some(&mut self.chain))?;
+            let to = (at - start) as usize;
+            for (dst, src) in out.iter_mut().zip(self.carriers.iter().filter_map(|c| read.get(*c))) {
+                for (d, s) in dst.iter_mut().skip(to).zip(src) {
+                    *d = *s;
+                }
+            }
+            at += n;
+        }
+        Some(out)
+    }
+}
+
+/// A key that changes when the sound a [`ClipSound`] of the clip reads does: with its effects and their settings, what it
+/// plays of its item and how, and the rate and channels it is played at. It stays the same when the clip moves, and with
+/// its gain, Volume, Channel Volume and Panner. A change inside the item itself (a file read again, an edit in a
+/// nested sequence) is not in it.
+pub fn sound_key(project: &Project, sequence: ItemId, clip: ClipId) -> Option<u64> {
+    let seq = project.sequence(sequence)?;
+    let (track, it) = seq.find_item(clip)?;
+    let effects: Vec<_> = it
+        .effects
+        .iter()
+        .filter(|e| e.enabled && (crate::audio_fx::supported(&e.effect) || e.effect == crate::remix::EFFECT))
+        .map(|e| (&e.effect, &e.params))
+        .collect();
+    let mut h = crate::preview::Fnv128::new();
+    h.json(&(seq.settings.sample_rate, crate::mixer::width_of(seq.track(track)?.channels), effects));
+    h.json(&(it.item, it.audio_stream, &it.source_channels, &it.multicam));
+    h.json(&(it.source_in, it.duration, it.speed, it.reverse, it.maintain_pitch, it.frame_hold));
+    Some((h.0 ^ (h.0 >> 64)) as u64)
+}
