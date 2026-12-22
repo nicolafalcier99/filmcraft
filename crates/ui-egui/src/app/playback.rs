@@ -307,7 +307,8 @@ impl FilmcraftApp {
             // waiting for the headphones is no stall, and the drawn playhead waits with the clock
             self.playback.audio_seen.1 = now;
             self.playback.smooth_playhead = None;
-        } else {
+        } else if audio.played_frames().is_some_and(|f| f > 0) {
+            // a wait that only ran out does not move the timeline: the stall check does
             self.end_first_wake();
         }
     }
@@ -409,6 +410,7 @@ impl FilmcraftApp {
                 self.playback.anchor_tick += Tick::from_seconds_f64(played * self.playback.speed);
                 self.playback.anchor_time = now;
                 self.playback.audio_clock = false;
+                self.end_first_wake();
                 if let Some(a) = self.audio.as_mut() {
                     a.stop();
                 }

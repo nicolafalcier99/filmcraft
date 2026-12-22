@@ -604,38 +604,6 @@ impl filmcraft_engine::voiceover::AudioInput for Microphone {
     fn stop(&mut self) {}
 }
 
-/// A voice-over captures from where the sound starts: what the microphone took while the
-/// headphones woke is dropped, or the take would land late.
-#[test]
-fn a_voice_over_captures_from_when_the_headphones_are_awake() {
-    let mut session = Session::default();
-    session.execute("file.openDemoProject", json!({})).unwrap();
-    let discards = Arc::new(AtomicUsize::new(0));
-    session.voiceover.input = Some(Box::new(Microphone(discards.clone())));
-    session.execute("audio.voiceover.start", json!({})).unwrap();
-    let ctx = egui::Context::default();
-    let mut app = FilmcraftApp::new(session, &egui::Context::default());
-    let waking = Arc::new(AtomicBool::new(true));
-    app.audio = Some(Box::new(Waking(waking.clone())));
-    app.set_now_for_test(10.0);
-    app.play(1.0);
-    app.end_preroll(10.0);
-    let synced = discards.load(Ordering::Relaxed);
-    let step = |app: &mut FilmcraftApp, now: f64| {
-        app.set_now_for_test(now);
-        let mut output = ctx.run_ui(egui::RawInput { time: Some(now), ..Default::default() }, |ui| app.advance_playback(ui.ctx()));
-        output.textures_delta.clear();
-    };
-    step(&mut app, 10.4);
-    assert_eq!(discards.load(Ordering::Relaxed), synced);
-    waking.store(false, Ordering::Relaxed);
-    step(&mut app, 10.8);
-    step(&mut app, 10.9);
-    assert_eq!(discards.load(Ordering::Relaxed), synced + 1, "the capture starts over once, with the sound");
-    app.session.execute("audio.voiceover.stop", json!({"discard": true})).unwrap();
-    app.stop();
-}
-
 /// Bluetooth headphones whose output can fail, and whose clock starts over with each stream.
 #[derive(Default)]
 struct Headset {
@@ -817,5 +785,46 @@ fn headphones_lost_while_they_wake_start_the_capture_over_only_once() {
     take.step(11.3 + AUDIO_RETRY_S);
     assert!(take.app.session.playhead().seconds() > AUDIO_RETRY_S, "the playhead ran on while the headphones woke again");
     assert_eq!(take.discards(), synced + 1, "the second wake drops nothing");
+    take.end();
+}
+
+/// A voice-over captures from where the sound starts: what the microphone took while the
+/// headphones woke is dropped, or the take would land late.
+#[test]
+fn a_voice_over_captures_from_when_the_headphones_are_awake() {
+    let mut take = Take::start(true);
+    let synced = take.discards();
+    take.step(10.4);
+    assert_eq!(take.discards(), synced);
+    take.wake();
+    take.step(10.8);
+    take.step(10.9);
+    assert_eq!(take.discards(), synced + 1, "the capture starts over once, with the sound");
+    take.end();
+}
+
+/// Headphones that never wake: the timeline stands until playback gives the device up, so the
+/// capture starts over then, not when the wait for the headphones ends.
+#[test]
+fn a_first_wake_that_only_runs_out_starts_the_capture_over_when_the_timeline_moves() {
+    let mut take = Take::start(true);
+    let synced = take.discards();
+    for now in [10.4, 11.6, 12.8] {
+        take.step(now);
+    }
+    take.headset.waking.store(false, Ordering::Relaxed);
+    for now in [12.9, 13.3, 13.7] {
+        take.step(now);
+        assert!(take.app.playback.audio_clock, "premise: no stall yet ({now})");
+        assert_eq!((take.app.session.playhead(), take.discards()), (Tick::ZERO, synced), "the timeline still stands ({now})");
+    }
+    let given_up = 12.9 + AUDIO_STALL_S;
+    take.step(given_up);
+    assert!(!take.app.playback.audio_clock, "the device is given up");
+    assert_eq!((take.app.session.playhead(), take.discards()), (Tick::ZERO, synced + 1), "the capture starts over as the timeline starts");
+    take.step(given_up + 0.5);
+    let shown = take.app.session.playhead().seconds();
+    assert!((shown - 0.5).abs() < 0.1, "the timeline moves from its start: {shown}");
+    assert_eq!(take.discards(), synced + 1, "and only once");
     take.end();
 }
