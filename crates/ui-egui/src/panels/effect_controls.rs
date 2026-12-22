@@ -1192,4 +1192,54 @@ mod key_nav_tests {
             go(&frames.iter().rev().copied().collect::<Vec<_>>(), false);
         }
     }
+
+    /// A click on a key puts the playhead on the frame the key belongs to, before or after it: the button is filled there,
+    /// a value set there changes that key, and the button removes it.
+    #[test]
+    fn a_click_on_a_key_beside_a_frame_goes_to_the_frame_it_belongs_to() {
+        for (speed, reverse) in [(1.0, false), (1.0, true), (0.5, false), (2.0, true)] {
+            for before in [true, false] {
+                let case = format!("speed {speed} reverse {reverse} before {before}");
+                let mut s = filmcraft_engine::Session::default();
+                s.execute("file.openDemoProject", json!({})).unwrap();
+                let rate = s.sequence_rate();
+                let q = s.active_sequence().unwrap();
+                let clip = q.audio_tracks.iter().flat_map(|t| &t.items).find(|it| it.name == "Ambient_Score.wav").unwrap().id;
+                s.edit_sequence("test speed", |q, _, _| {
+                    let it = q.find_item_mut(clip).unwrap().1;
+                    (it.speed, it.reverse) = (speed, reverse);
+                    Ok(())
+                })
+                .unwrap();
+                let item = |s: &filmcraft_engine::Session| s.active_sequence().unwrap().find_item(clip).unwrap().1.clone();
+                let keys = |s: &filmcraft_engine::Session| -> Vec<(Tick, f64)> {
+                    let level = item(s).effect("volume").unwrap().param("level").unwrap().clone();
+                    level.keyframes.iter().map(|k| (k.time, k.value.as_f64().unwrap())).collect()
+                };
+                let on_key = |more: serde_json::Value| {
+                    let mut params = json!({"clip": clip.0, "effect": "volume", "param": "level"});
+                    params.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+                    params
+                };
+                let near = Tick::from_seconds_f64(if before { -0.004 } else { 0.004 });
+                let frame = rate.tick_of(rate.frame_at(item(&s).start) + 20);
+                s.execute("effects.addKeyframe", on_key(json!({"time": (frame + near).0, "value": -6.0}))).unwrap();
+                s.execute("playhead.set", json!({"frame": 0})).unwrap();
+                let mut app = FilmcraftApp::new(s, &egui::Context::default());
+                let it = item(&app.session);
+                let effect = it.effects.iter().position(|e| e.effect == "volume").unwrap();
+                let level = it.effects[effect].param("level").unwrap();
+                let lane = keys::lane_keys(clip, &it, effect, None, "level", level);
+                let mut click = craft::timeline::ui::KeyEvents::default();
+                click.clicked = Some(keys::key_id(&lane.refs[0]));
+                keys::apply(&mut app, &click, &lane.refs, false);
+                assert_eq!(app.session.playhead(), frame, "{case}");
+                assert_eq!(key_nav(&app, &it, level).here, Some(lane.refs[0].time), "{case}");
+                app.session.execute("effects.setParam", on_key(json!({"value": -20.0}))).unwrap();
+                assert_eq!(keys(&app.session), [(lane.refs[0].time, -20.0)], "{case}");
+                app.session.execute("effects.addKeyframe", on_key(json!({}))).unwrap();
+                assert!(keys(&app.session).is_empty(), "{case}: the button removes it");
+            }
+        }
+    }
 }

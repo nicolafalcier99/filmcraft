@@ -131,7 +131,9 @@ pub(crate) fn apply(app: &mut FilmcraftApp, keys: &KeyEvents, refs: &[KeyframeRe
     if let Some(r) = keys.clicked.and_then(find)
         && let Some((_, it)) = app.session.active_sequence().and_then(|s| s.find_item(ClipId(r.clip)))
     {
-        let time = super::timeline_time_of(it, r.time);
+        // to the frame the keyframe belongs to, which can be the one after it: there the button and a value find it
+        let rate = app.session.sequence_rate();
+        let time = rate.tick_of(it.key_clock(app.session.playhead(), rate).frame_of(r.time));
         if let Err(e) = app.session.execute("playhead.set", json!({"time": time.0})) {
             app.ui.status = e.to_string();
         }
