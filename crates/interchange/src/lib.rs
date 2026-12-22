@@ -54,33 +54,38 @@ pub use comp::ExtractedMedia;
 /// a format that keeps the move alone draws them sharp.
 fn warn_motion_blur_loss(project: &Project, sequence: ItemId, report: &mut Report) {
     let blurs = |it: &&filmcraft_project::TrackItem| it.effect("motion").is_some_and(EffectInstance::motion_blurs);
-    let (mut pending, mut seen, mut clips) = (vec![sequence], std::collections::BTreeSet::new(), 0);
-    while let Some(id) = pending.pop() {
-        if !seen.insert(id) {
-            continue;
-        }
-        match project.item(id).map(|i| &i.kind) {
-            Some(ItemKind::Sequence(q)) => {
-                clips += q.video_tracks.iter().flat_map(|t| &t.items).filter(blurs).count();
-                pending.extend(q.all_tracks().flat_map(|t| &t.items).map(|it| it.item));
-            }
-            Some(ItemKind::Subclip { parent, .. }) => pending.push(*parent),
-            _ => {}
-        }
-    }
+    let written = timeline_model::written_sequences(project, sequence).into_iter().filter_map(|id| project.sequence(id));
+    let clips = written.flat_map(|q| q.video_tracks.iter().flat_map(|t| &t.items)).filter(blurs).count();
     if clips > 0 {
         let text = "This format does not keep the motion blur of a clip's Motion: the clip is written with its keyframes, without the blur.";
         report.push_n(Level::Warning, text, u32::try_from(clips).unwrap_or(u32::MAX));
     }
 }
 
-/// Warns about the clips of `sequence` with a curve these formats have no place for: they hold keyframes and their kind.
+/// Warns about the clips with a curve these formats have no place for, in `sequence` and the sequences nested in it,
+/// which are written too: they hold keyframes and their kind.
 fn warn_curve_loss(project: &Project, sequence: ItemId, report: &mut Report) {
     let shaped = |it: &&filmcraft_project::TrackItem| it.effects.iter().flat_map(|e| e.params.values()).any(timeline_model::has_own_curve);
-    let clips = project.sequence(sequence).map_or(0, |q| q.all_tracks().flat_map(|t| &t.items).filter(shaped).count());
+    let written = timeline_model::written_sequences(project, sequence).into_iter().filter_map(|id| project.sequence(id));
+    let clips = written.flat_map(|q| q.all_tracks().flat_map(|t| &t.items)).filter(shaped).count();
     if clips > 0 {
         let text = "This format does not keep the shape of a clip's keyframe curves, nor X and Y with keyframes of their own: the clip is written with one set of keyframes, without the slopes.";
         report.push_n(Level::Warning, text, u32::try_from(clips).unwrap_or(u32::MAX));
+    }
+}
+
+/// Warns about the strips (audio tracks, submixes, the Mix) of `sequences`, the ones written as timelines, that a live
+/// Ducking turns down: only FilmCraft's own data holds the effect.
+fn warn_ducking_loss(project: &Project, sequences: &[ItemId], report: &mut Report) {
+    let ducks = |effects: &[EffectInstance]| effects.iter().any(|e| e.enabled && e.effect == filmcraft_project::mixer::DUCKING_EFFECT);
+    let strips: usize = sequences
+        .iter()
+        .filter_map(|&id| project.sequence(id))
+        .map(|q| q.audio_tracks.iter().chain(&q.submix_tracks).filter(|t| ducks(&t.effects)).count() + usize::from(ducks(&q.master_effects)))
+        .sum();
+    if strips > 0 {
+        let text = "This format does not keep the live Ducking of an audio track, submix or the Mix: what it turns down is written at its full level.";
+        report.push_n(Level::Warning, text, u32::try_from(strips).unwrap_or(u32::MAX));
     }
 }
 
@@ -627,6 +632,11 @@ pub fn export(project: &Project, sequence: ItemId, format: Format, opts: &Export
     if matches!(format, Format::Fcp7Xml | Format::Fcpxml) {
         warn_motion_blur_loss(project, sequence, &mut report);
         warn_curve_loss(project, sequence, &mut report);
+        warn_ducking_loss(project, &timeline_model::written_sequences(project, sequence), &mut report);
+    }
+    // an EDL holds the one sequence; a nested one is a single event in it
+    if format == Format::Edl {
+        warn_ducking_loss(project, &[sequence], &mut report);
     }
     let text = match format {
         Format::Edl => edl::export(project, sequence, opts, &mut report)?,
@@ -645,6 +655,7 @@ pub fn export_edl_per_track(project: &Project, sequence: ItemId, opts: &ExportOp
     let seq = project.sequence(sequence).ok_or(Error::NoSequence(sequence))?;
     let mut report = Report::default();
     let mut out = Vec::new();
+    warn_ducking_loss(project, &[sequence], &mut report);
     for (i, t) in seq.video_tracks.iter().enumerate() {
         if t.items.is_empty() {
             continue;
