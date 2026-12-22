@@ -141,17 +141,21 @@ only the playhead (when no `time` is given) is held to the clip's last tick. `ef
 returns `{"removed": true}` or `{"removed": false}` (no keyframe sat exactly at `mediaTime`).
 
 A keyframe belongs to the frame nearest to it, measured in the sequence's time; one exactly between two frames belongs
-to the later one. Without a `time`, `effects.setParam` and `effects.addKeyframe` work on the keyframe of the playhead's
-frame: `setParam` changes its value and leaves it where it is, `addKeyframe` removes it. Where several share the frame it
-is the one nearest to the playhead. With an explicit `time` only a keyframe at exactly that time counts, so keyframes can
-stand closer together than a frame. `effects.setInterpolation` without any time changes the same keyframe.
+to the later one. A keyframe inside the clip belongs to a frame that stands on the clip, also where a frame outside is
+nearer: where a clip starts or ends between two frames, that can be more than half a frame away. Without a `time`,
+`effects.setParam` and `effects.addKeyframe` work on the keyframe of the playhead's frame: `setParam` changes its value
+and leaves it where it is, `addKeyframe` removes it. Where several share the frame it is the one nearest to the
+playhead. With an explicit `time` only a keyframe at exactly that time counts, so keyframes can stand closer together
+than a frame. `effects.setInterpolation` without any time changes the same keyframe.
 
 A keyframe of the playhead's frame that stands at another time has a value of its own, not quite the one the playhead
-shows. A `value` replaces it; a coordinate of a point given as the playhead shows it leaves that coordinate as it is. With
-`"fromShown": true` (`effects.setParam`, `graphics.set`) `value` says where a drag or a step takes the shown value, and
-the keyframe's own value changes by as much. With `merge` too, the way is counted from the start of the undo step, so every
-change of a drag says where the drag stands, not how far it went since the last one. The nudge, align, move, font size and
-leading commands always change that keyframe by their step.
+shows. A `value` replaces it; a coordinate of a point given as the playhead shows it leaves that coordinate as it is.
+With `"fromShown": true` (`effects.setParam`, `graphics.set`) `value` says where a drag or a step takes the shown value,
+and the keyframe's own value changes by as much. With `merge`, each call without `fromShown` is compared with what the
+playhead showed at the start of the undo step: a drag of one coordinate gives the other one, through the whole drag, as
+it was shown then. With `fromShown` and `merge` the way is counted from the start of the undo step, so every change of a
+drag says where the drag stands, not how far it went since the last one. The nudge, align, move, font size and leading
+commands always change that keyframe by their step.
 
 `effects.setKeyframe` shapes the curve at a keyframe. Its `handle` is one limb: `side` (`in` or `out`, in media time),
 `length` (media ticks; left out, each limb keeps the length it has and only the slope changes), `slope` (the parameter's
@@ -161,8 +165,10 @@ longer than the gap to the next keyframe. `keys` (`[{"mediaTime": t, "value": v,
 edits of one parameter at once: all of them, or none when one is refused.
 
 `effects.setInterpolation` with `bezier` makes the curve flow through the keyframe without going past its neighbours. A
-keyframe that has limbs already keeps them, except joined ones that lie flat at the default length, as the first and the
-last keyframe and a peak get them: those follow the curve as it is now.
+keyframe whose limbs have a slope already keeps them, except joined ones that lie flat at the default length, as the first
+and the last keyframe and a peak get them: those follow the curve as it is now. Where only one limb was given a slope, that
+one stays; the other one stays flat if the keyframe is split, else it gets the same slope. A keyframe without any slope
+becomes smooth, also a Bezier one of an old project whose flat limbs were made longer.
 
 X and Y of a point such as Motion's `position` are the parameters `position.x` and `position.y` in the keyframe commands.
 The first edit of one of them gives each its own keyframes, in the same undo step and without changing the move.

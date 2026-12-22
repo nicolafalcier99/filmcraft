@@ -34,8 +34,8 @@ impl Axis {
     }
 }
 
-/// Reads the coordinates of a separated point. Anything but two numbers is left out: the point is still, at its own
-/// value.
+/// Reads the coordinates of a separated point. Two parameters that are not both plain numbers are left out: the point is
+/// still, at its own value. A list of another length is refused, as any malformed value is.
 pub(super) fn safe_axes<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Box<[Param; 2]>>, D::Error> {
     let axes = Option::<Box<[Param; 2]>>::deserialize(d)?;
     let number = |v: &ParamValue| matches!(v, ParamValue::Float(_));
