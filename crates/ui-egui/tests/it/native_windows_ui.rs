@@ -573,6 +573,29 @@ fn floating_timeline_keys_run_their_commands_once() {
     assert_eq!(d.app().session.state.snapping, snap, "S is not a shortcut while a text field has the keys");
 }
 
+/// The number pad is apart from the number row in a floating panel's window too: the pad's 1 runs only what is assigned
+/// to it (`numpad_ui` tests the main window).
+#[test]
+fn a_number_pad_key_in_a_floating_window_runs_only_its_own_shortcut() {
+    let mut d = Driver::new(5);
+    d.ok("engine.execute", json!({"command": "shortcuts.set", "params": {"command": "tool.razor", "keys": "1"}}));
+    d.float("Timeline", [900.0, 120.0, 680.0, 420.0]);
+    let tracks = rect(&d.element("timeline.tracks")).center();
+    click_in(&mut d, true, tracks);
+    let press = |d: &mut Driver, physical: egui::Key| {
+        for pressed in [true, false] {
+            let modifiers = egui::Modifiers::NONE;
+            window_frame(d, vec![egui::Event::Key { key: egui::Key::Num1, physical_key: Some(physical), pressed, repeat: false, modifiers }]);
+        }
+        d.frames(2);
+        format!("{:?}", d.app().ui.tool)
+    };
+    assert_eq!(press(&mut d, egui::Key::Numpad1), "Selection", "the pad's 1 does not run what 1 runs");
+    d.ok("engine.execute", json!({"command": "shortcuts.set", "params": {"command": "tool.ripple", "keys": "Numpad1"}}));
+    assert_eq!(press(&mut d, egui::Key::Numpad1), "Ripple", "the pad's 1 runs its own");
+    assert_eq!(press(&mut d, egui::Key::Num1), "Razor", "the number row's 1 runs its own");
+}
+
 /// `ui.screenshot {panel}` of a panel floated into its own OS window finds the panel there, as `ui.elements` does,
 /// rather than refusing it for not being in the main window.
 #[test]

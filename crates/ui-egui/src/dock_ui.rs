@@ -571,7 +571,9 @@ impl FilmcraftApp {
         }
         self.dock_forwarded_keys_frame = Some(frame);
         let platform = craft::keymap::egui::platform(ctx);
-        let layout = craft::keymap::Layout::new();
+        let mut layout = craft::keymap::Layout::new();
+        // as in the main window (`framework::before_input`)
+        layout.set_separate_numpad(true);
         for window in windows {
             for event in window.events {
                 let egui::Event::Key { pressed: true, repeat, .. } = &event else { continue };
