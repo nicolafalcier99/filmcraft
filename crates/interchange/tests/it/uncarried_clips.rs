@@ -193,3 +193,23 @@ fn an_xml_export_says_that_the_blur_of_a_moving_clip_is_left_out() {
     assert_eq!(kept.len(), 1);
     assert_eq!(kept[0].value, ParamValue::Bool(true));
 }
+
+#[test]
+fn an_xml_export_counts_the_blurred_clips_of_the_nested_sequences_it_writes() {
+    let (mut p, inner) = project_with_a_title();
+    let motion = p.sequence_mut(inner).unwrap().video_tracks[0].items[0].effect_mut("motion").unwrap();
+    motion.params.insert("motion_blur".into(), filmcraft_project::Param::new(ParamValue::Bool(true)));
+    let scale = motion.param_mut("scale").unwrap();
+    scale.put_keyframe(RATE.tick_of(0), ParamValue::Float(100.0));
+    scale.put_keyframe(RATE.tick_of(24), ParamValue::Float(150.0));
+    let outer = sequence(&mut p, "Outer", RATE, false);
+    // nested once, then a second time: its clip is one clip
+    for start in [0, 48] {
+        clip(&mut p, outer, TrackKind::Video, 0, inner, start..start + 48, 0);
+        for format in [Format::Fcp7Xml, Format::Fcpxml] {
+            let report = export_report(&p, outer, format).1;
+            let count: u32 = report.warnings().filter(|e| e.message.contains("motion blur")).map(|e| e.count).sum();
+            assert_eq!(count, 1, "{format:?}: {report}");
+        }
+    }
+}
