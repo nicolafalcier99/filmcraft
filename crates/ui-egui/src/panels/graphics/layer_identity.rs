@@ -1,3 +1,5 @@
+use filmcraft_project::{Param, TrackItem};
+
 use super::{ClipId, EffectInstance, FilmcraftApp, LayerView, ParamValue, Session, graphic, layer_display_name, layer_indices};
 
 pub(super) fn layer_display_name_view(app: &FilmcraftApp, v: &LayerView) -> String {
@@ -21,8 +23,21 @@ fn current_layer_effect(session: &Session, clip: u64, layer: usize) -> Option<&E
 
 /// Borrowed text of the enabled layer at the playhead.
 pub(super) fn current_layer_text(session: &Session, clip: u64, layer: usize) -> Option<&str> {
+    let (it, text) = text_param(session, clip, layer)?;
+    text.text_ref_at(it.source_time_at(session.playhead()))
+}
+
+/// The text an edit at the playhead changes: that of the keyframe on its frame, which can stand beside it, else what
+/// [`current_layer_text`] shows.
+pub(super) fn text_to_change(session: &Session, clip: u64, layer: usize) -> Option<&str> {
+    let (it, text) = text_param(session, clip, layer)?;
+    let here = it.key_clock(session.playhead(), session.sequence_rate()).here(text);
+    text.text_ref_at(here.unwrap_or_else(|| it.source_time_at(session.playhead())))
+}
+
+/// The Source Text of a text layer that shows, and its clip.
+fn text_param(session: &Session, clip: u64, layer: usize) -> Option<(&TrackItem, &Param)> {
     let seq = session.active_sequence()?;
-    let t = session.playhead();
     let (_, it) = seq.find_item(ClipId(clip))?;
     if !it.enabled {
         return None;
@@ -32,7 +47,7 @@ pub(super) fn current_layer_text(session: &Session, clip: u64, layer: usize) -> 
     if !effect.enabled || effect.effect != graphic::TEXT_LAYER {
         return None;
     }
-    effect.params.get("text")?.text_ref_at(it.source_time_at(t))
+    Some((it, effect.params.get("text")?))
 }
 
 /// Identity excluding editable text and animated values, for layers without a uid.

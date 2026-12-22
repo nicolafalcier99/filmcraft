@@ -47,6 +47,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::FilmcraftApp;
+use crate::value_edit::{given, keep, moment, other_coordinate};
 
 /// Frontend state (`UiState::gfx_templates`).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -303,12 +304,16 @@ pub(crate) fn template_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip:
                     let label = crate::i18n::I18N.t(crate::i18n::lang(), &control.name).to_string();
                     let id = format!("gfxTemplates.control.{}", control.id);
                     let current = effect.value_at(&control.param, mt);
+                    // a control's own proposal while it is dragged or typed in, else what is seen
+                    let (now, ctx) = (moment(app), ui.ctx().clone());
+                    let kept = egui::Id::unique(("template control", clip.0, &control.id));
                     macro_rules! send {
-                    ($event:expr, $value:expr) => {{
+                    ($kept:expr, $event:expr, $value:expr) => {{
                         let params = json!({"clip": clip.0, "control": control.id, "value": $value});
                         if let Err(error) = crate::value_edit::run(app, $event, "graphics.template.set", params, &merge) {
                             app.ui.status = error;
                         }
+                        keep(app, &ctx, $kept, $event);
                     }};
                 }
                     if control.param == "enabled" || control.kind == ControlKind::Checkbox {
@@ -317,17 +322,18 @@ pub(crate) fn template_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip:
                             .show(ui, |ui, _| Checkbox::new(Bind::bound(&mut value)).label(label.clone()).automation_key(id.clone()).show(ui));
                         if let Some(out) = row.inner {
                             for event in &out.events {
-                                send!(event, json!(event.value().copied().unwrap_or(value)));
+                                send!(kept, event, json!(event.value().copied().unwrap_or(value)));
                             }
                         }
                         continue;
                     }
                     match control.kind {
                         ControlKind::Text => {
-                            let mut value = match current {
+                            let seen = match current {
                                 Some(ParamValue::Text(value)) => value,
                                 _ => String::new(),
                             };
+                            let mut value = given(now, &ctx, kept, seen);
                             let multiline = value.contains('\n');
                             let mut field = Field::new(label.clone());
                             if multiline {
@@ -344,39 +350,39 @@ pub(crate) fn template_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip:
                             });
                             if let Some(out) = row.inner {
                                 for event in &out.events {
-                                    send!(event, json!(event.value().unwrap_or(&value)));
+                                    send!(kept, event, json!(event.value().unwrap_or(&value)));
                                 }
                             }
                         }
                         ControlKind::Color => {
                             let [r, g, b, _] = current.and_then(|value| value.as_color()).unwrap_or([1.0; 4]);
-                            let mut value = PickedColor::rgb(craft::theme::Srgba::rgb(r, g, b));
+                            let mut value = given(now, &ctx, kept, PickedColor::rgb(craft::theme::Srgba::rgb(r, g, b)));
                             let row = Field::new(label.clone())
                                 .show(ui, |ui, _| ColorPopover::new(label.clone(), Bind::bound(&mut value)).automation_key(id.clone()).show(ui));
                             if let Some(out) = row.inner {
-                                for event in out.events {
-                                    let event = event.map(|color| color.color.to_rgba().0);
-                                    let color = event.value().copied().unwrap_or(value.color.to_rgba().0);
-                                    send!(&event, json!(super::graphics::color_hex(color, false)));
+                                for event in &out.events {
+                                    let color = event.value().unwrap_or(&value).color.to_rgba().0;
+                                    send!(kept, event, json!(super::graphics::color_hex(color, false)));
                                 }
                             }
                         }
                         ControlKind::Slider => {
-                            let mut value = current.and_then(|value| value.as_f64()).unwrap_or(0.0);
+                            let mut value = given(now, &ctx, kept, current.and_then(|value| value.as_f64()).unwrap_or(0.0));
                             let range = control.min.unwrap_or(0.0)..=control.max.unwrap_or(100.0);
                             let row = Field::new(label.clone())
                                 .show(ui, |ui, _| Slider::new(Bind::bound(&mut value), range.clone()).label(label.clone()).automation_key(id.clone()).show(ui));
                             if let Some(out) = row.inner {
                                 for event in &out.events {
-                                    send!(event, json!(event.value().copied().unwrap_or(value)));
+                                    send!(kept, event, json!(event.value().copied().unwrap_or(value)));
                                 }
                             }
                         }
                         ControlKind::Font => {
-                            let mut value = match current {
+                            let seen = match current {
                                 Some(ParamValue::Text(value)) => value,
                                 _ => String::new(),
                             };
+                            let mut value = given(now, &ctx, kept, seen);
                             let row = Field::new(label.clone()).show(ui, |ui, _| {
                                 craft::font_manager::picker::FontPicker::new(label.clone(), Bind::bound(&mut value), craft::font_catalog::Catalog::global())
                                     .automation_key(id.clone())
@@ -384,24 +390,27 @@ pub(crate) fn template_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip:
                             });
                             if let Some(out) = row.inner {
                                 for event in &out.edit.events {
-                                    send!(event, json!(event.value().unwrap_or(&value)));
+                                    send!(kept, event, json!(event.value().unwrap_or(&value)));
                                 }
                             }
                         }
                         ControlKind::Position => {
                             let point = current.and_then(|value| value.as_vec2()).unwrap_or_default();
-                            let mut values = [Some(point.x), Some(point.y)];
                             Field::new(label.clone()).show(ui, |ui, _| {
                                 Row::new().show(ui, |ui, _| {
-                                    for (index, axis) in ["x", "y"].into_iter().enumerate() {
-                                        let out = NumberField::new(format!("{label} {}", axis.to_uppercase()), Bind::bound(&mut values[index]))
+                                    for (axis, seen, other) in [("x", point.x, point.y), ("y", point.y, point.x)] {
+                                        let kept = kept.with(axis);
+                                        let mut value = given(now, &ctx, kept, Some(seen));
+                                        let out = NumberField::new(format!("{label} {}", axis.to_uppercase()), Bind::bound(&mut value))
                                             .plain_edit(true)
                                             .look(FieldLook::Inline)
                                             .unit(axis.to_uppercase())
                                             .automation_key(format!("{id}.{axis}"))
                                             .show(ui);
                                         for event in &out.edit.events {
-                                            send!(event, json!([values[0].unwrap_or_default(), values[1].unwrap_or_default()]));
+                                            let value = event.value().copied().flatten().unwrap_or(seen);
+                                            let other = other_coordinate(&ctx, kept, event, other);
+                                            send!(kept, event, if axis == "x" { json!([value, other]) } else { json!([other, value]) });
                                         }
                                     }
                                 });

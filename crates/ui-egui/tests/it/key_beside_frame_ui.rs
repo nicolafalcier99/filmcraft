@@ -2,7 +2,7 @@
 //! field shows the value on the frame, the drag writes into that keyframe, and it goes on to the end.
 
 use crate::support::{Drive, Launch, builder, demo_session, driver, reveal_in_effect_controls};
-use filmcraft_project::{ClipId, Param, ParamValue, TrackItem};
+use filmcraft_project::{ClipId, Interpolation, Param, ParamValue, TrackItem, gtemplate};
 use filmcraft_time::{TICKS_PER_SECOND, Tick};
 use serde_json::json;
 
@@ -30,6 +30,8 @@ enum On {
     Video,
     Audio,
     Title,
+    /// A title made from a template that has a slider for its scale, and its position and text.
+    Template,
 }
 
 fn effect_controls(d: &mut Driver, id: &str) {
@@ -60,7 +62,7 @@ fn fx_editor(d: &mut Driver, clip: u64) {
     d.frames(4);
 }
 
-const CONTROLS: [Control; 14] = [
+const CONTROLS: [Control; 16] = [
     Control {
         id: "effectControls.motion.scale",
         by: egui::vec2(40.0, 0.0),
@@ -152,6 +154,26 @@ const CONTROLS: [Control; 14] = [
         open: properties,
     },
     Control {
+        id: "gfxTemplates.control.scale",
+        by: egui::vec2(20.0, 0.0),
+        on: On::Template,
+        effect: "graphic_text",
+        param: "scale",
+        shown: &[80.0],
+        more: &[1.0],
+        open: properties,
+    },
+    Control {
+        id: "gfxTemplates.control.position.x",
+        by: egui::vec2(40.0, 0.0),
+        on: On::Template,
+        effect: "graphic_text",
+        param: "position",
+        shown: &[900.0, 500.0],
+        more: &[3.0, -2.0],
+        open: properties,
+    },
+    Control {
         id: "clipMixer.A1.fader",
         by: egui::vec2(0.0, 40.0),
         on: On::Audio,
@@ -224,6 +246,28 @@ impl Driver {
         e.param(control.param).or_else(|| e.masks.first()?.param(control.param)).unwrap().clone()
     }
 
+    /// Makes the title `clip` one that came from a template with a control for each of three of its parameters.
+    fn link_template(&mut self, clip: u64) {
+        let edit = self.app().session.edit_sequence("test", |q, _, _| {
+            let it = q.find_item_mut(ClipId(clip)).unwrap().1;
+            let layer = gtemplate::layer_uid(it.effect("graphic_text").unwrap());
+            let control = |param: &str| gtemplate::TemplateControl {
+                id: param.to_owned(),
+                name: param.to_owned(),
+                kind: gtemplate::ControlKind::for_param(param),
+                layer,
+                param: param.to_owned(),
+                min: Some(0.0),
+                max: Some(160.0),
+            };
+            let controls = ["scale", "position", "text"].map(control).into();
+            let link = gtemplate::TemplateLink { id: "test".to_owned(), name: "Test".to_owned(), controls };
+            it.graphic.get_or_insert_default().template = Some(link);
+            Ok(())
+        });
+        edit.unwrap();
+    }
+
     fn undo_len(&self) -> usize {
         self.harness.state().session.history.undo.len()
     }
@@ -250,9 +294,12 @@ impl Driver {
     fn keyed(control: &Control, beside: i64) -> (Self, u64) {
         let mut d = Self::open(demo_session(), builder().with_step_dt(1.0 / 60.0));
         let clip = match control.on {
-            On::Title => d.exec("graphics.newText", json!({"text": "Title", "position": [900, 500], "size": 120}))["clip"].as_u64().unwrap(),
+            On::Title | On::Template => d.exec("graphics.newText", json!({"text": "Title", "position": [900, 500], "size": 120}))["clip"].as_u64().unwrap(),
             on => d.exec("sequence.inspect", json!({}))[if on == On::Audio { "audio" } else { "video" }][0]["items"][0]["clip"].as_u64().unwrap(),
         };
+        if control.on == On::Template {
+            d.link_template(clip);
+        }
         d.exec("sequence.linkedSelection", json!({"on": false}));
         d.exec("timeline.select", json!({"clips": [clip]}));
         if d.item(clip).effect(control.effect).is_none() {
@@ -381,4 +428,97 @@ fn the_feathers_handle_leaves_the_keyframe_of_the_expansion() {
     assert_ne!(d.param(clip, feather).value.as_f64(), Some(0.0), "the premise");
     assert_eq!(d.param(clip, &expansion), before);
     assert_eq!(d.undo_len(), undo + 1);
+}
+
+/// Slopes make what is seen on the frame depend on both coordinates of the keyframe beside it: each field of a point still
+/// moves its own alone.
+#[test]
+fn a_drag_of_one_coordinate_keeps_the_other_one_where_the_keyframe_has_slopes() {
+    let mut wrong = Vec::new();
+    let properties_x = Control { id: "properties.motion.position.value.x", open: properties, ..*control("effectControls.motion.position.x") };
+    let y = |id, x: &'static Control| Control { id, ..*x };
+    let ys = [
+        y("effectControls.motion.position.y", control("effectControls.motion.position.x")),
+        y("graphics.prop.position.y", control("graphics.prop.position.x")),
+        y("gfxTemplates.control.position.y", control("gfxTemplates.control.position.x")),
+    ];
+    let xs = CONTROLS.iter().filter(|c| c.id.ends_with("position.x"));
+    for control in xs.chain([&properties_x]).chain(&ys) {
+        let (mut d, clip) = Driver::keyed(control, 4);
+        let effect = d.item(clip).effects.iter().position(|e| e.effect == control.effect).unwrap();
+        let edit = d.app().session.edit_sequence("test", |q, _, _| {
+            let param = q.find_item_mut(ClipId(clip)).unwrap().1.effects[effect].param_mut("position").unwrap();
+            let last = param.keyframes[1].time + Tick(TICKS_PER_SECOND);
+            param.put_keyframe(last, ParamValue::Vec2(filmcraft_geom::Vec2::new(1400.0, 100.0)));
+            param.set_interpolations(&[1], Interpolation::Bezier);
+            Ok(())
+        });
+        edit.unwrap();
+        d.frames(2);
+        let (before, undo) = (d.own(clip, control), d.undo_len());
+        let from = d.grab(control);
+        d.press_drag(from, control.by);
+        d.button(from + control.by, false);
+        d.frames(2);
+        let after = d.own(clip, control);
+        let (own, other) = if control.id.ends_with('y') { (1, 0) } else { (0, 1) };
+        if after[other] != before[other] || (after[own] - before[own]).abs() < 10.0 || d.undo_len() != undo + 1 {
+            wrong.push(format!("{}: {before:?} to {after:?}", control.id));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+fn control(id: &str) -> &'static Control {
+    CONTROLS.iter().find(|c| c.id == id).unwrap()
+}
+
+/// Text holds until the next keyframe, so what is typed into the keyframe after the frame is not seen on the frame: each
+/// letter still goes on from the one before, on the monitor as in the panels, and it is one undo step.
+#[test]
+fn typing_goes_on_into_the_keyframe_beside_the_frame() {
+    for place in ["program.textEdit", "gfxTemplates.control.text", "graphics.sourceText"] {
+        let (mut d, clip) = Driver::keyed(control("gfxTemplates.control.scale"), 0);
+        let playhead = d.harness.state().session.playhead();
+        for (time, text) in [(playhead - Tick(TICKS_PER_SECOND / 4), "Old"), (playhead + Tick(TICKS_PER_SECOND / 250), "New")] {
+            d.exec("effects.setParam", json!({"clip": clip, "effect": "graphic_text", "param": "text", "time": time.0, "value": text, "keyframe": true}));
+        }
+        let texts = |d: &Driver| -> Vec<String> {
+            let it = d.item(clip);
+            let text = it.effect("graphic_text").unwrap().param("text").unwrap();
+            text.keyframes.iter().map(|k| if let ParamValue::Text(text) = &k.value { text.clone() } else { panic!("no text") }).collect()
+        };
+        let key = |d: &mut Driver, key: &str| {
+            d.ok("ui.key", json!({"key": key}));
+            d.frames(2);
+        };
+        if place == "program.textEdit" {
+            d.ok("ui.set", json!({"gfxEdit": {"clip": clip, "layer": 0, "caret": 3, "anchor": 3}}));
+            d.frames(4);
+        } else {
+            d.wait_for(place);
+            d.ok("ui.click", json!({"id": place}));
+            key(&mut d, "End");
+        }
+        let undo = d.undo_len();
+        for (typed, now) in [("a", "Olda"), ("b", "Oldab")] {
+            d.ok("ui.type", json!({"text": typed}));
+            d.frames(2);
+            assert_eq!(texts(&d), ["Old", now], "{place}");
+        }
+        for now in ["Olda", "Old", "Ol"] {
+            key(&mut d, "Backspace");
+            assert_eq!(texts(&d), ["Old", now], "{place}");
+        }
+        assert_eq!(d.undo_len(), undo + 1, "{place}: one step");
+        d.exec("edit.undo", json!({}));
+        d.frames(2);
+        assert_eq!(texts(&d), ["Old", "New"], "{place}");
+        if place == "program.textEdit" {
+            // the edit that was taken back is not gone on with
+            d.ok("ui.type", json!({"text": "c"}));
+            d.frames(2);
+            assert_eq!(texts(&d), ["Old", "Olcd"], "at the caret, which stood behind the l");
+        }
+    }
 }

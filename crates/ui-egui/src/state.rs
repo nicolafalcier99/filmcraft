@@ -894,6 +894,10 @@ pub struct GfxEdit {
     /// empty takes the layer (and its new clip) back to there, leaving no step.
     #[serde(skip)]
     pub created: Option<filmcraft_engine::UndoMark>,
+    /// What the session typed last. Text holds until the next keyframe, so where a keyframe just after the playhead's
+    /// frame takes the typing, the frame goes on showing the text from before.
+    #[serde(skip)]
+    pub typed: Option<String>,
 }
 
 fn shown() -> bool {

@@ -26,7 +26,7 @@ use craft::ui::style::GlyphRole;
 use craft::ui::text::{FieldLook, NumberField as CraftNumberField, TextField};
 use filmcraft_project::graphic_design::{CharStyle, char_style_at, range_styles};
 
-use crate::value_edit::{Moment, given, keep, moment};
+use crate::value_edit::{Moment, given, keep, moment, other_coordinate};
 
 // ---------------------------------------------------------------------------------------------
 // Properties / Essential Graphics
@@ -271,6 +271,7 @@ impl Ctx<'_> {
                         .automation_key(format!("graphics.prop.{id}.{axis}"))
                         .show(ui);
                     for event in out.edit.events {
+                        let other = other_coordinate(ui.ctx(), control, &event, other);
                         let as_point = |value: Option<f64>| {
                             let value = value.unwrap_or(current);
                             if axis == "x" { json!([value, other]) } else { json!([other, value]) }

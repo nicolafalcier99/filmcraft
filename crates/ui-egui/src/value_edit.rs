@@ -115,6 +115,21 @@ pub(crate) fn keep<T: Clone + Send + Sync + 'static>(app: &FilmcraftApp, ctx: &e
     }
 }
 
+/// The coordinate of a point that the control `id` does not change, for its `event`: `seen` as the drag began, through the
+/// whole drag. What the frame shows of it can move while a keyframe beside the frame takes the drag, and only the value
+/// from the start says that this one stays.
+pub(crate) fn other_coordinate<V>(ctx: &egui::Context, id: egui::Id, event: &EditEvent<V>, seen: f64) -> f64 {
+    let id = id.with("other coordinate");
+    ctx.data_mut(|d| match event {
+        EditEvent::Begin { .. } => {
+            d.insert_temp(id, seen);
+            seen
+        }
+        EditEvent::Update { .. } => d.get_temp(id).unwrap_or(seen),
+        _ => d.remove_temp(id).unwrap_or(seen),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use craft::behavior::{CancelReason, GestureId, Mixed};

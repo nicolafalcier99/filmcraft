@@ -12,7 +12,7 @@ use filmcraft_project::graphic::TextProps;
 use filmcraft_text::layout::Layout;
 use serde_json::{Value, json};
 
-use super::layer_identity::{current_layer_identity, current_layer_text, layer_fingerprint};
+use super::layer_identity::{current_layer_identity, current_layer_text, layer_fingerprint, text_to_change};
 use super::{Affine, ClipId, FilmcraftApp, GfxEdit, ItemKind, Session, Vec2, eval_layer, layer_indices, layer_matrix, text_layout};
 use crate::dock::PanelKind;
 
@@ -32,7 +32,16 @@ pub(crate) fn start(app: &mut FilmcraftApp, clip: u64, layer: usize, sel: TextSe
         focus_passes: 0,
         epoch: Some(app.session.document_epoch),
         created: None,
+        typed: None,
     });
+}
+
+/// The text the session edits: what it typed last while the project still has it, else what the playhead shows. An undo
+/// or another edit of the text drops what was typed.
+fn edited_text<'a>(app: &'a FilmcraftApp, edit: &'a GfxEdit) -> Option<&'a str> {
+    let shown = current_layer_text(&app.session, edit.clip, edit.layer)?;
+    let typed = edit.typed.as_deref().filter(|typed| text_to_change(&app.session, edit.clip, edit.layer) == Some(*typed));
+    Some(typed.unwrap_or(shown))
 }
 
 /// Keep the edited text and end the session. A layer the Type tool made that ends its session with no text is taken
@@ -61,7 +70,9 @@ pub(crate) fn selection(app: &FilmcraftApp, clip: u64, layer: usize) -> Option<(
 pub(crate) fn set_from_control(app: &mut FilmcraftApp, v: &Value) -> Result<(), String> {
     let mut edit: Option<GfxEdit> = serde_json::from_value(v.clone()).map_err(|e| format!("bad `gfxEdit`: {e}"))?;
     if let Some(edit) = &mut edit {
-        if let Some(text) = current_layer_text(&app.session, edit.clip, edit.layer) {
+        let running = app.ui.gfx_edit.as_ref().filter(|running| (running.clip, running.layer) == (edit.clip, edit.layer));
+        edit.typed = running.and_then(|running| running.typed.clone());
+        if let Some(text) = edited_text(app, edit) {
             let chars = |byte: usize| text.char_indices().take_while(|(start, _)| *start < byte).count();
             (edit.caret, edit.anchor) = (chars(edit.caret), chars(edit.anchor));
         }
@@ -80,7 +91,7 @@ pub(crate) fn set_from_control(app: &mut FilmcraftApp, v: &Value) -> Result<(), 
 /// the layer's text.
 pub(crate) fn control_offsets(app: &FilmcraftApp) -> Option<(usize, usize)> {
     let edit = app.ui.gfx_edit.as_ref()?;
-    let text = current_layer_text(&app.session, edit.clip, edit.layer)?;
+    let text = edited_text(app, edit)?;
     let byte = |at: usize| text.char_indices().nth(at).map_or(text.len(), |(i, _)| i);
     Some((byte(edit.caret), byte(edit.anchor)))
 }
@@ -360,14 +371,15 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         end(app);
         return;
     };
-    let Some(props) = super::text_of(&spec).cloned() else {
+    let Some(mut props) = super::text_of(&spec).cloned() else {
         end(app);
         return;
     };
-    if current_layer_text(&app.session, edit.clip, edit.layer).is_none() {
+    let Some(text) = edited_text(app, &edit).map(str::to_owned) else {
         end(app);
         return;
-    }
+    };
+    props.text = text;
     // The canvas works in square document units (frame width times pixel aspect): pre-scale
     // x by the document's width over the frame's, taken from `program_doc`.
     let Some((doc, frame)) = super::overlay::program_doc(app) else {
@@ -416,8 +428,8 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
             craft::behavior::EditEvent::Commit { .. } => "commit",
             _ => "other",
         };
-        let same = current_layer_text(&app.session, edit.clip, edit.layer) == Some(host.props.text.as_str());
-        // An update or set that leaves the layer's text as it is (the editor re-reporting after an
+        let same = edited_text(app, &edit) == Some(host.props.text.as_str());
+        // An update or set that leaves the edited text as it is (the editor re-reporting after an
         // undo) is no edit: it would add a history step and drop the redo steps.
         if same && matches!(kind, "update" | "set") {
             continue;
@@ -431,6 +443,12 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         ) {
             app.ui.status = error;
         }
+        if matches!(kind, "begin" | "update" | "set") {
+            edit.typed = Some(host.props.text.clone());
+        }
+    }
+    if let Some(running) = &mut app.ui.gfx_edit {
+        running.typed = edit.typed;
     }
     if output.ended.is_some() {
         end(app);

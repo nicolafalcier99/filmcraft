@@ -18,7 +18,7 @@ use filmcraft_project::{ClipId, ParamDef, ParamKind, ParamValue, TransitionId};
 use serde_json::{Value, json};
 
 use crate::FilmcraftApp;
-use crate::value_edit::{given, keep, moment};
+use crate::value_edit::{given, keep, moment, other_coordinate};
 
 /// What a value cell edits: a parameter of an effect (or of one of its masks), or of a transition.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -123,8 +123,11 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, target: &ParamTarg
                         .show(ui)
                         .edit
                         .events;
-                    let pair = |v| if axis == "x" { json!([v, other]) } else { json!([other, v]) };
-                    drag(app, &ctx, field(axis), (target, pd.id), events, |v| v.map(pair), json!([p.x, p.y]));
+                    for event in events {
+                        let other = other_coordinate(&ctx, field(axis), &event, other);
+                        let pair = |v| if axis == "x" { json!([v, other]) } else { json!([other, v]) };
+                        drag(app, &ctx, field(axis), (target, pd.id), event.into(), |v| v.map(pair), json!([p.x, p.y]));
+                    }
                 }
             });
         }
