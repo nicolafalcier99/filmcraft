@@ -290,10 +290,8 @@ pub(crate) fn effect_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipI
     if clear && let Err(err) = app.session.execute("effects.remove", json!({"clip": clip.0, "index": idx})) {
         app.ui.status = err.to_string();
     }
-    if let Some(to) = moved_to
-        && let Err(err) = app.session.execute("effects.reorder", json!({"clip": clip.0, "from": idx, "to": to}))
-    {
-        app.ui.status = err.to_string();
+    if let Some(to) = moved_to {
+        super::reorder::move_effect(app, clip, *idx, to);
     }
 }
 

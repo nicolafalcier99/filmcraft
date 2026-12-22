@@ -116,6 +116,20 @@ struct KeyMove {
 }
 
 impl KeyMoves {
+    /// Puts `moved` in place of the selected keys after the edit just made, which gave those keys new references, so
+    /// that undoing and redoing that edit moves the selection along.
+    pub(super) fn record(&mut self, session: &filmcraft_engine::Session, selected: &mut Vec<KeyframeRef>, moved: Vec<KeyframeRef>) {
+        if moved != *selected
+            && let Some(step) = session.history.undo.last()
+        {
+            // Consecutive nudges can evict history without ever leaving restore's fast path.
+            self.discard_expired();
+            self.current = Arc::downgrade(&session.project);
+            self.steps.push(KeyMove { before: Arc::downgrade(&step.1), after: self.current.clone(), original: std::mem::take(selected), moved: moved.clone() });
+        }
+        *selected = moved;
+    }
+
     fn discard_expired(&mut self) {
         self.steps.retain(|m| m.before.strong_count() > 0 && m.after.strong_count() > 0);
     }
@@ -239,21 +253,11 @@ pub(crate) fn apply(app: &mut FilmcraftApp, keys: &KeyEvents, refs: &[KeyframeRe
         match app.session.execute("effects.moveKeyframes", params) {
             Ok(result) => {
                 if let Ok(selection) = serde_json::from_value::<Vec<KeyframeRef>>(result["keyframes"].clone()) {
-                    if !duplicate
-                        && selection != app.ui.keyframe_selection
-                        && let Some(step) = app.session.history.undo.last()
-                    {
-                        // Consecutive nudges can evict history without ever leaving restore's fast path.
-                        app.key_moves.discard_expired();
-                        app.key_moves.current = Arc::downgrade(&app.session.project);
-                        app.key_moves.steps.push(KeyMove {
-                            before: Arc::downgrade(&step.1),
-                            after: app.key_moves.current.clone(),
-                            original: std::mem::take(&mut app.ui.keyframe_selection),
-                            moved: selection.clone(),
-                        });
+                    if duplicate {
+                        app.ui.keyframe_selection = selection;
+                    } else {
+                        app.key_moves.record(&app.session, &mut app.ui.keyframe_selection, selection);
                     }
-                    app.ui.keyframe_selection = selection;
                 }
             }
             Err(e) => app.ui.status = e.to_string(),

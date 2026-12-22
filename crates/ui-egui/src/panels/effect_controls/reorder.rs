@@ -98,6 +98,23 @@ fn target(shown: &[Shown], clip: ClipId, from: usize, y: f32) -> Option<(usize, 
     Some((order.get(takes)?.effect, line))
 }
 
+/// Moves effect `from` of `clip` to the place of effect `to` (`effects.reorder`), for the drag and the menu. The
+/// selected keyframes name their effect by its index, so they go with it.
+pub(super) fn move_effect(app: &mut FilmcraftApp, clip: ClipId, from: usize, to: usize) {
+    let before = app.session.active_sequence().and_then(|q| q.find_item(clip)).map(|(_, item)| item.effects.clone()).unwrap_or_default();
+    if let Err(err) = app.session.execute("effects.reorder", json!({"clip": clip.0, "from": from, "to": to})) {
+        app.ui.status = err.to_string();
+        return;
+    }
+    let mut moved = app.ui.keyframe_selection.clone();
+    for key in moved.iter_mut().filter(|key| key.clip == clip.0) {
+        if let Some(place) = filmcraft_engine::effect_order::new_place(&before, from, to, key.effect) {
+            key.effect = place;
+        }
+    }
+    app.key_moves.record(&app.session, &mut app.ui.keyframe_selection, moved);
+}
+
 /// Runs the header drag of one pass of Effect Controls: `rows` is where the list showed its rows, `list` the width of
 /// its name column (a press in the lanes beside it is theirs).
 pub(crate) fn drag_effects(
@@ -134,10 +151,8 @@ pub(crate) fn drag_effects(
         } else {
             // released: a drag that ends over a new place moves the effect; a press that never moved was a click, and a
             // button let go while the panel was not shown moves nothing
-            if let (true, true, Some((to, _))) = (released, drag.active, drag.target)
-                && let Err(err) = app.session.execute("effects.reorder", json!({"clip": drag.clip.0, "from": drag.from, "to": to}))
-            {
-                app.ui.status = err.to_string();
+            if let (true, true, Some((to, _))) = (released, drag.active, drag.target) {
+                move_effect(app, drag.clip, drag.from, to);
             }
             state = None;
         }

@@ -118,3 +118,49 @@ fn move_up_and_move_down_in_the_effect_menu_change_the_order() {
     d.frames(3);
     assert!(!d.has("effectControls.effect.motion.moveUp") && !d.has("effectControls.effect.motion.moveDown"), "a fixed effect does not move");
 }
+
+/// Two blurs keyframed at the same time: the selected keyframe stays on its own blur when the two change places through
+/// the effect menu, and undoing the move takes the selection back with it.
+#[test]
+fn a_selected_keyframe_stays_with_its_effect_when_that_moves() {
+    let mut d = Driver::open(demo_session(), crate::support::builder().with_size(egui::vec2(1600.0, 1100.0)));
+    d.ok("ui.panel.show", json!({"panel": "EffectControls"}));
+    let seq = d.exec("sequence.inspect", json!({}));
+    let a = seq["video"][0]["items"][0]["clip"].as_u64().unwrap();
+    for _ in 0..2 {
+        d.exec("effects.apply", json!({"clips": [a], "effect": "gaussian_blur"}));
+    }
+    let places: Vec<usize> = d.effects(a).iter().enumerate().filter(|(_, e)| *e == "gaussian_blur").map(|(i, _)| i).collect();
+    let time = seq["video"][0]["items"][0]["start"].as_i64().unwrap_or(0);
+    for (effect, value) in [(places[0], 7.0), (places[1], 9.0)] {
+        d.exec("effects.addKeyframe", json!({"clip": a, "effect": effect, "param": "blurriness", "time": time}));
+        d.exec("effects.setParam", json!({"clip": a, "effect": effect, "param": "blurriness", "value": value, "time": time}));
+    }
+    d.exec("timeline.select", json!({"clips": [a]}));
+    d.frames(3);
+    let key_time = d.app().session.active_sequence().unwrap().find_item(ClipId(a)).unwrap().1.effects[places[0]].param("blurriness").unwrap().keyframes[0].time;
+    d.app().ui.keyframe_selection =
+        vec![filmcraft_ui_egui::state::KeyframeRef { clip: a, effect: places[0], param: "blurriness".into(), mask: None, time: key_time }];
+    d.frames(2);
+    // the value of the blur that holds the selected keyframe
+    let selected = |d: &mut Driver| {
+        let effect = d.app().ui.keyframe_selection.first().expect("a keyframe is selected").effect;
+        let item = d.app().session.active_sequence().unwrap().find_item(ClipId(a)).unwrap().1.clone();
+        item.effects[effect].param("blurriness").unwrap().keyframes[0].value.as_f64()
+    };
+    assert_eq!(selected(&mut d), Some(7.0), "premise");
+    // both blurs' headers carry the same id, so the click goes to a place on the one it resolves to
+    let r = d.header("gaussian_blur");
+    d.ok("ui.click", json!({"x": r[0] + r[2] / 2.0, "y": r[1] + r[3] / 2.0, "button": "right"}));
+    d.frames(3);
+    // two movable effects: whichever header was clicked, its one move swaps them
+    let step = if d.has("effectControls.effect.gaussian_blur.moveUp") { "moveUp" } else { "moveDown" };
+    d.click(&format!("effectControls.effect.gaussian_blur.{step}"));
+    d.frames(3);
+    assert_eq!(d.app().ui.keyframe_selection[0].effect, places[1], "the selection went down with its blur");
+    assert_eq!(selected(&mut d), Some(7.0));
+    d.ok("ui.key", json!({"key": "Cmd+Z"}));
+    d.frames(3);
+    assert_eq!(d.app().ui.keyframe_selection[0].effect, places[0], "Undo takes it back");
+    assert_eq!(selected(&mut d), Some(7.0));
+}

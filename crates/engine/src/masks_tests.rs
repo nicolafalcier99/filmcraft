@@ -659,3 +659,36 @@ fn splitting_an_animated_closing_curve_preserves_the_path_between_keys_and_undo(
     s.execute("edit.undo", json!({})).unwrap();
     assert_eq!(paths(&mut s), before);
 }
+
+/// A track that is still running when its effect moves down the stack writes into that effect's mask, not into the mask
+/// of the effect that took its place.
+#[test]
+fn a_running_track_follows_its_effect_when_it_moves() {
+    let (mut s, clip) = tracking_session();
+    for _ in 0..2 {
+        s.execute("effects.apply", json!({"clips": [clip.0], "effect": "gaussian_blur"})).unwrap();
+    }
+    let effects = |s: &Session| s.active_sequence().unwrap().find_item(clip).unwrap().1.effects.clone();
+    let places: Vec<usize> = effects(&s).iter().enumerate().filter(|(_, e)| e.effect == "gaussian_blur").map(|(i, _)| i).collect();
+    let (upper, lower) = (places[0], places[1]);
+    let c = truth(0.0).apply(filmcraft_geom::Vec2::ZERO);
+    for (effect, value) in [(upper, 7.0), (lower, 9.0)] {
+        s.execute("effects.setParam", json!({"clip": clip.0, "effect": effect, "param": "blurriness", "value": value})).unwrap();
+        s.execute("masks.add", json!({"clip": clip.0, "effect": effect, "shape": "ellipse", "center": [c.x, c.y], "size": [90, 90]})).unwrap();
+    }
+    s.execute("masks.track", json!({"clip": clip.0, "effect": upper, "mask": 0, "direction": "forward", "frames": 6})).unwrap();
+    s.execute("effects.reorder", json!({"clip": clip.0, "from": upper, "to": lower})).unwrap();
+    let t0 = std::time::Instant::now();
+    while !s.mask_jobs.is_empty() && t0.elapsed().as_secs() < 60 {
+        s.poll_persistence();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let keys: Vec<(Option<f64>, usize)> = [upper, lower]
+        .into_iter()
+        .map(|i| {
+            let e = &effects(&s)[i];
+            (e.param("blurriness").unwrap().value.as_f64(), e.masks[0].path.keyframes.len())
+        })
+        .collect();
+    assert_eq!(keys, [(Some(9.0), 0), (Some(7.0), 7)]);
+}
