@@ -214,6 +214,23 @@ pub(super) fn audio_channels(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"items": out}))
 }
 
+/// The metadata entry of an item whose start timecode Modify Timecode has set: the file's own ([`timecode_entry`]), which
+/// Reset goes back to.
+pub(crate) const FILE_TC: &str = "File Timecode";
+
+/// A file's start timecode as [`FILE_TC`] keeps it: in frames, or "none" for a file without one.
+pub(crate) fn timecode_entry(file: Option<i64>) -> String {
+    file.map_or_else(|| "none".into(), |frame| frame.to_string())
+}
+
+/// The start timecode of the file of `it`, also while Modify Timecode has set another.
+pub(crate) fn file_timecode(it: &filmcraft_project::ProjectItem) -> Option<i64> {
+    match it.metadata.get(FILE_TC) {
+        Some(file) => file.parse().ok(),
+        None => it.as_media()?.info.start_timecode,
+    }
+}
+
 pub(super) fn modify_timecode(s: &mut Session, p: &Value) -> Result<Value> {
     let item = item_p(p, "item")
         .or_else(|| s.state.project_selection.iter().copied().find(|i| s.project.item(*i).and_then(|it| it.as_media()).is_some()))
@@ -235,7 +252,6 @@ pub(super) fn modify_timecode(s: &mut Session, p: &Value) -> Result<Value> {
     if frame.is_some_and(|f| f < 0) {
         return Err(bad("clip.modifyTimecode", "timecode must not be negative"));
     }
-    const FILE_TC: &str = "File Timecode";
     let r = s.edit("Modify Timecode", |pr, _| {
         let it = pr.item_mut(item).ok_or_else(|| bad("clip.modifyTimecode", "no such item"))?;
         let cur = it.as_media().and_then(|m| m.info.start_timecode);
@@ -247,7 +263,7 @@ pub(super) fn modify_timecode(s: &mut Session, p: &Value) -> Result<Value> {
                 m.info.start_timecode = orig.parse::<i64>().ok();
             }
         } else if let Some(f) = frame {
-            it.metadata.entry(FILE_TC.to_string()).or_insert_with(|| cur.map(|c| c.to_string()).unwrap_or_else(|| "none".into()));
+            it.metadata.entry(FILE_TC.to_string()).or_insert_with(|| timecode_entry(cur));
             if let Some(m) = it.as_media_mut() {
                 m.info.start_timecode = Some(f);
             }

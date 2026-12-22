@@ -524,6 +524,10 @@ fn apply(s: &mut Session, plans: Vec<Plan>, align_timecode: bool, confirmed_item
                 // while the file was missing still have an "auto" (NaN) anchor waiting for it:
                 // centre it in the real picture. Points that are numbers are not touched.
                 proj.resolve_placed_auto_points(|_| true, |source| source.id == p.item);
+                // Its start timecode is the file's own too, no longer one set with Modify Timecode.
+                if let Some(it) = proj.item_mut(p.item) {
+                    it.metadata.remove(crate::clip_ops::FILE_TC);
+                }
             }
         }
         for (seq, clip, effect) in &stabilizers {
