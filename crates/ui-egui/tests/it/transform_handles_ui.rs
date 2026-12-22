@@ -708,3 +708,67 @@ fn corner_pin_handles_move_its_corners() {
     let after: Vec<(f64, f64)> = ["upper_left", "upper_right", "lower_right", "lower_left"].iter().map(|p| d.point(clip, "corner_pin", p)).collect();
     assert_eq!(after, pins);
 }
+
+/// A keyframe a few milliseconds beside the playhead's frame has another value than the one shown there. A drag on the
+/// monitor moves that keyframe by its way: the box stays at the pointer to the end, no keyframe is added, and the drag
+/// is one undo step.
+#[test]
+fn a_drag_goes_into_the_keyframe_beside_the_frame() {
+    let near = |frame: i64, ms: i64| frame + filmcraft_time::TICKS_PER_SECOND / 1000 * ms;
+    let values = [json!([700.0, 400.0]), json!([1200.0, 640.0])];
+    for (effect, param, part, by) in [
+        ("motion", "position", "program.transform.box", (50.0, 15.0)),
+        ("motion", "scale", "program.transform.handle.2", (30.0, 30.0)),
+        ("corner_pin", "upper_left", "program.cornerPin.handle.0", (40.0, 25.0)),
+    ] {
+        for ms in [-4, 4] {
+            let what = format!("{effect} {param}, {ms} ms");
+            let mut d = Driver::demo();
+            let (clip, mid) = d.first_clip();
+            let frame = d.harness.state().session.sequence_rate().snap(Tick(mid)).0;
+            d.exec("effects.setParam", json!({"clip": clip, "effect": "motion", "param": "scale", "value": 50.0}));
+            if effect == "corner_pin" {
+                d.exec("effects.apply", json!({"clips": [clip], "effect": effect}));
+            }
+            let values = match param {
+                "scale" => [json!(50.0), json!(20.0)],
+                "position" => values.clone(),
+                _ => [json!([10.0, 10.0]), json!([300.0, 200.0])],
+            };
+            // the other one is on the other side of the frame and close, so the two values differ a lot over a few milliseconds
+            for (time, value) in [near(frame, ms), near(frame, -100 * ms.signum())].into_iter().zip(values) {
+                let key = json!({"clip": clip, "effect": effect, "param": param, "time": time, "value": value, "keyframe": true});
+                d.exec("effects.setParam", key);
+            }
+            d.exec("playhead.set", json!({"time": frame}));
+            d.exec("effects.select", json!({"clip": clip, "effect": effect}));
+            d.frames(3);
+            let (shown, own) = {
+                let (shown, keys) = d.param(clip, effect, param);
+                let app = d.harness.state();
+                let it = app.session.active_sequence().unwrap().find_item(ClipId(clip)).unwrap().1;
+                let beside = keys.iter().min_by_key(|k| (**k - it.source_time_at(Tick(frame))).0.abs()).unwrap();
+                (shown, it.effect(effect).unwrap().param(param).unwrap().value_at(*beside))
+            };
+            assert_ne!(shown, own, "the premise, {what}");
+            let (keys, undo) = (d.param(clip, effect, param).1, d.undo_len());
+            let from = if part.ends_with("box") {
+                let b = d.rect(part);
+                (b[0] + b[2] * 0.3, b[1] + b[3] * 0.3)
+            } else {
+                d.center(part)
+            };
+            let was = if part.ends_with("box") { d.center("program.transform.handle.0") } else { from };
+            d.drag_from(from, by.0, by.1);
+            let now = d.center(if part.ends_with("box") { "program.transform.handle.0" } else { part });
+            // a corner scales the box alike in both axes, so only a part of the way is its own
+            if param == "scale" {
+                assert!(d.num(clip, effect, param) > 55.0, "{what}: {}", d.num(clip, effect, param));
+            } else {
+                assert!((now.0 - was.0 - by.0).abs() < 2.0 && (now.1 - was.1 - by.1).abs() < 2.0, "{what}: {was:?} to {now:?}");
+            }
+            assert_eq!(d.param(clip, effect, param).1, keys, "{what}: no key more, and none moves");
+            assert_eq!(d.undo_len(), undo + 1, "{what}: one undo step");
+        }
+    }
+}

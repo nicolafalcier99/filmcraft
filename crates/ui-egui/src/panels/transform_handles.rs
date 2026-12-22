@@ -195,10 +195,44 @@ pub(crate) fn canvas_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui, frame: 
     }
 }
 
+/// The state a box of the monitor is given while it is dragged: what the drag proposed, as long as the project and the
+/// playhead are where its last edit left them. A keyframe that stands beside the playhead's frame moves by the drag's
+/// way and leaves the picture a little behind the box, and a given state other than the proposal ends a drag.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Proposed<T> {
+    left: (u64, filmcraft_time::Tick),
+    state: T,
+}
+
+impl<T: Copy + Send + Sync + 'static> Proposed<T> {
+    fn now(app: &FilmcraftApp) -> (u64, filmcraft_time::Tick) {
+        (app.session.revision, app.session.playhead())
+    }
+
+    /// What the drag kept under `id` proposed, while that holds.
+    pub(crate) fn held(app: &FilmcraftApp, ui: &egui::Ui, id: egui::Id) -> Option<T> {
+        ui.ctx().data(|d| d.get_temp::<Self>(id)).filter(|kept| kept.left == Self::now(app)).map(|kept| kept.state)
+    }
+
+    /// Keeps the `state` that `event` proposes under `id`, after its edit was made; the end of the drag drops it.
+    pub(crate) fn keep<V>(app: &FilmcraftApp, ui: &egui::Ui, id: egui::Id, event: &EditEvent<V>, state: T) {
+        let runs = matches!(event, EditEvent::Begin { .. } | EditEvent::Update { .. });
+        let left = Self::now(app);
+        ui.ctx().data_mut(|d| {
+            if runs {
+                d.insert_temp(id, Self { left, state });
+            } else {
+                d.remove::<Self>(id);
+            }
+        });
+    }
+}
+
 /// The Motion or Transform box of `sel`: its drags set the effect's parameters, a click outside
 /// lets go of it and a double click inside selects the Motion of the clip under the pointer.
 fn motion_box(app: &mut FilmcraftApp, ui: &mut egui::Ui, room: egui::Rect, sel: Target, def: &'static EffectDef, pl: Placement) {
-    let state = pl.state();
+    let kept = egui::Id::unique(("program.transform.proposed", sel.0.0, sel.1));
+    let state = Proposed::held(app, ui, kept).unwrap_or_else(|| pl.state());
     // no skew or distort gesture: Transform's skew is drawn, not dragged. A scale drag stops one
     // document unit short of the anchor point: the parameters hold no mirror, so a flipped box
     // would come back unflipped and end the drag.
@@ -222,13 +256,15 @@ fn motion_box(app: &mut FilmcraftApp, ui: &mut egui::Ui, room: egui::Rect, sel: 
     let part = out.held.or(out.picked).unwrap_or(BoxPart::Inside);
     let target = json!({"clip": sel.0.0, "effect": sel.1});
     for event in out.edit.events {
+        let now = event.value().copied().unwrap_or(start);
+        let event = event.map(|_| ());
         if matches!(event, EditEvent::Commit { .. } | EditEvent::Cancel { .. }) {
             crate::value_edit::track(app, &event);
-            continue;
+        } else {
+            let changes = changes_for(&from, def.id, part, &start, &now, out.turn);
+            run_changes(app, event.clone(), &target, changes, MERGE);
         }
-        let now = event.value().copied().unwrap_or(start);
-        let changes = changes_for(&from, def.id, part, &start, &now, out.turn);
-        run_changes(app, event.map(|_| ()), &target, changes, MERGE);
+        Proposed::keep(app, ui, kept, &event, now);
     }
     match out.apply {
         Some(ApplyBy::ClickOutside { .. }) => {
@@ -286,7 +322,8 @@ fn changes_for(pl: &Placement, effect: &str, part: BoxPart, start: &BoxState, no
 
 /// Runs `changes` (parameter and value) on `target` as the edit `event`: the event goes with the
 /// first change and the others join its gesture as updates, so a drag is one undo step under
-/// `merge`. A `Set` (an arrow key) is no gesture, so each of its changes is a step of its own.
+/// `merge`. A `Set` (an arrow key) is no gesture, so each of its changes is a step of its own. The values are where the
+/// shown ones go: a keyframe beside the playhead's frame goes as far from its own.
 fn run_changes(app: &mut FilmcraftApp, event: EditEvent<()>, target: &Value, changes: Vec<(&'static str, Value)>, merge: &str) {
     let id = event.id();
     let mut first = Some(event.clone());
@@ -294,6 +331,7 @@ fn run_changes(app: &mut FilmcraftApp, event: EditEvent<()>, target: &Value, cha
         let mut params = target.clone();
         params["param"] = json!(param);
         params["value"] = value;
+        params["fromShown"] = json!(true);
         let step = match (first.take(), id) {
             (Some(step), _) => step,
             (None, Some(id)) => EditEvent::update(id, ()),
@@ -368,7 +406,8 @@ fn pin_box(app: &mut FilmcraftApp, ui: &mut egui::Ui, room: egui::Rect, sel: Tar
     // The corners' mean drifts from it, and a given state other than the one the box emitted cancels its drag.
     let mean = Point::new(quad.iter().map(|p| p.x).sum::<f64>() / 4.0, quad.iter().map(|p| p.y).sum::<f64>() / 4.0);
     let centre = Homography::unit_to_quad(quad).map(|h| h.apply(Point::new(0.5, 0.5))).filter(|p| p.is_finite()).unwrap_or(mean);
-    let state = BoxState::new(quad, centre);
+    let kept = egui::Id::unique(("program.cornerPin.proposed", sel.0.0, sel.1));
+    let state = Proposed::held(app, ui, kept).unwrap_or_else(|| BoxState::new(quad, centre));
     let rules = BoxRules::in_mode(TransformMode::Distort).with_handles(BoxHandles::Corners);
     let out = TransformBox::new(tl!("Corner Pin"), Bind::given(state), clip_rect(pins.size), 0.0)
         .automation_key("program.cornerPin")
@@ -384,13 +423,15 @@ fn pin_box(app: &mut FilmcraftApp, ui: &mut egui::Ui, room: egui::Rect, sel: Tar
     let part = out.held.or(out.picked).unwrap_or(BoxPart::Inside);
     let target = json!({"clip": sel.0.0, "effect": sel.1});
     for event in out.edit.events {
+        let now = event.value().copied().unwrap_or(start);
+        let event = event.map(|_| ());
         if matches!(event, EditEvent::Commit { .. } | EditEvent::Cancel { .. }) {
             crate::value_edit::track(app, &event);
-            continue;
+        } else {
+            let changes = pin_changes(&from, part, &start, &now);
+            run_changes(app, event.clone(), &target, changes, PIN_MERGE);
         }
-        let now = event.value().copied().unwrap_or(start);
-        let changes = pin_changes(&from, part, &start, &now);
-        run_changes(app, event.map(|_| ()), &target, changes, PIN_MERGE);
+        Proposed::keep(app, ui, kept, &event, now);
     }
 }
 

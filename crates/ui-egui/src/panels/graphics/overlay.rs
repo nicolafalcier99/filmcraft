@@ -15,6 +15,7 @@ use super::text_of;
 use super::{FilmcraftApp, LayerContent, LayerView, Pos2, Rect, Tool, Value, json, pos2, selected_graphic, text_layout};
 use crate::panels::monitor::Which;
 use crate::panels::monitor_view;
+use crate::panels::transform_handles::Proposed;
 
 /// `graphics.newText` for the Type tool: point text at `at`, or paragraph text in the box from
 /// `at` to `corner`.
@@ -140,13 +141,15 @@ impl SelectedLayer<'_> {
         // While a drag runs, the widget compares the box it gave back (its corners and its
         // reference point, which scales with the box) with the box the layer now shows. The layer
         // keeps its anchor point on its spot, so its reference point differs from the proposal:
-        // hand the proposal back while the corners are the proposal's, or the drag reads as the app
-        // changing the box and is cancelled after its first update.
+        // hand the proposal back while the corners are the proposal's, or while the drag's own edit is
+        // the last one, or the drag reads as the app changing the box and is cancelled after its first update.
         let kept_id = egui::Id::unique(("graphics-box-proposal", &self.key));
         let kept: Option<BoxState> = ui.ctx().data(|d| d.get_temp(kept_id));
         let same = |a: Point, b: Point| (a.x - b.x).abs() < 1e-2 && (a.y - b.y).abs() < 1e-2;
-        let shown = match kept {
-            Some(k) if k.quad.iter().zip(&built.quad).all(|(a, b)| same(*a, *b)) => k,
+        let proposed_id = kept_id.with("proposed");
+        let shown = match (Proposed::held(app, ui, proposed_id), kept) {
+            (Some(k), _) => k,
+            (_, Some(k)) if k.quad.iter().zip(&built.quad).all(|(a, b)| same(*a, *b)) => k,
             _ => built,
         };
         let mut state = shown;
@@ -193,7 +196,7 @@ impl SelectedLayer<'_> {
         }
         for event in output.edit.events {
             let after = event.value().copied().unwrap_or(shown);
-            let params = json!({"clip": v.clip.0, "layer": v.layer, "props": props_for(v, &shown, &after)});
+            let params = json!({"clip": v.clip.0, "layer": v.layer, "props": props_for(v, &shown, &after), "fromShown": true});
             match &event {
                 craft::behavior::EditEvent::Begin { .. } | craft::behavior::EditEvent::Update { .. } => {
                     ui.ctx().data_mut(|d| d.insert_temp(kept_id, after));
@@ -203,9 +206,11 @@ impl SelectedLayer<'_> {
                 }
                 _ => {}
             }
-            if let Err(e) = crate::value_edit::run(app, &event.map(|_| ()), "graphics.set", params, &merge) {
+            let event = event.map(|_| ());
+            if let Err(e) = crate::value_edit::run(app, &event, "graphics.set", params, &merge) {
                 app.ui.status = e;
             }
+            Proposed::keep(app, ui, proposed_id, &event, after);
         }
     }
 
@@ -226,8 +231,10 @@ impl SelectedLayer<'_> {
         // last bits would read as the app changing the value under the drag.
         let kept_id = egui::Id::unique(("graphics-corner-radius", &self.key));
         let kept: Option<(f32, f64)> = ui.ctx().data(|d| d.get_temp(kept_id));
-        let shown_radius = match kept {
-            Some((stored, screen)) if stored == shape.corner_radius => screen,
+        let proposed_id = kept_id.with("proposed");
+        let shown_radius = match (Proposed::held(app, ui, proposed_id), kept) {
+            (Some(screen), _) => screen,
+            (_, Some((stored, screen))) if stored == shape.corner_radius => screen,
             _ => radius * unit,
         };
         let corners = (0..4).map(|i| CornerPoint::new(quad[i], quad[(i + 3) % 4], quad[(i + 1) % 4], shown_radius, CornerKind::Round)).collect();
@@ -251,10 +258,12 @@ impl SelectedLayer<'_> {
                 }
                 _ => {}
             }
-            let params = json!({"clip": v.clip.0, "layer": v.layer, "props": {"corner_radius": after}});
-            if let Err(e) = crate::value_edit::run(app, &event.map(|_| ()), "graphics.set", params, &merge) {
+            let params = json!({"clip": v.clip.0, "layer": v.layer, "props": {"corner_radius": after}, "fromShown": true});
+            let event = event.map(|_| ());
+            if let Err(e) = crate::value_edit::run(app, &event, "graphics.set", params, &merge) {
                 app.ui.status = e;
             }
+            Proposed::keep(app, ui, proposed_id, &event, proposed.unwrap_or(shown_radius));
         }
     }
 }

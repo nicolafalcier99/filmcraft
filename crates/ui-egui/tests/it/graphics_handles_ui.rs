@@ -753,3 +753,57 @@ fn a_control_caret_is_a_byte_offset() {
     assert_eq!(layer_texts(&mut d, clip), vec!["\u{e9}XAB".to_owned()]);
     assert_eq!(d.ok("ui.inspect", json!({}))["ui"]["gfx_edit"]["caret"], json!(3), "after X, in bytes");
 }
+
+/// With a keyframe a few milliseconds beside the playhead's frame, the controls of a layer change that keyframe, and the
+/// drag takes them as far as with the keyframe on the frame.
+#[test]
+fn a_drag_of_a_layer_goes_into_the_keyframe_beside_the_frame() {
+    use filmcraft_time::Tick;
+    let way = |param: &str, values: &[Value; 2], part: &str, by: (f64, f64), beside: i64| {
+        let mut d = Driver::new();
+        let pre = if param == "corner_radius" { d.shape() } else { d.point_text().1 };
+        let clip: u64 = pre.split('.').nth(2).unwrap().parse().unwrap();
+        let read = |d: &Driver| {
+            let s = &d.harness.state().session;
+            let (_, it) = s.active_sequence().unwrap().find_item(filmcraft_project::ClipId(clip)).unwrap();
+            let (at, e) = it.effects.iter().enumerate().find(|(_, e)| e.effect.starts_with("graphic_")).unwrap();
+            (at, e.param(param).unwrap().clone(), it.start, it.effect_time_at(s.playhead()))
+        };
+        let (index, _, start, _) = read(&d);
+        let rate = d.harness.state().session.sequence_rate();
+        let frame = rate.tick_of(rate.frame_at(start) + 20);
+        let ms = |ms: i64| (frame + Tick(filmcraft_time::TICKS_PER_SECOND / 1000 * ms)).0;
+        for (time, value) in [ms(beside), ms(-100)].into_iter().zip(values) {
+            d.exec("effects.setParam", json!({"clip": clip, "effect": index, "param": param, "time": time, "value": value, "keyframe": true}));
+        }
+        d.exec("playhead.set", json!({"time": frame.0}));
+        d.frames(4);
+        let (_, before, _, at) = read(&d);
+        assert_eq!(before.value_at(at) != before.keyframes[1].value, beside != 0, "the premise, {param}");
+        // the layer itself is taken beside its anchor point, and seen by its corner
+        let from = if part.is_empty() {
+            let b = d.rect(pre.trim_end_matches('.'));
+            (b[0] + b[2] * 0.3, b[1] + b[3] * 0.4)
+        } else {
+            d.at(&pre, part)
+        };
+        let seen = if part.is_empty() { "handle.0" } else { part };
+        let (was, undo) = (d.at(&pre, seen), d.harness.state().session.history.undo.len());
+        d.drag(from, by);
+        let (_, after, ..) = read(&d);
+        assert_eq!(after.key_times(), before.key_times(), "{param}, {beside} ms");
+        assert_eq!(after.keyframes[0], before.keyframes[0], "{param}, {beside} ms: the other one stays");
+        assert_ne!(after.keyframes[1], before.keyframes[1], "{param}, {beside} ms");
+        assert_eq!(d.harness.state().session.history.undo.len(), undo + 1, "{param}, {beside} ms: one undo step");
+        let now = d.at(&pre, seen);
+        (now.0 - was.0).hypot(now.1 - was.1)
+    };
+    for (param, values, part, by) in [
+        ("scale", [json!(100.0), json!(40.0)], "handle.2", (60.0, 7.0)),
+        ("corner_radius", [json!(20.0), json!(80.0)], "corner.widget.0", (30.0, 30.0)),
+        ("position", [json!([800.0, 500.0]), json!([1000.0, 640.0])], "", (45.0, 25.0)),
+    ] {
+        let (on, beside) = (way(param, &values, part, by, 0), way(param, &values, part, by, 4));
+        assert!(on > 20.0 && (on - beside).abs() < 0.1 * on, "{param}: {beside} points, not {on}");
+    }
+}
