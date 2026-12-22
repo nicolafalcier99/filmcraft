@@ -244,6 +244,13 @@ pub struct TimelineSetup {
     /// Where the user sent the source (the V and A buttons) and which tracks they targeted, by the tracks' places: the
     /// project does not keep it, and the next sequence opens with it. `None` until the user sets it somewhere.
     pub source_patching: Option<filmcraft_engine::TargetingSetup>,
+    /// The heights of Effect Controls' graphs, [`UiState::graph_heights`]; not written while they are the standard ones.
+    #[serde(skip_serializing_if = "standard_heights")]
+    pub graph_heights: [f32; 2],
+}
+
+fn standard_heights(heights: &[f32; 2]) -> bool {
+    *heights == [0.0; 2]
 }
 
 impl Default for TimelineSetup {
@@ -271,6 +278,7 @@ impl TimelineSetup {
             boosted_waveforms: extras.boosted_waveforms,
             audio_between_frames: extras.audio_between_frames,
             source_patching: None,
+            graph_heights: [0.0; 2],
         }
     }
 

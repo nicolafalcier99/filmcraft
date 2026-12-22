@@ -334,6 +334,21 @@ fn the_timeline_comes_back_as_it_was_set_up() {
     let _ = std::fs::remove_dir_all(&data);
 }
 
+/// The graphs of Effect Controls keep the height someone gave them, the value graphs apart from the velocity graphs.
+#[test]
+fn the_height_of_the_keyframe_graphs_comes_back() {
+    let data = data_dir("graph-heights");
+    let mut d = Driver::launch(&data);
+    d.app().ui.graph_heights = [180.0, 0.0];
+    d.frames(3);
+    drop(d);
+    let mut d = Driver::launch(&data);
+    d.frames(3);
+    assert_eq!(d.app().ui.graph_heights, [180.0, 0.0]);
+    drop(d);
+    let _ = std::fs::remove_dir_all(&data);
+}
+
 /// What the Timeline lets the user set comes back as it was set: a pane dragged shut (the line between video and
 /// audio at an end) and headers wider than most.
 #[test]

@@ -143,7 +143,7 @@ impl FilmcraftApp {
         self.applied_prefs = Some(p);
     }
 
-    /// Keeps the Timeline as the user set it up ([`state::TimelineSetup`], with the source patching) across restarts: reads its file before the
+    /// Keeps the Timeline as the user set it up ([`state::TimelineSetup`], with the source patching and the height of Effect Controls' graphs) across restarts: reads its file before the
     /// first frame, and writes it after a change, once the pointer that drags the change is up. A change that comes
     /// in every frame with no button down (the wheel over the headers, a held key) is not a write in every frame:
     /// the first is written at once, the next ones when [`SETUP_WRITE_REST_S`] have passed since the last write.
@@ -154,6 +154,7 @@ impl FilmcraftApp {
         if self.timeline_setup.is_none() {
             let saved = state::TimelineSetup::load(&path(self)?);
             saved.show(&mut self.ui.timeline, &mut self.ui.extras);
+            self.ui.graph_heights = saved.graph_heights;
             self.timeline_setup = Some(saved);
             return None;
         }
@@ -165,6 +166,7 @@ impl FilmcraftApp {
         }
         let mut now = state::TimelineSetup::of(&self.ui.timeline, &self.ui.extras);
         now.source_patching = self.session.targeting_setup().or(kept);
+        now.graph_heights = self.ui.graph_heights;
         let retry = closing && self.timeline_setup_unsaved;
         if pointer_down || (self.timeline_setup.as_ref() == Some(&now) && !retry) {
             return None;
