@@ -629,10 +629,14 @@ pub fn follows_ripple(track: &CaptionTrack) -> bool {
 
 /// Close `span` on the caption tracks that follow a ripple delete ([`captions::extract_range`]). Captions stand on
 /// frames, so where a sound edge puts the span between two frames they lose the same length from the frame before it.
+/// A track whose captions there are off the frame grid already (the sequence's frame rate was changed) loses exactly
+/// the span, as the clips do.
 fn close_captions(seq: &mut Sequence, span: TimeRange) {
-    let span = TimeRange::new(seq.settings.frame_rate.snap(span.start), span.duration);
+    let rate = seq.settings.frame_rate;
+    let floored = TimeRange::new(rate.snap(span.start), span.duration);
     for track in seq.caption_tracks.iter_mut().filter(|c| follows_ripple(c)) {
-        captions::extract_range(track, span);
+        let on_frames = track.captions.iter().filter(|c| c.end() > floored.start).all(|c| rate.snap(c.start) == c.start && rate.snap(c.end()) == c.end());
+        captions::extract_range(track, if on_frames { floored } else { span });
     }
 }
 
@@ -740,12 +744,12 @@ fn move_clips_left(seq: &mut Sequence, clips: &HashSet<ClipId>, by: Tick) {
 /// Close the gap containing `t` on a track (Ripple Delete on a gap): what starts in or after it moves left on every
 /// sync-locked track, and a clip that starts before it stays ([`ripple_plan`]). Captions on unlocked, sync-locked
 /// caption tracks lose the closed stretch, as in a ripple delete of clips: a later one moves, one inside it goes, one
-/// across an edge of it is cut back.
-pub fn close_gap(seq: &mut Sequence, track: TrackId, t: Tick) -> Result<()> {
+/// across an edge of it is cut back. Returns the stretch that closed.
+pub fn close_gap(seq: &mut Sequence, track: TrackId, t: Tick) -> Result<TimeRange> {
     let (gap, moving) = gap_plan(seq, track, t)?;
     move_clips_left(seq, &moving, gap.duration);
     close_captions(seq, gap);
-    Ok(())
+    Ok(gap)
 }
 
 /// The gap on `track` at `t` that [`close_gap`] would close (its whole frames when video or captions move,

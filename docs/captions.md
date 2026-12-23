@@ -91,10 +91,12 @@ Details of each format and the SCC encoder are in craft-libs' [`crates/captions/
 
 Tracks are addressed by id or `"C1"`, `"C2"`… (top first). Edits are limited by neighbouring
 captions and a one-frame minimum. Sync-locked caption tracks follow insert, extract, ripple delete and ripple trim
-edits on the media tracks (a caption across an insert point is split). Closing a gap is a ripple delete:
-on unlocked, sync-locked caption tracks a later caption moves with what follows, one inside the gap is
-removed and one across an edge of it is cut back. `Add Edit to All Tracks` (⇧⌘K) also splits captions
-on unlocked tracks.
+edits on the media tracks (a caption across an insert point is split). Closing a selected gap, or the
+one `sequence.closeGap` names with `track`, is a ripple delete: on unlocked, sync-locked caption tracks
+a later caption moves with what follows, one inside the closed stretch is removed and one across an edge
+of it is cut back. Close Gap with nothing selected removes and cuts no caption: it closes only time with
+no clip and no caption of an unlocked, sync-locked caption track, and moves the later captions of those
+tracks. `Add Edit to All Tracks` (⇧⌘K) also splits captions on unlocked tracks.
 
 ## Timeline and Text panel
 

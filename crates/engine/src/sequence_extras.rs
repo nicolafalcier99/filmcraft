@@ -465,8 +465,8 @@ pub fn simplify_sequence(proj: &filmcraft_project::Project, q: &mut Sequence, o:
     // close gaps: spans where no track has anything
     let mut closed = Tick::ZERO;
     if o.close_gaps {
-        for g in sequence_gaps(q, None).iter().rev() {
-            // a copy made to be flattened: every caption stays with the material
+        // a copy made to be flattened: every caption stays with the material
+        for g in sequence_gaps(q, None, |_| true).iter().rev() {
             close_sequence_gap(q, *g, true, |_| true);
             closed += g.duration;
         }
@@ -490,12 +490,12 @@ pub fn simplify_sequence(proj: &filmcraft_project::Project, q: &mut Sequence, o:
     json!({"removedClips": removed_clips, "removedEffects": removed_effects, "movedClips": moved, "closedGaps": closed.0, "removedTracks": removed_tracks})
 }
 
-/// Spans where no track has anything (clips or captions), in time order: the gaps before, between
-/// and inside the material, never the open time after the last clip. With `within`, only the gaps
-/// that lie entirely inside it (Close Gap between In and Out).
-pub(crate) fn sequence_gaps(q: &Sequence, within: Option<TimeRange>) -> Vec<TimeRange> {
+/// Spans with no clip on any track and no caption on the caption tracks `captions` picks, in time
+/// order: the gaps before, between and inside that material, never the open time after its end. With
+/// `within`, only the gaps that lie entirely inside it (Close Gap between In and Out).
+pub(crate) fn sequence_gaps(q: &Sequence, within: Option<TimeRange>, captions: fn(&CaptionTrack) -> bool) -> Vec<TimeRange> {
     let mut spans: Vec<TimeRange> = q.all_tracks().flat_map(|t| t.items.iter().map(|i| i.range())).collect();
-    spans.extend(q.caption_tracks.iter().flat_map(|t| t.captions.iter().map(|c| c.range())));
+    spans.extend(q.caption_tracks.iter().filter(|t| captions(t)).flat_map(|t| t.captions.iter().map(|c| c.range())));
     spans.sort_by_key(|r| r.start);
     let mut gaps: Vec<TimeRange> = Vec::new();
     let mut cursor = Tick::ZERO;
@@ -512,8 +512,8 @@ pub(crate) fn sequence_gaps(q: &Sequence, within: Option<TimeRange>) -> Vec<Time
 }
 
 /// Ripple one of [`sequence_gaps`] closed: everything after it, on every media track and on the
-/// caption tracks `captions` picks, moves left by its length (it is empty on all of them, so nothing
-/// can collide). Close later gaps first. A gap
+/// caption tracks `captions` picks (the same ones the gaps were found with), moves left by its length
+/// (it is empty on all of them, so nothing can collide). Close later gaps first. A gap
 /// whose end stands between two frames (an audio edge) closes by whole frames when video or
 /// captions follow it, so they stay on frames; one shorter than a frame then stays.
 pub(crate) fn close_sequence_gap(q: &mut Sequence, g: TimeRange, markers: bool, captions: fn(&CaptionTrack) -> bool) {

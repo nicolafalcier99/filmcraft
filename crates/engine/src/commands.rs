@@ -6636,16 +6636,17 @@ fn ripple_delete_gap(s: &mut Session, g: crate::GapSelection) -> Result<Value> {
         s.state.gap_selection = None;
         return Err(EngineError::Other("the selected gap is no longer there".into()));
     }
-    close_gap(s, g.track, g.range.start)?;
+    let closed = close_gap(s, g.track, g.range.start)?;
     s.state.gap_selection = None;
-    Ok(json!({"closed": g.range.duration.0}))
+    Ok(json!({"closed": closed.0}))
 }
 
-/// `sequence.closeGap` with no gap selected: every span where no track has anything, between In
+/// `sequence.closeGap` with no gap selected: every span with no clip and no caption of a caption
+/// track that follows a ripple, between In
 /// and Out (the whole sequence without them), closes in one undo step (#1986).
 fn close_sequence_gaps(s: &mut Session) -> Result<Value> {
     let within = in_out_range(s)?;
-    let gaps = s.active_sequence().map(|q| crate::sequence_extras::sequence_gaps(q, Some(within))).unwrap_or_default();
+    let gaps = s.active_sequence().map(|q| crate::sequence_extras::sequence_gaps(q, Some(within), edit::follows_ripple)).unwrap_or_default();
     let Some(first) = gaps.first().copied() else {
         return Err(bad("sequence.closeGap", "no gaps to close"));
     };
@@ -6664,10 +6665,10 @@ fn close_sequence_gaps(s: &mut Session) -> Result<Value> {
 }
 
 /// `sequence.closeGap`: ripple the gap on `track` at `t` closed (one undo step, "Ripple Delete").
-fn close_gap(s: &mut Session, tr: TrackId, t: Tick) -> Result<()> {
+fn close_gap(s: &mut Session, tr: TrackId, t: Tick) -> Result<Tick> {
     s.edit_sequence("Ripple Delete", |q, _, st| {
         let before: Vec<(ClipId, Tick)> = q.track(tr).map(|x| x.items.iter().map(|i| (i.id, i.start)).collect()).unwrap_or_default();
-        edit::close_gap(q, tr, t)?;
+        let closed = edit::close_gap(q, tr, t)?.duration;
         st.caption_selection.retain(|c| q.find_caption(*c).is_some());
         if st.ripple_sequence_markers {
             // the gap ended where the first clip that moved started
@@ -6679,7 +6680,7 @@ fn close_gap(s: &mut Session, tr: TrackId, t: Tick) -> Result<()> {
                 crate::sequence_tools::ripple_markers(&mut q.markers, end, -len);
             }
         }
-        Ok(())
+        Ok(closed)
     })
 }
 

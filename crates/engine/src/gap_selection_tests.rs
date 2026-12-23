@@ -404,6 +404,75 @@ fn closing_every_gap_leaves_locked_and_unsynced_caption_tracks_in_place() {
     assert_eq!([synced, locked, unsynced].map(|c| caption_start(&s, c)), [f(52), f(100), f(100)]);
 }
 
+/// A locked or unsynced caption stays where it is, so it neither keeps a gap open nor makes one.
+#[test]
+fn captions_that_stay_put_do_not_shape_the_gaps_close_gap_closes() {
+    for setting in [json!({"locked": true}), json!({"syncLock": false})] {
+        let mut s = Session::default();
+        let [_, (picture, _)] = two_clips(&mut s, [0, 96]);
+        let caption = caption_at(&mut s, 60);
+        let mut params = setting.clone();
+        params["track"] = json!(s.active_sequence().unwrap().find_caption(caption).unwrap().0.0);
+        s.execute("captions.setTrack", params).unwrap();
+        s.execute("sequence.closeGap", json!({})).unwrap();
+        let f = |n: i64| s.sequence_rate().tick_of(n);
+        assert_eq!((range(&s, picture).0, caption_start(&s, caption)), (f(48), f(60)), "one press closes the gap: {setting}");
+        assert!(s.execute("sequence.closeGap", json!({})).is_err(), "no gap is left: {setting}");
+
+        let mut s = Session::default();
+        two_clips(&mut s, [0, 48]);
+        let caption = caption_at(&mut s, 100);
+        let mut params = setting.clone();
+        params["track"] = json!(s.active_sequence().unwrap().find_caption(caption).unwrap().0.0);
+        s.execute("captions.setTrack", params).unwrap();
+        s.state.ripple_sequence_markers = true;
+        for frame in [60, 110] {
+            s.execute("markers.add", json!({"time": s.sequence_rate().tick_of(frame).0})).unwrap();
+        }
+        let before = s.project.clone();
+        let undo = s.history.undo.len();
+        assert!(s.execute("sequence.closeGap", json!({})).is_err(), "nothing would move: {setting}");
+        assert_eq!(*s.project, *before, "markers stay: {setting}");
+        assert_eq!(s.history.undo.len(), undo);
+    }
+}
+
+/// A sound edge between two frames: the gap closes by whole frames, and the command reports what closed.
+#[test]
+fn deleting_a_between_frames_gap_reports_the_length_that_closed() {
+    let mut s = Session::default();
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    s.execute("file.newSequence", json!({"name": "Sounds", "video": 1, "audio": 1})).unwrap();
+    let rate = s.sequence_rate();
+    let tone = s.project.items.values().find(|i| !i.has_video() && i.has_audio() && i.as_media().is_some()).map(|i| i.id).unwrap();
+    for frame in [0, 72] {
+        s.execute("timeline.place", json!({"item": tone.0, "audioTrack": "A1", "frame": frame, "duration": rate.tick_of(24).0})).unwrap();
+    }
+    let second = s.active_sequence().unwrap().audio_tracks[0].items[1].id;
+    let half = rate.frame_duration().0 / 2;
+    s.execute("timeline.trim", json!({"clip": second.0, "edge": "in", "mode": "regular", "delta": half, "linked": false})).unwrap();
+    caption_at(&mut s, 100);
+    s.execute("timeline.selectGap", json!({"track":"A1","frame":50})).unwrap();
+    let r = s.execute("edit.clear", json!({})).unwrap();
+    assert_eq!(r["closed"], json!(rate.tick_of(48).0));
+}
+
+/// Simplify Sequence makes a copy to be flattened, so there every caption moves with the material.
+#[test]
+fn simplify_sequence_moves_the_captions_of_every_track_with_the_closed_gaps() {
+    let mut s = Session::default();
+    two_clips(&mut s, [0, 96]);
+    let [_, locked, unsynced] = [(); 3].map(|_| caption_at(&mut s, 100));
+    let track = |s: &Session, c: ClipId| s.active_sequence().unwrap().find_caption(c).unwrap().0.0;
+    let id = track(&s, locked);
+    s.execute("captions.setTrack", json!({"track": id, "locked": true})).unwrap();
+    let id = track(&s, unsynced);
+    s.execute("captions.setTrack", json!({"track": id, "syncLock": false})).unwrap();
+    s.execute("sequence.simplify", json!({"closeGaps": true})).unwrap();
+    let starts: Vec<Tick> = s.active_sequence().unwrap().caption_tracks.iter().flat_map(|t| t.captions.iter().map(|c| c.start)).collect();
+    assert_eq!(starts, [s.sequence_rate().tick_of(52); 3]);
+}
+
 #[test]
 fn add_edit_to_all_tracks_cuts_captions_in_one_step() {
     let mut s = Session::default();
@@ -417,7 +486,12 @@ fn add_edit_to_all_tracks_cuts_captions_in_one_step() {
     assert_eq!(r["cuts"], json!(3), "picture, sound and the unlocked caption");
     let tracks = &s.active_sequence().unwrap().caption_tracks;
     assert_eq!(tracks.iter().map(|t| t.captions.len()).collect::<Vec<_>>(), [1, 2]);
-    assert_eq!(caption_start(&s, caption), s.sequence_rate().tick_of(100));
+    let f = |n: i64| s.sequence_rate().tick_of(n);
+    let pieces: Vec<_> = s.active_sequence().unwrap().caption_tracks[0].captions.iter().map(|c| (c.start, c.end())).collect();
+    assert_eq!(pieces, [(f(100), f(124))], "the locked track is whole");
+    let pieces: Vec<_> = s.active_sequence().unwrap().caption_tracks[1].captions.iter().map(|c| (c.start, c.end())).collect();
+    assert_eq!(pieces, [(f(100), f(110)), (f(110), f(124))]);
+    assert_eq!(caption_start(&s, caption), f(100));
     s.undo();
     assert_eq!(*s.project, *before, "one undo step");
 }
