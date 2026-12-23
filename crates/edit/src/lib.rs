@@ -578,7 +578,7 @@ fn merged(mut ranges: Vec<TimeRange>) -> Vec<TimeRange> {
 
 /// Ripple delete track items: remove them and close the resulting gaps. Returns the stretches
 /// that were closed, in time order: each ends where its gap ends, and is the gap floored to whole
-/// frames when video or captions move ([`frame_safe_gap`]). Refused when no gap can close (what
+/// frames when video or captions need it ([`ripple_plan`]). Refused when no gap can close (what
 /// stays on the items' tracks covers all of their time, or each gap is shorter than one frame):
 /// that would be a plain delete.
 pub fn ripple_delete_items(seq: &mut Sequence, items: &[ClipId]) -> Result<Vec<TimeRange>> {
@@ -661,8 +661,9 @@ pub fn frame_safe_gap(seq: &Sequence, gap: TimeRange, tracks: impl Fn(&Track) ->
     TimeRange::from_bounds(at - seq.settings.frame_rate.snap(gap.duration), at)
 }
 
-/// How a Ripple Delete closes `gap`, which is empty on the `edited` tracks: the part of it that closes (whole frames
-/// when video or `captions` move, as [`frame_safe_gap`]) and the clips that move left by its length.
+/// How a Ripple Delete closes `gap`, which is empty on the `edited` tracks: the part of it that closes and the clips
+/// that move left by its length. It is whole frames when video moves, or when a caption of the tracks `captions` picks
+/// reaches past the end of the gap, or into a gap that starts between two frames.
 ///
 /// On the edited and the sync-locked tracks a clip that starts before the gap stays where it is, also when it runs on
 /// into the gap (a music bed), and a clip that starts in or after it moves. Linked clips stay together: the clip on
@@ -695,9 +696,12 @@ fn ripple_plan(
         partner.map_or(i.start, |p| p.start) >= gap.start
     };
     let moving: HashSet<ClipId> = tracks.iter().flat_map(|t| t.items.iter().filter(|i| moves(t, i)).map(|i| i.id)).collect();
+    let rate = seq.settings.frame_rate;
+    // A caption that ends inside a gap starting on a frame keeps only what lies before it: any shift leaves it there.
+    let after = if rate.snap(gap.start) == gap.start { gap.end() } else { gap.start };
     let on_frames = tracks.iter().any(|t| t.kind == TrackKind::Video && t.items.iter().any(|i| moving.contains(&i.id)))
-        || seq.caption_tracks.iter().filter(|&c| captions(c)).any(|c| c.captions.iter().any(|x| x.end() > gap.start));
-    let by = if on_frames { seq.settings.frame_rate.snap(gap.duration) } else { gap.duration };
+        || seq.caption_tracks.iter().filter(|&c| captions(c)).any(|c| c.captions.iter().any(|x| x.end() > after));
+    let by = if on_frames { rate.snap(gap.duration) } else { gap.duration };
     let blocked = clips_in_the_way(seq, &tracks, &moving, by);
     if !blocked.is_empty() {
         const NAMED: usize = 6;
@@ -757,8 +761,8 @@ pub fn close_gap(seq: &mut Sequence, track: TrackId, t: Tick) -> Result<TimeRang
     Ok(gap)
 }
 
-/// The gap on `track` at `t` that [`close_gap`] would close (its whole frames when video or captions move,
-/// see [`frame_safe_gap`]), or why it can't (a locked track, no gap there, a gap shorter than one
+/// The gap on `track` at `t` that [`close_gap`] would close (its whole frames when video or captions need it,
+/// see [`ripple_plan`]), or why it can't (a locked track, no gap there, a gap shorter than one
 /// frame, clips that would land on others). Changes nothing, so menus can grey out Ripple Delete
 /// on a gap that won't close (#2960).
 pub fn closable_gap(seq: &Sequence, track: TrackId, t: Tick) -> Result<TimeRange> {

@@ -644,6 +644,34 @@ fn captions_off_the_frame_grid_lose_exactly_the_closed_stretch() {
     }
 }
 
+/// A caption that only ends inside a sound gap starting on a frame loses nothing to a shift by whole frames, so the
+/// gap closes fully, also when it ends between two frames.
+#[test]
+fn a_between_frames_sound_gap_closes_fully_past_captions_that_end_inside_it() {
+    let half = Tick(R.frame_duration().0 / 2);
+    for delete_the_sound in [true, false] {
+        for (start, dur, left) in [(12, 18, vec![]), (5, 15, vec![(5, 5, "words".to_string())])] {
+            let mut fx = Fx::new();
+            let a1 = fx.a(0);
+            fx.put(a1, 0, 10, 0);
+            let middle = fx.put(a1, 10, 24, 0);
+            let next = fx.put(a1, 40, 10, 0);
+            fx.seq.find_item_mut(middle).unwrap().1.duration = f(24) + half;
+            fx.seq.find_item_mut(next).unwrap().1.start = f(34) + half;
+            let c1 = fx.add_caption_track("C1", CaptionFormat::Subtitle);
+            fx.add_caption(c1, start, dur, "words");
+            if delete_the_sound {
+                ripple_delete_items(&mut fx.seq, &[middle]).unwrap();
+            } else {
+                delete_items(&mut fx.seq, &[middle]);
+                close_gap(&mut fx.seq, a1, f(20)).unwrap();
+            }
+            assert_eq!(fx.seq.find_item(next).unwrap().1.start, f(10), "delete the sound: {delete_the_sound}, caption at {start}");
+            assert_eq!(fx.caption_spans(c1), left, "delete the sound: {delete_the_sound}, caption at {start}");
+        }
+    }
+}
+
 /// A cut too close to a caption's edge splits nothing and takes no id, so it leaves no undo step behind.
 #[test]
 fn a_caption_cut_that_splits_nothing_takes_no_id() {
