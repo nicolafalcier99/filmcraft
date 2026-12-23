@@ -35,8 +35,15 @@ impl<'a> ClipSound<'a> {
     /// The sound of clip `clip` of sequence `sequence`, which gives the sample rate and, by the clip's track, the number
     /// of channels its effects run on. `None` for a clip that is not there or has no sound.
     pub fn of(project: &'a Project, sequence: ItemId, clip: ClipId, sources: &'a dyn SourceProvider) -> Option<Self> {
+        let (_, item) = project.sequence(sequence)?.find_item(clip)?;
+        Self::of_item(project, sequence, item, sources)
+    }
+
+    /// [`of`](Self::of) for `item` in place of the clip of its id: the same clip as it would be after a change that is
+    /// not made yet, such as a trim.
+    pub fn of_item(project: &'a Project, sequence: ItemId, item: &'a TrackItem, sources: &'a dyn SourceProvider) -> Option<Self> {
         let seq = project.sequence(sequence)?;
-        let (track, item) = seq.find_item(clip)?;
+        let (track, _) = seq.find_item(item.id)?;
         let width = crate::mixer::width_of(seq.track(track)?.channels);
         let available = match project.sequence(item.item) {
             Some(nested) => audio::master_layout(nested).channels(),

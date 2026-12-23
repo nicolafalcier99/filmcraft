@@ -13,7 +13,7 @@ use filmcraft_engine::{MediaPool, peak_cache};
 use filmcraft_project::{ClipId, TrackItem};
 use filmcraft_time::{Tick, TimeRange};
 
-use super::effect_waves::{EffectWaves, Shown};
+use super::effect_waves::{EffectWaves, Shown, Wave};
 use super::waveform_samples::{CLOSE, SampleCache, Samples};
 use super::{FilmcraftApp, ItemId, PeakKey};
 
@@ -760,8 +760,9 @@ pub(super) type Meshes = HashMap<(Option<ItemId>, ClipId), CachedMesh>;
 pub(super) struct CachedMesh {
     project: Weak<filmcraft_project::Project>,
     peaks: Weak<Vec<(f32, f32)>>,
-    /// The peaks of the clip's sound after its effects, when it was drawn from them.
-    effects: Option<Weak<Vec<(f32, f32)>>>,
+    /// The peaks of the clip's sound after its effects, when it was drawn from them, and whether those past its edges
+    /// were there.
+    effects: Option<(Weak<Vec<(f32, f32)>>, bool)>,
     style: Waveform,
     shape: Shape,
     pub(super) used: bool,
@@ -855,13 +856,13 @@ impl Waveform {
     ) -> Shape {
         let project = Arc::downgrade(project);
         let peaks = Arc::downgrade(&sound.peaks.list);
-        let effects = sound.effects.map(|e| Arc::downgrade(&e.wave.peaks.list));
+        let effects = sound.effects.map(|e| (Arc::downgrade(&e.wave.peaks.list), e.wave.has_room()));
         if let Some(old) = meshes.get_mut(&key)
             && old.style == self
             && old.project.ptr_eq(&project)
             && old.peaks.ptr_eq(&peaks)
             && match (&old.effects, &effects) {
-                (Some(old), Some(now)) => old.ptr_eq(now),
+                (Some(old), Some(now)) => old.0.ptr_eq(&now.0) && old.1 == now.1,
                 (None, None) => true,
                 _ => false,
             }
@@ -929,6 +930,8 @@ impl Waveform {
         let volume = crate::panels::timeline_volume::waveform_gain(it);
         let level = shaped.then(|| filmcraft_render::audio_fx::plain_gain(it));
         let old = effects.filter(|e| !e.current).map(|e| filmcraft_render::audio_fx::plain_gain(&e.wave.clip));
+        // the relation of the wave to its source at its head and at its end, found when a column needs it
+        let mut relations = [None; 2];
         let mut from = (media_at(first), wave_at(first));
         let columns: Vec<[f32; 3]> = (first..=last)
             .map(|k| {
@@ -941,10 +944,21 @@ impl Waveform {
                 // what the older peaks hold of the level; one almost silent then has nothing left to bring back
                 let had = old.as_ref().map_or(now, |old| old(media));
                 let ((low, high), effect) = match (effects, from.1, to.1) {
-                    (Some(e), Some(from), Some(to)) if e.wave.covers(from, to) && (had > 0.01 || had == now) => {
-                        (read(&e.wave.peaks, samples, from, to), if had == now { 1.0 } else { now / had })
+                    (Some(e), Some(at), Some(until)) if had > 0.01 || had == now => {
+                        let level = if had == now { 1.0 } else { now / had };
+                        if e.wave.covers(at, until) {
+                            (read(&e.wave.peaks, samples, at, until), level)
+                        } else if let Some((past, at, until)) = e.wave.beside(at, until) {
+                            (read(past, None, at, until), level)
+                        } else {
+                            // further than any sound after the effects was read: the source, as much louder or
+                            // quieter as the wave is nearest to here
+                            let head = at.max(until) <= 0.0;
+                            let near = *relations[usize::from(!head)].get_or_insert_with(|| relation(e.wave, peaks, head));
+                            (read(peaks, None, from.0, to.0), now * near)
+                        }
                     }
-                    // a clip just made longer has no sound after its effects there yet
+                    // the older wave was almost silent here: nothing of it can be brought back
                     (Some(_), ..) => (read(peaks, None, from.0, to.0), now),
                     _ => (read(peaks, samples, from.0, to.0), now),
                 };
@@ -957,6 +971,38 @@ impl Waveform {
             .collect();
         Shape::from(strip(&columns, self.col))
     }
+}
+
+/// Seconds of a wave, from one of its ends, that [`relation`] goes by.
+const NEARBY: f64 = 2.0;
+
+/// How loud `wave` is against its source near its head, or its end, its Volume and Amplify effects aside: what stands
+/// for the effects where none of the sound after them was read. The whole wave is gone by when the end is silent, so a
+/// clip cut in a pause is not judged by the pause.
+fn relation(wave: &Wave, source: &Peaks, head: bool) -> f32 {
+    let made = &wave.clip;
+    let speed = made.speed.abs().max(1e-6);
+    let gain = filmcraft_render::audio_fx::plain_gain(made);
+    let media = |i: usize| {
+        let into = i as f64 / PEAKS_PER_SECOND * speed;
+        if made.reverse { made.source_out().seconds() - into } else { made.source_in.seconds() + into }
+    };
+    let list = &wave.peaks.list;
+    let over = |from: usize, to: usize| {
+        let (mut after, mut before) = (0.0f32, 0.0f32);
+        for (i, (low, high)) in list.iter().enumerate().take(to).skip(from) {
+            let gain = gain(Tick::from_seconds_f64(media(i)));
+            if gain > 0.01 {
+                let (dry_low, dry_high) = source.span(media(i), media(i + 1));
+                before += dry_low.abs().max(dry_high.abs()) * gain;
+                after += low.abs().max(high.abs());
+            }
+        }
+        (before > 0.5).then(|| (after / before).min(16.0))
+    };
+    let near = ((NEARBY * PEAKS_PER_SECOND) as usize).min(list.len());
+    let (from, to) = if head { (0, near) } else { (list.len() - near, list.len()) };
+    over(from, to).or_else(|| over(0, list.len())).unwrap_or(1.0)
 }
 
 /// [`span_over`] for a span of many peaks: the whole groups of [`COARSE`] peaks inside it are read from `coarse` (the
