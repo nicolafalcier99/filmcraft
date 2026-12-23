@@ -250,7 +250,6 @@ fn scan_identity(app: &FilmcraftApp, item: ItemId, audio: String) -> ScanIdentit
     }
 }
 
-/// The cached waveform peaks of the Timeline's clips.
 /// When to read again a linked sound that failed: its link may read again while no picture fails, so no recovery is
 /// counted. Those who find such a failure on show [`Self::want`] it; [`Self::tick`] then moves after a growing wait.
 #[derive(Default)]
@@ -281,13 +280,15 @@ impl LinkRetry {
             (self.tick, self.due) = (self.tick + 1, None);
         }
         if self.wanted.swap(false, Ordering::Relaxed) && self.due.is_none() {
-            self.wait = (self.wait * 2.0).clamp(2.0, 32.0);
+            // up to minutes: a nest is mixed whole to try one link again
+            self.wait = (self.wait * 2.0).clamp(2.0, 300.0);
             self.due = Some(now + self.wait);
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(self.wait));
         }
     }
 }
 
+/// The cached waveform peaks of the Timeline's clips.
 #[derive(Default)]
 pub struct PeakCache {
     shown: HashMap<ListKey, Peaks>,
@@ -537,7 +538,8 @@ impl PeakCache {
             });
             match list {
                 Some(list) if provider.link_failure().is_none() => PeakJobResult::Made(Made { list, from: Some(content), identity: None }),
-                _ => PeakJobResult::Failed { identity: None },
+                Some(list) => PeakJobResult::Partial(list),
+                None => PeakJobResult::Failed { identity: None },
             }
         });
         have
@@ -563,8 +565,17 @@ pub(super) fn pump_peaks(app: &mut FilmcraftApp, ctx: &egui::Context) {
 /// identity (`None`): its content key binds it instead.
 enum PeakJobResult {
     Made(Made),
-    Retry { identity: ScanIdentity, peaks: Vec<(f32, f32)>, next: usize },
-    Failed { identity: Option<ScanIdentity> },
+    Retry {
+        identity: ScanIdentity,
+        peaks: Vec<(f32, f32)>,
+        next: usize,
+    },
+    Failed {
+        identity: Option<ScanIdentity>,
+    },
+    /// A nested sequence's mix in which a linked composition could not be read, made again like a failed one. When it
+    /// fails again it goes on show, flat where it failed, so that the rest of the sound can be seen.
+    Partial(Vec<(f32, f32)>),
 }
 
 /// The retained progress of `key` to resume a scan on `identity` from: only a prefix made
@@ -599,6 +610,14 @@ fn take(
         PeakJobResult::Failed { identity } => {
             partial.remove(&key);
             failed.insert(key, identity);
+            return;
+        }
+        PeakJobResult::Partial(list) => {
+            // not at the first failure, which may be over by the next read: a silent stretch would say the sound is that
+            if failed.insert(key, None).is_some() {
+                shown.insert(key, Peaks { identity: None, picked: key.1, ..Peaks::new(list) });
+                made_from.remove(&key.0.0);
+            }
             return;
         }
         PeakJobResult::Made(made) => made,
@@ -1115,7 +1134,7 @@ pub(crate) fn request_peaks(app: &mut FilmcraftApp, ctx: &egui::Context, item: I
 #[cfg(test)]
 pub(super) mod flaky_link {
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     use filmcraft_media::{FrameRequest, MediaError, MediaInfo, MediaSource};
     use filmcraft_project::{ClipId, ItemKind, MediaRef};
@@ -1125,6 +1144,8 @@ pub(super) mod flaky_link {
     pub(crate) struct Link {
         info: MediaInfo,
         pub(crate) fail: AtomicBool,
+        /// How many reads of the sound failed.
+        pub(crate) refused: AtomicUsize,
     }
 
     impl MediaSource for Link {
@@ -1139,6 +1160,7 @@ pub(super) mod flaky_link {
         }
         fn audio(&self, _: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
             if self.fail.load(Ordering::Relaxed) {
+                self.refused.fetch_add(1, Ordering::Relaxed);
                 return Err(MediaError::Decode("gone".into()));
             }
             Ok(filmcraft_frame::AudioBuffer { sample_rate, channels: vec![vec![0.5; frames]; 2] })
@@ -1162,7 +1184,7 @@ pub(super) mod flaky_link {
         if let Some(ItemKind::Media(m)) = Arc::make_mut(&mut app.session.project).items.get_mut(&item).map(|i| &mut i.kind) {
             m.media = MediaRef::File { path: "/nowhere/intro.craftlink".into() };
         }
-        let link = Arc::new(Link { info, fail: AtomicBool::new(false) });
+        let link = Arc::new(Link { info, fail: AtomicBool::new(false), refused: AtomicUsize::new(0) });
         app.session.media.insert(item, link.clone());
         (app, item, clip.id, link)
     }
@@ -1453,6 +1475,28 @@ mod tests {
             finish_peaks(&mut app, &ctx);
             assert!(shown(&app), "nest {nest}, read anew {read_anew}");
         }
+    }
+
+    /// A link that goes on failing costs one read a job, and from the second try on the rest of the nest's sound shows.
+    #[test]
+    fn a_nest_with_a_failing_linked_sound_shows_its_other_sounds() {
+        let ctx = egui::Context::default();
+        let (mut app, _, _, link) = flaky_link::demo(&ctx);
+        let nest = app.session.state.active_sequence.unwrap();
+        let loudest = |app: &FilmcraftApp| app.tl.peaks.request(app, Some(&ctx), nest, 0).map(|p| p.iter().fold(0.0f32, |a, (_, high)| a.max(*high)));
+        pass_at(&mut app, &ctx, 1.0);
+        link.fail.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(loudest(&app).is_none());
+        finish_peaks(&mut app, &ctx);
+        assert!(loudest(&app).is_none(), "one failure may be over by the next read");
+        assert_eq!(link.refused.load(std::sync::atomic::Ordering::Relaxed), 1, "not asked again in the same job");
+        pass_at(&mut app, &ctx, 1.1);
+        pass_at(&mut app, &ctx, 60.0);
+        assert!(loudest(&app).is_none());
+        finish_peaks(&mut app, &ctx);
+        let high = loudest(&app);
+        assert!(high.is_some_and(|high| high > 0.0), "{high:?}");
+        assert_eq!(link.refused.load(std::sync::atomic::Ordering::Relaxed), 2);
     }
 
     /// The blocks of a nest's samples read while a linked sound failed are not kept as silence.

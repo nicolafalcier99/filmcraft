@@ -279,7 +279,7 @@ impl EffectWaves {
         let minutes = (it.duration.seconds() / 60.0).clamp(0.0, 90.0) as u32;
         queue.submit(it.id, Priority(Priority::VISIBLE.0 - minutes), move |cancel| {
             let _wake = wake;
-            let made = read_wave(&project, sequence, clip, &provider, key, &|| cancel.is_cancelled());
+            let made = read_wave(&project, sequence, clip, &provider, key, &|| cancel.is_cancelled() || provider.link_failure().is_some());
             (key, made.filter(|_| provider.link_failure().is_none()))
         });
         shown

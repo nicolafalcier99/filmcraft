@@ -1272,17 +1272,20 @@ pub struct LinkWatch {
 struct LinkJob {
     progress: Arc<filmcraft_export::Progress>,
     failed: Mutex<Option<String>>,
+    /// Counts [`LinkWatch::restart`]s: a source that failed is left alone until the next.
+    round: AtomicU64,
 }
 
 impl LinkWatch {
     /// A watch for the job `progress` counts, whose cancel flag a failed read sets.
     pub(crate) fn new(progress: Arc<filmcraft_export::Progress>) -> Self {
-        Self { job: Arc::new(LinkJob { progress, failed: Mutex::new(None) }), wrapped: Mutex::default() }
+        Self { job: Arc::new(LinkJob { progress, failed: Mutex::new(None), round: AtomicU64::new(0) }), wrapped: Mutex::default() }
     }
 
     /// Forget a failure, for the next job.
     pub fn restart(&self) {
         *self.job.failed.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        self.job.round.fetch_add(1, Ordering::Relaxed);
         self.job.progress.cancel.store(false, Ordering::Relaxed);
     }
 
@@ -1297,7 +1300,7 @@ impl LinkWatch {
         if source.is_offline_slate() {
             return source;
         }
-        Arc::new(WatchedLink { inner: source, name: name.to_string(), job: self.job.clone() })
+        Arc::new(WatchedLink { inner: source, name: name.to_string(), job: self.job.clone(), broke: AtomicU64::new(0) })
     }
 
     /// [`Self::wrap`] of `media`'s source, the same wrapper as long as the source is the same.
@@ -1319,15 +1322,24 @@ struct WatchedLink {
     inner: SharedSource,
     name: String,
     job: Arc<LinkJob>,
+    /// One past the job's round in which a read of this source failed; 0 while none has.
+    broke: AtomicU64,
 }
 
 impl WatchedLink {
-    /// `read`, kept when it failed: not data still on its way, and not after the job was
-    /// cancelled.
-    fn keep<T>(&self, read: filmcraft_media::Result<T>) -> filmcraft_media::Result<T> {
+    /// What `read` reads, kept when it failed: not data still on its way, and not after the job was
+    /// cancelled. Once it failed the link is not asked again: each try can take as long as its
+    /// helper has to answer, and a job that goes on reads much more of it.
+    fn keep<T>(&self, read: impl FnOnce() -> filmcraft_media::Result<T>) -> filmcraft_media::Result<T> {
+        let round = self.job.round.load(Ordering::Relaxed) + 1;
+        if self.broke.load(Ordering::Relaxed) == round {
+            return Err(MediaError::Offline(format!("{} could not be read", self.name)));
+        }
+        let read = read();
         if let Err(e @ (MediaError::Io(_) | MediaError::Decode(_) | MediaError::Offline(_))) = &read
             && !filmcraft_media::pending::is_set()
         {
+            self.broke.store(round, Ordering::Relaxed);
             let mut failed = self.job.failed.lock().unwrap_or_else(PoisonError::into_inner);
             if failed.is_none() && !self.job.progress.cancel.load(Ordering::Relaxed) {
                 *failed = Some(format!("the linked composition {} could not be read: {e}", self.name));
@@ -1343,16 +1355,16 @@ impl MediaSource for WatchedLink {
         self.inner.info()
     }
     fn video_frame(&self, req: FrameRequest) -> filmcraft_media::Result<Arc<VideoFrame>> {
-        self.keep(self.inner.video_frame(req))
+        self.keep(|| self.inner.video_frame(req))
     }
     fn video_frame_unturned(&self, req: FrameRequest) -> filmcraft_media::Result<(Arc<VideoFrame>, u8)> {
-        self.keep(self.inner.video_frame_unturned(req))
+        self.keep(|| self.inner.video_frame_unturned(req))
     }
     fn audio(&self, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<AudioBuffer> {
-        self.keep(self.inner.audio(start, frames, sample_rate))
+        self.keep(|| self.inner.audio(start, frames, sample_rate))
     }
     fn audio_stream(&self, stream: usize, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<AudioBuffer> {
-        self.keep(self.inner.audio_stream(stream, start, frames, sample_rate))
+        self.keep(|| self.inner.audio_stream(stream, start, frames, sample_rate))
     }
     fn audio_info(&self) -> Option<&filmcraft_media::AudioStreamInfo> {
         self.inner.audio_info()
