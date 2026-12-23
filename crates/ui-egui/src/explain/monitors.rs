@@ -23,6 +23,21 @@ fn controls(key: &str) -> Option<Explain> {
             "The current time. Click to type a time, or drag sideways to move (Shift: 10 frames a step). Right-click changes the time format."
         )),
         "program.scrubBar" => Explain::new(tl!("Click or drag to move through the sequence. Drag an end of the marked range to change its In or Out point.")),
+        "program.playhead" => Explain::new(tl!("The line at the current time. Drag it to move through the sequence.")),
+        "source.playhead" => Explain::new(tl!("The line at the current time. Drag it to move through this clip.")),
+        "program.range.in" | "source.range.in" => Explain::new(tl!("Drag to move the In point, where the marked part starts.")),
+        "program.range.out" | "source.range.out" => Explain::new(tl!("Drag to move the Out point, where the marked part ends.")),
+        "program.range.body" | "source.range.body" => Explain::new(tl!("Drag to move the whole marked part, its In and Out points together.")),
+        k if like("program.layer.*.anchor", k) => {
+            Explain::new(tl!("Drag to move the point that this layer turns and grows around. The layer stays where it is."))
+        }
+        k if like("program.layer.*.corner.*", k) => Explain::new(tl!("Drag to make all four corners of this rectangle rounder or sharper.")),
+        k if like("program.layer.*.handle.*", k) => {
+            Explain::new(tl!("Drag to change the size of this layer. In a text box the letters keep their size and the lines break anew."))
+        }
+        "program.transform.anchor" => Explain::new(tl!("Drag to move the point that the picture turns and grows around. The picture stays where it is.")),
+        k if like("program.transform.handle.*", k) => Explain::new(tl!("Drag to make the picture of the clip bigger or smaller.")),
+        k if like("program.cornerPin.handle.*", k) => Explain::new(tl!("Drag to move this corner of the picture. The other corners stay.")),
         "source.scrubBar" => Explain::new(tl!("Click or drag to move through this clip. Drag an end of the marked range to change its In or Out point.")),
 
         "reference.display" => Explain::new(tl!("Chooses what this monitor shows: the picture, or video scopes, which are graphs of brightness and color.")),

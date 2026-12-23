@@ -98,7 +98,22 @@ pub(crate) fn explainer(wait: u32) -> Explainer {
 
 #[cfg(test)]
 mod tests {
-    use super::like;
+    use super::{like, text};
+
+    #[test]
+    fn a_greyed_out_button_also_says_what_it_needs() {
+        let key = Some("timeline.settings.thumbnails.head");
+        let on = text(key, None, true).expect("the premise: the button has a text");
+        let off = text(key, None, false).expect("and one while it is greyed out");
+        assert!(off.starts_with(&on) && off.len() > on.len(), "{off}");
+    }
+
+    #[test]
+    fn a_button_without_a_text_of_its_own_uses_that_of_its_command() {
+        let found = text(None, Some("edit.find"), true);
+        assert!(found.is_some(), "the premise: the command has a text");
+        assert_eq!(text(Some("no.such.button"), Some("edit.find"), true), found);
+    }
 
     #[test]
     fn a_star_stands_for_one_or_more_characters() {

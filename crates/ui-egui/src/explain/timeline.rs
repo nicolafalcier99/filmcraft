@@ -86,24 +86,54 @@ fn headers(key: &str) -> Option<Explain> {
             "The name of this track. Double-click: all video tracks, or all audio tracks, get taller or shorter. Right-click to add or delete tracks."
         )),
         key if like("timeline.track.*.color", key) => Explain::new(tl!("Opens a list of colors to mark this track.")),
-        key if like("timeline.track.*.locked", key) => {
-            Explain::new(tl!("Locks this track, so edits leave its clips as they are. Click again to unlock. Shift-click: all tracks of this type."))
-        }
-        key if like("timeline.track.*.enabled", key) => {
-            Explain::new(tl!("Shows or hides this video track, also in exports. Alt or Option-click: show only this track. Shift-click: all video tracks."))
-        }
-        key if like("timeline.track.*.muted", key) => Explain::new(tl!(
-            "Silences this audio track or lets it play again, also in exports. Alt or Option-click: only this track plays. Shift-click: all audio tracks."
-        )),
-        key if like("timeline.track.*.solo", key) => Explain::new(tl!(
-            "Solo: only soloed tracks are heard, also in exports. If it is off, Alt or Option-click solos this track alone. Shift-click: all audio tracks."
-        )),
-        key if like("timeline.track.*.syncLock", key) => {
-            Explain::new(tl!("When on, this track's clips move along when an edit adds or removes time elsewhere. Shift-click: all tracks of this type."))
-        }
-        key if like("timeline.track.*.target", key) => Explain::new(tl!(
-            "Turns this track on for commands like Lift (remove the marked part), Add Edit (cut) and jumping between cuts. Shift-click: all tracks of this type."
-        )),
+        key if like("timeline.track.*.locked", key) => Explain::new(if cfg!(target_os = "macos") {
+            tl!("Locks this track, so edits leave its clips as they are. Shift-click: all tracks of this type. Cmd-click two locks: also all between them.")
+        } else {
+            tl!("Locks this track, so edits leave its clips as they are. Shift-click: all tracks of this type. Ctrl-click two locks: also all between them.")
+        }),
+        key if like("timeline.track.*.enabled", key) => Explain::new(if cfg!(target_os = "macos") {
+            tl!("Shows or hides this video track, also in exports. Alt or Option-click: show only this one. Shift-click: all. Cmd-click two: also all between.")
+        } else {
+            tl!(
+                "Shows or hides this video track, also in exports. Alt or Option-click: show only this one. Shift-click: all. Ctrl-click two: also all between."
+            )
+        }),
+        key if like("timeline.track.*.muted", key) => Explain::new(if cfg!(target_os = "macos") {
+            tl!(
+                "Silences this track or plays it again, also in exports. Alt or Option-click: only this one plays. Shift-click: all. Cmd-click two: also all between."
+            )
+        } else {
+            tl!(
+                "Silences this track or plays it again, also in exports. Alt or Option-click: only this one plays. Shift-click: all. Ctrl-click two: also all between."
+            )
+        }),
+        key if like("timeline.track.*.solo", key) => Explain::new(if cfg!(target_os = "macos") {
+            tl!(
+                "Only soloed tracks are heard, also in exports. If it is off, Alt or Option-click solos it alone. Shift-click: all. Cmd-click two: also all between."
+            )
+        } else {
+            tl!(
+                "Only soloed tracks are heard, also in exports. If it is off, Alt or Option-click solos it alone. Shift-click: all. Ctrl-click two: also all between."
+            )
+        }),
+        key if like("timeline.track.*.syncLock", key) => Explain::new(if cfg!(target_os = "macos") {
+            tl!(
+                "When on, this track's clips move along when an edit adds or removes time elsewhere. Shift-click: all of this type. Cmd-click two: also all between."
+            )
+        } else {
+            tl!(
+                "When on, this track's clips move along when an edit adds or removes time elsewhere. Shift-click: all of this type. Ctrl-click two: also all between."
+            )
+        }),
+        key if like("timeline.track.*.target", key) => Explain::new(if cfg!(target_os = "macos") {
+            tl!(
+                "Lift (remove the marked part), Add Edit (cut) and similar commands use this track. Shift-click: all of this type. Cmd-click two: also all between."
+            )
+        } else {
+            tl!(
+                "Lift (remove the marked part), Add Edit (cut) and similar commands use this track. Shift-click: all of this type. Ctrl-click two: also all between."
+            )
+        }),
         key if like("timeline.track.*.sourcePatch", key) => Explain::new(tl!(
             "Insert and Overwrite put a new clip's picture or sound on this track. Only one video and one audio track can be on. Click again to turn it off."
         )),
@@ -122,7 +152,7 @@ fn strip_part<'a>(prefix: &str, key: &'a str) -> Option<(&'a str, &'a str)> {
     key.strip_prefix(prefix)?.split_once('.')
 }
 
-/// Whether `part` is the slot `<kind><number>` itself, not a row of its menu.
+/// Whether `part` is `<kind><number>` itself, such as a slot and not a row of its menu.
 fn is_slot(part: &str, kind: &str) -> bool {
     part.strip_prefix(kind).is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
@@ -164,6 +194,11 @@ fn mixer(key: &str) -> Option<Explain> {
                     Explain::new(tl!("Drag to change the volume of the whole sequence. Double-click goes back to 0 dB (no change)."))
                 }
                 "fader" | "fader.track" => Explain::new(tl!("Drag to change this track's volume. Double-click goes back to 0 dB (no change).")),
+                // a submix stands alone: the Command or Ctrl click over several tracks is for audio tracks
+                "mute" if is_slot(strip, "S") => Explain::new(tl!("Silences this submix (a group of tracks), or lets it play again.")),
+                "solo" if is_slot(strip, "S") => {
+                    Explain::new(tl!("Solo: only soloed tracks are heard, here this submix (a group of tracks) with the tracks that feed it."))
+                }
                 "mute" => Explain::new(if cfg!(target_os = "macos") {
                     tl!("Silences this track, or lets it play again. Cmd-click one M, then another, to set all audio tracks between them.")
                 } else {

@@ -1,6 +1,9 @@
 //! Effect Controls with keyframes, graphs and masks, transition settings, the audio effect editors, the colour panels and
 //! the scopes.
 
+use filmcraft_project::graphic::{SHAPE_LAYER, TEXT_LAYER};
+
+use super::rest::layer_setting;
 use super::{Explain, like};
 
 /// The explanation of the button keyed or commanded `key`.
@@ -13,8 +16,16 @@ pub(super) fn explain(key: &str) -> Option<Explain> {
             .or_else(|| properties(key))
             .or_else(|| color(key))
             .or_else(|| sound(key))
+            .or_else(|| sound_amount(key))
             .or_else(|| fx_editor(key))
+            // last: it answers for every setting that has no text of its own
+            .or_else(|| setting(key))
     })
+}
+
+/// The key of the slider that `key` is a part of, its number or its bar; else `key`.
+fn slider(key: &str) -> &str {
+    key.strip_suffix(".field").or_else(|| key.strip_suffix(".track")).unwrap_or(key)
 }
 
 /// The key of a transition's setting, in Effect Controls or in the Timeline's popup.
@@ -243,7 +254,7 @@ fn color(key: &str) -> Option<Explain> {
         "lumetri.match.apply" => Explain::new(tl!(
             "Makes the frame at the playhead look like the reference frame. Replaces the clip's color wheels and Saturation, also their keyframes."
         )),
-        k => return color_slider(k.strip_prefix("lumetri.param.")?),
+        k => return color_slider(slider(k.strip_prefix("lumetri.param.")?)),
     })
 }
 
@@ -387,8 +398,142 @@ fn sound(key: &str) -> Option<Explain> {
     })
 }
 
+/// The amounts of the Essential Sound panel.
+fn sound_amount(key: &str) -> Option<Explain> {
+    let what = match slider(key.strip_prefix("essentialSound.")?) {
+        "repair.noise.amount" => tl!("Sets how strongly constant background noise is lowered."),
+        "repair.rumble.amount" => tl!("Sets how strongly very low shaking sounds are lowered."),
+        "repair.dehum.amount" => tl!("Sets how strongly the hum of electric power is lowered."),
+        "repair.deess.amount" => tl!("Sets how strongly sharp S sounds are softened."),
+        "repair.reverb.amount" => tl!("Sets how strongly the echo of the room is lowered."),
+        "clarity.dynamics.amount" => tl!("Sets how close together the quiet and loud parts of the voice are brought."),
+        "clarity.eq.amount" => tl!("Sets how strongly the chosen EQ preset changes the sound."),
+        "clarity.enhance.amount" => tl!("Sets how strongly speech is made clearer."),
+        "creative.reverb.amount" => tl!("Sets how much room echo is added."),
+        "creative.width.amount" => tl!("Sets how far the sound is spread between the left and right speakers."),
+        "ducking.sensitivity" => {
+            return Some(
+                Explain::new(tl!("Sets how quiet the other sound may be and still lower these clips. A higher number reacts to quieter sound."))
+                    .needs(tl!("Turn Ducking on first.")),
+            );
+        }
+        "ducking.reduceDb" => {
+            return Some(
+                Explain::new(tl!("Sets how much quieter these clips get while the other sound plays, in dB (a unit of loudness)."))
+                    .needs(tl!("Turn Ducking on first.")),
+            );
+        }
+        "ducking.fadeS" => {
+            return Some(Explain::new(tl!("Sets how long the volume takes to go down and to come back up.")).needs(tl!("Turn Ducking on first.")));
+        }
+        "pan.value" => {
+            return Some(
+                Explain::new(tl!("Moves the sound of the selected clips toward the left or right speaker. 0 is the middle."))
+                    .needs(tl!("Turn this section on first.")),
+            );
+        }
+        "volume.levelDb" => {
+            return Some(Explain::new(tl!("Makes the selected clips louder (above 0) or quieter (below 0), in dB.")).needs(tl!("Turn on Clip Volume first.")));
+        }
+        "volume.levelDb.value" => {
+            return Some(Explain::new(tl!(
+                "The volume change of the selected clips in dB (a unit of loudness). It can be changed only while Clip Volume is on."
+            )));
+        }
+        _ => return None,
+    };
+    Some(Explain::new(what).needs(tl!("Turn on this section and this tool first.")))
+}
+
+/// A value in the window of an audio effect: `id` is the parameter.
+fn fx_value(effect: &str, id: &str) -> Explain {
+    let graphic_eq = effect.starts_with("graphic_eq");
+    let multiband = effect == "multiband_compressor";
+    Explain::new(match (effect, id) {
+        ("parametric_eq", "master_gain") => tl!("Makes the whole sound louder or quieter after all bands. 0 dB changes nothing."),
+        ("parametric_eq", "hp_freq") => tl!("Sound below this pitch is cut away. A higher number cuts more."),
+        ("parametric_eq", "lp_freq") => tl!("Sound above this pitch is cut away. A lower number cuts more."),
+        ("parametric_eq", "low_freq") => tl!("This band changes the sounds below this pitch."),
+        ("parametric_eq", "high_freq") => tl!("This band changes the sounds above this pitch."),
+        ("parametric_eq", "low_q" | "high_q") => tl!("Sets how suddenly this band begins. A higher number is steeper."),
+        ("parametric_eq", id) if id.ends_with("_freq") => tl!("The pitch in the middle of this band, in Hz. A higher number is a higher sound."),
+        ("parametric_eq", id) if id.ends_with("_q") => tl!("Sets how narrow this band is. A higher number changes fewer sounds around its pitch."),
+        ("parametric_eq", id) if id.ends_with("_gain") => tl!("Makes the sounds of this band louder (above 0) or quieter (below 0)."),
+        ("parametric_eq", id) if id.ends_with("_slope") => tl!("Sets how suddenly the sound is cut away. A higher number cuts more sharply."),
+        (_, "gain") if graphic_eq => tl!("Makes the whole sound louder or quieter after all bands. 0 dB changes nothing."),
+        (_, id) if graphic_eq && id.starts_with('b') => tl!("Makes the sounds near this pitch louder (above 0) or quieter (below 0)."),
+        ("dynamics_rack", "gate_threshold") => tl!("Sound quieter than this level is silenced by the gate."),
+        ("dynamics_rack", "gate_attack") => tl!("Sets how fast the gate opens when the sound gets loud enough, in milliseconds."),
+        ("dynamics_rack", "gate_release") => tl!("Sets how fast the gate closes when the sound gets quiet, in milliseconds."),
+        ("dynamics_rack", "gate_hold") => tl!("Sets how long the gate stays open after the sound gets quiet, in milliseconds."),
+        ("dynamics_rack", "comp_makeup") => tl!("Makes the sound louder again after the compressor has made it quieter."),
+        ("dynamics_rack", "exp_threshold") => tl!("Sound quieter than this level is made even quieter."),
+        ("dynamics_rack", "exp_ratio") => tl!("Sets how much quieter the quiet sound gets. 1 changes nothing."),
+        (_, "lim_threshold") if multiband || effect == "dynamics_rack" => tl!("The limiter stops the sound from going above this level."),
+        (_, "output") if multiband || effect == "dynamics_rack" => tl!("Makes the sound louder or quieter at the end of this effect. 0 dB changes nothing."),
+        (_, id) if multiband && id.starts_with("xo") => tl!("The pitch where one band ends and the next begins."),
+        (_, id) if multiband && id.ends_with("_gain") => tl!("Makes the sounds of this band louder (above 0) or quieter (below 0)."),
+        (_, id) if (multiband || effect == "dynamics_rack") && id.ends_with("_threshold") => {
+            tl!("Sound louder than this level is made quieter. A lower number changes more of the sound.")
+        }
+        (_, id) if (multiband || effect == "dynamics_rack") && id.ends_with("_ratio") => {
+            tl!("Sets how much quieter the loud sound gets. 1 changes nothing.")
+        }
+        (_, id) if (multiband || effect == "dynamics_rack") && id.ends_with("_attack") => {
+            tl!("Sets how fast loud sound is made quieter, in milliseconds.")
+        }
+        (_, id) if (multiband || effect == "dynamics_rack") && id.ends_with("_release") => {
+            tl!("Sets how fast the normal level comes back after a loud sound, in milliseconds.")
+        }
+        _ => tl!("Changes this one setting of the effect. Listen to the result; Undo takes it back."),
+    })
+}
+
+/// The settings that have no text of their own above: a value of an effect, of a mask or of a transition.
+fn setting(key: &str) -> Option<Explain> {
+    if let Some(param) = transition_part(key).and_then(|part| part.strip_prefix("param.")) {
+        return (!param.is_empty())
+            .then(|| Explain::new(tl!("Changes this one setting of the transition. Play over the cut to see the result; Undo takes it back.")));
+    }
+    let (effect, param) = key.strip_prefix("effectControls.")?.split_once('.')?;
+    // the settings of a title's layer, the same as in the Properties panel
+    if effect == "text" {
+        return layer_setting(param.split_once('.')?.1);
+    }
+    if effect == TEXT_LAYER || effect == SHAPE_LAYER {
+        return layer_setting(param);
+    }
+    let (id, part) = param.split_once('.').unwrap_or((param, ""));
+    if id.strip_prefix("mask").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())) {
+        return Some(Explain::new(match part.split_once('.').map_or(part, |(id, _)| id) {
+            "feather" => tl!("Makes the edge of this mask softer. 0 is a sharp edge."),
+            "opacity" => tl!("Sets how strongly this mask works. At 0% it does nothing."),
+            "expansion" => tl!("Makes the area of this mask bigger (above 0) or smaller (below 0)."),
+            _ => return None,
+        }));
+    }
+    filmcraft_project::find_effect(effect)?.param(id)?;
+    Some(match (effect, id) {
+        ("volume", "level") => Explain::new(tl!("Makes the sound of the selected clip louder or quieter, in dB (decibels, a unit of loudness).")),
+        ("channel_volume", "left") => Explain::new(tl!("Makes only the left channel of the clip's sound louder or quieter, in dB (a unit of loudness).")),
+        ("channel_volume", "right") => Explain::new(tl!("Makes only the right channel of the clip's sound louder or quieter, in dB (a unit of loudness).")),
+        ("volume" | "channel_volume", "bypass") => {
+            Explain::new(tl!("While this is ticked, the settings of this group do not change the sound. They are kept."))
+        }
+        ("panner", "balance") => Explain::new(tl!("Moves the sound of the selected clip toward the left or right speaker. 0 is the middle.")),
+        _ => match color_slider(id).filter(|_| effect == "lumetri") {
+            Some(found) => found,
+            None => Explain::new(tl!("Changes this one setting of the effect on the clip. Watch or listen to the result; Undo takes it back."))
+                .needs(tl!("Another setting of this effect turns it off.")),
+        },
+    })
+}
+
 fn fx_editor(key: &str) -> Option<Explain> {
     let (effect, part) = key.strip_prefix("fxEditor.")?.split_once('.')?;
+    if let Some(id) = part.strip_prefix("param.").or_else(|| part.strip_prefix("choice.")) {
+        return Some(fx_value(effect, id.split_once('.').map_or(id, |(id, _)| id)));
+    }
     Some(match part {
         "reset" => Explain::new(tl!("Sets all bands of this equalizer back to 0 dB. Master Gain stays as it is.")),
         "node.hp" => Explain::new(tl!("Drag to set below which pitch sound is cut away. Double-click turns this filter on or off.")),
@@ -412,6 +557,7 @@ fn fx_editor(key: &str) -> Option<Explain> {
         "toggle.link" => Explain::new(tl!("Lowers the left and right channels by the same amount, so the sound does not move to a side.")),
         p if like("toggle.b*_solo", p) => Explain::new(tl!("Lets you hear only this band and other Solo bands. It changes the output until turned off.")),
         p if like("toggle.b*_bypass", p) => Explain::new(tl!("Lets this band pass unchanged, with no compression and no band gain.")),
+        p if like("toggle.*", p) => Explain::new(tl!("Turns this one setting of the effect on or off. Listen to the result; Undo takes it back.")),
         p if like("xo.thumb.*", p) => Explain::new(tl!("Drag to set the pitch where one band ends and the next begins.")),
         _ => return None,
     })
@@ -423,9 +569,15 @@ fn more_buttons(key: &str) -> Option<Explain> {
         "effectControls.clipView.sequence" => Explain::new(tl!("These settings are for this clip in the sequence.")),
         "effectControls.clipView.source" => Explain::new(tl!("Would show the settings of the original clip. That is not possible yet.")),
         "effectControls.playhead" => Explain::new(tl!("Shows the time where the playhead is. You cannot change it here.")),
-        "properties.section.Transform.reset" => Explain::new(tl!("Puts size, place and turning of the clip back to how they came. Opacity stays. Undo works.")),
-        "properties.section.Crop.reset" => Explain::new(tl!("Puts the crop settings of the clip back to how they came. Undo works.")),
-        "properties.section.Audio.reset" => Explain::new(tl!("Puts the volume of the clip back to how it came. Left and right stay. Undo works.")),
+        "properties.section.Transform.reset" => {
+            Explain::new(tl!("Resets size, place and turning of the clip. Opacity stays. Animated ones get the start value as a keyframe at the playhead."))
+        }
+        "properties.section.Crop.reset" => {
+            Explain::new(tl!("Resets the crop settings of the clip. Animated ones get the start value as a keyframe at the playhead."))
+        }
+        "properties.section.Audio.reset" => {
+            Explain::new(tl!("Resets the volume of the clip. Left and right stay. An animated volume gets the start value as a keyframe at the playhead."))
+        }
         _ => return None,
     })
 }
