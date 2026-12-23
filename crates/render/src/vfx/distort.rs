@@ -310,6 +310,7 @@ fn transform_at(im: &Image, e: &EffectInstance, cx: &FxCtx, shutter: &OneSide, k
         speed: cx.speed,
         working: cx.working,
         after_key: cx.after_key,
+        reach: cx.reach,
     };
     let anchor = crate::effects::point(e, "anchor", &cx2, im);
     let pos = crate::effects::point(e, "position", &cx2, im);

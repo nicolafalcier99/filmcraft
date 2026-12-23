@@ -107,6 +107,15 @@ fn stack(frame: VideoFrame, tracks: std::ops::Range<usize>, space: Option<filmcr
 }
 
 impl Stack {
+    /// Frame 13 as the CPU compositor draws it.
+    fn shown(&self) -> Image {
+        render_sequence(&self.p, self.seq, FrameRate::FPS_24.tick_of(13), RenderOptions::default(), &self.map)
+    }
+
+    fn tracks(&mut self) -> &mut Vec<filmcraft_project::Track> {
+        &mut self.p.sequence_mut(self.seq).unwrap().video_tracks
+    }
+
     /// The plan for the GPU compositor at `frame`, run by the CPU's executor. Every layer of it must
     /// have been drawn by the CPU: the executor does not stand in for the shader's reading of video.
     fn planned(&self, frame: i64) -> Image {
@@ -233,26 +242,46 @@ fn with_unseen_wipe(mut s: Stack, media: ItemId) -> Stack {
     s
 }
 
+/// A sequence that shows the one of `inner` on V2, with `effects` on that clip.
+fn nest(inner: Stack, effects: &[filmcraft_project::EffectInstance]) -> Stack {
+    let Stack { mut p, seq, map } = inner;
+    let settings = p.sequence(seq).unwrap().settings.clone();
+    let outer = p.new_sequence("outer", settings, 2, 0, None);
+    let rate = FrameRate::FPS_24;
+    let mut item = p.make_track_item(seq, TrackKind::Video, Tick::ZERO, TimeRange::new(Tick::ZERO, rate.tick_of(48)), rate).unwrap();
+    item.effects.extend(effects.iter().cloned());
+    p.sequence_mut(outer).unwrap().video_tracks[1].items.push(item);
+    Stack { p, seq: outer, map }
+}
+
+/// `s` with an adjustment layer of `width` pixels on V2, centred on `x`, that carries `effects`.
+fn adjusted(mut s: Stack, width: usize, x: f64, effects: &[filmcraft_project::EffectInstance]) -> Stack {
+    let rate = FrameRate::FPS_24;
+    let kind = ItemKind::AdjustmentLayer { width: width as u32, height: H as u32, rate, duration: rate.tick_of(48) };
+    let layer = s.p.add_item("Adjustment Layer", Label::Lavender, kind, None);
+    let mut item = s.p.make_track_item(layer, TrackKind::Video, Tick::ZERO, TimeRange::new(Tick::ZERO, rate.tick_of(48)), rate).unwrap();
+    let at = ParamValue::Vec2(filmcraft_geom::Vec2::new(x, H as f64 / 2.0));
+    item.effect_mut("motion").unwrap().params.insert("position".into(), filmcraft_project::Param::new(at));
+    item.effects.extend(effects.iter().cloned());
+    s.p.sequence_mut(s.seq).unwrap().video_tracks[1].items.push(item);
+    s
+}
+
+/// [`adjusted`] over the whole frame.
+fn under_adjustment(s: Stack, effects: &[filmcraft_project::EffectInstance]) -> Stack {
+    adjusted(s, W, W as f64 / 2.0, effects)
+}
+
 #[test]
 fn a_wipe_on_another_track_does_not_change_a_clip_the_cpu_draws() {
     // while the wipe shows, the CPU renders the whole frame
     let [key, ..] = plain_keys();
-    let nest = |inner: Stack, on_nest: Option<filmcraft_project::EffectInstance>| {
-        let Stack { mut p, seq, map } = inner;
-        let settings = p.sequence(seq).unwrap().settings.clone();
-        let outer = p.new_sequence("outer", settings, 2, 0, None);
-        let rate = FrameRate::FPS_24;
-        let mut item = p.make_track_item(seq, TrackKind::Video, Tick::ZERO, TimeRange::new(Tick::ZERO, rate.tick_of(48)), rate).unwrap();
-        item.effects.extend(on_nest);
-        p.sequence_mut(outer).unwrap().video_tracks[1].items.push(item);
-        Stack { p, seq: outer, map }
-    };
     let keyed = || stack(video(), 1..2, None, &|_, item| item.effects.push(key.clone()));
     let plain = || stack(video(), 1..2, None, &|_, _| {});
     for (what, s) in [
         ("a keyed clip", keyed()),
-        ("a keyed clip in a nested sequence", nest(keyed(), None)),
-        ("a key on a nested sequence", nest(plain(), Some(key.clone()))),
+        ("a keyed clip in a nested sequence", nest(keyed(), &[])),
+        ("a key on a nested sequence", nest(plain(), std::slice::from_ref(&key))),
     ] {
         let media = *s.map.0.keys().next().unwrap();
         let s = with_unseen_wipe(s, media);
@@ -520,36 +549,48 @@ fn float_frame(picture: &dyn Fn(usize, usize) -> ([f32; 3], f32)) -> VideoFrame 
     VideoFrame::rgba_f32(W as u32, H as u32, px.collect())
 }
 
-/// Frame 13 of [`green_screen`] with `effects`, on the clip or on an adjustment layer over it.
-fn screen_with(effects: &[filmcraft_project::EffectInstance], adjustment: bool) -> Image {
-    let rate = FrameRate::FPS_24;
-    let mut s = stack(float_frame(&|x, y| (green_screen(x, y), 1.0)), 0..1, None, &|_, item| {
-        if !adjustment {
-            item.effects.extend(effects.iter().cloned());
-        }
-    });
-    if adjustment {
-        let kind = ItemKind::AdjustmentLayer { width: W as u32, height: H as u32, rate, duration: rate.tick_of(48) };
-        let layer = s.p.add_item("Adjustment Layer", Label::Lavender, kind, None);
-        let mut item = s.p.make_track_item(layer, TrackKind::Video, Tick::ZERO, TimeRange::new(Tick::ZERO, rate.tick_of(48)), rate).unwrap();
-        item.effects.extend(effects.iter().cloned());
-        s.p.sequence_mut(s.seq).unwrap().video_tracks[1].items.push(item);
-    }
-    render_sequence(&s.p, s.seq, rate.tick_of(13), RenderOptions::default(), &s.map)
+/// `picture` on V1 with `effects`.
+fn clip_with(picture: &dyn Fn(usize, usize) -> ([f32; 3], f32), effects: &[filmcraft_project::EffectInstance]) -> Stack {
+    stack(float_frame(picture), 0..1, None, &|_, item| item.effects.extend(effects.iter().cloned()))
+}
+
+/// `s` with its clip on V1 cut by `matte`, a copy of it with an effect on V2, which is hidden.
+fn cut_by_a_track(mut s: Stack, matte: filmcraft_project::EffectInstance) -> Stack {
+    let tracks = s.tracks();
+    let mut copy = tracks[0].items[0].clone();
+    copy.effects.retain(|e| e.def().is_some_and(|d| d.intrinsic));
+    copy.effects.push(matte);
+    tracks[1].items.push(copy);
+    tracks[1].enabled = false;
+    s
+}
+
+/// Track Matte Key by the alpha of V2.
+fn matte_of_v2() -> filmcraft_project::EffectInstance {
+    with_params("track_matte", &[("matte", ParamValue::Choice(2))])
 }
 
 #[test]
 fn ultra_key_suppresses_spill_beside_screen_an_earlier_key_removed() {
-    let alone = screen_with(&[ultra_colours()], false);
+    let screen = |effects: &[filmcraft_project::EffectInstance]| clip_with(&|x, y| (green_screen(x, y), 1.0), effects);
+    let alone = screen(&[ultra_colours()]).shown();
     let held = with_params("posterize_time", &[("rate", fl(12.0))]);
     let between = with_params("invert", &[("blend", fl(100.0))]);
-    for (what, effects, adjustment) in [
-        ("on the clip", vec![screen_gone(), ultra_colours()], false),
-        ("with an effect between them", vec![screen_gone(), between, ultra_colours()], false),
-        ("in a held picture", vec![screen_gone(), ultra_colours(), held], false),
-        ("on an adjustment layer", vec![screen_gone(), ultra_colours()], true),
+    let keyed = || screen(&[screen_gone()]);
+    for (what, s) in [
+        ("on the clip", screen(&[screen_gone(), ultra_colours()])),
+        ("with an effect between them", screen(&[screen_gone(), between, ultra_colours()])),
+        ("in a held picture", screen(&[screen_gone(), ultra_colours(), held.clone()])),
+        ("on an adjustment layer", under_adjustment(screen(&[]), &[screen_gone(), ultra_colours()])),
+        ("a Track Matte Key", cut_by_a_track(screen(&[matte_of_v2(), ultra_colours()]), screen_gone())),
+        ("in a nested sequence", nest(keyed(), &[ultra_colours()])),
+        ("in a nested sequence, held", nest(keyed(), &[ultra_colours(), held])),
+        ("two sequences deep", nest(nest(keyed(), &[]), &[ultra_colours()])),
+        ("on an adjustment layer in a nested sequence", nest(under_adjustment(screen(&[]), &[screen_gone()]), &[ultra_colours()])),
+        ("a Track Matte Key in a nested sequence", nest(cut_by_a_track(screen(&[matte_of_v2()]), screen_gone()), &[ultra_colours()])),
+        ("on the clip under the adjustment layer", under_adjustment(keyed(), &[ultra_colours()])),
     ] {
-        let pair = screen_with(&effects, adjustment);
+        let pair = s.shown();
         assert!((0..80).all(|x| pair.get(x, 90)[3] == 0.0), "{what}: the screen is still there");
         let straight = |img: &Image, x: usize, y: usize| Image::unpremul(img.get(x, y));
         let mut fringe = 0;
@@ -567,14 +608,165 @@ fn ultra_key_suppresses_spill_beside_screen_an_earlier_key_removed() {
 }
 
 #[test]
-fn a_key_that_is_off_or_comes_later_does_not_make_transparency_removed_screen() {
+fn only_a_key_that_works_on_what_ultra_key_gets_makes_transparency_removed_screen() {
     let one = render_with_alpha(&disc, None);
     let off = filmcraft_project::EffectInstance { enabled: false, ..screen_gone() };
-    for (what, effects) in [("off", [off, ultra_colours()]), ("later", [ultra_colours(), idle_key()])] {
-        let s = stack(float_frame(&disc), 1..2, None, &|_, item| item.effects.extend(effects.iter().cloned()));
-        let d = worst(&one, &render_sequence(&s.p, s.seq, Tick::ZERO, RenderOptions::default(), &s.map), |_, _| true);
+    let ultra = || [ultra_colours()];
+    // removes all of the disc
+    let gone = || with_params("color_key", &[("color", colour([0.35, 0.50, 0.28])), ("tolerance", fl(50.0)), ("feather", fl(0.0))]);
+    // the disc up to frame 24, and from there a copy with a key
+    let keyed_later = || {
+        let mut s = clip_with(&disc, &[]);
+        let half = FrameRate::FPS_24.tick_of(24);
+        let items = &mut s.tracks()[0].items;
+        let mut next = items[0].clone();
+        items[0].duration = half;
+        (next.start, next.duration) = (half, half);
+        next.effects.push(idle_key());
+        items.push(next);
+        s
+    };
+    // a copy with a key on V2 that `change` keeps out of the picture
+    let unseen = |change: &dyn Fn(&mut filmcraft_project::Track)| {
+        let mut s = clip_with(&disc, &[]);
+        let tracks = s.tracks();
+        let mut copy = tracks[0].items[0].clone();
+        copy.effects.push(idle_key());
+        tracks[1].items.push(copy);
+        change(&mut tracks[1]);
+        s
+    };
+    let keyed_above = || {
+        let mut s = under_adjustment(clip_with(&disc, &[]), &ultra());
+        let tracks = s.tracks();
+        let mut above = tracks[0].clone();
+        above.items[0].effects.push(gone());
+        tracks.push(above);
+        s
+    };
+    let no_matte = with_params("track_matte", &[]);
+    let missing_matte = with_params("track_matte", &[("matte", ParamValue::Choice(9))]);
+    for (what, s) in [
+        ("off", clip_with(&disc, &[off.clone(), ultra_colours()])),
+        ("later", clip_with(&disc, &[ultra_colours(), idle_key()])),
+        ("a Track Matte Key without a matte", clip_with(&disc, &[no_matte, ultra_colours()])),
+        ("a Track Matte Key by a track that is not there", clip_with(&disc, &[missing_matte, ultra_colours()])),
+        ("a nested sequence without a key", nest(clip_with(&disc, &[]), &ultra())),
+        ("off in a nested sequence", nest(clip_with(&disc, std::slice::from_ref(&off)), &ultra())),
+        ("at another time of a nested sequence", nest(keyed_later(), &ultra())),
+        ("on a hidden track of a nested sequence", nest(unseen(&|track| track.enabled = false), &ultra())),
+        ("on a clip of a nested sequence that is off", nest(unseen(&|track| track.items[0].enabled = false), &ultra())),
+        ("no key under an adjustment layer", under_adjustment(clip_with(&disc, &[]), &ultra())),
+        ("off under an adjustment layer", under_adjustment(clip_with(&disc, &[off]), &ultra())),
+        ("at another time under an adjustment layer", under_adjustment(keyed_later(), &ultra())),
+        ("above the adjustment layer", keyed_above()),
+    ] {
+        let d = worst(&one, &s.shown(), |_, _| true);
         assert!(d <= 1.0, "{what}: nothing was removed before Ultra Key, yet the disc changed by {d} steps");
     }
+}
+
+#[test]
+fn ultra_key_does_not_take_a_border_its_cleanup_thins_for_removed_screen() {
+    // Choke and Soften thin the matte along the picture's border, or that of the clip's own transparency, and
+    // Contrast makes nothing of what is left there
+    let settings = [(0.0, 20.0), (0.0, 50.0), (50.0, 0.0), (50.0, 50.0)];
+    for (choke, soften) in settings {
+        let key = |output: u32| {
+            vec![
+                ("key_color", colour(SCREEN)),
+                ("setting", ParamValue::Choice(3)),
+                ("choke", fl(choke)),
+                ("soften", fl(soften)),
+                ("contrast", fl(25.0)),
+                ("output", ParamValue::Choice(output)),
+            ]
+        };
+        let what = format!("Choke {choke}, Soften {soften}");
+        for flat in [[0.35, 0.50, 0.28], [0.25, 0.45, 0.20]] {
+            let picture = |_: usize, _: usize| flat;
+            let matte = render(&picture, Some(("ultra_key", &key(1))));
+            assert!(matte_at(&matte, 160, 90) > 0.125, "{what}: {flat:?} is not to be removed: {}", matte_at(&matte, 160, 90));
+            let (one, pair) = (render(&picture, None), render(&picture, Some(("ultra_key", &key(0)))));
+            let d = worst(&one, &pair, |_, _| true);
+            assert!(d <= 1.0, "{what}: nothing of {flat:?} is screen, yet the picture changed by {d} steps");
+        }
+        if choke == 0.0 {
+            // a speck of screen that Soften fills in stays in the picture, so it is not removed either
+            let speck = |x: usize, y: usize| if (160..162).contains(&x) && (90..92).contains(&y) { SCREEN } else { [0.35, 0.50, 0.28] };
+            let d = worst(&render(&speck, None), &render(&speck, Some(("ultra_key", &key(0)))), |_, _| true);
+            assert!(d <= 1.0, "{what}: the speck is not removed, yet the picture changed by {d} steps");
+        }
+        let d = worst(&render_with_alpha(&disc, None), &render_top(&disc, ("ultra_key", &key(2))), |_, _| true);
+        assert!(d <= 1.0, "{what}: nothing was removed, yet the disc changed by {d} steps");
+        // beside a real screen the fringe still goes
+        let edge = |spill: f64| {
+            let params: Vec<_> = key(2).into_iter().chain([("spill", fl(spill)), ("desaturate", fl(25.0))]).collect();
+            render(&green_screen, Some(("ultra_key", &params)))
+        };
+        let (kept, suppressed) = (edge(0.0), edge(50.0));
+        let mut fringe = 0;
+        for (x, y) in (88..104).flat_map(|x| (0..H).map(move |y| (x, y))) {
+            let was = green(kept.get(x, y));
+            // nearly opaque: the suppression fades out there
+            if kept.get(x, y)[3] < 0.999 || screen_to_subject((x as f32 + y as f32 / H as f32 - 90.0) / 12.0)[0] > 0.7 {
+                continue;
+            }
+            let full = green_after_full_suppression(green_screen(x, y));
+            if was - full > 5.0 {
+                fringe += 1;
+                let is = green(suppressed.get(x, y));
+                assert!((is - full).abs() < 0.5, "{what}: {x}, {y}: {is} steps of green of {was}, {full} with full suppression");
+            }
+        }
+        assert!(fringe > 50, "{what}: only {fringe} pixels of the edge have a fringe to lose");
+    }
+}
+
+/// The screen on the left half, and on the right a surface that the key only thins.
+fn screen_beside_a_thinned_surface(x: usize, _y: usize) -> ([f32; 3], f32) {
+    (if x < W / 2 { SCREEN } else { [0.35, 0.50, 0.28] }, 1.0)
+}
+
+#[test]
+fn ultra_key_does_not_take_screen_that_stays_in_the_picture_for_removed() {
+    use filmcraft_project::{Mask, MaskPath};
+    let one = clip_with(&screen_beside_a_thinned_surface, &[]).shown();
+    let half = (W / 2) as f64;
+    // a hard mask: under a feather some of the screen beside it does go in part
+    let window = |left: f64, right: f64| {
+        let mut mask = Mask::new("m", MaskPath::rect(left, 0.0, right, H as f64));
+        mask.feather.value = fl(0.0);
+        mask
+    };
+    let masked = |left: f64, right: f64| {
+        let mut key = ultra_colours();
+        key.masks.push(window(left, right));
+        key
+    };
+    let (right_half, whole) = (masked(half, W as f64), masked(0.0, W as f64));
+    let clip = |effects: &[filmcraft_project::EffectInstance]| clip_with(&screen_beside_a_thinned_surface, effects);
+    let left_gone = with_params("color_key", &[("color", colour(SCREEN)), ("tolerance", fl(5.0)), ("feather", fl(0.0))]);
+    let opacity_mask = || {
+        let mut s = under_adjustment(clip(&[]), &[ultra_colours()]);
+        s.tracks()[1].items[0].effect_mut("opacity").unwrap().masks.push(window(half, W as f64));
+        s
+    };
+    for (what, s) in [
+        ("a mask on the effect", clip(std::slice::from_ref(&right_half))),
+        ("a mask on the effect of an adjustment layer", under_adjustment(clip(&[]), std::slice::from_ref(&right_half))),
+        ("an adjustment layer over the right half", adjusted(clip(&[]), W / 2, half * 1.5, &[ultra_colours()])),
+        ("that layer with a mask on its effect", adjusted(clip(&[]), W / 2, half * 1.5, &[whole])),
+        ("that layer with another key before", adjusted(clip(&[]), W / 2, half * 1.5, &[left_gone, ultra_colours()])),
+        ("an adjustment layer with an opacity mask", opacity_mask()),
+    ] {
+        let d = worst(&one, &s.shown(), |_, _| true);
+        assert!(d <= 1.0, "{what}: no screen was removed, yet the picture changed by {d} steps");
+    }
+    // a mask around the screen and its soft edge changes nothing in them
+    let edge = |key| clip_with(&|x, y| (green_screen(x, y), 1.0), &[key]).shown();
+    let d = worst(&edge(ultra_colours()), &edge(masked(0.0, 200.0)), |x, _| x < 190);
+    assert!(d <= 0.01, "a mask around the edge changed it by {d} steps");
 }
 
 #[test]
@@ -627,6 +819,7 @@ fn keyed_alone(w: usize, h: usize, scale: f32, picture: &(dyn Fn(usize, usize) -
             speed: 1.0,
             working: filmcraft_color::WorkingSpace::Rec709,
             after_key: false,
+            reach: Default::default(),
         };
         effects::apply(&mut img, &e, &cx);
         img

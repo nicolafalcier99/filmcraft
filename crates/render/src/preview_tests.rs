@@ -243,6 +243,7 @@ fn effect_costs() {
             speed: 1.0,
             working: filmcraft_color::WorkingSpace::Rec709,
             after_key: false,
+            reach: Default::default(),
         };
         apply(&mut img, &e, &cx);
         let t0 = std::time::Instant::now();

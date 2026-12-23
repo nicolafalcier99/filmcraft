@@ -24,6 +24,7 @@ fn cx(working: WorkingSpace) -> FxCtx<'static> {
         speed: 1.0,
         working,
         after_key: false,
+        reach: Default::default(),
     }
 }
 

@@ -40,9 +40,40 @@ pub struct FxCtx<'a> {
     /// The sequence's working colour space: Color Grading grades HDR (PQ / HLG) working spaces in their
     /// own signal, normalised to HDR White ([`filmcraft_color::GradeSpace`]).
     pub working: filmcraft_color::WorkingSpace,
-    /// A key that is on stands before the effect on the same clip or adjustment layer: what is transparent
-    /// may be what that key removed.
+    /// A key can have removed part of the picture the effect gets, so that what is transparent there may be
+    /// screen. Only worked out for Ultra Key.
     pub after_key: bool,
+    /// Where the picture takes what the effect makes, and where it keeps what was there before.
+    pub reach: Reach<'a>,
+}
+
+/// The share of an effect's result that the picture takes at each pixel: all of it by default.
+#[derive(Clone, Copy, Default)]
+pub struct Reach<'a> {
+    /// Coverage of the effect's own masks.
+    pub masks: Option<&'a [f32]>,
+    /// Coverage of the adjustment layer that carries the effect (its frame and its opacity masks), and the picture
+    /// below the layer.
+    pub layer: Option<(&'a [f32], &'a Image)>,
+}
+
+impl Reach<'_> {
+    /// The share at pixel `i` of the working image.
+    #[inline]
+    pub(crate) fn at(&self, i: usize) -> f32 {
+        let of = |plane: Option<&[f32]>| plane.and_then(|p| p.get(i)).map_or(1.0, |v| *v);
+        of(self.masks) * of(self.layer.map(|l| l.0))
+    }
+
+    /// How far pixel `i`, which the effect gets transparent, is so in the picture too: all of it, but what an
+    /// effect before it on the adjustment layer took away comes back where the layer does not cover.
+    #[inline]
+    pub(crate) fn transparent(&self, i: usize) -> f32 {
+        match self.layer {
+            Some((cov, below)) if below.px.get(i * 4 + 3).is_some_and(|a| *a > 1e-6) => cov.get(i).map_or(1.0, |v| *v),
+            _ => 1.0,
+        }
+    }
 }
 
 pub(crate) fn f(e: &EffectInstance, id: &str, cx: &FxCtx) -> f32 {
@@ -1026,6 +1057,7 @@ mod tests {
             speed: 1.0,
             working: filmcraft_color::WorkingSpace::Rec709,
             after_key: false,
+            reach: Default::default(),
         }
     }
 
@@ -1897,6 +1929,7 @@ mod lumetri_cpu_parity_tests {
             speed: 1.0,
             working: filmcraft_color::WorkingSpace::Rec709,
             after_key: false,
+            reach: Default::default(),
         };
 
         for (name, params) in cases {
@@ -1940,6 +1973,7 @@ mod lumetri_cpu_parity_tests {
             speed: 1.0,
             working: filmcraft_color::WorkingSpace::Rec709,
             after_key: false,
+            reach: Default::default(),
         };
         let render = |roundness: f64| {
             let e = effect(&[

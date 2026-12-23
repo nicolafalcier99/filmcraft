@@ -353,10 +353,15 @@ file ──► codecs (MP4/MOV, MKV, audio)        demux + decode, GOP-aware see
   removed, in full to half of that: there the soft edge differs from the clip below. A removed part
   has this reach when it fills a quarter of a cell of the grid the key looks for it on (4 pixels in
   a picture 1920 wide, 16 at 3840, one where the longer side is under 1200); a smaller one works
-  less and less far. What was transparent before Ultra Key counts as removed only when another key
-  that is on stands before it on the same clip or adjustment layer (all of it then, the clip's own
-  transparency included). Every media clip and subclip the CPU draws into a plan, also inside a
-  nested sequence, reads its subsampled chroma bilinearly, as the shader does
+  less and less far. Not counted is what only the blur of Choke and Soften thins, such as the
+  picture's own border. Screen under a mask of the effect, or under the frame or an opacity mask of
+  its adjustment layer, counts to the share the mask or frame covers, so not at all outside it, where
+  it stays in the picture. What was transparent before Ultra Key counts as removed only when a key
+  that is on (or on a clip a Track Matte Key with a matte) can have removed it: one before Ultra Key
+  on the same clip or adjustment layer, one at work at that time in the nested sequence the clip
+  shows, or for an adjustment layer one at work on the tracks below it. All that is transparent
+  counts then, the clip's own transparency included. Every media clip and subclip the CPU draws into
+  a plan, also inside a nested sequence, reads its subsampled chroma bilinearly, as the shader does
   (`RenderOptions::smooth_chroma`), so one copy of a clip that a key shows through another has the
   same colours whichever of the two draws it, as long as the copies are not resized, not rotated and
   not moved by a part of a pixel, or are reduced to exactly half on the pixel grid. In every other

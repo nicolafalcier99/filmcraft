@@ -196,10 +196,13 @@ pub fn ultra_key(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
         *a = ((m.clamp(0.0, 1.0) - pedestal) / (1.0 - pedestal)).clamp(0.0, 1.0);
     });
     // cleanup
+    let spill = pf("spill", fv(e, "spill", cx)) / 100.0;
     let choke = pf("choke", fv(e, "choke", cx)) / 100.0;
     let soften = pf("soften", fv(e, "soften", cx)) / 100.0;
     let contrast = pf("contrast", fv(e, "contrast", cx)) / 100.0;
     let mid = pf("mid_point", fv(e, "mid_point", cx)) / 100.0;
+    // Choke and Soften thin the matte along the border of the picture too, where nothing is screen
+    let unblurred = (spill > 0.0 && (choke > 0.0 || soften > 0.0)).then(|| alpha.clone());
     if choke > 0.0 {
         let r = (choke * 4.0 * cx.px_scale).max(0.5);
         let b = blur_plane(&alpha, img.w, img.h, r);
@@ -209,12 +212,11 @@ pub fn ultra_key(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     if soften > 0.0 {
         alpha = blur_plane(&alpha, img.w, img.h, soften * 10.0 * cx.px_scale);
     }
-    let spill = pf("spill", fv(e, "spill", cx)) / 100.0;
     // Contrast can make a pixel opaque that the key thinned: its colour is still part screen
     let thinned = (contrast > 0.0 && spill > 0.0).then(|| alpha.clone());
+    let contrasted = |a: f32| if contrast > 0.0 { ((a - mid) * (1.0 + contrast * 4.0) + mid).clamp(0.0, 1.0) } else { a };
     if contrast > 0.0 {
-        let g = 1.0 + contrast * 4.0;
-        alpha.par_iter_mut().for_each(|a| *a = ((*a - mid) * g + mid).clamp(0.0, 1.0));
+        alpha.par_iter_mut().for_each(|a| *a = contrasted(*a));
     }
     // spill suppression + colour correction on the foreground
     let desat = pf("desaturate", fv(e, "desaturate", cx)) / 100.0;
@@ -222,7 +224,9 @@ pub fn ultra_key(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     let sluma = pf("spill_luma", fv(e, "spill_luma", cx)) / 100.0;
     let (cc_s, cc_h, cc_l) = (fv(e, "cc_saturation", cx) / 100.0, fv(e, "cc_hue", cx) / 360.0, fv(e, "cc_luminance", cx) / 100.0);
     let cc = (cc_s - 1.0).abs() > 1e-4 || cc_h.abs() > 1e-6 || (cc_l - 1.0).abs() > 1e-4;
-    let near = if spill > 0.0 { NearRemoved::new(img, &alpha, cx.after_key) } else { None };
+    // what is left of a pixel where the key itself removed it, not only the blur of Choke and Soften
+    let left = |i: usize| unblurred.as_ref().map_or(alpha[i], |u| alpha[i].max(contrasted(u[i])));
+    let near = if spill > 0.0 { NearRemoved::new(img, left, cx) } else { None };
     let w = img.w.max(1);
     img.px.par_chunks_mut(w * 4).zip(alpha.par_chunks(w)).enumerate().for_each(|(y, (row, matte))| {
         for (x, (p, &a)) in row.as_chunks_mut::<4>().0.iter_mut().zip(matte).enumerate() {
@@ -306,10 +310,12 @@ impl NearRemoved {
     /// than an eighth.
     const REACH: f32 = 1.0 / 12.0;
 
-    /// From the matte of `img`; `None` when nothing was removed. A pixel counts as removed
-    /// when less than an eighth of it stays. One that was transparent before counts only `after_key`, when a
-    /// key before this one can have removed it; the source's own transparency does not count otherwise.
-    fn new(img: &Image, matte: &[f32], after_key: bool) -> Option<Self> {
+    /// From what the key leaves of each pixel of `img` (`left`); `None` when nothing was removed. A pixel
+    /// counts as removed when less than an eighth of it stays, and only to the share the picture takes of the
+    /// effect there ([`FxCtx::reach`]): outside a mask it stays. One that was transparent before counts
+    /// only when a key can have removed it ([`FxCtx::after_key`]), and whatever the effect's own masks
+    /// cover; the source's own transparency does not count otherwise.
+    fn new(img: &Image, left: impl Fn(usize) -> f32 + Sync, cx: &FxCtx) -> Option<Self> {
         let long = img.w.max(img.h);
         let cell = (long as f32 / Self::CELLS as f32).round().max(1.0) as usize;
         let (w, h) = (img.w.div_ceil(cell), img.h.div_ceil(cell));
@@ -321,9 +327,10 @@ impl NearRemoved {
                     for x in gx * cell..((gx + 1) * cell).min(img.w) {
                         let i = y * img.w + x;
                         if img.px[i * 4 + 3] > 1e-6 {
-                            sum += (1.0 - 8.0 * matte[i]).max(0.0);
-                        } else if after_key {
-                            sum += 1.0;
+                            let gone = (1.0 - 8.0 * left(i)).max(0.0);
+                            sum += if gone > 0.0 { gone * cx.reach.at(i) } else { 0.0 };
+                        } else if cx.after_key {
+                            sum += cx.reach.transparent(i);
                         }
                         n += 1;
                     }

@@ -377,6 +377,7 @@ fn adjustment_ops(project: &Project, seq: &Sequence, it: &TrackItem, t: Tick, sc
         speed: it.effect_speed(),
         working: seq.settings.color.working,
         after_key: false,
+        reach: Default::default(),
     };
     it.effects
         .iter()
@@ -672,6 +673,7 @@ fn push_item(sc: Scene, item: &TrackItem, extra_opacity: f32, blend: Option<Blen
                 speed: item.effect_speed(),
                 working: seq.settings.color.working,
                 after_key: false,
+                reach: Default::default(),
             };
             let ops: Option<Vec<FxOp>> = chain.iter().map(|e| FxOp::eval(e, &cx, lw, lh).filter(FxOp::gpu_ok)).collect();
             if let Some(ops) = ops {

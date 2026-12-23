@@ -392,10 +392,22 @@ fn adjustment_layer(project: &Project, seq: &Sequence, item: &TrackItem, t: Tick
         speed: item.effect_speed(),
         working: seq.settings.color.working,
         after_key: false,
+        reach: Default::default(),
     };
+    // Where the layer shows: inside its opacity masks (in sequence pixels) and its frame, which Motion moves and
+    // scales. Elsewhere the original stays.
+    let mut shown = Image::filled(w, h, [1.0; 4]);
+    mask::apply_opacity_masks(&mut shown, item, mt, opts.scale);
+    if let Some(region) = adjustment_region(seq, item, project, t, opts, w, h) {
+        let cov: Vec<f32> = region.px.as_chunks::<4>().0.iter().map(|p| p[3]).collect();
+        mask::scale_by(&mut shown, &cov);
+    }
+    let mut cov: Vec<f32> = shown.px.as_chunks::<4>().0.iter().map(|p| p[3]).collect();
+    drop(shown);
     let ss = &seq.settings;
     for e in item.effects.iter().filter(|e| e.def().is_some_and(|d| !d.intrinsic)) {
-        let cx = effects::FxCtx { after_key: after_key(item, e), ..cx };
+        let reach = effects::Reach { layer: Some((&cov, below)), masks: None };
+        let cx = effects::FxCtx { after_key: after_key(project, seq, item, e, t, opts.depth), reach, ..cx };
         // no `env` here: a burn-in's Feet + Frames / Frames format comes as the sequence time in
         // the `timecode` string
         match vfx::film_time_format(e) {
@@ -407,15 +419,8 @@ fn adjustment_layer(project: &Project, seq: &Sequence, item: &TrackItem, t: Tick
         }
     }
     let (op, bl) = opacity_blend(item, mt);
-    // Adjustment layer opacity (and opacity masks, in sequence pixels) weigh adjusted against original.
-    let mut weight = Image::filled(w, h, [op; 4]);
-    mask::apply_opacity_masks(&mut weight, item, mt, opts.scale);
-    // Motion moves / scales the adjustment layer's frame: it only applies inside it.
-    if let Some(region) = adjustment_region(seq, item, project, t, opts, w, h) {
-        let cov: Vec<f32> = region.px.as_chunks::<4>().0.iter().map(|p| p[3]).collect();
-        mask::scale_by(&mut weight, &cov);
-    }
-    let cov: Vec<f32> = weight.px.as_chunks::<4>().0.iter().map(|p| p[3]).collect();
+    // The layer's opacity weighs adjusted against original too.
+    cov.iter_mut().for_each(|c| *c *= op);
     if bl == Blend::Normal {
         // The adjusted picture replaces the original instead of being drawn over it: what
         // Transform or Basic 3D leave empty shows nothing of the untransformed picture (#1524).
@@ -619,9 +624,54 @@ pub(crate) fn is_keyer(e: &filmcraft_project::EffectInstance) -> bool {
     e.enabled && matches!(e.effect.as_str(), "color_key" | "luma_key" | "ultra_key")
 }
 
-/// Whether a key that is on stands before `e`, an effect of `item` ([`effects::FxCtx::after_key`]).
-pub(crate) fn after_key(item: &TrackItem, e: &filmcraft_project::EffectInstance) -> bool {
-    standard_effects(item).take_while(|other| !std::ptr::eq(*other, e)).any(is_keyer)
+/// Whether a key can have removed part of what `e`, an effect of `item` in `seq`, gets at `t`
+/// ([`effects::FxCtx::after_key`]): one before it on the item, one in the nested sequence the item shows, or for an
+/// adjustment layer one on the tracks below. Track Matte Key counts as a key here. Answered for Ultra Key only, as
+/// nothing else asks.
+pub(crate) fn after_key(project: &Project, seq: &Sequence, item: &TrackItem, e: &filmcraft_project::EffectInstance, t: Tick, depth: u32) -> bool {
+    if e.effect != "ultra_key" {
+        return false;
+    }
+    let adjusts = is_adjustment(project, item);
+    standard_effects(item).take_while(|other| !std::ptr::eq(*other, e)).any(|other| removes(seq, other, adjusts))
+        || nest_removes(project, item, t, depth)
+        || adjusts && {
+            let below = seq.video_tracks.iter().take_while(|tr| !tr.items.iter().any(|i| std::ptr::eq(i, item)));
+            below.filter(|tr| tr.enabled).any(|tr| track_removes(project, seq, tr, t, depth))
+        }
+}
+
+/// Whether `e`, on a clip of `seq` or on an adjustment layer (`adjusts`), is on and removes part of the picture: a key,
+/// or a Track Matte Key with a matte, which an adjustment layer does not read.
+fn removes(seq: &Sequence, e: &filmcraft_project::EffectInstance, adjusts: bool) -> bool {
+    let has_matte = || (1..=seq.video_tracks.len()).contains(&(vfx::chv(e, "matte") as usize));
+    is_keyer(e) || !adjusts && e.enabled && e.effect == "track_matte" && has_matte()
+}
+
+/// Whether something that is visible on track `tr` of `seq` at `t` had part of its picture removed ([`removes`]).
+fn track_removes(project: &Project, seq: &Sequence, tr: &filmcraft_project::Track, t: Tick, depth: u32) -> bool {
+    let item_removes = |i: &TrackItem| {
+        let adjusts = is_adjustment(project, i);
+        i.enabled
+            && opacity_blend(i, i.effect_time_at(t)).0 > 0.0
+            && (standard_effects(i).any(|e| removes(seq, e, adjusts)) || nest_removes(project, i, t, depth))
+    };
+    match tr.transitions.iter().find(|x| x.range().contains(t)) {
+        Some(x) => [x.from, x.to].into_iter().flatten().filter_map(|id| tr.item(id)).any(item_removes),
+        None => tr.item_at(t).is_some_and(item_removes),
+    }
+}
+
+/// Whether `item` shows a nested sequence in which a key is at work at `t`, a time of the sequence `item` is in, `depth`
+/// sequences deep: on the tracks [`base_layer`] draws.
+fn nest_removes(project: &Project, item: &TrackItem, t: Tick, depth: u32) -> bool {
+    let Some(nested) = project.sequence(item.item).filter(|_| depth < MAX_NEST_DEPTH) else { return false };
+    let t = item.source_time_at(t);
+    let removes = |tr: &filmcraft_project::Track| track_removes(project, nested, tr, t, depth + 1);
+    match item.multicam_angle(nested) {
+        Some(angle) => nested.angle_video_track_index(angle).and_then(|i| nested.video_tracks.get(i)).is_some_and(removes),
+        None => nested.video_tracks.iter().filter(|tr| tr.enabled).any(removes),
+    }
 }
 
 /// Whether a placement matrix leaves the layer exactly where it is.
@@ -742,7 +792,8 @@ pub(crate) fn item_layer_ex(
             frame_rate: seq.settings.frame_rate.as_f64(),
             speed: item.effect_speed(),
             working: seq.settings.color.working,
-            after_key: after_key(item, e),
+            after_key: after_key(project, seq, item, e, t, opts.depth),
+            reach: Default::default(),
         };
         mask::apply_effect(img, e, &cx);
     };

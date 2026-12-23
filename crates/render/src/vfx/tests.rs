@@ -22,6 +22,7 @@ fn cx() -> FxCtx<'static> {
         speed: 1.0,
         working: filmcraft_color::WorkingSpace::Rec709,
         after_key: false,
+        reach: Default::default(),
     }
 }
 

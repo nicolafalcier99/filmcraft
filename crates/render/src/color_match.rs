@@ -197,6 +197,7 @@ fn graded_stats(img: &Image, base: &EffectInstance, t: Tick, x: &[f32; 10], skin
         speed: 1.0,
         working: filmcraft_color::WorkingSpace::Rec709,
         after_key: false,
+        reach: Default::default(),
     };
     apply(&mut g, &set_params(base, x), &cx);
     stats(&g, skin_protect)
@@ -372,6 +373,7 @@ mod tests {
             speed: 1.0,
             working: filmcraft_color::WorkingSpace::Rec709,
             after_key: false,
+            reach: Default::default(),
         };
         apply(&mut g, &set_params(base, &x), &cx);
         g

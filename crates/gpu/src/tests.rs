@@ -758,6 +758,7 @@ fn gpu_adjustment_step_matches_cpu_between_layers() {
         frame_rate: 24.0,
         working: filmcraft_color::WorkingSpace::Rec709,
         after_key: false,
+        reach: Default::default(),
     };
     let chain = [
         effect("proc_amp", &[("brightness", 20.0)]),
