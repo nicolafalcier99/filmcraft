@@ -499,6 +499,22 @@ mod tests {
     }
 
     #[test]
+    fn a_luma_key_saved_without_remove_fringe_offers_it_switched_off() {
+        let mut session = filmcraft_engine::Session::default();
+        session.execute("file.openDemoProject", json!({})).unwrap();
+        let seq = session.state.active_sequence.unwrap();
+        let clip = session.active_sequence().unwrap().video_tracks[0].items[0].id;
+        let item = std::sync::Arc::make_mut(&mut session.project).sequence_mut(seq).unwrap().find_item_mut(clip).unwrap().1;
+        let mut old = filmcraft_project::find_effect("luma_key").unwrap().instance();
+        old.params.remove("fringe");
+        item.effects = vec![old];
+        session.execute("timeline.select", json!({"clips": [clip.0]})).unwrap();
+        let app = FilmcraftApp::new(session, &egui::Context::default());
+        let (_, item, _) = super::super::selected_clips(&app).remove(0);
+        assert_eq!(item.effects[0].param("fringe").map(|p| p.value.clone()), Some(ParamValue::Bool(false)));
+    }
+
+    #[test]
     fn folding_one_group_keeps_every_other_property_and_its_row_key() {
         let mut session = filmcraft_engine::Session::default();
         session.execute("file.openDemoProject", json!({})).unwrap();

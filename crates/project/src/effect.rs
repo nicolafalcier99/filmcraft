@@ -441,6 +441,9 @@ impl EffectInstance {
             // A Color Key saved without the switch keeps the key it was made with, and its tolerance started at 0.
             ("color_key", "fringe") => &ParamValue::Bool(false),
             ("color_key", "tolerance") => &ParamValue::Float(0.0),
+            // And so does a Luma Key: its thresholds started at 0.
+            ("luma_key", "fringe") => &ParamValue::Bool(false),
+            ("luma_key", "threshold" | "cutoff") => &ParamValue::Float(0.0),
             // Only new Radial Wipes start as an iris. Earlier instances used their corner.
             ("radial_wipe", "style") => &ParamValue::Choice(0),
             _ => &pd.default,
@@ -1129,7 +1132,12 @@ fn build_effects() -> Vec<EffectDef> {
             "luma_key",
             "Luma Key",
             KEYING,
-            vec![f("threshold", "Threshold", 0.0, 0.0, 100.0, "%"), f("cutoff", "Cutoff", 0.0, 0.0, 100.0, "%"), b("invert", "Key Out Brights", false)],
+            vec![
+                f("threshold", "Threshold", 40.0, 0.0, 100.0, "%"),
+                f("cutoff", "Cutoff", 20.0, 0.0, 100.0, "%"),
+                b("invert", "Key Out Brights", false),
+                b("fringe", "Remove Fringe", true),
+            ],
         ),
         video(
             "four_color_gradient",

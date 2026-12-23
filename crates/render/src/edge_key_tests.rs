@@ -234,3 +234,121 @@ fn odd_frames_give_no_panic_and_no_nan() {
     let out = keyed(&holes, &e);
     assert!(pixel(&out, 8, 4).iter().all(|v| v.is_finite()));
 }
+
+// Luma Key with Remove Fringe.
+
+const WHITE: [f32; 3] = [1.0; 3];
+const BLACK: [f32; 3] = [0.0; 3];
+const MID: [f32; 3] = [0.5; 3];
+
+/// An upright bar with soft sides, as a stroke of lettering.
+fn stroke(x: usize, _: usize) -> f32 {
+    let d = (x as f32 + 0.5 - 48.0).abs();
+    ((16.0 - d) / 4.0).clamp(0.0, 1.0)
+}
+
+fn luma(params: &[(&str, ParamValue)]) -> EffectInstance {
+    let mut e = find_effect("luma_key").unwrap().instance();
+    for (id, v) in params {
+        e.param_mut(id).unwrap().value = v.clone();
+    }
+    e
+}
+
+/// The lowest and highest channel of `got` laid over `MID`.
+fn over_mid(got: &Image) -> (f32, f32) {
+    let b = lin(MID);
+    got.px
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .flat_map(|p| [0, 1, 2].map(|k| p[k] + b[k] * (1.0 - p[3])))
+        .fold((f32::MAX, f32::MIN), |(lo, hi), v| (lo.min(v), hi.max(v)))
+}
+
+#[test]
+fn a_new_luma_key_removes_the_darks_with_remove_fringe_on() {
+    let e = luma(&[]);
+    assert_eq!(e.param("threshold").unwrap().value, ParamValue::Float(40.0));
+    assert_eq!(e.param("cutoff").unwrap().value, ParamValue::Float(20.0));
+    assert_eq!(e.param("fringe").unwrap().value, ParamValue::Bool(true));
+}
+
+#[test]
+fn a_saved_luma_key_scales_each_pixel_as_before_and_the_switch_off_is_the_same() {
+    let src = over(SKIN, BLACK, stroke);
+    let mut old = luma(&[]);
+    old.params.remove("fringe");
+    let got = keyed(&src, &old);
+    assert_eq!(got.px, keyed(&src, &luma(&[("fringe", ParamValue::Bool(false))])).px);
+    for (p, s) in got.px.as_chunks::<4>().0.iter().zip(src.px.as_chunks::<4>().0) {
+        let l = filmcraft_color::linear_to_srgb(filmcraft_color::luma709(s[0], s[1], s[2]));
+        let a = ((l - 0.2) / 0.2).clamp(0.0, 1.0);
+        for k in 0..4 {
+            assert!((p[k] - s[k] * a).abs() < 1e-5, "{p:?} is not {s:?} times {a}");
+        }
+    }
+    // saved without its thresholds too, it removes nothing, as its defaults did then
+    old.params.remove("threshold");
+    old.params.remove("cutoff");
+    assert_eq!(keyed(&over(SKIN, [0.05; 3], stroke), &old).px, over(SKIN, [0.05; 3], stroke).px);
+}
+
+#[test]
+fn white_lettering_keyed_off_black_has_no_dark_rim() {
+    let src = over(WHITE, BLACK, stroke);
+    let floor = lin(MID)[0] - 0.01;
+    let mut old = luma(&[]);
+    old.params.remove("fringe");
+    assert!(over_mid(&keyed(&src, &old)).0 < floor, "the old key leaves the rim this test is about");
+    let out = keyed(&src, &luma(&[]));
+    assert!(over_mid(&out).0 >= floor, "darkest {}", over_mid(&out).0);
+    assert_eq!(pixel(&out, 48, 32).map(f32::to_bits), pixel(&src, 48, 32).map(f32::to_bits));
+    assert_eq!(pixel(&out, 5, 5), [0.0; 4]);
+}
+
+#[test]
+fn key_out_brights_leaves_no_bright_rim_on_black_lettering() {
+    let src = over(BLACK, WHITE, stroke);
+    let ceiling = lin(MID)[0] + 0.01;
+    let mut old = luma(&[("invert", ParamValue::Bool(true))]);
+    old.params.remove("fringe");
+    assert!(over_mid(&keyed(&src, &old)).1 > ceiling, "the old key leaves the rim this test is about");
+    let out = keyed(&src, &luma(&[("invert", ParamValue::Bool(true))]));
+    assert!(over_mid(&out).1 <= ceiling, "brightest {}", over_mid(&out).1);
+    assert_eq!(pixel(&out, 48, 32), pixel(&src, 48, 32));
+    assert_eq!(pixel(&out, 5, 5), [0.0; 4]);
+}
+
+#[test]
+fn luma_key_keeps_values_above_white_and_gives_no_nan_on_odd_frames() {
+    let bright = [3.0, 2.5, 2.0, 1.0];
+    let src = picture(W, H, |x, y| {
+        let a = stroke(x, y);
+        [bright[0] * a, bright[1] * a, bright[2] * a, 1.0]
+    });
+    let out = keyed(&src, &luma(&[]));
+    assert_eq!(pixel(&out, 48, 32), bright);
+    assert!((0..W).any(|x| {
+        let p = pixel(&out, x, 30);
+        p[3] > 0.0 && p[3] < 1.0 && p[0] > p[3]
+    }));
+    for (w, h) in [(0, 0), (0, 4), (4, 0), (1, 1), (7, 1), (1, 7), (33, 17)] {
+        for c in [BLACK, SKIN] {
+            for px_scale in [0.01, 1.0, 4.0] {
+                let out = keyed_at(&picture(w, h, |_, _| opaque(c)), &luma(&[]), px_scale);
+                assert!(out.px.iter().all(|v| v.is_finite()), "{w}x{h} at {px_scale}");
+            }
+        }
+    }
+    let holes = picture(9, 9, |x, _| {
+        if x < 3 {
+            [0.0; 4]
+        } else if x < 6 {
+            [f32::NAN, f32::INFINITY, 1.0, 1.0]
+        } else {
+            opaque(SKIN)
+        }
+    });
+    assert!(pixel(&keyed(&holes, &luma(&[])), 8, 4).iter().all(|v| v.is_finite()));
+}

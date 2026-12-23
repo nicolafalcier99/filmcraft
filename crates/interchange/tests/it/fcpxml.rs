@@ -475,24 +475,26 @@ fn effect_switches_round_trip() {
     }
 }
 
-/// A file without Color Key's Remove Fringe (as older builds wrote) keeps the key it was made with.
+/// A file without a key's Remove Fringe (as older builds wrote) keeps the key it was made with.
 #[test]
-fn color_key_without_remove_fringe_imports_with_it_off() {
-    let rate = FrameRate::FPS_25;
-    let mut p = Project::new("P");
-    let still = media(&mut p, "/y/shot.mov", true, false, rate);
-    let s = sequence(&mut p, "S", rate, false);
-    let id = clip(&mut p, s, TrackKind::Video, 0, still, 0..100, 0);
-    let fx = filmcraft_project::find_effect("color_key").unwrap().instance();
-    let (_, it) = p.sequence_mut(s).unwrap().find_item_mut(id).unwrap();
-    it.effects.push(fx);
-    let (_, text, _) = roundtrip(&p, s, Format::Fcpxml, &ExportOptions::default());
-    let older: String = text.lines().filter(|l| !l.contains("key=\"fringe\"")).map(|l| format!("{l}\n")).collect();
-    assert_ne!(older.lines().count(), text.lines().count(), "{text}");
-    let (old, _) = import(older.as_bytes(), Format::Fcpxml, None).unwrap();
-    let q = old.project.sequence(only_seq(&old)).unwrap();
-    let key = q.video_tracks[0].items[0].effect("color_key").unwrap();
-    assert_eq!(key.param("fringe").unwrap().value, ParamValue::Bool(false), "{older}");
+fn keys_without_remove_fringe_import_with_it_off() {
+    for effect in ["color_key", "luma_key"] {
+        let rate = FrameRate::FPS_25;
+        let mut p = Project::new("P");
+        let still = media(&mut p, "/y/shot.mov", true, false, rate);
+        let s = sequence(&mut p, "S", rate, false);
+        let id = clip(&mut p, s, TrackKind::Video, 0, still, 0..100, 0);
+        let fx = filmcraft_project::find_effect(effect).unwrap().instance();
+        let (_, it) = p.sequence_mut(s).unwrap().find_item_mut(id).unwrap();
+        it.effects.push(fx);
+        let (_, text, _) = roundtrip(&p, s, Format::Fcpxml, &ExportOptions::default());
+        let older: String = text.lines().filter(|l| !l.contains("key=\"fringe\"")).map(|l| format!("{l}\n")).collect();
+        assert_ne!(older.lines().count(), text.lines().count(), "{text}");
+        let (old, _) = import(older.as_bytes(), Format::Fcpxml, None).unwrap();
+        let q = old.project.sequence(only_seq(&old)).unwrap();
+        let key = q.video_tracks[0].items[0].effect(effect).unwrap();
+        assert_eq!(key.param("fringe").unwrap().value, ParamValue::Bool(false), "{older}");
+    }
 }
 
 /// A file without the Notch Filter's switches (as main writes it) imports with the definition's

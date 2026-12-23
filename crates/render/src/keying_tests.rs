@@ -60,7 +60,7 @@ fn render_tracks(picture: &dyn Fn(usize, usize) -> ([f32; 3], f32), effect: Opti
 /// the clip's own pixels there. `edge_key_tests` covers the switch.
 fn with_params(id: &str, params: &[(&str, ParamValue)]) -> filmcraft_project::EffectInstance {
     let mut e = find_effect(id).unwrap().instance();
-    if id == "color_key" {
+    if id == "color_key" || id == "luma_key" {
         e.params.remove("fringe");
     }
     for (name, value) in params {

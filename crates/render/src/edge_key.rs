@@ -5,19 +5,24 @@
 //! (F) and what goes (B) near it. Near both, a pixel's coverage is where its colour lies between
 //! the two, and the share of B is taken out of its colour. Edge Thin and Edge Feather then work on
 //! the matte. Values above white are never clamped, and a pixel left fully solid is not touched.
+//!
+//! Color Key solves in linear light. Luma Key solves in display values, has its own first matte,
+//! reaches farther and has no Thin or Feather.
 
 use std::sync::OnceLock;
 
-use filmcraft_color::{Matrix, linear_to_srgb, rgb_to_ycbcr, srgb_to_linear};
+use filmcraft_color::{Matrix, linear_to_srgb, luma709, rgb_to_ycbcr, srgb_to_linear};
 use filmcraft_project::EffectInstance;
 use rayon::prelude::*;
 
 use crate::Image;
-use crate::effects::{FxCtx, color, f};
+use crate::effects::{FxCtx, b, color, f};
 
 /// The grid cell, and how far from the other side a colour still reaches, in pixels of the source.
 const CELL: f32 = 4.0;
 const REACH: f32 = 16.0;
+/// Luma Key's reach: the rim of lettering can be much wider than a screen's edge.
+const LUMA_REACH: f32 = 64.0;
 
 /// Color Key with Remove Fringe. The first matte measures the distance to the picked colour in
 /// chroma; a white, black or grey pick has none, so brightness counts for it instead.
@@ -27,22 +32,50 @@ pub(crate) fn color_key(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     let tol = f(e, "tolerance", cx) / 255.0 * 0.6 + 0.01;
     let luma_weight = 0.15 + 0.85 * (1.0 - smoothstep(0.05, 0.20, key[1].hypot(key[2])));
     let table = encode_table();
-    let look = Look { backing: [kc[0], kc[1], kc[2]].map(srgb_to_linear), tol, thin: f(e, "thin", cx), feather: f(e, "feather", cx), px_scale: cx.px_scale };
-    solve(img, &look, |c| {
+    let backing = [kc[0], kc[1], kc[2]].map(srgb_to_linear);
+    let look = Look { backing, tol, reach: REACH, thin: f(e, "thin", cx), feather: f(e, "feather", cx), px_scale: cx.px_scale };
+    let first = |c: [f32; 3]| {
         let v = c.map(|v| encode(table, v));
         let ycc = rgb_to_ycbcr(v[0], v[1], v[2], Matrix::Bt709);
         // not `hypot`, which is many times slower and guards against overflows these values never near
         let d = ((ycc[1] - key[1]).powi(2) + (ycc[2] - key[2]).powi(2)).sqrt() + (ycc[0] - key[0]).abs() * luma_weight;
         (((d - tol) / 0.01).clamp(0.0, 1.0), d)
-    });
+    };
+    solve(img, &look, first, |c| c, |c| c);
+}
+
+/// Luma Key with Remove Fringe. The first matte is the key's own ramp from Cutoff to Threshold on
+/// display luma, mirrored by Key Out Brights; what is removed is taken to be black, or white.
+pub(crate) fn luma_key(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
+    let th = f(e, "threshold", cx) / 100.0;
+    let cut = f(e, "cutoff", cx) / 100.0;
+    let invert = b(e, "invert");
+    let table = encode_table();
+    let backing = [if invert { 1.0 } else { 0.0 }; 3];
+    let look = Look { backing, tol: cut.max(0.02), reach: LUMA_REACH, thin: 0.0, feather: 0.0, px_scale: cx.px_scale };
+    let first = |c: [f32; 3]| {
+        let l = encode(table, luma709(c[0], c[1], c[2]).max(0.0));
+        let l = if invert { 1.0 - l } else { l };
+        let a = if l <= cut {
+            0.0
+        } else if l >= th.max(cut + 1e-3) {
+            1.0
+        } else {
+            (l - cut) / (th - cut).max(1e-3)
+        };
+        (a, l.max(0.0))
+    };
+    solve(img, &look, first, |c| c.map(|v| encode(table, v)), |c| c.map(srgb_to_linear));
 }
 
 /// What a key asks of the solve beyond its first matte.
 struct Look {
-    /// The colour taken to be behind where nothing near was surely removed, in linear light.
+    /// The colour taken to be behind where nothing near was surely removed, in the values solved in.
     backing: [f32; 3],
     /// The distance up to which the first matte removes.
     tol: f32,
+    /// How far from the other side a colour still reaches, in pixels of the source.
+    reach: f32,
     thin: f32,
     feather: f32,
     px_scale: f32,
@@ -226,7 +259,15 @@ fn edge_cells(near: &Field) -> Vec<bool> {
         .collect()
 }
 
-fn solve(img: &mut Image, look: &Look, first: impl Fn([f32; 3]) -> (f32, f32) + Sync) {
+/// `first` gives a pixel's first matte and its distance from what is removed, from its colour in
+/// linear light; `into` and `out` turn that colour into the values the edge is solved in, and back.
+fn solve(
+    img: &mut Image,
+    look: &Look,
+    first: impl Fn([f32; 3]) -> (f32, f32) + Sync,
+    into: impl Fn([f32; 3]) -> [f32; 3] + Sync,
+    out: impl Fn([f32; 3]) -> [f32; 3] + Sync,
+) {
     let (w, h) = (img.w, img.h);
     if w == 0 || h == 0 {
         return;
@@ -246,15 +287,15 @@ fn solve(img: &mut Image, look: &Look, first: impl Fn([f32; 3]) -> (f32, f32) + 
             let (stays, goes) = &mut cells[i % w / cell];
             if a >= 1.0 {
                 // the colours farthest from the key say best what stays
-                stays.add(c, d.min(4.0).powi(4));
+                stays.add(into(c), d.min(4.0).powi(4));
             } else if a <= 0.0 {
-                goes.add(c, (1.0 - d / look.tol).max(0.02).powi(2));
+                goes.add(into(c), (1.0 - d / look.tol).max(0.02).powi(2));
             }
         }
     });
 
     let sigma = 0.2 * look.feather.max(0.0) * px_scale;
-    let reach = (REACH * px_scale).max(3.0 * sigma) / cell as f32 + 1.0;
+    let reach = (look.reach * px_scale).max(3.0 * sigma) / cell as f32 + 1.0;
     let mut near_solid: Vec<f32> = cells.iter().map(|c| f32::from(c.0.count > 0.0)).collect();
     let mut near_removed: Vec<f32> = cells.iter().map(|c| f32::from(c.1.count > 0.0)).collect();
     rayon::join(|| spread(&mut near_solid, cw, ch, reach), || spread(&mut near_removed, cw, ch, reach));
@@ -271,7 +312,7 @@ fn solve(img: &mut Image, look: &Look, first: impl Fn([f32; 3]) -> (f32, f32) + 
     let per_cell = 1.0 / cell as f32;
     // the coverage of one pixel; its colour is rewritten, its own coverage left as it was
     let pixel = |x: usize, y: usize, p: &mut [f32], m: f32| -> f32 {
-        let Some(v) = straight(p) else { return m };
+        let Some(linear) = straight(p) else { return m };
         let (gx, gy) = ((x as f32 + 0.5) * per_cell - 0.5, (y as f32 + 0.5) * per_cell - 0.5);
         let n = near.at(gx, gy);
         let band = (n[0].min(n[1]) * 2.0).min(1.0);
@@ -279,6 +320,7 @@ fn solve(img: &mut Image, look: &Look, first: impl Fn([f32; 3]) -> (f32, f32) + 
         if band <= 0.0 && (m >= 1.0 || (m <= 0.0 && !post)) {
             return m;
         }
+        let v = into(linear);
         let back = goes.at(gx, gy);
         let back = if back[3] > 0.0 { [back[0], back[1], back[2]] } else { look.backing };
         let front = stays.at(gx, gy);
@@ -309,6 +351,7 @@ fn solve(img: &mut Image, look: &Look, first: impl Fn([f32; 3]) -> (f32, f32) + 
                 u + (front[k] - u) * lean
             })
         };
+        let colour = out(colour);
         for k in 0..3 {
             p[k] = colour[k] * p[3];
         }

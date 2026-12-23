@@ -184,11 +184,11 @@ pub(crate) fn selected_clips(app: &FilmcraftApp) -> Vec<(ClipId, TrackItem, Trac
         .collect();
     let Some(&(clip, it, kind)) = picked.iter().find(|p| p.2 == TrackKind::Video).or(picked.first()) else { return Vec::new() };
     let mut selected = it.clone();
-    // Show the new controls on old gradients and Color Keys without rewriting the saved clip, at
+    // Show the new controls on old gradients, Color Keys and Luma Keys without rewriting the saved clip, at
     // the value each plays without the field. The first edit stores the parameter through
     // effects.setParam or toggleAnimation.
     for e in &mut selected.effects {
-        if matches!(e.effect.as_str(), "vr_color_gradients" | "color_key")
+        if matches!(e.effect.as_str(), "vr_color_gradients" | "color_key" | "luma_key")
             && let Some(def) = e.def()
         {
             for pd in &def.params {
