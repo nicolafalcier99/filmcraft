@@ -210,23 +210,20 @@ fn collect(d: &mut Driver, screen: &str, seen: &mut BTreeMap<String, Seen>) {
     }
 }
 
-/// The cross that empties a search field, buttons of the update window and of the offer of unsaved work after a crash, the
-/// links of About FilmCraft, the sliders of the color editor and the Lightness sliders beside the color wheels, by name:
-/// craft-libs draws them with no key and no command, so the app has nothing to look an explanation up with and they show
-/// none. The names of the people in the credits of About FilmCraft are such links too; they change with every build, so
-/// [`about`] shows the credits without them.
+/// The cross that empties a search field, buttons of the update window, the links of About FilmCraft, the sliders of the
+/// color editor and the Lightness sliders beside the color wheels, by name: craft-libs draws them with no key and no
+/// command, so the app has nothing to look an explanation up with and they show none. The names of the people in the
+/// credits of About FilmCraft are such links too; they change with every build, so [`about`] shows the credits without
+/// them.
 const NO_KEY_YET: &[&str] = &[
     "(no key) Brightness",
     "(no key) Check Again",
     "(no key) Clear",
     "(no key) Color model: HSB",
-    "(no key) Discard",
     "(no key) FilmCraft on getartcraft.com",
     "(no key) Hue",
     "(no key) Join the ArtCraft Discord",
     "(no key) Lightness",
-    "(no key) Not Now",
-    "(no key) Recover",
     "(no key) Report an issue",
     "(no key) Restart to Update",
     "(no key) Saturation",
@@ -383,6 +380,7 @@ const DESTRUCTIVE: &[&str] = &[
     "markerProperties.delete",
     "pasteAttributes.ok",
     "presetManager.ok",
+    "recovery.discard",
     "removeAttributes.ok",
     "replaceFonts.ok",
     "replaceFromFolder.ok",
@@ -506,6 +504,9 @@ const REACHED: &[&str] = &[
     "plugins.filmcraft.fade-in-out.apply",
     "presetManager.item.Apple ProRes 422 LT.mark",
     "presetManager.ok",
+    "recovery.discard",
+    "recovery.later",
+    "recovery.recover",
     "program.transport.markers.markIn",
     "projectDialog.cardSize",
     "projectDialog.grid",

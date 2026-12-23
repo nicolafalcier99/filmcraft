@@ -366,6 +366,11 @@ fn dialogs(key: &str) -> Option<Explain> {
         "guides.save.ok" => {
             Explain::new(tl!("Saves the guide lines on the monitor under this name. A saved set with the same name is replaced without asking."))
         }
+        "recovery.discard" => {
+            Explain::new(tl!("Deletes the saved copy of this unsaved work right away. FilmCraft does not ask again, and it cannot be brought back."))
+        }
+        "recovery.later" => Explain::new(tl!("Closes this window and keeps the unsaved work. FilmCraft offers it again the next time it starts.")),
+        "recovery.recover" => Explain::new(tl!("Opens the saved copy of this work, so you can go on and save it as a project.")),
         "voiceover.discard" => Explain::new(tl!("Stops the recording, throws it away and closes this window. The recording cannot be brought back.")),
         "voiceover.source" => Explain::new(tl!("Chooses the microphone or other sound input your voice is recorded from.")),
         "voiceover.input" => Explain::new(tl!("Chooses which channel of that sound input is recorded.")),
