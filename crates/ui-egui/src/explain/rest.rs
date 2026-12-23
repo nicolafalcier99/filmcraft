@@ -1110,7 +1110,9 @@ fn settings(key: &str) -> Option<Explain> {
         "settings.audio.largeVolumeAdjustment" => Explain::new(tl!("How many dB the volume changes with the large volume step.")),
         "settings.audio.scrubAudio" => Explain::new(tl!("Plays short bits of sound while you drag through the video.")),
         "settings.audio.timeUnitsInSource" => Explain::new(tl!("Shows times in the Source monitor in fine sound units instead of frames.")),
-        "settings.audio.maintainPitchShuttling" => Explain::new(tl!("Keeps voices at normal height when you play faster or slower.")),
+        "settings.audio.maintainPitchShuttling" => {
+            Explain::new(tl!("Keeps voices at normal height when you play forward faster or slower, also in the Source monitor. It does nothing backward."))
+        }
         "settings.audio.linearKeyframeThinning" => Explain::new(tl!("When recording volume moves, drops points that lie on a straight line anyway.")),
         "settings.audio.minimumTimeIntervalThinning" => Explain::new(tl!("When recording volume moves, keeps points at least a set time apart.")),
         "settings.audioHardware.deviceClass" => Explain::new(tl!("Chooses the sound system of your computer that FilmCraft uses.")),
@@ -1186,15 +1188,18 @@ fn settings(key: &str) -> Option<Explain> {
         "settings.playback.enableTransmit" => Explain::new(tl!("Sending video to an external screen is not available yet.")),
         "settings.timeline.autoScroll" => Explain::new(tl!("Chooses how the timeline follows the current time while playing.")),
         "settings.timeline.mouseScrolling" => Explain::new(tl!("Chooses whether the mouse wheel moves the timeline sideways or up and down.")),
-        "settings.timeline.videoTransitionUnit" | "settings.timeline.audioTransitionUnit" | "settings.timeline.stillImageUnit" => {
+        "settings.timeline.videoTransitionUnit" | "settings.timeline.stillImageUnit" => {
             Explain::new(tl!("Chooses whether this default length is counted in frames or seconds."))
         }
+        "settings.timeline.audioTransitionUnit" => Explain::new(tl!(
+            "Chooses frames or seconds for this default length. While Edit Audio Between Frames is on, seconds are not rounded to whole frames."
+        )),
         "settings.timeline.showEffectControls" => Explain::new(tl!("Opens the Effect Controls panel when you click a clip or transition.")),
         "settings.timeline.hideKeyframes" => Explain::new(tl!("Chooses how far you can zoom out before the keyframe points on clips are hidden.")),
         "settings.timeline.motionBlurOnKeyframes" => Explain::new(tl!("Clips you animate get motion blur, a smear that makes movement look natural.")),
-        "settings.timeline.rippleDeleteClipUnderPlayhead" => {
-            Explain::new(tl!("With nothing selected, Ripple Delete removes the clip at the current time and closes the gap."))
-        }
+        "settings.timeline.rippleDeleteClipUnderPlayhead" => Explain::new(tl!(
+            "With nothing selected, the Ripple Delete keys remove the clip at the current time on a targeted (chosen) track and close the gap."
+        )),
         "settings.timeline.snapPlayhead" => Explain::new(tl!("With Snap on, the current time line jumps to cuts and markers when dragged.")),
         "settings.timeline.returnToBeginning" => Explain::new(tl!("Pressing Play at the end starts again from the beginning.")),
         "settings.timeline.playAfterRendering" => Explain::new(tl!("Starts playing when preview rendering finishes.")),
@@ -1252,6 +1257,9 @@ fn more_buttons(key: &str) -> Option<Explain> {
         "replaceFonts.to" => Explain::new(tl!("Chooses the new font that takes the place of the one on the left.")),
         "sequenceSettings.width" => Explain::new(tl!("How wide the picture of the sequence is, in pixels (picture dots).")),
         "sequenceSettings.height" => Explain::new(tl!("How high the picture of the sequence is, in pixels (picture dots).")),
+        "transitionDuration.value" => {
+            Explain::new(tl!("How long the transition lasts. For sound it counts audio samples, not frames, while Edit Audio Between Frames is on."))
+        }
         "tts.pace.field" => Explain::new(tl!("How fast the voice speaks, as a number. 1 is normal.")),
         k if like("panel.tab.*.strip.more", k) => Explain::new(tl!("Lists the tabs of this group. Click a name there to show that panel.")),
         "shortcuts.filter" => Explain::new(tl!("Chooses which commands the list shows, for example only the ones you changed or that clash.")),
@@ -1314,7 +1322,9 @@ fn more_buttons(key: &str) -> Option<Explain> {
         "settings.playback.linedScriptPrerollSeconds" => {
             Explain::new(tl!("How many seconds play before a marked line when you jump to it from the Script panel."))
         }
-        "settings.playback.stepManyFrames" => Explain::new(tl!("How many frames the playhead jumps with Shift and the Left or Right arrow key.")),
+        "settings.playback.stepManyFrames" => {
+            Explain::new(tl!("How many frames Shift with the Left or Right arrow key jumps: in the sequence, or in the Source monitor after you click there."))
+        }
         "settings.timeline.videoTransitionDuration" => Explain::new(tl!("How long a new picture transition (the change between two clips) is.")),
         "settings.timeline.audioTransitionDuration" => Explain::new(tl!("How long a new sound transition (the change between two clips) is.")),
         "settings.timeline.stillImageDuration" => Explain::new(tl!("How long a still picture is when you put it on the Timeline.")),

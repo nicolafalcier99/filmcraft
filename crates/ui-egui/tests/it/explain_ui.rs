@@ -389,6 +389,7 @@ const REACHED: &[&str] = &[
     "graphics.prop.corner_radius",
     "graphics.prop.tracking",
     "graphics.roll.mode",
+    "graphics.textProperties.ligatures",
     "guides.save.ok",
     "history.deleteRedoable.ok",
     "home.link.discord",
@@ -434,6 +435,7 @@ const REACHED: &[&str] = &[
     "text.transcript.generate",
     "timeline.track.V1.locked",
     "tools.Selection",
+    "transitionDuration.value",
     "tts.save",
     "voiceover.countdown",
     "voiceover.discard",
@@ -548,6 +550,25 @@ fn a_title(seen: &mut Buttons) {
             collect(&mut d, &format!("a title, layers {layers:?}, {panel}"), seen);
         }
     }
+    d.app().session.state.graphic_layers = vec![0];
+    d.ok("ui.panel.show", json!({"panel": "Properties"}));
+    d.frames(3);
+    d.click("graphics.textProperties");
+    collect(&mut d, "Text Properties", seen);
+}
+
+/// Set Transition Duration, which a double-click on a transition opens.
+fn a_transition(seen: &mut Buttons) {
+    // steps short enough for the two clicks to count as a double-click
+    let mut d = filled_at(builder().with_size(egui::vec2(2200.0, 1400.0)).with_step_dt(1.0 / 60.0));
+    let session = &d.app().session;
+    let sequence = session.project.sequence(session.state.active_sequence.expect("an open sequence")).expect("the sequence");
+    let mut transitions = sequence.video_tracks.iter().flat_map(|track| &track.transitions);
+    let id = transitions.find(|t| t.from.is_some() && t.to.is_some()).expect("a transition in the demo").id.0;
+    let [x, y, w, h] = d.expect_rect(&format!("timeline.transition.{id}"));
+    d.ok("ui.click", json!({"x": x + w / 2.0, "y": y + h / 2.0, "count": 2}));
+    d.wait_for("transitionDuration.value");
+    collect(&mut d, "Set Transition Duration", seen);
 }
 
 /// A sound clip of each audio type, and its effects in Effect Controls and in their own window.
@@ -981,7 +1002,7 @@ fn screens(seen: &mut Buttons) -> BTreeSet<String> {
 fn every_button_has_an_explanation() {
     let mut seen = Buttons::new();
     let not_opened = screens(&mut seen);
-    for scene in [a_title, a_sound_clip, captions, a_voice_over, cameras, questions, updates, a_marker] {
+    for scene in [a_title, a_transition, a_sound_clip, captions, a_voice_over, cameras, questions, updates, a_marker] {
         scene(&mut seen);
     }
     // the windows that open from a panel, a right-click or a state of the app, not from the menu

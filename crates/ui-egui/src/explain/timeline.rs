@@ -59,7 +59,7 @@ fn toolbar(key: &str) -> Option<Explain> {
         "timeline.settings.minimizeAll" => Explain::new(tl!("Makes all video and audio tracks as short as possible.")),
         "timeline.mix.volume" => Explain::new(tl!("Sets the volume of the whole sequence in dB (decibels, a unit of loudness). Type a number or drag.")),
         key if like("timeline.clip.*.volume", key) => Explain::new(tl!(
-            "Drag up or down to change this clip's volume. Shift moves the selected audio clips together. With the Pen tool, a click adds a point."
+            "Drag the line to change this clip's volume, with Shift for all selected audio clips. Drag a point to move it. Shift-click selects more. The Pen adds points."
         )),
         key if like("timeline.track.*.lane", key) => Explain::new(tl!(
             "Drag up or down to change this track setting. With the Pen tool, a click adds a keyframe (a saved value), so it can change over time."
@@ -118,11 +118,11 @@ fn headers(key: &str) -> Option<Explain> {
         }),
         key if like("timeline.track.*.syncLock", key) => Explain::new(if cfg!(target_os = "macos") {
             tl!(
-                "When on, this track's clips move along when an edit adds or removes time elsewhere. Shift-click: all of this type. Cmd-click two: also all between."
+                "When on, later clips on this track move along when an edit adds or removes time elsewhere. Shift-click: all of this type. Cmd-click two: also all between."
             )
         } else {
             tl!(
-                "When on, this track's clips move along when an edit adds or removes time elsewhere. Shift-click: all of this type. Ctrl-click two: also all between."
+                "When on, later clips on this track move along when an edit adds or removes time elsewhere. Shift-click: all of this type. Ctrl-click two: also all between."
             )
         }),
         key if like("timeline.track.*.target", key) => Explain::new(if cfg!(target_os = "macos") {

@@ -10,9 +10,9 @@ pub(super) fn explain(key: &str) -> Option<Explain> {
 /// The row under a monitor's picture, the Reference and comparison views, and the Source volume and drag buttons.
 fn controls(key: &str) -> Option<Explain> {
     Some(match key {
-        "program.zoom" | "source.zoom" => {
-            Explain::new(tl!("Sets how large the picture is shown. Fit shows all of it. A click of the mouse wheel here also sets Fit."))
-        }
+        "program.zoom" | "source.zoom" => Explain::new(tl!(
+            "Sets how large the picture is. Fit, or a mouse wheel click here, shows all of it, centered. Hold the wheel on the picture and drag to move it."
+        )),
         "program.resolution" | "source.resolution" => {
             Explain::new(tl!("Sets how sharp the picture is while playing. A lower value plays more smoothly on a slow computer. Export is not changed."))
         }
@@ -51,9 +51,9 @@ fn controls(key: &str) -> Option<Explain> {
         "program.compare.next" => Explain::new(tl!("Moves the reference picture, the one you compare with, one frame forward.")),
         "program.compare.set" => Explain::new(tl!("Makes the frame at the current time the reference picture to compare with.")),
 
-        "source.volume" => {
-            Explain::new(tl!("Drag to set how loud clips play in the Source monitor. For listening only. A click of the mouse wheel sets 0 dB (unchanged)."))
-        }
+        "source.volume" => Explain::new(tl!(
+            "Sets how loud clips play here, for listening only. Drag it, or click it and press the arrow keys. A click of the mouse wheel sets 0 dB (unchanged)."
+        )),
         "source.volume.value" => {
             Explain::new(tl!("The Source monitor's volume in decibels (dB). Type a number or drag. It does not change your sequence or export."))
         }
@@ -106,11 +106,17 @@ fn transport(key: &str) -> Option<Explain> {
         "program.transport.playback.toggle" => {
             Explain::new(tl!("Plays the sequence from the current time. Click again to stop. While you trim a cut, it plays around that cut again and again."))
         }
-        "source.transport.source.playback.toggle" => Explain::new(tl!("Plays this clip from the current time. Click again to stop.")),
+        "source.transport.source.playback.toggle" => Explain::new(tl!(
+            "Plays this clip from the current time. Click again to stop. After a click in this monitor, the playback keys (J, K, L by default) control this clip."
+        )),
         "program.transport.playhead.stepBack" => Explain::new(tl!("Moves the current time of the sequence one frame (one still picture) back.")),
         "program.transport.playhead.stepForward" => Explain::new(tl!("Moves the current time of the sequence one frame (one still picture) forward.")),
-        "source.transport.src.stepBack" => Explain::new(tl!("Moves the current time of this clip one frame (one still picture) back.")),
-        "source.transport.src.stepFwd" => Explain::new(tl!("Moves the current time of this clip one frame (one still picture) forward.")),
+        "source.transport.src.stepBack" => Explain::new(tl!(
+            "Moves the current time of this clip one frame (one still picture) back. The Left arrow key does too, after a click on the picture or sound wave."
+        )),
+        "source.transport.src.stepFwd" => Explain::new(tl!(
+            "Moves the current time of this clip one frame (one still picture) forward. The Right arrow key does too, after a click on the picture or sound wave."
+        )),
         "program.transport.playhead.prevEdit" => Explain::new(tl!("Jumps back to the previous cut or clip edge on the targeted (chosen) tracks.")),
         "program.transport.playhead.nextEdit" => Explain::new(tl!("Jumps forward to the next cut or clip edge on the targeted (chosen) tracks.")),
         "program.transport.sequence.lift" => Explain::new(tl!(

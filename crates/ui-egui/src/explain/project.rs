@@ -120,13 +120,19 @@ fn tool(key: &str) -> Option<Explain> {
         "tools.Rolling" => Explain::new(tl!("Drag a cut to move it: one clip gets longer and the next shorter. The total length stays. Hold for more tools.")),
         "tools.RateStretch" => Explain::new(tl!("Drag a clip's end to change its speed, so the same footage fills the new length. Hold for more tools.")),
         "tools.Remix" => Explain::new(tl!("Drag the end of a music clip to rearrange the music so it fits the new length. Hold for more tools.")),
-        "tools.Razor" => Explain::new(tl!("Click a clip to cut it in two there. Shift-click cuts all tracks, unless you changed that key.")),
+        "tools.Razor" => Explain::new(tl!(
+            "Click a clip to cut it in two at the line. Shift-click anywhere in the tracks cuts all unlocked ones there, captions too, unless you changed that key."
+        )),
         "tools.Slip" => Explain::new(tl!("Drag a clip to show an earlier or later part of its footage. Its place and length stay. Hold for more tools.")),
         "tools.Slide" => Explain::new(tl!("Drag a clip left or right. The clips next to it get shorter or longer to make room. Hold for more tools.")),
-        "tools.Pen" => Explain::new(tl!("Draws a shape in the Program monitor, or adds keyframes (points that change a value) on a clip's line.")),
+        "tools.Pen" => Explain::new(tl!(
+            "Draws a shape in the Program monitor. In the Timeline, click a clip's line to add a keyframe (a point that sets a value), or drag a box to select some."
+        )),
         "tools.Rectangle" => Explain::new(tl!("Drag on the picture in the Program monitor to draw a rectangle. Hold for more tools.")),
         "tools.Ellipse" => Explain::new(tl!("Drag on the picture in the Program monitor to draw an oval. Hold for more tools.")),
-        "tools.Hand" => Explain::new(tl!("Drag to move your view of the timeline or picture. The edit does not change. Hold for more tools.")),
+        "tools.Hand" => Explain::new(tl!(
+            "Drag to move your view of the timeline or of a monitor's picture. Fit centers the picture again. The edit does not change. Hold for more tools."
+        )),
         "tools.Zoom" => {
             Explain::new(tl!("Click in the Timeline to see it larger. Alt or Option-click shows more of it, unless you changed that key. Hold for more tools."))
         }
