@@ -269,6 +269,18 @@ fn a_sequence_stays_open_while_a_take_records_in_it() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A take left over from a project that was replaced cannot be placed, so it holds no sequence of the new one open.
+#[test]
+fn a_take_of_another_project_does_not_hold_a_sequence_open() {
+    let (mut s, rt, _) = demo();
+    s.execute("audio.voiceover.start", json!({"track": rt, "time": sec(0.0)})).unwrap();
+    let recorded_in = s.voiceover.rec.as_ref().map(|r| r.seq);
+    s.execute("file.openDemoProject", json!({"force": true})).unwrap();
+    assert!(s.voiceover.capturing());
+    assert_eq!(s.state.active_sequence, recorded_in, "premise: the new project has a sequence with the same id");
+    s.execute("sequence.close", json!({})).unwrap();
+}
+
 #[test]
 fn cue_times_count_down_whole_seconds() {
     let t = |x: f64| Tick(sec(x));

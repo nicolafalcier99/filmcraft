@@ -3588,7 +3588,7 @@ fn build() -> Vec<CommandSpec> {
         cmd!("sequence.close", "Close Sequence", [], None, r#"{"item":id?}"#, has_seq, |s, p| {
             let id = item_p(p, "item").or(s.state.active_sequence).ok_or(EngineError::NoSequence)?;
             // a take ends at its sequence's playhead, which a closed one has not: what was said would be lost
-            if s.voiceover.capturing() && s.voiceover.rec.as_ref().is_some_and(|rec| rec.seq == id) {
+            if s.voiceover.capturing() && s.voiceover.rec.as_ref().is_some_and(|rec| rec.seq == id && rec.epoch == s.document_epoch) {
                 return Err(EngineError::Other("A voice-over is recording: stop the take first.".into()));
             }
             s.state.open_sequences.retain(|x| *x != id);
