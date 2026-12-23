@@ -277,6 +277,15 @@ fn picture_canvas(app: &mut FilmcraftApp, ui: &mut egui::Ui, picture: PicturePas
     let mut navigation = NavigationOptions::default();
     navigation.wheel = WheelScheme::Zoom;
     navigation.modifier_wheel_zooms = which == Which::Source;
+    // A picture smaller than its room stands in the centre, except where a hand drags it; there it stays until Fit or a
+    // chosen magnification centres it again. The drag stops where a part of the picture is still in view.
+    let dragging = !force_fit && {
+        let hand = app.ui.tool == crate::state::Tool::Hand;
+        let held_down = |i: &egui::InputState, button| i.pointer.button_down(button) || i.pointer.button_released(button);
+        ctx.input(|i| held_down(i, egui::PointerButton::Middle) || hand && held_down(i, egui::PointerButton::Primary))
+    };
+    let moved = !force_fit && !held.is_fit() && mv.pan != [0.0, 0.0] && runtime(app, which).moved;
+    navigation.overscroll = dragging || moved;
     let mut zero = Point::ZERO;
     let rulers = (mv.show_rulers && !reference && !cinema).then(|| {
         // The monitors' rulers count from the frame's corner, as production's did: no zero point to drag.
@@ -349,7 +358,11 @@ fn picture_canvas(app: &mut FilmcraftApp, ui: &mut egui::Ui, picture: PicturePas
                         }
                         crate::panels::masks::pen_holds_deletes(app, ui.ctx(), pass.id);
                     } else if app.ui.tool == crate::state::Tool::Hand {
-                        let tool = runtime_mut(app, which).hand_tool.get_or_insert_with(|| HandTool::new(navigation));
+                        let tool = runtime_mut(app, which).hand_tool.get_or_insert_with(|| {
+                            let mut navigation = navigation;
+                            navigation.overscroll = true;
+                            HandTool::new(navigation)
+                        });
                         hosted = Some(ToolHost::new().run(ui, &pass, tool));
                     } else if which == Which::Source {
                         let response = ToolHost::new().run(ui, &pass, &mut runtime_mut(app, which).drag_tool);
@@ -459,10 +472,13 @@ fn picture_canvas(app: &mut FilmcraftApp, ui: &mut egui::Ui, picture: PicturePas
             monitor_view::view_mut(app, which).guides = monitor_view::app_guides(&guides);
         }
         if !force_fit {
+            let centre = held.view().center;
             if let Some(view) = hosted.and_then(|response| response.view).or(output.view) {
                 held = held.took(view);
             }
-            runtime_mut(app, which).view = held;
+            let runtime = runtime_mut(app, which);
+            runtime.moved = !held.is_fit() && (moved || dragging && held.view().center != centre);
+            runtime.view = held;
             let view = held.view();
             let pan = view.map_vec(doc.center() - view.center);
             let saved = monitor_view::view_mut(app, which);
