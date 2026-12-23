@@ -265,8 +265,8 @@ impl EffectWaves {
             ctx.request_repaint_after(Duration::from_secs_f64(left));
             return shown;
         }
-        // No source: try again on a later pass.
-        if !nested && app.session.source(it.item).is_none() {
+        // No source, or its file is still being opened for the waveform: try again on a later pass.
+        if !nested && !(app.session.media.is_open(project, it.item) && app.session.source(it.item).is_some()) {
             return shown;
         }
         (watch.sent, watch.failed, watch.recoveries) = (Some(key), false, recoveries);

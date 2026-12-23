@@ -157,7 +157,8 @@ impl SampleCache {
                     provider.link_failure().is_none().then_some(channels)
                 }));
             }
-            let src = app.session.source(item)?;
+            // a file not open yet is being opened for the waveform: no pass waits for it
+            let src = app.session.media.is_open(project, item).then(|| app.session.source(item))??;
             Some(Box::new(move || {
                 let channels = src.audio_stream(stream, start, FRAMES, rate).ok()?.channels;
                 Some(match picked {

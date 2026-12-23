@@ -18,7 +18,7 @@
 use std::path::{Path, PathBuf};
 
 use filmcraft_media::SharedSource;
-use filmcraft_project::{FileStamp, ItemId, MediaIdentity, MediaRef};
+use filmcraft_project::{FileRecord, FileStamp, ItemId, MediaIdentity, MediaRef};
 use serde::{Deserialize, Serialize};
 
 use crate::transcript_cache::{read_entry, write_entry};
@@ -86,8 +86,23 @@ impl Session {
     /// whose sound is not read from its own original file (a generator, a nested sequence, offline
     /// media, one that plays a proxy, or a linked composition). `source` is the item's source the sound is read from.
     pub fn peak_request(&self, item: ItemId, stream: usize, source: &SharedSource) -> Option<Request> {
+        let (root, _, _) = self.project.resolve_media(item)?;
+        // the pool's record of the file it opened; a source an import or a link put in the pool comes with the item's
+        // record of its read
+        let opened = self.media.opened_read(root, source)?;
+        self.peak_request_as(item, stream, opened.as_ref().filter(|read| read.stamp.is_some()))
+    }
+
+    /// [`Self::peak_request`] of a file that is not open yet, by the item's record of its last read: what the cache holds
+    /// for it can show while the file still opens.
+    pub fn peak_request_unopened(&self, item: ItemId, stream: usize) -> Option<Request> {
+        self.peak_request_as(item, stream, None)
+    }
+
+    /// The request for the file as `opened`, else as the item's record says it was read. It opens nothing.
+    fn peak_request_as(&self, item: ItemId, stream: usize, opened: Option<&FileRecord>) -> Option<Request> {
         let cache = self.media_cache_dir()?;
-        let (root, media, _) = self.project.resolve_media(item)?;
+        let (_, media, _) = self.project.resolve_media(item)?;
         let MediaRef::File { path } = &media.media else { return None };
         // a Craft Link file stays as it is when the composition it names is saved: nothing kept by
         // the file's own stamp and identity could be told from the sound before the save
@@ -98,10 +113,7 @@ impl Session {
             return None;
         }
         let path = self.media.audio_source_path(&self.project, item, &*self.services)?;
-        // the pool's record of the file it opened; a source an import or a link put in the pool comes with the item's
-        // record of its read
-        let opened = self.media.opened_read(root, source)?;
-        let read = opened.as_ref().filter(|read| read.stamp.is_some()).or(media.last_read.as_ref())?;
+        let read = opened.or(media.last_read.as_ref())?;
         let (read_as, identity) = (read.stamp?, read.identity?);
         Some(Request { cache, path, read_as, identity, stream, duration: media.duration().0, channels: Vec::new() })
     }
