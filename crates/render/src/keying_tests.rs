@@ -577,6 +577,30 @@ fn a_key_that_is_off_or_comes_later_does_not_make_transparency_removed_screen() 
     }
 }
 
+#[test]
+fn ultra_key_spill_suppression_lifts_no_colour_above_white() {
+    for subject in [[1.0, 1.0, 0.0], [0.0, 1.0, 1.0]] {
+        let beside = |x: usize, _: usize| (if x < 160 { [0.0, 1.0, 0.0] } else { subject }, 1.0);
+        let key = |spill: f64| {
+            let params = [
+                ("key_color", colour([0.0, 1.0, 0.0])),
+                ("setting", ParamValue::Choice(3)),
+                ("spill", fl(spill)),
+                ("range", fl(100.0)),
+                ("desaturate", fl(0.0)),
+                ("spill_luma", fl(100.0)),
+                ("soften", fl(20.0)),
+                ("output", ParamValue::Choice(2)),
+            ];
+            render_top(&beside, ("ultra_key", &params))
+        };
+        let (kept, suppressed) = (key(0.0), key(100.0));
+        assert!(worst(&kept, &suppressed, |x, _| x >= 160) > 20.0, "{subject:?} has spill to suppress");
+        let most = suppressed.px.iter().fold(0.0f32, |a, v| a.max(*v));
+        assert!(most <= 1.0001, "{subject:?}: {most} of white");
+    }
+}
+
 /// Ultra Key at its default setting on a picture of `w`×`h` pixels that shows a `scale` of its clip's:
 /// the source colours, the matte, and the colour each pixel keeps.
 fn keyed_alone(w: usize, h: usize, scale: f32, picture: &(dyn Fn(usize, usize) -> [f32; 3] + Sync)) -> (Image, Image, Image) {

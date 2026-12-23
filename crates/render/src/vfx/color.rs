@@ -260,12 +260,14 @@ pub fn ultra_key(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
             let limit = o1.max(o2) * (1.0 - range) + (o1 + o2) * 0.5 * range;
             let excess = (v[dom] - limit).max(0.0);
             if excess > 0.0 && weight > 0.0 {
+                // Luma gives back brightness, and no channel more than white or what the footage had
+                let top = v[0].max(v[1]).max(v[2]).max(1.0);
                 let l0 = luma(v);
                 v[dom] -= excess * spill * weight;
                 let lm = luma(v);
                 v = v.map(|q| lm + (q - lm) * (1.0 - desat * weight * (excess * 4.0).min(1.0)));
                 let comp = (l0 - lm) * sluma;
-                v = v.map(|q| q + comp);
+                v = v.map(|q| (q + comp).min(top));
             }
             let l = if cc {
                 let mut h = rgb_to_hsl(v[0].clamp(0.0, 1.0), v[1].clamp(0.0, 1.0), v[2].clamp(0.0, 1.0));
