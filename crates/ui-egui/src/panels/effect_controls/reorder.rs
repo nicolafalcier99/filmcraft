@@ -135,7 +135,7 @@ fn landing_line(ui: &egui::Ui, left: f32, list: f32, y: f32) {
     use craft::ui::style::StyleCx;
     let env = Env::of(ui);
     let sx = StyleCx::of_env(ui.ctx(), &env);
-    let stroke = egui::Stroke::new(sx.tokens.stroke.heavy, sx.color(sx.tokens.color.accent.solid).egui());
+    let stroke = egui::Stroke::new(sx.tokens.stroke.heavy, sx.color(sx.tokens.color.line.drop).egui());
     ui.painter().hline(left..=left + list, y, stroke);
 }
 
