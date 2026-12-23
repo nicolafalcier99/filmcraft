@@ -198,3 +198,41 @@ fn a_track_added_between_others_changes_nothing_in_the_kept_setup() {
         assert_eq!((fresh.video_targeted, fresh.video_dest, fresh.video_tracks), (vec![0, 2], Some(2), Some(3)), "{after}");
     }
 }
+
+/// A switch pressed while a track is gone does not lose what was set on it.
+#[test]
+fn a_switch_between_a_deletion_and_its_undo_leaves_the_deleted_track_as_it_was() {
+    for delete in [("sequence.deleteTrack", json!({"track": "V3"})), ("sequence.deleteTracks", json!({"video": "V3"}))] {
+        for switch in ["timeline.setTargeting", "timeline.toggleTargetA3"] {
+            let mut s = three_tracks();
+            s.execute("timeline.setTargeting", json!({"track": "V3", "sourcePatch": true})).unwrap();
+            let third = video_ids(&s)[2];
+            s.execute(delete.0, delete.1.clone()).unwrap();
+            // the patch shows on V1 meanwhile
+            assert_eq!(s.targeting().video_dest, Some(video_ids(&s)[0]));
+            let params = if switch == "timeline.setTargeting" { json!({"track": "A3", "targeted": false}) } else { json!({}) };
+            s.execute(switch, params).unwrap();
+            s.execute("edit.undo", json!({})).unwrap();
+            let now = s.targeting();
+            assert!(now.targeted.contains(&third), "{} {switch}: V3 is targeted again", delete.0);
+            assert_eq!(now.video_dest, Some(third), "{} {switch}: and patched", delete.0);
+        }
+    }
+    // a patch switched off where it shows is off
+    let mut s = three_tracks();
+    s.execute("timeline.setTargeting", json!({"track": "V3", "sourcePatch": true})).unwrap();
+    s.execute("sequence.deleteTrack", json!({"track": "V3"})).unwrap();
+    s.execute("timeline.setTargeting", json!({"track": "V1", "sourcePatch": false})).unwrap();
+    assert_eq!(s.targeting().video_dest, None);
+}
+
+#[test]
+fn an_added_track_is_not_remembered_as_off_after_another_switch() {
+    let mut s = three_tracks();
+    s.execute("timeline.setTargeting", json!({"track": "V2", "targeted": false})).unwrap();
+    let kept = s.chosen_targeting_setup(None).expect("the user set it");
+    s.execute("sequence.addTracks", json!({"video": 1, "audio": 0})).unwrap();
+    s.execute("timeline.setTargeting", json!({"track": "A3", "targeted": false})).unwrap();
+    let now = s.chosen_targeting_setup(Some(&kept)).expect("the user set it");
+    assert_eq!((now.video_targeted, now.video_tracks), (kept.video_targeted, kept.video_tracks));
+}

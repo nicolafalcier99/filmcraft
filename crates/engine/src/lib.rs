@@ -2041,6 +2041,12 @@ impl Session {
         }
     }
 
+    /// The targeting as it is kept, for a command that changes part of it and stores it again: unlike
+    /// [`Self::targeting`] it still names the tracks that are gone, which an undo can bring back.
+    pub(crate) fn kept_targeting(&self) -> Targeting {
+        self.state.active_sequence.and_then(|id| self.state.targeting.get(&id).cloned()).unwrap_or_else(|| self.targeting())
+    }
+
     /// The active sequence's patching and targeting by the tracks' places, or `None` while the user has not set them
     /// there: a sequence nobody touched has the default, which is not a choice to remember.
     pub fn targeting_setup(&self) -> Option<TargetingSetup> {
@@ -2088,7 +2094,8 @@ impl Session {
         })
     }
 
-    /// Notes the tracks each sequence has when its targeting changes: one added later was never the user's to switch.
+    /// Notes which tracks of each sequence are the user's to have switched: those it had when its targeting first
+    /// changed, and each one switched or patched since. One added later is not, however often another is switched.
     /// A track that goes, and a patch that follows it, are no change.
     fn note_targeting_changes(&mut self) {
         for (id, entry) in &self.state.targeting {
@@ -2099,7 +2106,14 @@ impl Session {
                         changed.targeting = entry.clone();
                     }
                 }
-                _ => {
+                Some(changed) => {
+                    let old = &changed.targeting;
+                    let switched = seq.all_tracks().map(|t| t.id).filter(|t| old.targeted.contains(t) != entry.targeted.contains(t));
+                    let patched = [(entry.video_dest, old.video_dest), (entry.audio_dest, old.audio_dest)];
+                    changed.tracks.extend(switched.chain(patched.into_iter().filter(|(new, old)| new != old).filter_map(|(new, _)| new)));
+                    changed.targeting = entry.clone();
+                }
+                None => {
                     let tracks = seq.all_tracks().map(|t| t.id).collect();
                     self.changed_targeting.insert(*id, AppliedTargeting { targeting: entry.clone(), tracks });
                 }
