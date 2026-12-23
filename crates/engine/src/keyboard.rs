@@ -325,13 +325,13 @@ fn slide_selection(s: &mut Session, frames: i64) -> Result<Value> {
 
 fn set_targeting(s: &mut Session, tg: crate::Targeting) -> Result<Value> {
     let seq = s.state.active_sequence.ok_or(EngineError::NoSequence)?;
+    let out = json!({
+        "targeted": tg.targeted.iter().map(|t| t.0).collect::<Vec<_>>(),
+        "videoDest": tg.video_dest.map(|t| t.0),
+        "audioDest": tg.audio_dest.map(|t| t.0),
+    });
     s.state.targeting.insert(seq, tg);
-    let shown = s.targeting();
-    Ok(json!({
-        "targeted": shown.targeted.iter().map(|t| t.0).collect::<Vec<_>>(),
-        "videoDest": shown.video_dest.map(|t| t.0),
-        "audioDest": shown.audio_dest.map(|t| t.0),
-    }))
+    Ok(out)
 }
 
 fn track_ids(s: &Session, kind: TrackKind) -> Vec<TrackId> {
@@ -340,7 +340,7 @@ fn track_ids(s: &Session, kind: TrackKind) -> Vec<TrackId> {
 
 fn toggle_all_targets(s: &mut Session, kind: TrackKind) -> Result<Value> {
     let ids = track_ids(s, kind);
-    let mut tg = s.kept_targeting();
+    let mut tg = s.targeting();
     if ids.iter().all(|t| tg.targeted.contains(t)) {
         tg.targeted.retain(|t| !ids.contains(t));
     } else {
@@ -355,10 +355,9 @@ fn toggle_all_targets(s: &mut Session, kind: TrackKind) -> Result<Value> {
 
 fn toggle_all_source(s: &mut Session, kind: TrackKind) -> Result<Value> {
     let first = track_ids(s, kind).first().copied();
-    let shown = s.targeting();
-    let mut tg = s.kept_targeting();
-    let (slot, shown) = if kind == TrackKind::Video { (&mut tg.video_dest, shown.video_dest) } else { (&mut tg.audio_dest, shown.audio_dest) };
-    *slot = if shown.is_some() { None } else { first };
+    let mut tg = s.targeting();
+    let slot = if kind == TrackKind::Video { &mut tg.video_dest } else { &mut tg.audio_dest };
+    *slot = if slot.is_some() { None } else { first };
     set_targeting(s, tg)
 }
 
@@ -366,7 +365,7 @@ fn toggle_target(s: &mut Session, kind: TrackKind, n: usize) -> Result<Value> {
     let t = *track_ids(s, kind)
         .get(n - 1)
         .ok_or_else(|| EngineError::Other(format!("there is no track {}{n}", if kind == TrackKind::Video { "V" } else { "A" })))?;
-    let mut tg = s.kept_targeting();
+    let mut tg = s.targeting();
     if let Some(i) = tg.targeted.iter().position(|x| *x == t) {
         tg.targeted.remove(i);
     } else {
@@ -378,7 +377,7 @@ fn toggle_target(s: &mut Session, kind: TrackKind, n: usize) -> Result<Value> {
 /// Move All Video / Audio Targets Up / Down: shift every targeted track of `kind` by one.
 fn move_targets(s: &mut Session, kind: TrackKind, up: bool) -> Result<Value> {
     let ids = track_ids(s, kind);
-    let mut tg = s.kept_targeting();
+    let mut tg = s.targeting();
     let idx: Vec<usize> = ids.iter().enumerate().filter(|(_, t)| tg.targeted.contains(t)).map(|(i, _)| i).collect();
     // visually up: video n+1, audio n-1
     let step: i64 = if (kind == TrackKind::Video) == up { 1 } else { -1 };

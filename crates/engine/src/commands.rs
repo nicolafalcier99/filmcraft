@@ -4646,8 +4646,7 @@ fn build() -> Vec<CommandSpec> {
         cmd!("timeline.setTargeting", "Track Targeting", [], None, r#"{"track":"V1"|id,"targeted":bool?,"sourcePatch":bool?}"#, has_seq, |s, p| {
             let tr = track_p(s, p, "track", "timeline.setTargeting")?.ok_or_else(|| bad("timeline.setTargeting", "need `track`"))?;
             let seq_id = s.state.active_sequence.ok_or(EngineError::NoSequence)?;
-            let shown = s.targeting();
-            let mut tg = s.kept_targeting();
+            let mut tg = s.targeting();
             let is_video = s.active_sequence().is_some_and(|q| q.video_tracks.iter().any(|t| t.id == tr));
             if let Some(on) = bool_p(p, "targeted") {
                 tg.targeted.retain(|t| *t != tr);
@@ -4656,10 +4655,10 @@ fn build() -> Vec<CommandSpec> {
                 }
             }
             if let Some(on) = bool_p(p, "sourcePatch") {
-                let (slot, shown) = if is_video { (&mut tg.video_dest, shown.video_dest) } else { (&mut tg.audio_dest, shown.audio_dest) };
+                let slot = if is_video { &mut tg.video_dest } else { &mut tg.audio_dest };
                 *slot = if on {
                     Some(tr)
-                } else if shown == Some(tr) {
+                } else if *slot == Some(tr) {
                     None
                 } else {
                     *slot

@@ -516,92 +516,6 @@ pub struct TargetingSetup {
     pub audio_dest: Option<usize>,
     pub video_targeted: Vec<usize>,
     pub audio_targeted: Vec<usize>,
-    /// How many video tracks the sequence the setup came from had: the places from there on were never seen, so they
-    /// are targeted. `None` in an older file, which counts up to the highest place it names.
-    pub video_tracks: Option<usize>,
-    /// The same for audio tracks.
-    pub audio_tracks: Option<usize>,
-}
-
-/// A sequence's targeting and its tracks at one moment: what [`Session::apply_targeting_setup`] gave it, while the
-/// user has not changed it, or what it had when its targeting last changed.
-struct AppliedTargeting {
-    targeting: Targeting,
-    /// The tracks the sequence has had: as a given setup, since then (one that is not among them is new, and is
-    /// targeted); as the last change, at that moment.
-    tracks: std::collections::BTreeSet<TrackId>,
-}
-
-/// The patch `dest` among `tracks`: one to a track that is gone goes to the first track of its kind, as Delete Tracks
-/// does; an unpatched source stays unpatched.
-fn live_dest(tracks: &[Track], dest: Option<TrackId>) -> Option<TrackId> {
-    dest.and_then(|id| tracks.iter().find(|t| t.id == id).or(tracks.first())).map(|t| t.id)
-}
-
-/// `tg` as it reads on `seq` now, without what it names that is gone.
-fn targeting_on(tg: &Targeting, seq: &Sequence) -> Targeting {
-    Targeting {
-        targeted: seq.all_tracks().map(|t| t.id).filter(|id| tg.targeted.contains(id)).collect(),
-        video_dest: live_dest(&seq.video_tracks, tg.video_dest),
-        audio_dest: live_dest(&seq.audio_tracks, tg.audio_dest),
-    }
-}
-
-/// How many places of one kind a setup says something about.
-fn known_places(count: Option<usize>, places: &[usize], dest: Option<usize>) -> usize {
-    // an older file has no count: a list that names no place keeps every track off
-    count.unwrap_or_else(|| places.iter().copied().chain(dest).max().map_or(usize::MAX, |i| i.saturating_add(1)))
-}
-
-/// The patching and targeting `setup` gives `seq` ([`Session::apply_targeting_setup`]).
-fn setup_targeting(setup: &TargetingSetup, seq: &Sequence) -> Targeting {
-    let dest = |tracks: &[Track], place: Option<usize>| place.and_then(|i| tracks.get(i).or(tracks.first())).map(|t| t.id);
-    let targeted = |tracks: &[Track], places: &[usize], count: Option<usize>, dest: Option<usize>| -> Vec<TrackId> {
-        let known = known_places(count, places, dest);
-        tracks.iter().enumerate().filter(|(i, _)| *i >= known || places.contains(i)).map(|(_, t)| t.id).collect()
-    };
-    Targeting {
-        targeted: [
-            targeted(&seq.video_tracks, &setup.video_targeted, setup.video_tracks, setup.video_dest),
-            targeted(&seq.audio_tracks, &setup.audio_targeted, setup.audio_tracks, setup.audio_dest),
-        ]
-        .concat(),
-        video_dest: dest(&seq.video_tracks, setup.video_dest),
-        audio_dest: dest(&seq.audio_tracks, setup.audio_dest),
-    }
-}
-
-/// One kind's patch, targeted places and track count in a setup.
-type KindSetup = (Option<usize>, Vec<usize>, Option<usize>);
-
-/// One kind's part of the setup to remember. `tracks` are the sequence's tracks of it, each with whether the user has
-/// seen it: one added since the targeting last changed is not. `kept` as it stands when it would give the seen tracks
-/// this targeting, so adding a track changes nothing; else what `tg` has, by the places the tracks have in the
-/// sequence, an unseen one targeted, and what `kept` says past them.
-fn kind_to_keep(tracks: &[(TrackId, bool)], tg: &Targeting, dest: Option<TrackId>, kept: Option<&KindSetup>) -> KindSetup {
-    // a patch to a track that is gone reads as the first one
-    let place = |ids: &[TrackId]| dest.and_then(|d| ids.iter().position(|id| *id == d).or((!ids.is_empty()).then_some(0)));
-    let all: Vec<TrackId> = tracks.iter().map(|(id, _)| *id).collect();
-    let places: Vec<usize> = tracks.iter().enumerate().filter(|(_, (id, seen))| !seen || tg.targeted.contains(id)).map(|(i, _)| i).collect();
-    let seen: Vec<TrackId> = tracks.iter().filter(|(_, seen)| *seen).map(|(id, _)| *id).collect();
-    let Some(kept) = kept else {
-        // nothing to differ from: the seen tracks alone, as adding one is no choice
-        let targeted = seen.iter().enumerate().filter(|(_, id)| tg.targeted.contains(id)).map(|(i, _)| i).collect();
-        return (place(&seen), targeted, Some(seen.len()));
-    };
-    let (kept_dest, kept_places, kept_count) = kept;
-    let known = known_places(*kept_count, kept_places, *kept_dest);
-    let given_dest = kept_dest.and_then(|i| (i < seen.len()).then_some(i).or((!seen.is_empty()).then_some(0)));
-    let same_dest = place(&seen) == given_dest;
-    if same_dest && seen.iter().enumerate().all(|(i, id)| tg.targeted.contains(id) == (i >= known || kept_places.contains(&i))) {
-        return kept.clone();
-    }
-    // a patch kept past the tracks there are stays, while it shows where it did
-    let dest = if same_dest && kept_dest.is_some_and(|i| i >= all.len()) { *kept_dest } else { place(&all) };
-    let mut places = places;
-    places.extend(kept_places.iter().copied().filter(|i| *i >= all.len()));
-    places.sort_unstable();
-    (dest, places, Some(all.len().max(known)))
 }
 
 /// A gap on one track of the active sequence (see [`EditorState::gap_selection`]).
@@ -818,10 +732,6 @@ pub struct Session {
     #[cfg(not(target_arch = "wasm32"))]
     folder: Option<Box<folder_edit::OpenFolder>>,
     pub state: EditorState,
-    /// The sequences that still have the patching and targeting a remembered setup gave them (this run only).
-    applied_targeting: std::collections::BTreeMap<ItemId, AppliedTargeting>,
-    /// Each sequence's targeting as last changed, and the tracks it had then (this run only).
-    changed_targeting: std::collections::BTreeMap<ItemId, AppliedTargeting>,
     pub media: Arc<MediaPool>,
     pub services: Arc<dyn Services>,
     pub events: Vec<Event>,
@@ -1008,8 +918,6 @@ impl Session {
     /// Replacing a document invalidates all outstanding work and its backing revision.
     fn begin_document(&mut self) {
         self.project_instance = Arc::new(());
-        self.applied_targeting.clear();
-        self.changed_targeting.clear();
         // a recording pass names tracks of the document it was made in
         self.mixrec = Default::default();
         self.mcrec = Default::default();
@@ -1043,8 +951,6 @@ impl Session {
                 default_audio_transition: "constant_power".into(),
                 ..Default::default()
             },
-            applied_targeting: Default::default(),
-            changed_targeting: Default::default(),
             media: Arc::new(MediaPool::default()),
             services,
             events: Vec::new(),
@@ -1372,7 +1278,6 @@ impl Session {
         if self.exec_depth == 0 {
             source_monitor::track_history(self);
         }
-        self.note_targeting_changes();
         // source graphics: an edited instance updates the shared layers and the other instances;
         // the clip the command names identifies that instance
         if r.is_ok() && journal && (id.starts_with("graphics.") || id == "presets.applyEffect") && !self.project.source_graphics.is_empty() {
@@ -1965,7 +1870,6 @@ impl Session {
     }
 
     fn bump(&mut self) {
-        self.follow_applied_targeting();
         self.revision += 1;
         self.events.push(Event::ProjectChanged { revision: self.revision });
     }
@@ -2038,8 +1942,7 @@ impl Session {
     pub fn targeting(&self) -> Targeting {
         let Some(sid) = self.state.active_sequence else { return Targeting::default() };
         if let Some(t) = self.state.targeting.get(&sid) {
-            // A track that is gone is left out here, not in what is kept: an undo can bring it back.
-            return self.active_sequence().map_or_else(|| t.clone(), |seq| targeting_on(t, seq));
+            return t.clone();
         }
         // Default: V1/A1 patched and all tracks targeted.
         let seq = self.active_sequence();
@@ -2050,12 +1953,6 @@ impl Session {
         }
     }
 
-    /// The targeting as it is kept, for a command that changes part of it and stores it again: unlike
-    /// [`Self::targeting`] it still names the tracks that are gone, which an undo can bring back.
-    pub(crate) fn kept_targeting(&self) -> Targeting {
-        self.state.active_sequence.and_then(|id| self.state.targeting.get(&id).cloned()).unwrap_or_else(|| self.targeting())
-    }
-
     /// The active sequence's patching and targeting by the tracks' places, or `None` while the user has not set them
     /// there: a sequence nobody touched has the default, which is not a choice to remember.
     pub fn targeting_setup(&self) -> Option<TargetingSetup> {
@@ -2063,114 +1960,32 @@ impl Session {
         let tg = self.state.targeting.get(&self.state.active_sequence?)?;
         let place = |tracks: &[filmcraft_project::Track], id: Option<TrackId>| id.and_then(|id| tracks.iter().position(|t| t.id == id));
         let targeted = |tracks: &[filmcraft_project::Track]| -> Vec<usize> { (0..tracks.len()).filter(|i| tg.targeted.contains(&tracks[*i].id)).collect() };
-        // a patch whose track was deleted reads as the track it goes to, not as unpatched
         Some(TargetingSetup {
-            video_dest: place(&seq.video_tracks, live_dest(&seq.video_tracks, tg.video_dest)),
-            audio_dest: place(&seq.audio_tracks, live_dest(&seq.audio_tracks, tg.audio_dest)),
+            video_dest: place(&seq.video_tracks, tg.video_dest),
+            audio_dest: place(&seq.audio_tracks, tg.audio_dest),
             video_targeted: targeted(&seq.video_tracks),
             audio_targeted: targeted(&seq.audio_tracks),
-            video_tracks: Some(seq.video_tracks.len()),
-            audio_tracks: Some(seq.audio_tracks.len()),
         })
-    }
-
-    /// [`Session::targeting_setup`] as the setup to remember in place of `kept`: `None` also while the sequence only
-    /// has what [`Session::apply_targeting_setup`] gave it, which may be cut down to the tracks it has. The video or
-    /// audio part that reads as `kept` would give it stays as `kept` has it; a changed part keeps what `kept` says
-    /// about places the sequence has no track at. A track added since the targeting last changed is not remembered
-    /// as switched off.
-    pub fn chosen_targeting_setup(&mut self, kept: Option<&TargetingSetup>) -> Option<TargetingSetup> {
-        let id = self.state.active_sequence?;
-        if self.still_applied_targeting(id) {
-            return None;
-        }
-        self.note_targeting_changes();
-        let tg = self.state.targeting.get(&id)?;
-        let seq = self.active_sequence()?;
-        let changed = self.changed_targeting.get(&id);
-        let listed = |tracks: &[Track]| -> Vec<(TrackId, bool)> { tracks.iter().map(|t| (t.id, changed.is_none_or(|c| c.tracks.contains(&t.id)))).collect() };
-        let video = kept.map(|k| (k.video_dest, k.video_targeted.clone(), k.video_tracks));
-        let audio = kept.map(|k| (k.audio_dest, k.audio_targeted.clone(), k.audio_tracks));
-        let video = kind_to_keep(&listed(&seq.video_tracks), tg, tg.video_dest, video.as_ref());
-        let audio = kind_to_keep(&listed(&seq.audio_tracks), tg, tg.audio_dest, audio.as_ref());
-        Some(TargetingSetup {
-            video_dest: video.0,
-            video_targeted: video.1,
-            video_tracks: video.2,
-            audio_dest: audio.0,
-            audio_targeted: audio.1,
-            audio_tracks: audio.2,
-        })
-    }
-
-    /// Notes which tracks of each sequence are the user's to have switched: those it had when its targeting first
-    /// changed, and each one switched or patched since. One added later is not, however often another is switched.
-    /// A track that goes, and a patch that follows it, are no change.
-    fn note_targeting_changes(&mut self) {
-        for (id, entry) in &self.state.targeting {
-            let Some(seq) = self.project.sequence(*id) else { continue };
-            match self.changed_targeting.get_mut(id) {
-                Some(changed) if targeting_on(entry, seq) == targeting_on(&changed.targeting, seq) => {
-                    if changed.targeting != *entry {
-                        changed.targeting = entry.clone();
-                    }
-                }
-                Some(changed) => {
-                    let old = &changed.targeting;
-                    let switched = seq.all_tracks().map(|t| t.id).filter(|t| old.targeted.contains(t) != entry.targeted.contains(t));
-                    let patched = [(entry.video_dest, old.video_dest), (entry.audio_dest, old.audio_dest)];
-                    changed.tracks.extend(switched.chain(patched.into_iter().filter(|(new, old)| new != old).filter_map(|(new, _)| new)));
-                    changed.targeting = entry.clone();
-                }
-                None => {
-                    let tracks = seq.all_tracks().map(|t| t.id).collect();
-                    self.changed_targeting.insert(*id, AppliedTargeting { targeting: entry.clone(), tracks });
-                }
-            }
-        }
-    }
-
-    /// Whether sequence `id` still has the targeting a setup gave it. While it does, a track new to it is targeted;
-    /// once the user has changed it, it is theirs.
-    fn still_applied_targeting(&mut self, id: ItemId) -> bool {
-        let Some(applied) = self.applied_targeting.get_mut(&id) else { return false };
-        let Some(entry) = self.state.targeting.get_mut(&id) else {
-            self.applied_targeting.remove(&id);
-            return false;
-        };
-        let Some(seq) = self.project.sequence(id) else { return true };
-        if targeting_on(entry, seq) != targeting_on(&applied.targeting, seq) {
-            self.applied_targeting.remove(&id);
-            return false;
-        }
-        for track in seq.all_tracks() {
-            if applied.tracks.insert(track.id) && !entry.targeted.contains(&track.id) {
-                entry.targeted.push(track.id);
-            }
-        }
-        applied.targeting = entry.clone();
-        true
-    }
-
-    fn follow_applied_targeting(&mut self) {
-        let ids: Vec<ItemId> = self.applied_targeting.keys().copied().collect();
-        for id in ids {
-            self.still_applied_targeting(id);
-        }
     }
 
     /// Gives the active sequence `setup`, unless the user has already set its patching and targeting: they win. A
     /// place the sequence has no track at is left out of the targeting, and a patch to one goes to the first track
-    /// of its kind. A track the setup never knew is targeted. Nothing in `setup` is trusted (it may come from an edited file). Returns whether it was applied.
+    /// of its kind. Nothing in `setup` is trusted (it may come from an edited file). Returns whether it was applied.
     pub fn apply_targeting_setup(&mut self, setup: &TargetingSetup) -> bool {
         let Some(id) = self.state.active_sequence else { return false };
         if self.state.targeting.contains_key(&id) {
             return false;
         }
         let Some(seq) = self.active_sequence() else { return false };
-        let tg = setup_targeting(setup, seq);
-        let tracks = seq.all_tracks().map(|t| t.id).collect();
-        self.applied_targeting.insert(id, AppliedTargeting { targeting: tg.clone(), tracks });
+        let dest = |tracks: &[filmcraft_project::Track], place: Option<usize>| place.and_then(|i| tracks.get(i).or(tracks.first())).map(|t| t.id);
+        let targeted = |tracks: &[filmcraft_project::Track], places: &[usize]| -> Vec<TrackId> {
+            tracks.iter().enumerate().filter(|(i, _)| places.contains(i)).map(|(_, t)| t.id).collect()
+        };
+        let tg = Targeting {
+            targeted: [targeted(&seq.video_tracks, &setup.video_targeted), targeted(&seq.audio_tracks, &setup.audio_targeted)].concat(),
+            video_dest: dest(&seq.video_tracks, setup.video_dest),
+            audio_dest: dest(&seq.audio_tracks, setup.audio_dest),
+        };
         self.state.targeting.insert(id, tg);
         true
     }
