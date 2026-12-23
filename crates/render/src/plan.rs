@@ -320,7 +320,7 @@ pub fn plan_frame(project: &Project, seq_id: ItemId, t: Tick, opts: RenderOption
 }
 
 /// The frame at `t` rendered whole on the CPU, for a sequence whose other frames a GPU compositor
-/// draws, those of a render preview too: it reads the video as they do
+/// draws, those of a render preview and the still of Export Frame too: it reads the video as they do
 /// ([`RenderOptions::smooth_chroma`]), so that a clip keeps its colours from one to the next. An HDR / wide-gamut sequence has no planned frames
 /// ([`is_cpu_frame`]) and is rendered as `opts` says.
 pub fn render_whole_frame(project: &Project, seq_id: ItemId, t: Tick, opts: RenderOptions, sources: &dyn SourceProvider) -> crate::Image {

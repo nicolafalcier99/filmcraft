@@ -480,7 +480,7 @@ fn an_unwritable_preview_folder_fails_the_audio_job() {
 }
 
 /// One picture of 4:2:0 video, with an edge between strong colours at every third chroma sample.
-struct StillVideo(filmcraft_media::MediaInfo);
+pub(crate) struct StillVideo(pub filmcraft_media::MediaInfo);
 
 impl filmcraft_media::MediaSource for StillVideo {
     fn info(&self) -> &filmcraft_media::MediaInfo {
