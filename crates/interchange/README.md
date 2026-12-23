@@ -97,9 +97,9 @@ The FCP7 XML and FCPXML exports count, in one report line, the clips that lose t
 keyframe curve (a slope on a piece that does not hold; with X and Y apart, also an ease without
 slopes on either, or keyframe times or kinds that differ between them),
 in the exported sequence and every sequence nested in it, each clip once. A clip the writer leaves
-out is not counted: in FCP7 XML one shorter than a frame (a nested sequence's clip stays), in
-FCPXML a title, adjustment layer or generator. A curve on a parameter the format writes without
-keyframes is still counted.
+out is not counted: in FCP7 XML one whose two edges round to the same frame (a nested sequence's
+clip stays), in FCPXML a title, adjustment layer or generator. A curve on a parameter the format
+writes without keyframes is still counted.
 
 A sequence that claims to be inside itself (a damaged project or file) is a gap with a report
 entry in both directions; nothing recurses without a bound.

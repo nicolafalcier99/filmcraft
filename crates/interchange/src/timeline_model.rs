@@ -69,7 +69,8 @@ pub(crate) fn loses_shape(param: &film::Param) -> bool {
             .any(|k| matches!(k, [a, b] if a.interp != film::Interpolation::Hold && (a.out_slope.is_some() || b.in_slope.is_some())));
     }
     let (Some(x), Some(y)) = (param.axis(film::Axis::X), param.axis(film::Axis::Y)) else { return false };
-    // the file keeps no ease: with X and Y apart every eased side counts, also one without a slope; linked, only slopes count
+    // FCPXML keeps no ease, FCP7 XML only that a keyframe is curved, without its slopes, reach or side: with X and Y apart
+    // every eased side counts, also one without a slope; linked, only slopes count
     let eased =
         |p: &film::Param| (0..p.keyframes.len()).any(|i| [film::HandleSide::In, film::HandleSide::Out].into_iter().any(|side| p.limb(i, side).is_some()));
     let timing = |p: &film::Param| p.keyframes.iter().map(|k| (k.time, k.interp)).collect::<Vec<_>>();

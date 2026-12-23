@@ -518,7 +518,7 @@ fn a_separated_point_counts_when_x_and_y_have_keyframes_of_their_own() {
     }
 }
 
-/// An ease needs no slopes to be drawn (Ease In, Ease Out, the Bezier of an old project), and apart it is lost.
+/// An ease needs no slopes to be drawn (Ease In, Ease Out, the Bezier of an old project), and with X and Y apart it is counted.
 #[test]
 fn a_separated_point_counts_an_ease_without_slopes() {
     for interp in [Interpolation::EaseIn, Interpolation::EaseOut, Interpolation::Bezier] {
