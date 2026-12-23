@@ -88,19 +88,31 @@ fn newest(current: &str, own: Option<&PathBuf>, index: &BTreeMap<String, Vec<Pat
     best.map(|(_, found)| found).unwrap_or_default()
 }
 
-/// The end of the part of media `item` that the project's sequences show, in media time.
+/// The end of the part of media `item` that the project's sequences show, in media time: what
+/// their clips show themselves, and what a transition shows past a clip's edge.
 fn used_end(project: &Project, item: ItemId) -> Option<Tick> {
     let mut end: Option<Tick> = None;
     for sequence in project.items.values().filter_map(|i| match &i.kind {
         ItemKind::Sequence(sequence) => Some(sequence),
         _ => None,
     }) {
-        for clip in sequence.all_tracks().flat_map(|track| &track.items) {
-            if project.resolve_media(clip.item).is_none_or(|(root, _, _)| root != item) {
-                continue;
+        for track in sequence.all_tracks() {
+            for clip in &track.items {
+                if project.resolve_media(clip.item).is_none_or(|(root, _, _)| root != item) {
+                    continue;
+                }
+                // in a transition the outgoing clip is drawn on after its end and the incoming one before its start
+                // (which, reversed, is later in the media)
+                let past_edges = track
+                    .transitions
+                    .iter()
+                    .flat_map(|x| [(x.from == Some(clip.id)).then(|| x.end() - Tick(1)), (x.to == Some(clip.id)).then_some(x.start)])
+                    .flatten();
+                for at in [clip.start, clip.end() - Tick(1)].into_iter().chain(past_edges) {
+                    let last = clip.source_time_at(at) + Tick(1);
+                    end = Some(end.map_or(last, |e| e.max(last)));
+                }
             }
-            let last = clip.source_time_at(clip.start).max(clip.source_time_at(clip.end() - Tick(1))) + Tick(1);
-            end = Some(end.map_or(last, |e| e.max(last)));
         }
     }
     end
@@ -121,6 +133,7 @@ fn checked(s: &Session, item: ItemId, path: &str) -> Result<Candidate> {
     };
     let mut candidate = check_candidate(s, item, path, &options)?;
     let old_kind = s.project.item(item).and_then(|i| i.as_media()).map(|m| m.info.kind);
+    let old_duration = s.project.item(item).and_then(|i| i.as_media()).map(|m| m.info.duration).filter(|d| *d > Tick::ZERO);
     if let Some(info) = &candidate.info {
         if old_kind.is_some_and(|kind| kind != info.kind) {
             candidate.problems.push("another kind of file".into());
@@ -133,6 +146,8 @@ fn checked(s: &Session, item: ItemId, path: &str) -> Result<Candidate> {
         // a still has no length of its own
         if info.kind != MediaKind::Still
             && let Some(used) = used_end(&s.project, item)
+            // never more than the file in use gave: a clip's length is rounded to its sequence's frames
+            .map(|used| old_duration.map_or(used, |old| used.min(old)))
             // half a frame of slack for a length the file's container rounds; a whole missing frame is refused
             && info.duration + Tick(info.frame_rate().frame_duration().0 / 2) < used
         {

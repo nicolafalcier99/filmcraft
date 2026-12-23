@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use filmcraft_media::DemoScene;
 use filmcraft_project::{ItemId, MediaRef};
-use filmcraft_time::FrameRate;
+use filmcraft_time::{FrameRate, Tick};
 use serde_json::{Value, json};
 
 use crate::Session;
@@ -188,6 +188,78 @@ fn a_new_version_one_frame_short_is_refused() {
     movie(&root.join("Same/a_r2.mov"), DemoScene::Dunes, FRAMES);
     let (mut s, items, _) = session_with(&[&old]);
     for (folder, ok) in [("Short", false), ("Same", true)] {
+        let params = json!({"items": ids(&items), "folder": root.join(folder).to_string_lossy(), "dryRun": true});
+        let done = s.execute("media.replaceFromFolder", params).unwrap();
+        assert_eq!(pair(&done, items[0]).unwrap()["ok"], json!(ok), "{folder}: {done}");
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Every clip of the session's sequences lasts `duration` and plays at `speed` times its rate.
+fn retime_clips(s: &mut Session, duration: Tick, speed: f64) {
+    let mut p = (*s.project).clone();
+    let seqs: Vec<ItemId> = p.sequences().map(|q| q.id).collect();
+    for id in seqs {
+        let q = p.sequence_mut(id).unwrap();
+        for track in q.video_tracks.iter_mut().chain(q.audio_tracks.iter_mut()) {
+            for item in &mut track.items {
+                item.duration = duration;
+                item.speed = speed;
+            }
+        }
+    }
+    s.project = Arc::new(p);
+}
+
+/// A clip's length is rounded to its sequence's frames, so it can reach a little past its file: a
+/// re-render of the same length still fits, one that lacks a frame the clip shows does not.
+#[test]
+fn a_clip_rounded_past_the_end_of_its_file_still_takes_a_re_render_of_the_same_length() {
+    // 64 frames at 60 fps are 25.6 frames of a 24 fps sequence, so 26; 14 frames at 300 % are 4.67, so 5
+    for (name, rate, frames, clip_frames, speed) in [("rate", FrameRate::FPS_60, 64, 26, 1.0), ("speed", FrameRate::FPS_24, 14, 5, 3.0)] {
+        let root = tmp_dir(&format!("versions-rounded-{name}"));
+        let file = |path: PathBuf, frames: i64| {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            make_movie_at(&path, DemoScene::Aurora, W, H, rate, frames, 0);
+            path
+        };
+        let old = file(root.join("Media/a_r1.mov"), frames);
+        file(root.join("Same/a_r2.mov"), frames);
+        file(root.join("Short/a_r2.mov"), frames - 1);
+        let (mut s, items, _) = session_with(&[&old]);
+        retime_clips(&mut s, FrameRate::FPS_24.tick_of(clip_frames), speed);
+        for (folder, ok) in [("Same", true), ("Short", false)] {
+            let params = json!({"items": ids(&items), "folder": root.join(folder).to_string_lossy(), "dryRun": true});
+            let done = s.execute("media.replaceFromFolder", params).unwrap();
+            assert_eq!(pair(&done, items[0]).unwrap()["ok"], json!(ok), "{name}, {folder}: {done}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+/// A transition shows the outgoing clip past its end, so the re-render has to reach that far.
+#[test]
+fn what_a_transition_shows_past_a_clips_end_is_part_of_what_is_in_use() {
+    let root = tmp_dir("versions-transition");
+    let old = movie(&root.join("Media/a_r1.mov"), DemoScene::Aurora, FRAMES);
+    movie(&root.join("Short/a_r2.mov"), DemoScene::Dunes, FRAMES * 7 / 12);
+    movie(&root.join("Enough/a_r2.mov"), DemoScene::Dunes, FRAMES * 8 / 12);
+    let (mut s, items, seq) = session_with(&[&old]);
+    trim_clips(&mut s, FRAMES / 2);
+    // centred on the cut at frame 6: the clip is drawn up to frame 8
+    let q = Arc::make_mut(&mut s.project).sequence_mut(seq).unwrap();
+    let from = q.video_tracks[0].items[0].id;
+    q.video_tracks[0].transitions.push(filmcraft_project::Transition {
+        id: filmcraft_project::TransitionId(9999),
+        effect: filmcraft_project::find_effect("cross_dissolve").unwrap().instance(),
+        start: FrameRate::FPS_24.tick_of(4),
+        duration: FrameRate::FPS_24.tick_of(4),
+        from: Some(from),
+        to: None,
+        align: Default::default(),
+        reverse: false,
+    });
+    for (folder, ok) in [("Short", false), ("Enough", true)] {
         let params = json!({"items": ids(&items), "folder": root.join(folder).to_string_lossy(), "dryRun": true});
         let done = s.execute("media.replaceFromFolder", params).unwrap();
         assert_eq!(pair(&done, items[0]).unwrap()["ok"], json!(ok), "{folder}: {done}");
