@@ -4,6 +4,7 @@
 
 use craft::keymap::{Active, Chord, CommandRef, Key, Lookup, Mods};
 use craft::ui::runtime::commands::{FirePhase, FireSource, Fired};
+use craft::ui::runtime::windows::{KeyEquivalent, WindowHost};
 use serde_json::{Value, json};
 
 use super::{FilmcraftApp, PanelKind, menus};
@@ -174,6 +175,11 @@ impl FilmcraftApp {
             FirePhase::Repeat if id.starts_with("edit.paste") => return true,
             _ => {}
         }
+        // A key that reaches here while a text field has the keys is one the field had nothing for (an Undo in an empty
+        // field): it is not the sequence's, and pressing it for the field again would only bring it back each frame.
+        if menus::text_field_edit_chord(id).is_some() && menus::field_has_keys(ctx) {
+            return true;
+        }
         // Backspace in the History panel is its Delete Redoable Actions (it asks first), not the timeline's Clear.
         if self.ui.focused == PanelKind::History && id == "edit.clear" {
             if let Err(e) = menus::invoke(self, ctx, "history.deleteRedoable", json!({})) {
@@ -267,13 +273,20 @@ impl FilmcraftApp {
 }
 
 /// Whether the side button's `command` is one a focused text field takes from the keys, and so from the button too.
-/// Paste asks the platform for the clipboard, which reaches the field as ⌘V's does; Clear and Ripple Delete do nothing
-/// there, rather than edit the sequence behind the field.
+/// Paste asks the platform for the clipboard, which reaches the field as ⌘V's does; Undo, Redo, Cut, Copy and Select
+/// All reach it as their keys, in the window of the field; Clear and Ripple Delete do nothing there, rather than edit the
+/// sequence behind the field.
 fn text_field_takes(ctx: &egui::Context, command: &str) -> bool {
     match command {
         "edit.paste" => ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste),
         "edit.clear" | "edit.delete" | "edit.rippleDelete" => {}
-        _ => return false,
+        // the framework's Select All is the app's (`run_fired`)
+        other => {
+            let Some(chord) = menus::text_field_edit_chord(if other == "edit.select_all" { "edit.selectAll" } else { other }) else { return false };
+            let host = WindowHost::of(ctx);
+            host.key_equivalent(host.current(), KeyEquivalent::Tap(chord));
+            ctx.request_repaint();
+        }
     }
     true
 }

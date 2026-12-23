@@ -433,6 +433,11 @@ fn drag_from_a_native_window_to_the_main_timeline(panel: &str, from: &str) {
 }
 
 /// The window's events for its next frame, and that frame.
+/// As on a real desktop, where one window has the keys: the harness otherwise leaves the main window saying it does.
+fn main_window_loses_the_keys(d: &mut Driver) {
+    d.harness.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default().focused = Some(false);
+}
+
 fn window_frame(d: &mut Driver, events: Vec<egui::Event>) {
     WINDOW.with(|w| w.borrow_mut().events.extend(events));
     d.frames(1);
@@ -714,6 +719,104 @@ fn a_side_button_leaves_the_sequence_to_a_floating_text_field() {
         }
         d.frames(3);
         assert_eq!(d.app().session.history.undo.len(), undo, "{side:?} is the field's");
+    }
+}
+
+/// Nor do its Undo, Redo, Cut, Copy and Select All reach the sequence from there: they are the field's, as docked.
+#[test]
+fn a_side_button_edit_command_stays_in_a_floating_text_field() {
+    let mut d = Driver::new(5);
+    let main = d
+        .app()
+        .session
+        .project
+        .items
+        .values()
+        .find(|item| matches!(item.kind, filmcraft_project::ItemKind::Sequence(_)) && item.duration().0 > 0)
+        .map(|item| item.id.0)
+        .expect("the demo sequence");
+    let run = |d: &mut Driver, command: &str, params: serde_json::Value| d.ok("engine.execute", json!({"command": command, "params": params}));
+    run(&mut d, "sequence.open", json!({"item": main}));
+    let clips: Vec<_> = d.app().session.active_sequence().unwrap().video_tracks[0].items.iter().map(|c| c.id.0).collect();
+    // one step to undo and one to redo
+    run(&mut d, "timeline.select", json!({"clips": [clips[0]]}));
+    run(&mut d, "edit.clear", json!({}));
+    run(&mut d, "timeline.select", json!({"clips": [clips[1]]}));
+    run(&mut d, "edit.clear", json!({}));
+    run(&mut d, "edit.undo", json!({}));
+    d.float("Project", [900.0, 120.0, 680.0, 420.0]);
+    d.frames(3);
+    let search = rect(&d.element("project.search")).center();
+    main_window_loses_the_keys(&mut d);
+    click_in(&mut d, true, search);
+    let state = |d: &Driver| {
+        let s = &d.app().session;
+        (s.history.undo.len(), s.history.can_redo(), s.state.selection.clone(), s.state.clipboard_copies)
+    };
+    for command in ["edit.undo", "edit.redo", "edit.cut", "edit.copy", "edit.selectAll"] {
+        run(&mut d, "prefs.set", json!({"key": "mouse.back", "value": command}));
+        run(&mut d, "timeline.select", json!({"clips": [clips[1]]}));
+        d.frames(3);
+        let before = state(&d);
+        for pressed in [true, false] {
+            window_frame(
+                &mut d,
+                vec![egui::Event::PointerButton { pos: search, button: egui::PointerButton::Extra1, pressed, modifiers: egui::Modifiers::NONE }],
+            );
+        }
+        d.frames(3);
+        assert_eq!(state(&d), before, "{command} is the field's");
+    }
+}
+
+/// A key the field has nothing for stays there too: Undo in an empty field undoes no edit, floating or docked, and
+/// what is typed next stays typed.
+#[test]
+fn a_key_an_empty_text_field_has_nothing_for_leaves_the_sequence_alone() {
+    for floating in [false, true] {
+        let mut d = Driver::new(5);
+        let main = d
+            .app()
+            .session
+            .project
+            .items
+            .values()
+            .find(|item| matches!(item.kind, filmcraft_project::ItemKind::Sequence(_)) && item.duration().0 > 0)
+            .map(|item| item.id.0)
+            .expect("the demo sequence");
+        let run = |d: &mut Driver, command: &str, params: serde_json::Value| d.ok("engine.execute", json!({"command": command, "params": params}));
+        run(&mut d, "sequence.open", json!({"item": main}));
+        let clip = d.app().session.active_sequence().unwrap().video_tracks[0].items[0].id.0;
+        run(&mut d, "timeline.select", json!({"clips": [clip]}));
+        run(&mut d, "edit.clear", json!({}));
+        if floating {
+            d.float("Project", [900.0, 120.0, 680.0, 420.0]);
+        }
+        d.frames(3);
+        let search = rect(&d.element("project.search")).center();
+        if floating {
+            main_window_loses_the_keys(&mut d);
+        }
+        click_in(&mut d, floating, search);
+        let send = |d: &mut Driver, event: egui::Event| {
+            if floating {
+                window_frame(d, vec![event]);
+            } else {
+                d.harness.input_mut().events.push(event);
+                d.frames(1);
+            }
+        };
+        let undo = d.app().session.history.undo.len();
+        for key in [egui::Key::Z, egui::Key::X] {
+            for pressed in [true, false] {
+                send(&mut d, key_event(key, pressed, egui::Modifiers::COMMAND));
+            }
+            d.frames(3);
+            assert_eq!(d.app().session.history.undo.len(), undo, "floating {floating}: {key:?} is the field's");
+        }
+        send(&mut d, egui::Event::Text("ab".into()));
+        d.frames(3);
+        assert_eq!(d.element("project.search")["value"], "ab", "floating {floating}: typing goes on");
     }
 }
 
