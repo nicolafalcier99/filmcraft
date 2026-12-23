@@ -97,9 +97,9 @@ fn a_track_added_after_the_setup_was_applied_is_targeted() {
     let video = video_ids(&b);
     assert!(b.targeting().targeted.contains(video.last().unwrap()));
     assert!(!b.targeting().targeted.contains(&video[1]), "switched off stays off");
-    assert_eq!(b.chosen_targeting_setup(), None, "still only what was applied");
+    assert_eq!(b.chosen_targeting_setup(None), None, "still only what was applied");
     b.execute("timeline.setTargeting", json!({"track": "V1", "targeted": false})).unwrap();
-    assert!(b.chosen_targeting_setup().is_some(), "changed by the user");
+    assert!(b.chosen_targeting_setup(None).is_some(), "changed by the user");
 }
 
 #[test]

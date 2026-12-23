@@ -545,6 +545,49 @@ fn targeting_on(tg: &Targeting, seq: &Sequence) -> Targeting {
     }
 }
 
+/// How many places of one kind a setup says something about.
+fn known_places(count: Option<usize>, places: &[usize], dest: Option<usize>) -> usize {
+    // an older file has no count: a list that names no place keeps every track off
+    count.unwrap_or_else(|| places.iter().copied().chain(dest).max().map_or(usize::MAX, |i| i.saturating_add(1)))
+}
+
+/// The patching and targeting `setup` gives `seq` ([`Session::apply_targeting_setup`]).
+fn setup_targeting(setup: &TargetingSetup, seq: &Sequence) -> Targeting {
+    let dest = |tracks: &[Track], place: Option<usize>| place.and_then(|i| tracks.get(i).or(tracks.first())).map(|t| t.id);
+    let targeted = |tracks: &[Track], places: &[usize], count: Option<usize>, dest: Option<usize>| -> Vec<TrackId> {
+        let known = known_places(count, places, dest);
+        tracks.iter().enumerate().filter(|(i, _)| *i >= known || places.contains(i)).map(|(_, t)| t.id).collect()
+    };
+    Targeting {
+        targeted: [
+            targeted(&seq.video_tracks, &setup.video_targeted, setup.video_tracks, setup.video_dest),
+            targeted(&seq.audio_tracks, &setup.audio_targeted, setup.audio_tracks, setup.audio_dest),
+        ]
+        .concat(),
+        video_dest: dest(&seq.video_tracks, setup.video_dest),
+        audio_dest: dest(&seq.audio_tracks, setup.audio_dest),
+    }
+}
+
+/// One kind's patch, targeted places and track count in a setup.
+type KindSetup = (Option<usize>, Vec<usize>, Option<usize>);
+
+/// One kind's part of the setup to keep for a sequence with `tracks` of it, which reads as `on` and would get
+/// `given` from `kept`; `now` is what it has, by places, and whether its patch is the given one.
+fn kind_to_keep(
+    tracks: &[Track],
+    (on, given): (&Targeting, &Targeting),
+    (same_dest, dest, mut places): (bool, Option<usize>, Vec<usize>),
+    (kept_dest, kept_places, kept_count): (Option<usize>, &[usize], Option<usize>),
+) -> KindSetup {
+    if same_dest && tracks.iter().all(|t| on.targeted.contains(&t.id) == given.targeted.contains(&t.id)) {
+        return (kept_dest, kept_places.to_vec(), kept_count);
+    }
+    let n = tracks.len();
+    places.extend(kept_places.iter().copied().filter(|i| *i >= n));
+    (if same_dest { kept_dest } else { dest }, places, Some(n.max(known_places(kept_count, kept_places, kept_dest))))
+}
+
 /// A gap on one track of the active sequence (see [`EditorState::gap_selection`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GapSelection {
@@ -2003,13 +2046,40 @@ impl Session {
         })
     }
 
-    /// [`Session::targeting_setup`] as the setup to remember: `None` also while the sequence only has what
-    /// [`Session::apply_targeting_setup`] gave it, which may be cut down to the tracks it has.
-    pub fn chosen_targeting_setup(&mut self) -> Option<TargetingSetup> {
-        if self.still_applied_targeting(self.state.active_sequence?) {
+    /// [`Session::targeting_setup`] as the setup to remember in place of `kept`: `None` also while the sequence only
+    /// has what [`Session::apply_targeting_setup`] gave it, which may be cut down to the tracks it has. The video or
+    /// audio part that reads as `kept` would give it stays as `kept` has it; a changed part keeps what `kept` says
+    /// about places the sequence has no track at.
+    pub fn chosen_targeting_setup(&mut self, kept: Option<&TargetingSetup>) -> Option<TargetingSetup> {
+        let id = self.state.active_sequence?;
+        if self.still_applied_targeting(id) {
             return None;
         }
-        self.targeting_setup()
+        let now = self.targeting_setup()?;
+        let Some(kept) = kept else { return Some(now) };
+        let seq = self.active_sequence()?;
+        let on = targeting_on(self.state.targeting.get(&id)?, seq);
+        let given = setup_targeting(kept, seq);
+        let video = kind_to_keep(
+            &seq.video_tracks,
+            (&on, &given),
+            (on.video_dest == given.video_dest, now.video_dest, now.video_targeted),
+            (kept.video_dest, &kept.video_targeted, kept.video_tracks),
+        );
+        let audio = kind_to_keep(
+            &seq.audio_tracks,
+            (&on, &given),
+            (on.audio_dest == given.audio_dest, now.audio_dest, now.audio_targeted),
+            (kept.audio_dest, &kept.audio_targeted, kept.audio_tracks),
+        );
+        Some(TargetingSetup {
+            video_dest: video.0,
+            video_targeted: video.1,
+            video_tracks: video.2,
+            audio_dest: audio.0,
+            audio_targeted: audio.1,
+            audio_tracks: audio.2,
+        })
     }
 
     /// Whether sequence `id` still has the targeting a setup gave it. While it does, a track new to it is targeted;
@@ -2050,21 +2120,7 @@ impl Session {
             return false;
         }
         let Some(seq) = self.active_sequence() else { return false };
-        let dest = |tracks: &[filmcraft_project::Track], place: Option<usize>| place.and_then(|i| tracks.get(i).or(tracks.first())).map(|t| t.id);
-        let targeted = |tracks: &[filmcraft_project::Track], places: &[usize], known: Option<usize>, dest: Option<usize>| -> Vec<TrackId> {
-            // an older file has no count: a list that names no place keeps every track off
-            let known = known.unwrap_or_else(|| places.iter().copied().chain(dest).max().map_or(usize::MAX, |i| i.saturating_add(1)));
-            tracks.iter().enumerate().filter(|(i, _)| *i >= known || places.contains(i)).map(|(_, t)| t.id).collect()
-        };
-        let tg = Targeting {
-            targeted: [
-                targeted(&seq.video_tracks, &setup.video_targeted, setup.video_tracks, setup.video_dest),
-                targeted(&seq.audio_tracks, &setup.audio_targeted, setup.audio_tracks, setup.audio_dest),
-            ]
-            .concat(),
-            video_dest: dest(&seq.video_tracks, setup.video_dest),
-            audio_dest: dest(&seq.audio_tracks, setup.audio_dest),
-        };
+        let tg = setup_targeting(setup, seq);
         let tracks = seq.all_tracks().map(|t| t.id).collect();
         self.applied_targeting.insert(id, AppliedTargeting { targeting: tg.clone(), tracks });
         self.state.targeting.insert(id, tg);

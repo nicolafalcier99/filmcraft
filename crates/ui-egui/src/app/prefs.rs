@@ -167,7 +167,7 @@ impl FilmcraftApp {
             self.session.apply_targeting_setup(patching);
         }
         let mut now = state::TimelineSetup::of(&self.ui.timeline, &self.ui.extras);
-        now.source_patching = self.session.chosen_targeting_setup().or(kept);
+        now.source_patching = self.session.chosen_targeting_setup(kept.as_ref()).or(kept);
         now.graph_heights = self.ui.graph_heights;
         let retry = closing && self.timeline_setup_unsaved;
         if pointer_down || (self.timeline_setup.as_ref() == Some(&now) && !retry) {
@@ -308,7 +308,18 @@ mod tests {
         }
         assert_eq!(app.session.targeting_setup(), Some(chosen.clone()));
         let file = crate::state::TimelineSetup::load(&dir.path().join(crate::state::TimelineSetup::FILE));
-        assert_eq!(file.source_patching, Some(chosen));
+        assert_eq!(file.source_patching, Some(chosen.clone()));
+
+        // one audio track switched off in a sequence with one video track: the video part stays as it was chosen
+        app.session.execute("file.newSequence", json!({"name": "Toggled", "video": 1, "audio": 3})).unwrap();
+        app.keep_timeline_setup(false, 8.0, false);
+        app.session.execute("timeline.setTargeting", json!({"track": "A2", "targeted": false})).unwrap();
+        for frame in 9..12 {
+            app.keep_timeline_setup(false, f64::from(frame), false);
+        }
+        let kept = crate::state::TimelineSetup::load(&dir.path().join(crate::state::TimelineSetup::FILE)).source_patching.unwrap();
+        assert_eq!((kept.video_dest, &kept.video_targeted, kept.video_tracks), (chosen.video_dest, &chosen.video_targeted, chosen.video_tracks));
+        assert!(!kept.audio_targeted.contains(&1), "the audio track the user switched off");
     }
 
     #[test]
