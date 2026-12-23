@@ -48,7 +48,7 @@ pub(super) fn held(app: &FilmcraftApp, edit: &ClipEdit) -> ClipEdit {
         // the time the first carried clip lands at goes on a frame, not only the distance: a clip that starts between
         // frames would otherwise open the gap, and cut the pictures, between them
         let named: Vec<ClipId> = clips.iter().map(|clip| ClipId(clip.0)).collect();
-        let carried = carried_move(app, seq, &named, *delta, *track_delta, *copy);
+        let carried = carried_move(app, seq, &named, *delta, *track_delta, *copy, true);
         let first = carried.clips.iter().filter_map(|(clip, _)| seq.find_item(*clip)).map(|(_, item)| item.start).min();
         if (*delta != Tick::ZERO || *track_delta != 0)
             && let Some(first) = first
@@ -72,7 +72,7 @@ pub(super) fn held(app: &FilmcraftApp, edit: &ClipEdit) -> ClipEdit {
         // off, and a picture snapped onto it would land between frames
         ClipEdit::Move { clips, delta, track_delta, copy, .. } => {
             let named: Vec<ClipId> = clips.iter().map(|clip| ClipId(clip.0)).collect();
-            let carried: Vec<ClipId> = carried_move(app, seq, &named, *delta, *track_delta, *copy).clips.iter().map(|(clip, _)| *clip).collect();
+            let carried: Vec<ClipId> = carried_move(app, seq, &named, *delta, *track_delta, *copy, false).clips.iter().map(|(clip, _)| *clip).collect();
             let all_tracks = matches!(app.ui.tool, Tool::TrackSelectForward | Tool::TrackSelectBackward);
             if all_tracks || !audio_only(&carried) {
                 *delta = rate.snap_nearest(*delta);

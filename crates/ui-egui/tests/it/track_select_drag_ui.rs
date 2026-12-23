@@ -269,3 +269,43 @@ fn a_track_select_drag_past_the_start_keeps_the_distances() {
     assert!(moved[0].1 >= Tick::ZERO && moved[0].1 < rate.tick_of(1), "the caption stops at the start: {moved:?}");
     assert_eq!((after[&ids[0]].0, after[&ids[1]].0), (sound + by, picture + by), "the clips go as far as the caption");
 }
+
+/// An insert moves no selected caption, so one at the start of the sequence does not hold the clips back, in the
+/// preview or on release.
+#[test]
+fn an_insert_drag_is_not_held_back_by_a_selected_caption() {
+    let mut d = Driver::demo();
+    let ids = d.lay(&[("V1", 6.0)], 0.0);
+    let caption = d.add_caption(0.0, "first");
+    d.exec("timeline.select", json!({"clips": ids}));
+    d.exec("captions.select", json!({"captions": [caption], "add": true}));
+    d.frames(3);
+    let captions = d.caption_starts();
+    let clip = format!("timeline.clip.{}", ids[0]);
+    let r = d.rect(&clip);
+    let from = egui::pos2((r[0] + r[2] / 2.0) as f32, (r[1] + r[3] / 2.0) as f32);
+    // Command (Control off macOS) is pressed once the drag is under way: held at the press it would toggle the clip
+    let held = egui::Modifiers { command: true, mac_cmd: cfg!(target_os = "macos"), ctrl: !cfg!(target_os = "macos"), ..Default::default() };
+    let button = |pos, pressed, modifiers| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers };
+    let send = |d: &mut Driver, e: egui::Event| {
+        d.harness.input_mut().events.push(e);
+        d.frames(1);
+    };
+    send(&mut d, egui::Event::PointerMoved(from));
+    send(&mut d, button(from, true, Default::default()));
+    send(&mut d, egui::Event::PointerMoved(from - egui::vec2(20.0, 0.0)));
+    send(&mut d, egui::Event::ModifiersChanged(held));
+    let to = from - egui::vec2(120.0, 0.0);
+    for k in 1..=10 {
+        send(&mut d, egui::Event::PointerMoved((from - egui::vec2(20.0, 0.0)).lerp(to, k as f32 / 10.0)));
+    }
+    d.frames(2);
+    let shown = d.rect(&clip)[0];
+    send(&mut d, button(to, false, held));
+    send(&mut d, egui::Event::ModifiersChanged(Default::default()));
+    d.frames(3);
+    let start = d.spans()[&ids[0]].0;
+    assert!((start - d.frame(4.0)).abs() <= d.frame(0.05), "the clip lands 2 s to the left: {start:?}");
+    assert!((d.rect(&clip)[0] - shown).abs() < 1.5, "the preview showed it there");
+    assert_eq!(d.caption_starts(), captions, "the caption is not carried by the drag");
+}
