@@ -221,6 +221,14 @@ impl TrackItem {
     pub fn held_time(&self, t: Tick, rate: filmcraft_time::FrameRate) -> Tick {
         t.clamp(self.start, rate.snap(self.end() - Tick(1)).max(self.start))
     }
+    /// The first and the last frame of the sequence on the clip: as far as Effect Controls and `effects.moveKeyframes`
+    /// move a keyframe, and as far as a ruler over this clip alone takes the playhead. A clip with no frame starting
+    /// inside it has one time for both.
+    pub fn frame_span(&self, rate: filmcraft_time::FrameRate) -> (Tick, Tick) {
+        let last = self.held_time(Tick::MAX, rate);
+        let first = rate.tick_of(rate.frame_at(self.start - Tick(1)).saturating_add(1));
+        (first.min(last), last)
+    }
     /// Media time at timeline time `t` ignoring any frame hold.
     pub fn moving_source_time_at(&self, t: Tick) -> Tick {
         let rel = t - self.start;
@@ -474,5 +482,37 @@ impl Track {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use filmcraft_time::FrameRate;
+
+    /// The frames a clip covers, given where it starts and ends in quarters of a frame. A clip with no frame starting
+    /// inside it has its own start for both.
+    #[test]
+    fn the_frame_span_is_the_first_and_last_frame_on_the_clip() {
+        let rate = FrameRate::FPS_24;
+        let quarter = Tick(rate.frame_duration().0 / 4);
+        let at = |quarters: i64| Tick(quarter.0 * quarters);
+        for (start, end, first, last) in [
+            // on frames 10 to 14, ending where frame 15 starts
+            (40, 60, 40, 56),
+            // from a quarter past frame 10 to a quarter past frame 14
+            (41, 57, 44, 56),
+            // frame 10 alone
+            (40, 44, 40, 40),
+            // the middle half of frame 10
+            (41, 43, 41, 41),
+        ] {
+            let it: TrackItem = serde_json::from_value(serde_json::json!({
+                "id": 1, "item": 2, "name": "clip", "label": Label::Iris, "start": at(start), "duration": at(end - start),
+                "source_in": 0, "speed": 1.0, "enabled": true, "effects": [],
+            }))
+            .unwrap();
+            assert_eq!(it.frame_span(rate), (at(first), at(last)), "{start} to {end} quarters of a frame");
+        }
     }
 }

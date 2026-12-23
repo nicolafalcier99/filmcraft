@@ -139,17 +139,11 @@ pub(crate) fn move_many(s: &mut Session, p: &Value) -> Result<Value> {
         if !speed.is_finite() || speed == 0.0 || it.duration < frame {
             return Err(bad(COMMAND, "clip has no movable keyframe range"));
         }
-        let a = it.moving_source_time_at(it.start);
         // Destinations stay on the frames inside the clip, also when an edge stands between frames
-        // (audio edited between frames): the first frame at or after the start, the last one before the end.
-        let first = it.moving_source_time_at(rate.tick_of(rate.frame_at(it.start - Tick(1)).saturating_add(1)));
-        let b = it.moving_source_time_at(rate.snap(it.end() - Tick(1)));
-        // The lane shows keys up to the clip end, so any of them may be moved; only destinations
-        // stop at the last frame. A key past it can move in or stay, never further out.
-        let end = it.moving_source_time_at(it.end());
-        if key.time < a.min(end) || key.time > a.max(end) {
-            return Err(bad(COMMAND, "keyframe is outside the visible clip range"));
-        }
+        // (audio edited between frames). A key a trim left outside them can move in or stay, never
+        // further out.
+        let (first, last) = it.frame_span(rate);
+        let (first, b) = (it.moving_source_time_at(first), it.moving_source_time_at(last));
         let da = (first.min(b).min(key.time) - key.time).0 as f64 / speed;
         let db = (first.max(b).max(key.time) - key.time).0 as f64 / speed;
         low = low.max(da.min(db).ceil() as i64);
@@ -399,6 +393,61 @@ mod tests {
         let moved = out["keyframes"][0]["time"].as_i64().unwrap();
         assert!(moved < end.0 && moved <= last.0, "the end key moved in, onto a visible frame");
         assert_eq!(out["keyframes"][1]["time"].as_i64().unwrap() - keys[2]["time"].as_i64().unwrap(), moved - end.0);
+    }
+
+    /// A clip one frame long, and clips that start and end between frames: the furthest a key goes is still a frame that
+    /// is shown on the clip, never past it.
+    #[test]
+    fn keys_stop_on_the_last_shown_frame_of_short_and_off_frame_clips() {
+        let (mut s, keys) = fixture();
+        let clip = ClipId(keys[0]["clip"].as_u64().unwrap());
+        let effect = keys[0]["effect"].as_u64().unwrap() as usize;
+        let rate = s.active_sequence().unwrap().settings.frame_rate;
+        let frame = rate.frame_duration();
+        for (offset, length) in [(0, frame.0), (frame.0 / 2, frame.0 * 10), (frame.0 / 3, frame.0 * 3 / 2), (0, frame.0 * 21 / 2)] {
+            let (key, last, end) = s
+                .edit_sequence("test short clip", |q, _, _| {
+                    let it = q.find_item_mut(clip).unwrap().1;
+                    (it.start, it.duration) = (rate.tick_of(30) + Tick(offset), Tick(length));
+                    let key = it.moving_source_time_at(rate.tick_of(if offset == 0 { 30 } else { 31 }));
+                    let last = it.moving_source_time_at(rate.snap(it.end() - Tick(1)).max(it.start));
+                    let end = it.moving_source_time_at(it.end());
+                    let param = it.effects[effect].params.get_mut("scale").unwrap();
+                    param.keyframes.truncate(1);
+                    param.keyframes[0].time = key;
+                    Ok((key, last, end))
+                })
+                .unwrap();
+            let named = json!({"clip":clip.0,"effect":effect,"param":"scale","time":key.0});
+            let out = s.execute(COMMAND, json!({"keyframes":[named],"delta":i64::MAX})).unwrap();
+            let moved = Tick(out["keyframes"][0]["time"].as_i64().unwrap());
+            assert_eq!(moved, last.max(key), "offset {offset}, length {length}");
+            assert!(moved < end, "offset {offset}, length {length}");
+        }
+    }
+
+    #[test]
+    fn a_key_a_trim_left_past_the_clip_can_be_dragged_in() {
+        let (mut s, keys) = fixture();
+        let clip = ClipId(keys[0]["clip"].as_u64().unwrap());
+        let effect = keys[0]["effect"].as_u64().unwrap() as usize;
+        let frame = s.active_sequence().unwrap().settings.frame_rate.frame_duration();
+        let it = s.active_sequence().unwrap().find_item(clip).unwrap().1.clone();
+        let (last, past) = (it.moving_source_time_at(it.end() - frame), it.moving_source_time_at(it.end() + frame * 3));
+        s.edit_sequence("test trimmed key", |q, _, _| {
+            let param = q.find_item_mut(clip).unwrap().1.effects[effect].params.get_mut("scale").unwrap();
+            let mut k = param.keyframes[0].clone();
+            k.time = past;
+            param.keyframes.push(k);
+            Ok(())
+        })
+        .unwrap();
+        let key = json!({"clip":clip.0,"effect":effect,"param":"scale","time":past.0});
+        let out = s.execute(COMMAND, json!({"keyframes":[key],"delta":frame.0})).unwrap();
+        assert_eq!(out["delta"], 0, "never further out");
+        let out = s.execute(COMMAND, json!({"keyframes":[key],"delta":-10 * frame.0})).unwrap();
+        let moved = Tick(out["keyframes"][0]["time"].as_i64().unwrap());
+        assert!(moved <= last, "dragged in: {moved:?} {last:?}");
     }
 
     #[test]

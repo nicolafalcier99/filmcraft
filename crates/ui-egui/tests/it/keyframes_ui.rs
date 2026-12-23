@@ -5,7 +5,7 @@
 //! With `FILMCRAFT_UI_SHOTS=<dir>` the tests also render the UI with wgpu and write PNGs there.
 
 use crate::support::{Drive, Launch, builder, demo_session, driver, reveal_in_effect_controls, save_settled_shot, with_shots};
-use filmcraft_project::{ClipId, Interpolation, Param};
+use filmcraft_project::{ClipId, Interpolation, Param, TrackItem};
 use filmcraft_time::Tick;
 use serde_json::json;
 
@@ -960,7 +960,7 @@ fn a_dragged_keyframe_is_live() {
     let (mut d, clip, ids) = scale_keys(&[1.0, 2.0]);
     let (before, undo) = (d.scale(&clip).0, d.undo_len());
     let from = center(d.rect(&ids[1]));
-    let to = from + egui::vec2(-40.0, 0.0);
+    let to = from - egui::vec2(half_gap(&mut d, &ids[0], &ids[1]), 0.0);
     for cancel in [true, false] {
         d.press_drag(from, to, egui::Modifiers::NONE);
         let held = d.scale(&clip).0;
@@ -1015,5 +1015,485 @@ fn keyframes_are_copied_pasted_and_reversed() {
     for t in [first, before[1], after[2], last] {
         let (was, is) = (curve.f64_at(Tick(t)), turned.f64_at(Tick(first + last - t)));
         assert!((was - is).abs() < 1e-6, "{t}: {was} {is}");
+    }
+}
+
+impl Driver {
+    /// The demo's second video clip, which has a clip before and after it, shown in Effect Controls.
+    fn second_clip() -> (Self, Clip) {
+        let (mut d, _) = Self::demo();
+        let seq = d.exec("sequence.inspect", json!({}));
+        let clip = Clip { id: seq["video"][0]["items"][1]["clip"].as_u64().unwrap() };
+        d.exec("timeline.select", json!({"clips": [clip.id]}));
+        d.frames(3);
+        (d, clip)
+    }
+    fn item(&self, clip: &Clip) -> TrackItem {
+        self.harness.state().session.active_sequence().unwrap().find_item(ClipId(clip.id)).unwrap().1.clone()
+    }
+    /// The first and the last frame of the sequence on `clip`, and one frame.
+    fn span(&self, clip: &Clip) -> (Tick, Tick, Tick) {
+        let rate = self.harness.state().session.sequence_rate();
+        let it = self.item(clip);
+        (it.start, rate.tick_of(rate.frame_at(it.end() - Tick(1))), rate.frame_duration())
+    }
+    /// Sets the speed of `clip` and whether it plays backwards, and keys Scale 100 on its first frame and 110 a second
+    /// later.
+    fn scale_ramp(&mut self, clip: &Clip, speed: f64, reverse: bool) {
+        let session = &mut self.harness.state_mut().session;
+        let seq = session.state.active_sequence.unwrap();
+        let it = std::sync::Arc::make_mut(&mut session.project).sequence_mut(seq).unwrap().find_item_mut(ClipId(clip.id)).unwrap().1;
+        (it.speed, it.reverse) = (speed, reverse);
+        let start = it.start;
+        for (time, value) in [(start, 100.0), (start + Tick::from_seconds_f64(1.0), 110.0)] {
+            let key = json!({"clip": clip.id, "effect": "motion", "param": "scale", "time": time.0, "value": value, "keyframe": true});
+            self.exec("effects.setParam", key);
+        }
+        self.frames(3);
+    }
+    /// The Scale the renderer uses at sequence time `t`.
+    fn scale_at(&self, clip: &Clip, t: Tick) -> f64 {
+        let it = self.item(clip);
+        it.effect("motion").unwrap().f64_at("scale", it.effect_time_at(t))
+    }
+    fn picture(&self, t: Tick) -> Vec<u8> {
+        let s = &self.harness.state().session;
+        let provider = s.media.full_res_provider(s.project.clone(), s.services.clone());
+        let options = filmcraft_render::RenderOptions { scale: 0.25, ..Default::default() };
+        filmcraft_render::render_sequence(&s.project, s.state.active_sequence.unwrap(), t, options, &provider).to_rgba8()
+    }
+    /// Puts the last Scale keyframe of `clip` at media time `at`.
+    fn set_last_scale_key(&mut self, clip: &Clip, at: Tick) {
+        let session = &mut self.harness.state_mut().session;
+        let seq = session.state.active_sequence.unwrap();
+        let it = std::sync::Arc::make_mut(&mut session.project).sequence_mut(seq).unwrap().find_item_mut(ClipId(clip.id)).unwrap().1;
+        it.effects.iter_mut().find(|e| e.effect == "motion").unwrap().params.get_mut("scale").unwrap().keyframes.last_mut().unwrap().time = at;
+        self.frames(3);
+    }
+    /// Presses `key`, an arrow, with Shift held: it nudges the keyframes selected in the lane that has the keys.
+    fn nudge(&mut self, key: &str) {
+        self.ok("ui.key", json!({"key": key, "shift": true}));
+        self.frames(3);
+    }
+    /// The width of a scroll area's bar in the window's theme.
+    fn scroll_bar_width(&self) -> f64 {
+        let env = craft::ui::runtime::env::Env::of_root(&self.harness.ctx);
+        f64::from(craft::ui::style::StyleCx::of_env(&self.harness.ctx, &env).scroll_bar().thickness)
+    }
+    /// The Scale lane's keyframes, left to right.
+    fn scale_marks(&mut self) -> Vec<(String, [f64; 4])> {
+        parts_in_order(self, "effectControls.motion.scale.keyframe.", "")
+    }
+}
+
+/// The playhead dragged or stepped on Effect Controls' ruler stays on the frames of the clip shown there, also when the
+/// pointer goes far past an end, with Shift and with the lanes zoomed. The Timeline is not held by it.
+#[test]
+fn the_effect_controls_ruler_keeps_the_playhead_on_the_clip() {
+    let (mut d, clip) = Driver::second_clip();
+    d.scale_ramp(&clip, 1.0, false);
+    let (first, last, frame) = d.span(&clip);
+    let drag = |d: &mut Driver, by: f32, modifiers: egui::Modifiers| {
+        let from = center(d.rect("effectControls.ruler"));
+        d.gesture(from, from + egui::vec2(by, 0.0), modifiers, None);
+        Tick(d.playhead())
+    };
+    for modifiers in [egui::Modifiers::NONE, egui::Modifiers::SHIFT] {
+        assert_eq!(drag(&mut d, 900.0, modifiers), last, "{modifiers:?}: far right");
+        assert_eq!(drag(&mut d, -900.0, modifiers), first, "{modifiers:?}: far left");
+    }
+    let ruler = d.rect("effectControls.ruler");
+    d.ok("ui.click", json!({"x": ruler[0] + ruler[2] - 1.0, "y": ruler[1] + ruler[3] / 2.0}));
+    d.frames(3);
+    assert_eq!(Tick(d.playhead()), last, "a click at the ruler's end");
+    for (key, at) in [("Home", first), ("ArrowLeft", first), ("End", last), ("ArrowRight", last)] {
+        d.ok("ui.key", json!({"key": key}));
+        d.frames(3);
+        assert_eq!(Tick(d.playhead()), at, "{key} on the ruler");
+    }
+
+    d.drag_zoom_handle(1.0, 0.4);
+    let from = center(d.rect("effectControls.ruler"));
+    // held at the lanes' end, short of the room beside them, the ruler scrolls the lanes
+    let lane = d.rect("effectControls.motion.scale.lane");
+    let edge = egui::pos2((lane[0] + lane[2]) as f32 - 2.0, from.y);
+    let (_, before) = d.zoomed();
+    d.press_drag(from, edge, egui::Modifiers::NONE);
+    d.frames(20);
+    let (_, after) = d.zoomed();
+    d.release(edge, egui::Modifiers::NONE);
+    assert!(after > before + 0.01, "the lanes end at {before} of the clip, then at {after}");
+    let far = from + egui::vec2(900.0, 0.0);
+    d.press_drag(from, far, egui::Modifiers::NONE);
+    d.frames(90);
+    assert_eq!(Tick(d.playhead()), last, "held past the end of a zoomed ruler");
+    d.release(far, egui::Modifiers::NONE);
+
+    let beyond = last + Tick(frame.0 * 10);
+    d.exec("playhead.set", json!({"time": beyond.0}));
+    d.frames(3);
+    assert_eq!(Tick(d.playhead()), beyond, "the playhead itself is free");
+}
+
+/// A keyframe dragged past the clip's end stops on the last frame: the lane, the drag and the drop agree, the picture has
+/// the keyframe's value there and not before, and nothing of the animation lies past it.
+#[test]
+fn a_keyframe_dragged_past_the_end_stops_on_the_last_frame() {
+    for (speed, reverse) in [(1.0, false), (1.5, false), (0.7, false), (1.0, true), (1.5, true)] {
+        let what = format!("speed {speed}, reverse {reverse}");
+        let (mut d, clip) = Driver::second_clip();
+        d.scale_ramp(&clip, speed, reverse);
+        let (first, last, frame) = d.span(&clip);
+        let marks = d.scale_marks();
+        d.reveal(&marks[1].0);
+        let from = center(d.scale_marks()[1].1);
+        let to = from + egui::vec2(900.0, 0.0);
+        // where the lane has the second keyframe before the drag, in sequence time
+        let it = d.item(&clip);
+        let keys = d.parameter(&clip, "motion", "scale").keyframes;
+        let marked = keys.iter().map(|k| it.timeline_time_of(k.time)).max().unwrap();
+        d.press_drag(from, to, egui::Modifiers::NONE);
+        let dragged = d.parameter(&clip, "motion", "scale");
+        let shown = marked + d.harness.state().ui.key_drag;
+        assert!((shown - last).abs() <= Tick(4), "{what}: the lane draws it at {shown:?}, the last frame is {last:?}");
+        d.release(to, egui::Modifiers::NONE);
+        let dropped = d.parameter(&clip, "motion", "scale");
+        assert_eq!(dragged, dropped, "{what}: the drop leaves what the drag showed");
+        assert!((d.scale_at(&clip, last) - 110.0).abs() < 1e-6, "{what}: {}", d.scale_at(&clip, last));
+        assert!(d.scale_at(&clip, last - frame) < 110.0 - 1e-3, "{what}: {}", d.scale_at(&clip, last - frame));
+        assert!((d.scale_at(&clip, first) - 100.0).abs() < 1e-3, "{what}");
+        let it = d.item(&clip);
+        for key in &dropped.keyframes {
+            let at = it.timeline_time_of(key.time);
+            assert!(at >= first - Tick(4) && at <= last + Tick(4), "{what}: a keyframe at {at:?}, past {last:?}");
+        }
+
+        // Shift with an arrow moves it a frame back and onto the last frame again, and never any further
+        let moved_at = |d: &Driver| {
+            let it = d.item(&clip);
+            d.parameter(&clip, "motion", "scale").keyframes.iter().map(|k| it.timeline_time_of(k.time)).max().unwrap()
+        };
+        d.nudge("ArrowLeft");
+        assert!((moved_at(&d) - (last - frame)).abs() <= Tick(4), "{what}: a frame back is {:?}", moved_at(&d));
+        d.nudge("ArrowRight");
+        assert!((moved_at(&d) - last).abs() <= Tick(4), "{what}: and on the last frame again, {:?}", moved_at(&d));
+        let (there, undo) = (d.parameter(&clip, "motion", "scale"), d.undo_len());
+        d.nudge("ArrowRight");
+        assert_eq!(d.parameter(&clip, "motion", "scale"), there, "{what}: a nudge past the end");
+        assert_eq!(d.undo_len(), undo, "{what}: a nudge that moves nothing is no edit");
+
+        if speed == 1.0 && !reverse {
+            let moved = d.picture(last);
+            d.exec("effects.toggleAnimation", json!({"clip": clip.id, "effect": "motion", "param": "scale", "time": last.0}));
+            d.exec("effects.setParam", json!({"clip": clip.id, "effect": "motion", "param": "scale", "value": 110.0}));
+            assert!(moved == d.picture(last), "the last frame is the picture at 110%");
+            d.exec("effects.setParam", json!({"clip": clip.id, "effect": "motion", "param": "scale", "value": 108.0}));
+            assert!(moved != d.picture(last), "the picture shows the scale");
+        }
+    }
+}
+
+/// A copy dragged past the end with Option lands on the last frame too.
+#[test]
+fn a_keyframe_copied_past_the_end_lands_on_the_last_frame() {
+    let (mut d, clip) = Driver::second_clip();
+    d.scale_ramp(&clip, 1.0, false);
+    let (_, last, _) = d.span(&clip);
+    let marks = d.scale_marks();
+    d.reveal(&marks[1].0);
+    let from = center(d.scale_marks()[1].1);
+    d.gesture(from, from + egui::vec2(900.0, 0.0), egui::Modifiers::ALT, None);
+    let it = d.item(&clip);
+    let keys = d.parameter(&clip, "motion", "scale").keyframes;
+    assert_eq!(keys.len(), 3);
+    assert_eq!(it.timeline_time_of(keys[2].time), last);
+}
+
+/// Keyframes on the first and the last frame are drawn whole, clear of the rows' scroll bar, and take a click on both of
+/// their sides; ruler, lanes and zoom bar keep one time scale.
+#[test]
+fn keyframes_on_the_clips_edges_can_be_clicked_on_both_sides() {
+    let (mut d, clip) = Driver::second_clip();
+    d.scale_ramp(&clip, 1.0, false);
+    let (first, last, _) = d.span(&clip);
+    let marks = d.scale_marks();
+    d.reveal(&marks[1].0);
+    let from = center(d.scale_marks()[1].1);
+    d.gesture(from, from + egui::vec2(900.0, 0.0), egui::Modifiers::NONE, None);
+    for param in ["effectControls.motion.scale.graphs", "effectControls.motion.position.stopwatch"] {
+        d.reveal(param);
+        d.click(param);
+    }
+    let times = ["effectControls.ruler", "effectControls.motion.scale.lane", "effectControls.zoomBar.track"];
+    let columns = |d: &mut Driver| times.map(|id| d.rect(id)).map(|rect| [rect[0], rect[2]]);
+    // whether a turn of the wheel over the list, from its top, takes the Scale row with it
+    let scrolls = |d: &mut Driver| {
+        let panel = d.rect("panel.EffectControls");
+        let at = |dy: f64| json!({"x": panel[0] + 40.0, "y": panel[1] + 120.0, "dy": dy});
+        d.ok("ui.scroll", at(4000.0));
+        d.frames(20);
+        let top = d.rect(times[1])[1];
+        d.ok("ui.scroll", at(-20.0));
+        d.frames(20);
+        d.rect(times[1])[1] < top
+    };
+    // in a window tall enough for every row no scroll bar shows, in the usual one it does: the times stay in place
+    let window = d.harness.ctx.content_rect().size();
+    d.harness.set_size(egui::vec2(window.x, 3000.0));
+    d.frames(5);
+    assert!(!scrolls(&mut d), "premise: the rows fit the panel");
+    let fitting = columns(&mut d);
+    d.harness.set_size(window);
+    d.frames(5);
+    assert!(scrolls(&mut d), "premise: the rows are longer than the panel");
+    assert_eq!(columns(&mut d), fitting, "the scroll bar moves neither the ruler, the lanes nor the zoom bar");
+    d.reveal(times[1]);
+    d.shot("effect-controls-edge-keys");
+    let (panel, marks) = (d.rect("panel.EffectControls"), d.scale_marks());
+    let (key, row) = (marks[1].1, d.rect("effectControls.effect.motion"));
+    let column = row[0] + row[2] - d.scroll_bar_width();
+    assert!(key[0] + key[2] <= column + 0.1, "the last keyframe ends at {}, the scroll bar starts at {column}", key[0] + key[2]);
+    for (index, (id, rect)) in marks.iter().enumerate() {
+        for x in [rect[0] + 1.0, rect[0] + rect[2] - 1.0] {
+            d.ok("ui.click", json!({"x": panel[0] + 2.0, "y": rect[1] + rect[3] / 2.0}));
+            d.harness.state_mut().ui.keyframe_selection.clear();
+            d.ok("ui.click", json!({"x": x, "y": rect[1] + rect[3] / 2.0}));
+            d.frames(3);
+            let picked = d.harness.state().ui.keyframe_selection.clone();
+            assert_eq!(picked.len(), 1, "keyframe {index} ({id}) at x {x}");
+            assert_eq!(Tick(d.playhead()), [first, last][index], "keyframe {index}");
+        }
+    }
+    // the ruler and the zoom bar stand on the lanes' time
+    let (ruler, lane) = (d.rect("effectControls.ruler"), d.rect("effectControls.motion.scale.lane"));
+    let track = d.rect("effectControls.zoomBar.track");
+    assert!((ruler[0] - lane[0]).abs() < 1.0 && (track[0] - lane[0]).abs() < 1.0, "{ruler:?} {lane:?} {track:?}");
+    assert!((track[2] - lane[2]).abs() < 1.0, "{lane:?} {track:?}");
+    let key = center(marks[1].1);
+    d.ok("ui.click", json!({"x": key.x, "y": ruler[1] + ruler[3] / 2.0}));
+    d.frames(3);
+    assert_eq!(Tick(d.playhead()), last, "the ruler over the last keyframe is at its frame");
+}
+
+/// The transition view's ruler keeps the playhead on the span it shows.
+#[test]
+fn the_transition_ruler_keeps_the_playhead_on_the_span_it_shows() {
+    let (mut d, _) = Driver::demo();
+    let seq = d.exec("sequence.inspect", json!({}));
+    let id = seq["video"].as_array().unwrap().iter().flat_map(|t| t["transitions"].as_array().unwrap()).next().unwrap()["id"].as_u64().unwrap();
+    d.exec("timeline.select", json!({"transitions": [id]}));
+    d.frames(4);
+    // the view reaches one and a half transitions to either side of the cut, where one clip gives way to the other
+    let session = &d.harness.state().session;
+    let rate = session.sequence_rate();
+    let track = session.active_sequence().unwrap().all_tracks().find(|t| t.transitions.iter().any(|x| x.id.0 == id)).unwrap();
+    let x = track.transitions.iter().find(|x| x.id.0 == id).unwrap();
+    let cut = x.to.map(|id| track.item(id).unwrap().start).or(x.from.map(|id| track.item(id).unwrap().end())).unwrap();
+    let half = Tick(x.duration.0 * 3 / 2);
+    let shown: Vec<Tick> = (0..).map(|n| rate.tick_of(n)).skip_while(|t| *t < cut - half).take_while(|t| *t < cut + half).collect();
+    let mut drag = |by: f32| {
+        let from = center(d.rect("effectControls.transition.timeline.ruler"));
+        d.gesture(from, from + egui::vec2(by, 0.0), egui::Modifiers::NONE, None);
+        Tick(d.playhead())
+    };
+    assert_eq!(Some(&drag(2000.0)), shown.last(), "far right");
+    assert_eq!(Some(&drag(-2000.0)), shown.first(), "far left");
+}
+
+/// A keyframe with less than a whole frame left before the last frame, as another speed or its rounding leaves one: Shift
+/// with an arrow brings it onto the last frame, and once there it stays without an edit.
+#[test]
+fn a_nudge_takes_a_keyframe_the_rest_of_the_way_to_the_last_frame() {
+    for speed in [1.0, 0.3333] {
+        let (mut d, clip) = Driver::second_clip();
+        d.scale_ramp(&clip, speed, false);
+        let near = |d: &Driver| {
+            let (_, last, frame) = d.span(&clip);
+            // a quarter of a frame before it, or the frame before it, whose media time can round to a later tick
+            d.item(&clip).moving_source_time_at(last - if speed == 1.0 { Tick(frame.0 / 4) } else { frame })
+        };
+        if speed != 1.0 {
+            // cut the clip a frame at a time until the frame before the last is one that rounds late
+            let (.., frame) = d.span(&clip);
+            while d.item(&clip).timeline_time_of(near(&d)) <= d.span(&clip).1 - frame {
+                d.exec("timeline.trim", json!({"clip": clip.id, "edge": "out", "mode": "regular", "delta": -frame.0}));
+                assert!(d.span(&clip).1 - d.span(&clip).0 > Tick::from_seconds_f64(1.0), "premise: a length that rounds late");
+            }
+        }
+        let at = near(&d);
+        d.set_last_scale_key(&clip, at);
+        let mark = d.scale_marks()[1].0.clone();
+        d.reveal(&mark);
+        let on = center(d.rect(&mark));
+        d.ok("ui.click", json!({"x": on.x, "y": on.y}));
+        d.frames(3);
+        d.nudge("ArrowRight");
+        let key = |d: &Driver| d.parameter(&clip, "motion", "scale").keyframes[1].time;
+        let (there, undo, last) = (key(&d), d.undo_len(), d.span(&clip).1);
+        assert_eq!(there, d.item(&clip).moving_source_time_at(last), "speed {speed}");
+        d.nudge("ArrowRight");
+        assert_eq!((key(&d), d.undo_len()), (there, undo), "speed {speed}: a nudge that moves nothing is no edit");
+    }
+}
+
+/// A step from a playhead that stands off the clip goes one frame toward it, or stays: never past the way pressed.
+#[test]
+fn the_ruler_s_arrows_step_from_a_playhead_off_the_clip() {
+    let (mut d, clip) = Driver::second_clip();
+    let (first, last, frame) = d.span(&clip);
+    let step = |d: &mut Driver, from: Tick, key: &str| {
+        let ruler = center(d.rect("effectControls.ruler"));
+        d.ok("ui.click", json!({"x": ruler.x, "y": ruler.y}));
+        d.exec("playhead.set", json!({"time": from.0}));
+        d.frames(3);
+        d.ok("ui.key", json!({"key": key}));
+        d.frames(3);
+        Tick(d.playhead())
+    };
+    let (before, beyond) = (first - Tick(frame.0 * 10), last + Tick(frame.0 * 10));
+    assert_eq!(step(&mut d, beyond, "ArrowRight"), beyond);
+    assert!((step(&mut d, beyond, "ArrowLeft") - (beyond - frame)).abs() <= Tick(1));
+    assert_eq!(step(&mut d, before, "ArrowLeft"), before);
+    assert!((step(&mut d, before, "ArrowRight") - (before + frame)).abs() <= Tick(1));
+}
+
+/// Zoomed in, a keyframe just past the view's right edge keeps out of the scroll bar's column.
+#[test]
+fn a_keyframe_past_a_zoomed_edge_stays_out_of_the_scroll_bar() {
+    let (mut d, clip) = Driver::second_clip();
+    d.scale_ramp(&clip, 1.0, false);
+    d.drag_zoom_handle(1.0, 0.5);
+    let lane = d.rect("effectControls.motion.scale.lane");
+    let marks = d.scale_marks();
+    let half_key = marks[0].1[2] / 2.0;
+    // the second keyframe stands a second after the first: move it to where its centre is 1.6 half keys past the edge
+    let second = f64::from(center(marks[1].1).x - center(marks[0].1).x);
+    let (first, ..) = d.span(&clip);
+    let past = first + Tick::from_seconds_f64((lane[2] + 1.6 * half_key) / second);
+    let past = d.item(&clip).moving_source_time_at(past);
+    d.set_last_scale_key(&clip, past);
+    let column = lane[0] + lane[2] + half_key;
+    d.harness.state_mut().ui.keyframe_selection.clear();
+    d.ok("ui.click", json!({"x": column + 2.0, "y": lane[1] + lane[3] / 2.0}));
+    d.frames(3);
+    assert!(d.harness.state().ui.keyframe_selection.is_empty(), "the keyframe takes no press in the bar's column");
+}
+
+/// A keyframe that a trim left a frame past either end of the clip still shows beside the lane, takes a click there and
+/// can be dragged back onto the clip's frames.
+#[test]
+fn a_keyframe_a_trim_left_past_the_clip_can_be_clicked_and_dragged_in() {
+    for (edge, frames) in [("out", -2), ("in", 1)] {
+        let (mut d, clip) = Driver::second_clip();
+        d.scale_ramp(&clip, 1.0, false);
+        let (_, last, frame) = d.span(&clip);
+        let on_last = d.item(&clip).moving_source_time_at(last);
+        d.set_last_scale_key(&clip, on_last);
+        let whole = d.scale_marks()[0].1[2];
+        let keyed = d.parameter(&clip, "motion", "scale");
+        d.exec("timeline.trim", json!({"clip": clip.id, "edge": edge, "mode": "regular", "delta": frame.0 * frames}));
+        d.frames(3);
+        assert_eq!(d.parameter(&clip, "motion", "scale"), keyed, "{edge}: the trim moves no keyframe");
+        let (it, (first, last, _)) = (d.item(&clip), d.span(&clip));
+        let out = edge == "out";
+        let index = usize::from(out);
+        let left_at = it.timeline_time_of(keyed.keyframes[index].time);
+        assert_eq!(left_at, if out { it.end() + frame } else { it.start - frame }, "premise: {edge}: a frame past the clip");
+
+        let marks = d.scale_marks();
+        // a keyframe the lane does not show is still listed, with the whole lane as its place
+        assert!(marks.len() == 2 && marks.iter().all(|(_, at)| at[2] <= whole + 0.1), "{edge}: both keyframes show: {marks:?}");
+        d.reveal(&marks[index].0);
+        let (marks, lane) = (d.scale_marks(), d.rect("effectControls.motion.scale.lane"));
+        let mark = marks[index].1;
+        // the mark's side toward the clip is whole, the other can end with the room beside the lane
+        let past = if out { mark[0] + whole / 2.0 - (lane[0] + lane[2]) } else { lane[0] - (mark[0] + mark[2] - whole / 2.0) };
+        assert!(past > 0.5 && past < whole / 2.0, "premise: {edge}: its middle is {past} past the lane, a keyframe is {whole} wide");
+
+        let from = center(mark);
+        d.harness.state_mut().ui.keyframe_selection.clear();
+        d.ok("ui.click", json!({"x": from.x, "y": from.y}));
+        d.frames(3);
+        let picked: Vec<Tick> = d.harness.state().ui.keyframe_selection.iter().map(|key| key.time).collect();
+        assert_eq!(picked, [keyed.keyframes[index].time], "{edge}: the click selects it");
+
+        let to = from + egui::vec2(half_gap(&mut d, &marks[0].0, &marks[1].0) * if out { -1.0 } else { 1.0 }, 0.0);
+        d.press_drag(from, to, egui::Modifiers::NONE);
+        let dragged = d.parameter(&clip, "motion", "scale");
+        d.release(to, egui::Modifiers::NONE);
+        let dropped = d.parameter(&clip, "motion", "scale");
+        assert_eq!(dragged, dropped, "{edge}: the drop leaves what the drag showed");
+        let at = it.timeline_time_of(dropped.keyframes[index].time);
+        assert!(at > first && at < last, "{edge}: dragged in to {at:?}, the clip shows {first:?}..={last:?}");
+        assert_eq!(at, d.harness.state().session.sequence_rate().snap_nearest(at), "{edge}: on a frame");
+        assert_eq!(dropped.keyframes[1 - index], keyed.keyframes[1 - index], "{edge}: the other keyframe stays");
+    }
+}
+
+/// Clicks at `at` with no keyframe selected and gives the keyframes the click selects.
+fn picked_at(d: &mut Driver, at: egui::Pos2) -> Vec<filmcraft_ui_egui::state::KeyframeRef> {
+    d.harness.state_mut().ui.keyframe_selection.clear();
+    d.ok("ui.click", json!({"x": at.x, "y": at.y}));
+    d.frames(3);
+    d.harness.state().ui.keyframe_selection.clone()
+}
+
+/// The lanes show the picture's time. A Volume keyframe of its linked sound, a frame before the picture starts, shows
+/// beside the lane's start and takes a click there.
+#[test]
+fn a_keyframe_of_the_sound_before_its_picture_shows_and_takes_a_click() {
+    let (mut d, clip) = Driver::second_clip();
+    let (.., frame) = d.span(&clip);
+    d.exec("timeline.trim", json!({"clip": clip.id, "edge": "in", "mode": "regular", "delta": frame.0, "linked": false}));
+    let picture = d.item(&clip);
+    let sound = {
+        let seq = d.harness.state().session.active_sequence().unwrap();
+        seq.audio_tracks.iter().flat_map(|t| &t.items).find(|i| i.link.is_some() && i.link == picture.link).expect("linked sound").clone()
+    };
+    assert_eq!(sound.start, picture.start - frame, "premise: the sound starts a frame before the picture");
+    for time in [sound.start, picture.start + Tick::from_seconds_f64(1.0)] {
+        d.exec("effects.addKeyframe", json!({"clip": sound.id.0, "effect": "volume", "param": "level", "time": time.0}));
+    }
+    d.frames(3);
+
+    const KEYS: &str = "effectControls.volume.level.keyframe.";
+    const LANE: &str = "effectControls.volume.level.lane";
+    d.reveal(LANE);
+    let (marks, lane) = (parts_in_order(&mut d, KEYS, ""), d.rect(LANE));
+    // a keyframe the lane does not show is still listed, with the whole lane as its place
+    assert!(marks.len() == 2 && marks.iter().all(|(_, at)| at[2] < lane[2] / 2.0), "both keyframes show: {marks:?} in {lane:?}");
+    let whole = marks[1].1[2];
+    let past = lane[0] - (marks[0].1[0] + marks[0].1[2] - whole / 2.0);
+    assert!(past > 0.5 && past < whole / 2.0, "premise: its middle is {past} before the lane, a keyframe is {whole} wide");
+    let picked = picked_at(&mut d, center(marks[0].1));
+    let picked: Vec<_> = picked.iter().map(|key| (key.clip, key.time)).collect();
+    assert_eq!(picked, [(sound.id.0, sound.effect_time_at(sound.start))], "the click selects it");
+}
+
+/// A keyframe that a trim left a frame past either end of the clip shows its point in the open value graph too, and
+/// takes a click there.
+#[test]
+fn a_keyframe_a_trim_left_past_the_clip_shows_in_its_value_graph() {
+    for (edge, frames) in [("out", -2), ("in", 1)] {
+        let (mut d, clip) = Driver::second_clip();
+        d.scale_ramp(&clip, 1.0, false);
+        let (_, last, frame) = d.span(&clip);
+        let on_last = d.item(&clip).moving_source_time_at(last);
+        d.set_last_scale_key(&clip, on_last);
+        d.exec("timeline.trim", json!({"clip": clip.id, "edge": edge, "mode": "regular", "delta": frame.0 * frames}));
+        d.frames(3);
+        let (it, index) = (d.item(&clip), usize::from(edge == "out"));
+        let key = d.parameter(&clip, "motion", "scale").keyframes[index].time;
+        let left_at = it.timeline_time_of(key);
+        assert_eq!(left_at, if index == 1 { it.end() + frame } else { it.start - frame }, "premise: {edge}: a frame past the clip");
+
+        d.reveal("effectControls.motion.scale.graphs");
+        d.click("effectControls.motion.scale.graphs");
+        d.reveal("effectControls.scale.graph");
+        let points = parts_in_order(&mut d, "effectControls.scale.graph.keyframe.", "");
+        let plot = d.rect("effectControls.scale.graph");
+        assert!(points.len() == 2 && points.iter().all(|(_, at)| at[2] < plot[2] / 2.0), "{edge}: both points show: {points:?} in {plot:?}");
+        let picked: Vec<Tick> = picked_at(&mut d, center(points[index].1)).iter().map(|key| key.time).collect();
+        assert_eq!(picked, [key], "{edge}: the click selects it");
     }
 }

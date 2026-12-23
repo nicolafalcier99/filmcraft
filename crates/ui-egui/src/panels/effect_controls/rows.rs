@@ -136,6 +136,8 @@ pub(super) fn param_label(pd: &filmcraft_project::ParamDef) -> String {
 /// Adds the row of parameter `at` to `b`.
 pub(crate) fn param_row(app: &mut FilmcraftApp, b: &mut RowsBuild, at: ParamAt<'_>, mt: Tick) {
     let ParamAt { clip, it, idx, e, mask, pd } = at;
+    // As far as `effects.moveKeyframes` moves a keyframe: the clip's first and last frames, not its end a frame later.
+    let (first, last) = it.frame_span(app.session.sequence_rate());
     let Some((_, param)) = super::shown_param(e, mask, pd.id) else { return };
     let param = param.as_ref();
     let coordinate = super::COORDINATES.iter().any(|(id, ..)| *id == pd.id);
@@ -162,7 +164,7 @@ pub(crate) fn param_row(app: &mut FilmcraftApp, b: &mut RowsBuild, at: ParamAt<'
     // A mask's properties stand at its effect's property indent, as production's did, under the mask's own row.
     .depth(if coordinate || pd.group.is_some() { 2 } else { 1 })
     .enabled(enabled)
-    .bounds(craft::timeline::time::TimeRange::new(craft::timeline::time::Tick(it.start.0), craft::timeline::time::Tick(it.duration.0)))
+    .bounds(craft::timeline::time::TimeRange::from_bounds(first, last))
     .automation_key(format!("effectControls.{}.{pkey}", e.effect));
     b.infos.push(row);
     b.content.push(content);
