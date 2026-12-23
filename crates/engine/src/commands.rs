@@ -6655,7 +6655,7 @@ fn close_sequence_gaps(s: &mut Session) -> Result<Value> {
             return Err(edit::EditError::Locked.into());
         }
         for g in gaps.iter().rev() {
-            crate::sequence_extras::close_sequence_gap(q, *g, st.ripple_sequence_markers);
+            crate::sequence_extras::close_sequence_gap(q, *g, st.ripple_sequence_markers, edit::follows_ripple);
         }
         Ok(())
     })?;
@@ -6668,6 +6668,7 @@ fn close_gap(s: &mut Session, tr: TrackId, t: Tick) -> Result<()> {
     s.edit_sequence("Ripple Delete", |q, _, st| {
         let before: Vec<(ClipId, Tick)> = q.track(tr).map(|x| x.items.iter().map(|i| (i.id, i.start)).collect()).unwrap_or_default();
         edit::close_gap(q, tr, t)?;
+        st.caption_selection.retain(|c| q.find_caption(*c).is_some());
         if st.ripple_sequence_markers {
             // the gap ended where the first clip that moved started
             let moved = before

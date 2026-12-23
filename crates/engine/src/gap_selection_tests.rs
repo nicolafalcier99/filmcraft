@@ -344,3 +344,80 @@ fn a_gap_closes_past_a_clip_across_it_and_greys_out_when_clips_would_collide() {
     s.execute("edit.rippleDelete", json!({})).unwrap();
     assert_eq!((starts(&s, 0), starts(&s, 1)), (vec![0, 48], vec![24, 72]), "V2, not sync-locked, stays put");
 }
+
+/// A 24-frame caption on a new caption track, starting at `frame`. The new caption is left deselected.
+fn caption_at(s: &mut Session, frame: i64) -> ClipId {
+    let track = s.execute("captions.newTrack", json!({})).unwrap()["track"].as_u64().unwrap();
+    let id = s.execute("captions.add", json!({"track": track, "frame": frame, "durationSeconds": 1.0, "text": "words"})).unwrap()["caption"].as_u64().unwrap();
+    s.execute("edit.deselectAll", json!({})).unwrap();
+    ClipId(id)
+}
+
+fn caption_start(s: &Session, c: ClipId) -> Tick {
+    s.active_sequence().unwrap().find_caption(c).unwrap().1.start
+}
+
+#[test]
+fn every_way_of_closing_a_gap_moves_the_caption_with_its_clip_in_one_step() {
+    for (command, params) in
+        [("edit.clear", json!({})), ("edit.rippleDelete", json!({})), ("sequence.closeGap", json!({})), ("sequence.closeGap", json!({"track":"V1","frame":60}))]
+    {
+        let mut s = Session::default();
+        let [_, (picture, _)] = two_clips(&mut s, [0, 96]);
+        let caption = caption_at(&mut s, 100);
+        s.execute("timeline.selectGap", json!({"track":"V1","frame":60})).unwrap();
+        let before = s.project.clone();
+        let undo = s.history.undo.len();
+        s.execute(command, params).unwrap();
+        let f = |n: i64| s.sequence_rate().tick_of(n);
+        assert_eq!((range(&s, picture).0, caption_start(&s, caption)), (f(48), f(52)), "{command}");
+        assert_eq!(s.history.undo.len(), undo + 1);
+        s.undo();
+        assert_eq!(*s.project, *before, "one undo step");
+    }
+}
+
+#[test]
+fn a_caption_removed_with_its_gap_leaves_the_selection() {
+    let mut s = Session::default();
+    two_clips(&mut s, [0, 96]);
+    let caption = caption_at(&mut s, 60);
+    s.execute("captions.select", json!({"captions":[caption.0]})).unwrap();
+    s.execute("sequence.closeGap", json!({"track":"V1","frame":50})).unwrap();
+    assert!(s.active_sequence().unwrap().find_caption(caption).is_none());
+    assert!(s.state.caption_selection.is_empty());
+}
+
+/// Close Gap with nothing selected follows the same rule for caption tracks as a ripple delete.
+#[test]
+fn closing_every_gap_leaves_locked_and_unsynced_caption_tracks_in_place() {
+    let mut s = Session::default();
+    two_clips(&mut s, [0, 96]);
+    let [synced, locked, unsynced] = [(); 3].map(|_| caption_at(&mut s, 100));
+    let track = |s: &Session, c: ClipId| s.active_sequence().unwrap().find_caption(c).unwrap().0.0;
+    let id = track(&s, locked);
+    s.execute("captions.setTrack", json!({"track": id, "locked": true})).unwrap();
+    let id = track(&s, unsynced);
+    s.execute("captions.setTrack", json!({"track": id, "syncLock": false})).unwrap();
+    s.execute("sequence.closeGap", json!({})).unwrap();
+    let f = |n: i64| s.sequence_rate().tick_of(n);
+    assert_eq!([synced, locked, unsynced].map(|c| caption_start(&s, c)), [f(52), f(100), f(100)]);
+}
+
+#[test]
+fn add_edit_to_all_tracks_cuts_captions_in_one_step() {
+    let mut s = Session::default();
+    two_clips(&mut s, [0, 96]);
+    let caption = caption_at(&mut s, 100);
+    let locked = caption_at(&mut s, 100);
+    let id = s.active_sequence().unwrap().find_caption(locked).unwrap().0.0;
+    s.execute("captions.setTrack", json!({"track": id, "locked": true})).unwrap();
+    let before = s.project.clone();
+    let r = s.execute("sequence.addEditAllTracks", json!({"time": s.sequence_rate().tick_of(110).0})).unwrap();
+    assert_eq!(r["cuts"], json!(3), "picture, sound and the unlocked caption");
+    let tracks = &s.active_sequence().unwrap().caption_tracks;
+    assert_eq!(tracks.iter().map(|t| t.captions.len()).collect::<Vec<_>>(), [1, 2]);
+    assert_eq!(caption_start(&s, caption), s.sequence_rate().tick_of(100));
+    s.undo();
+    assert_eq!(*s.project, *before, "one undo step");
+}

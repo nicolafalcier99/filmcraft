@@ -16,7 +16,7 @@
 //! caption tracks), keep only video or only audio.
 
 use filmcraft_edit as edit;
-use filmcraft_project::{ClipId, ItemKind, Label, Marker, MarkerId, MarkerKind, Sequence, TrackId, TrackKind};
+use filmcraft_project::{CaptionTrack, ClipId, ItemKind, Label, Marker, MarkerId, MarkerKind, Sequence, TrackId, TrackKind};
 use filmcraft_time::{Tick, TimeRange};
 use serde_json::{Value, json};
 
@@ -466,7 +466,8 @@ pub fn simplify_sequence(proj: &filmcraft_project::Project, q: &mut Sequence, o:
     let mut closed = Tick::ZERO;
     if o.close_gaps {
         for g in sequence_gaps(q, None).iter().rev() {
-            close_sequence_gap(q, *g, true);
+            // a copy made to be flattened: every caption stays with the material
+            close_sequence_gap(q, *g, true, |_| true);
             closed += g.duration;
         }
     }
@@ -510,19 +511,20 @@ pub(crate) fn sequence_gaps(q: &Sequence, within: Option<TimeRange>) -> Vec<Time
     gaps
 }
 
-/// Ripple one of [`sequence_gaps`] closed: everything after it, on every track, moves left by its
-/// length (it is empty on all of them, so nothing can collide). Close later gaps first. A gap
+/// Ripple one of [`sequence_gaps`] closed: everything after it, on every media track and on the
+/// caption tracks `captions` picks, moves left by its length (it is empty on all of them, so nothing
+/// can collide). Close later gaps first. A gap
 /// whose end stands between two frames (an audio edge) closes by whole frames when video or
 /// captions follow it, so they stay on frames; one shorter than a frame then stays.
-pub(crate) fn close_sequence_gap(q: &mut Sequence, g: TimeRange, markers: bool) {
-    let g = edit::frame_safe_gap(q, g, |_| true, |_| true);
+pub(crate) fn close_sequence_gap(q: &mut Sequence, g: TimeRange, markers: bool, captions: fn(&CaptionTrack) -> bool) {
+    let g = edit::frame_safe_gap(q, g, |_| true, captions);
     if g.duration <= Tick::ZERO {
         return;
     }
     for t in q.video_tracks.iter_mut().chain(q.audio_tracks.iter_mut()) {
         edit::shift_track_from(t, g.end(), Tick::ZERO - g.duration);
     }
-    for t in &mut q.caption_tracks {
+    for t in q.caption_tracks.iter_mut().filter(|t| captions(t)) {
         for c in t.captions.iter_mut().filter(|c| c.start >= g.end()) {
             c.start -= g.duration;
         }
