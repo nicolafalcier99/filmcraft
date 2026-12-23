@@ -196,3 +196,82 @@ fn undo_and_redo_of_a_move_take_the_selections_and_a_running_track_along() {
         crate::masks::discard_jobs(&mut s);
     }
 }
+
+/// An effect applied in front of another (`before`), as a drop between two effects of Effect Controls does, lands there
+/// in one undo step. The effects below it move down one place, and the selected mask and effect stay with theirs, through
+/// Undo and Redo too.
+#[test]
+fn an_effect_applied_before_another_lands_there_in_one_undo_step() {
+    let mut s = demo();
+    let c = first_clip(&s).id;
+    for value in [7.0, 9.0] {
+        s.execute("effects.apply", json!({"clips": [c.0], "effect": "gaussian_blur"})).unwrap();
+        let last = ids(&s, c).len() - 1;
+        s.execute("effects.setParam", json!({"clip": c.0, "effect": last, "param": "blurriness", "value": value})).unwrap();
+        s.execute("masks.add", json!({"clip": c.0, "effect": last, "shape": "ellipse"})).unwrap();
+    }
+    let lower = ids(&s, c).len() - 1;
+    s.execute("effects.select", json!({"clip": c.0, "effect": lower})).unwrap();
+    s.state.selected_mask = Some(crate::masks::MaskSel { clip: c, effect: lower, mask: 0 });
+    let (before, undo) = (ids(&s, c), s.history.undo.len());
+
+    let applied = s.execute("effects.apply", json!({"clips": [c.0], "effect": "gaussian_blur", "before": lower})).unwrap();
+    assert_eq!(applied["applied"][0]["index"], json!(lower), "the answer says where it is");
+    let check = |s: &Session, blurs: &[f64], when: &str| {
+        let effects = &s.active_sequence().unwrap().find_item(c).unwrap().1.effects;
+        let value = |i: usize| effects[i].param("blurriness").and_then(|p| p.value.as_f64());
+        let shown: Vec<f64> = (0..effects.len()).filter_map(value).collect();
+        assert_eq!(shown, blurs, "{when}");
+        assert_eq!(value(s.state.selected_mask.expect("a mask is selected").effect), Some(9.0), "selected mask {when}");
+        let selected = s.state.selected_effect.as_ref().and_then(|sel| sel.index(effects)).expect("still selected");
+        assert_eq!(value(selected), Some(9.0), "selected effect {when}");
+    };
+    let new = filmcraft_project::find_effect("gaussian_blur").unwrap().instance().param("blurriness").unwrap().value.as_f64().unwrap();
+    check(&s, &[7.0, new, 9.0], "applied");
+    assert_eq!(s.history.undo.len(), undo + 1, "one undo step");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(ids(&s, c), before);
+    check(&s, &[7.0, 9.0], "after Undo");
+    s.execute("edit.redo", json!({})).unwrap();
+    check(&s, &[7.0, new, 9.0], "after Redo");
+}
+
+/// A preset's effects land together, in their order, in front of the effect named; a Color Grading preset too.
+#[test]
+fn presets_applied_before_an_effect_keep_their_effects_together() {
+    let mut s = demo();
+    let c = first_clip(&s).id;
+    for effect in ["crop", "invert"] {
+        s.execute("effects.apply", json!({"clips": [c.0], "effect": effect})).unwrap();
+    }
+    let two = [index_of(&s, c, "crop"), index_of(&s, c, "invert")];
+    s.execute("presets.save", json!({"clip": c.0, "effects": two, "name": "Two effects"})).unwrap();
+    for effect in two.into_iter().rev() {
+        s.execute("effects.remove", json!({"clip": c.0, "index": effect})).unwrap();
+    }
+    for effect in ["levels", "tint"] {
+        s.execute("effects.apply", json!({"clips": [c.0], "effect": effect})).unwrap();
+    }
+    let standard = |s: &Session| -> Vec<String> { ids(s, c).into_iter().filter(|e| filmcraft_project::find_effect(e).is_some_and(|d| !d.intrinsic)).collect() };
+    s.execute("presets.apply", json!({"preset": "Two effects", "clips": [c.0], "before": index_of(&s, c, "tint")})).unwrap();
+    assert_eq!(standard(&s), ["levels", "crop", "invert", "tint"]);
+    s.execute("lumetri.applyPreset", json!({"name": "Neutral Mono", "clips": [c.0], "before": index_of(&s, c, "levels")})).unwrap();
+    assert_eq!(standard(&s)[1..], ["levels", "crop", "invert", "tint"], "{:?}", standard(&s));
+}
+
+/// The place must be a standard effect of the one clip named: anything else is refused and changes nothing.
+#[test]
+fn an_effect_is_not_applied_before_a_fixed_effect_or_on_several_clips() {
+    let mut s = demo();
+    let items = &s.active_sequence().unwrap().video_tracks[0].items;
+    let (c, other) = (items[0].id, items[1].id);
+    s.execute("effects.apply", json!({"clips": [c.0], "effect": "crop"})).unwrap();
+    let (project, crop, motion) = (s.project.clone(), index_of(&s, c, "crop"), index_of(&s, c, "motion"));
+    for (clips, before) in [(vec![c.0], motion), (vec![c.0], 99), (vec![c.0, other.0], crop)] {
+        for (command, name) in [("effects.apply", "effect"), ("lumetri.applyPreset", "name")] {
+            let what = if name == "effect" { "tint" } else { "Neutral Mono" };
+            s.execute(command, json!({name: what, "clips": clips, "before": before})).unwrap_err();
+            assert!(Arc::ptr_eq(&s.project, &project), "{command} before {before} on {clips:?}");
+        }
+    }
+}

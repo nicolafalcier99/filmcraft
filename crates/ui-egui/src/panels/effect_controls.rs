@@ -215,18 +215,18 @@ pub(crate) fn selected_clips(app: &FilmcraftApp) -> Vec<(ClipId, TrackItem, Trac
 
 /// An effect (or preset) dragged from the Effects panel and released over this panel is applied to
 /// the clip shown here, so it need not be aimed at the clip in the Timeline (#2326). Transitions
-/// need an edge, so they stay Timeline drops.
-fn drop_effect(app: &mut FilmcraftApp, effect: &str, clips: &[(ClipId, TrackItem, TrackKind)]) {
+/// need an edge, so they stay Timeline drops. It goes where the line showed (`landing`), else at the end.
+fn drop_effect(app: &mut FilmcraftApp, effect: &str, clips: &[(ClipId, TrackItem, TrackKind)], landing: Option<reorder::Landing>) {
     // the video clip first; its linked audio clip takes audio effects the video clip refuses
     let mut result = Err(filmcraft_engine::EngineError::NoSequence);
-    for (clip, _, _) in clips {
-        let params_clips = json!([clip.0]);
+    for (clip, _, _) in clips.iter().filter(|(clip, _, _)| landing.is_none_or(|l| l.clip == *clip)) {
+        let (clips, before) = (json!([clip.0]), landing.map(|l| l.before));
         result = if let Some(name) = effect.strip_prefix("preset:") {
-            app.session.execute("presets.apply", json!({"preset": name, "clips": params_clips}))
+            app.session.execute("presets.apply", json!({"preset": name, "clips": clips, "before": before}))
         } else if let Some(name) = effect.strip_prefix(crate::drag::LUMETRI_PRESET_PREFIX) {
-            app.session.execute("lumetri.applyPreset", json!({"name": name, "clips": params_clips}))
+            app.session.execute("lumetri.applyPreset", json!({"name": name, "clips": clips, "before": before}))
         } else {
-            app.session.execute("effects.apply", json!({"effect": effect, "clips": params_clips}))
+            app.session.execute("effects.apply", json!({"effect": effect, "clips": clips, "before": before}))
         };
         if result.is_ok() {
             break;
@@ -241,6 +241,8 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     live_keys::step_back(app);
     let clips = selected_clips(app);
     let has_clip = !clips.is_empty();
+    // the pass of the drop shows no drag any more: it lands where the line stood in the pass before
+    let landing = reorder::landing(ui.ctx()).filter(|l| clips.iter().any(|(clip, _, _)| *clip == l.clip));
     let shown = DropAction::<crate::drag::DragPayload>::new(move |payload| {
         let crate::drag::DragPayload::Effect(effect) = payload else { return false };
         has_clip
@@ -253,7 +255,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     // they take it at once, so they always show one time at one place.
     .show(ui, |ui, _| with_env(ui, |env| env.motion = Some(craft::behavior::MotionMode::Reduced), |ui| show_body(app, ui, rect, &clips)));
     if let Some(crate::drag::DragPayload::Effect(effect)) = shown.output.dropped {
-        drop_effect(app, &effect, &clips);
+        drop_effect(app, &effect, &clips, landing);
     }
     live_keys::step_on(app);
 }
@@ -501,6 +503,7 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
                 rows::handle_events(app, ui, *clip, item, &output, build);
             }
             reorder::drag_effects(app, ui, clips, &builds, &output.items.shown, list);
+            reorder::aim_drop(app, ui, clips, &builds, &output.items.shown, list);
             // Alt held for the drag: Premiere copies the keys instead of moving them. The
             // framework previews the drop as a move; the commit keeps the originals and the
             // copies become the selection. The Copy cursor names the drop while it runs.

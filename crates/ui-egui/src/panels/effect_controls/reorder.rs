@@ -4,6 +4,9 @@
 //! nothing. Only the clip's standard effects move, among themselves: Motion, Opacity, Volume and the other fixed
 //! effects keep their places, and so do graphic layers. Move Up and Move Down in the effect's menu do the same by
 //! keyboard.
+//!
+//! An effect or preset held over the panel from the Effects panel shows the same line, and its drop puts it there
+//! ([`aim_drop`]).
 
 use craft::timeline::ui::RowKey;
 use craft::ui::contract::ShownRow;
@@ -117,10 +120,107 @@ pub(super) fn move_effect(app: &mut FilmcraftApp, clip: ClipId, from: usize, to:
         }
     }
     // equal effects leave the list of effects as it was, so the rows are told of the move here
-    super::keys::follow_rows(&mut app.ui, |of, effect| filmcraft_engine::effect_order::new_place(&before, from, to, effect).filter(|_| of == clip.0));
+    super::keys::follow_rows(&mut app.ui, |of, effect| match filmcraft_engine::effect_order::new_place(&before, from, to, effect) {
+        Some(place) if of == clip.0 => super::keys::Place::At(place),
+        _ => super::keys::Place::Kept,
+    });
     app.key_moves.record(&app.session, &mut app.ui.keyframe_selection, moved);
     app.key_moves.seen(&app.session);
     app.key_moves.moved_effect = Some(super::keys::EffectMove { revision, clip, from, to, before });
+}
+
+/// The line across the list, from `left` and `list` wide, at the height where an effect lands.
+fn landing_line(ui: &egui::Ui, left: f32, list: f32, y: f32) {
+    use craft::ui::runtime::env::Env;
+    use craft::ui::style::StyleCx;
+    let env = Env::of(ui);
+    let sx = StyleCx::of_env(ui.ctx(), &env);
+    let stroke = egui::Stroke::new(sx.tokens.stroke.heavy, sx.color(sx.tokens.color.accent.solid).egui());
+    ui.painter().hline(left..=left + list, y, stroke);
+}
+
+/// Where a drop from the Effects panel puts its effect: in front of effect `before` of `clip`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Landing {
+    pub clip: ClipId,
+    pub before: usize,
+}
+
+fn landing_id() -> Id {
+    Id::unique("effectControls.effectLanding")
+}
+
+/// Where the line stood in the last pass; `None` without a line, or with one below the clip's last effect.
+pub(super) fn landing(ctx: &egui::Context) -> Option<Landing> {
+    ctx.data(|d| d.get_temp(landing_id()))
+}
+
+/// The kind of clip that takes `effect` of the Effects panel as a standard effect. `None` for one that is not placed
+/// among them, such as a preset of Motion alone.
+fn taken_by(app: &FilmcraftApp, effect: &str) -> Option<TrackKind> {
+    use filmcraft_project::EffectKind;
+    if effect.starts_with(crate::drag::LUMETRI_PRESET_PREFIX) {
+        return Some(TrackKind::Video);
+    }
+    let of = |kinds: &[(EffectKind, bool)]| {
+        // a preset with effects of both kinds goes on the picture
+        let video = kinds.iter().any(|(kind, _)| *kind != EffectKind::Audio);
+        let placed = kinds.iter().any(|(kind, intrinsic)| !intrinsic && (*kind != EffectKind::Audio) == video);
+        placed.then_some(if video { TrackKind::Video } else { TrackKind::Audio })
+    };
+    if let Some(name) = effect.strip_prefix(crate::drag::PRESET_PREFIX) {
+        let preset = app.session.presets.find(name)?;
+        return of(&preset.effects.iter().filter_map(|e| e.def()).map(|d| (d.kind, d.intrinsic)).collect::<Vec<_>>());
+    }
+    let def = filmcraft_project::find_effect(effect)?;
+    of(&[(def.kind, def.intrinsic)])
+}
+
+/// While an effect or preset of the Effects panel is held over the panel: the line where the drop puts it, among the
+/// standard effects of the clip that takes it, at the pointer's height. In front of the header the pointer is above the
+/// middle of, behind the effect whose rows it is over, and last below them all.
+pub(crate) fn aim_drop(
+    app: &FilmcraftApp,
+    ui: &egui::Ui,
+    clips: &[(ClipId, TrackItem, TrackKind)],
+    builds: &[RowsBuild],
+    rows: &[ShownRow<RowKey>],
+    list: f32,
+) {
+    use crate::drag::DragPayload;
+    let held = craft::ui::sections::DropAction::<DragPayload>::accepting(ui).then(|| craft::ui::runtime::drag::dragging::<DragPayload>(ui.ctx())).flatten();
+    let aimed = held.and_then(|(payload, pos)| {
+        let DragPayload::Effect(effect) = &*payload else { return None };
+        let kind = taken_by(app, effect)?;
+        let (clip, item, _) = clips.iter().find(|(_, _, of)| *of == kind)?;
+        let own: Vec<(usize, bool, Rect)> = rows
+            .iter()
+            .filter(|row| row.rect.is_finite() && row.rect.height() > 0.0)
+            .filter_map(|row| {
+                let (_, content) = content_of(clips, builds, row.key).filter(|(of, _)| of == clip)?;
+                Some((effect_of(content)?, matches!(content, RowContent::Group { .. }), row.rect))
+            })
+            .collect();
+        let movable = |i: &usize| item.effects.get(*i).is_some_and(filmcraft_engine::effect_order::movable);
+        let places = || (0..item.effects.len()).filter(&movable);
+        let above = own.iter().rfind(|(i, head, rect)| movable(i) && if *head { rect.center().y < pos.y } else { rect.top() <= pos.y });
+        let before = match above {
+            Some((above, _, _)) => places().find(|i| i > above),
+            None => own.iter().map(|(i, _, _)| *i).find(|i| movable(i)).or_else(|| places().next()),
+        };
+        let head = own.iter().find(|(i, head, _)| *head && Some(*i) == before).map(|(_, _, rect)| rect.top());
+        let last = own.last()?.2;
+        Some((before.map(|before| Landing { clip: *clip, before }), last.left(), head.unwrap_or(last.bottom())))
+    });
+    if let Some((_, left, y)) = aimed {
+        landing_line(ui, left, list, y.min(ui.clip_rect().bottom() - 1.0));
+    }
+    ui.ctx().data_mut(|d| match aimed.and_then(|(landing, _, _)| landing) {
+        Some(landing) => {
+            d.insert_temp(landing_id(), landing);
+        }
+        None => d.remove::<Landing>(landing_id()),
+    });
 }
 
 /// Runs the header drag of one pass of Effect Controls: `rows` is where the list showed its rows, `list` the width of
@@ -168,12 +268,7 @@ pub(crate) fn drag_effects(
     if let Some(Drag { active: true, target, .. }) = state {
         ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
         if let (Some((_, y)), Some(first)) = (target, shown.first()) {
-            use craft::ui::runtime::env::Env;
-            use craft::ui::style::StyleCx;
-            let env = Env::of(ui);
-            let sx = StyleCx::of_env(ui.ctx(), &env);
-            let stroke = egui::Stroke::new(sx.tokens.stroke.heavy, sx.color(sx.tokens.color.accent.solid).egui());
-            ui.painter().hline(first.head.left()..=first.head.left() + list, y, stroke);
+            landing_line(ui, first.head.left(), list, y);
         }
     }
     ui.ctx().data_mut(|d| match state {

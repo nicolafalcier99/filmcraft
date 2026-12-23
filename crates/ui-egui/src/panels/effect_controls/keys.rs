@@ -8,7 +8,7 @@ use craft::timeline::ui::{KeyEvents, KeyframeId, KeyframeInterpolation, Keyframe
 use craft::ui::contract::{Props as _, Show as _, ShowContainer as _};
 use craft::ui::display::Divider;
 use craft::ui::menu::{Menu, MenuItem};
-use filmcraft_engine::effect_order::reorder_between;
+use filmcraft_engine::effect_order::effects_between;
 use filmcraft_project::{ClipId, EffectInstance, Interpolation, ItemId, Param, Project, TrackItem};
 use filmcraft_time::{FrameRate, Tick};
 use serde_json::json;
@@ -156,7 +156,7 @@ impl KeyMoves {
     }
 
     /// Follows the history steps made since the last call: the selected keys and the rows' kept states go with their
-    /// effects where a step changed their order.
+    /// effects where a step changed their order, or added or took away others.
     pub(super) fn restore(&mut self, session: &filmcraft_engine::Session, ui: &mut UiState) {
         let current = Arc::as_ptr(&session.project);
         if self.current.as_ptr() == current {
@@ -175,7 +175,11 @@ impl KeyMoves {
 
     fn remap(&self, seq: Option<ItemId>, from: &Arc<Project>, to: &Arc<Project>, ui: &mut UiState) {
         if let Some(seq) = seq {
-            follow_rows(ui, |clip, effect| reorder_between(from, to, seq, ClipId(clip)).and_then(|(_, _, places)| places.get(effect).copied()));
+            follow_rows(ui, |clip, effect| match effects_between(from, to, seq, ClipId(clip)).and_then(|(_, _, places)| places.get(effect).copied()) {
+                Some(Some(place)) => Place::At(place),
+                Some(None) => Place::Gone,
+                None => Place::Kept,
+            });
         }
         let selected = &mut ui.keyframe_selection;
         let (left, restored) = (Arc::as_ptr(from), Arc::as_ptr(to));
@@ -189,15 +193,13 @@ impl KeyMoves {
                 return;
             }
         }
-        // another selection than the recorded ones: its keys go with their effects where only the order changed
+        // another selection than the recorded ones: its keys go with their effects
         let Some(seq) = seq else { return };
-        for key in selected {
-            if let Some((_, _, places)) = reorder_between(from, to, seq, ClipId(key.clip))
-                && let Some(place) = places.get(key.effect)
-            {
-                key.effect = *place;
-            }
-        }
+        selected.retain_mut(|key| {
+            let place = effects_between(from, to, seq, ClipId(key.clip)).and_then(|(_, _, places)| places.get(key.effect).copied());
+            key.effect = place.flatten().unwrap_or(key.effect);
+            place != Some(None)
+        });
     }
 }
 
@@ -214,11 +216,22 @@ pub(crate) fn states_since<'a>(session: &'a filmcraft_engine::Session, seen: &We
     None
 }
 
+/// Where an effect of a clip is after an edit.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Place {
+    /// Where it was, or the edit does not tell.
+    Kept,
+    At(usize),
+    /// The edit took it away.
+    Gone,
+}
+
 /// The closed effects, closed groups and masks, open graphs and graph ranges of Effect Controls name their effect by
-/// its index in the clip: `place` says where effect `index` of clip `clip` is now. Keys of other panels, which the same
-/// lists hold, are left as they are.
-pub(super) fn follow_rows(ui: &mut UiState, place: impl Fn(u64, usize) -> Option<usize>) {
-    let renamed = |key: &str| -> Option<String> {
+/// its index in the clip: `place` says where effect `index` of clip `clip` is now, and what an effect that is gone kept
+/// goes with it. Keys of other panels, which the same lists hold, are left as they are.
+pub(super) fn follow_rows(ui: &mut UiState, place: impl Fn(u64, usize) -> Place) {
+    // the key's new name; `Some(None)` for a key whose effect is gone
+    let renamed = |key: &str| -> Option<Option<String>> {
         let (kind, rest) = ["group:", "graph:", "mask:"].into_iter().find_map(|kind| Some((kind, key.strip_prefix(kind)?))).unwrap_or(("", key));
         let (clip, rest) = rest.split_once(':')?;
         let (index, tail) = rest.split_once(':').map_or((rest, None), |(index, tail)| (index, Some(tail)));
@@ -227,20 +240,29 @@ pub(super) fn follow_rows(ui: &mut UiState, place: impl Fn(u64, usize) -> Option
             return None;
         }
         let (clip, index) = (clip.parse::<u64>().ok()?, index.parse::<usize>().ok()?);
-        let to = place(clip, index).filter(|to| *to != index)?;
-        Some(match tail {
+        let to = match place(clip, index) {
+            Place::At(to) if to != index => to,
+            Place::Gone => return Some(None),
+            Place::At(_) | Place::Kept => return None,
+        };
+        Some(Some(match tail {
             Some(tail) => format!("{kind}{clip}:{to}:{tail}"),
             None => format!("{clip}:{to}"),
-        })
+        }))
     };
     // each key is renamed once, so two effects can change places
-    for key in ui.collapsed_fx.iter_mut().chain(ui.expanded_fx.iter_mut()) {
-        if let Some(new) = renamed(key) {
-            *key = new;
-        }
+    for keys in [&mut ui.collapsed_fx, &mut ui.expanded_fx] {
+        keys.retain_mut(|key| match renamed(key) {
+            Some(Some(new)) => {
+                *key = new;
+                true
+            }
+            Some(None) => false,
+            None => true,
+        });
     }
-    let moves: Vec<(String, String)> = ui.graph_ranges.keys().filter_map(|key| Some((key.clone(), renamed(key)?))).collect();
-    let ranges: Vec<_> = moves.into_iter().filter_map(|(old, new)| Some((new, ui.graph_ranges.remove(&old)?))).collect();
+    let moves: Vec<(String, Option<String>)> = ui.graph_ranges.keys().filter_map(|key| Some((key.clone(), renamed(key)?))).collect();
+    let ranges: Vec<_> = moves.into_iter().filter_map(|(old, new)| ui.graph_ranges.remove(&old).and_then(|range| Some((new?, range)))).collect();
     ui.graph_ranges.extend(ranges);
 }
 

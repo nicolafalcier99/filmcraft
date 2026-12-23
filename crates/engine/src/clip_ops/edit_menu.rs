@@ -429,7 +429,9 @@ fn put_effect_on_clipboard(s: &mut Session, cmd: &str, clip: ClipId, index: usiz
 
 /// Paste with a copied effect: it goes over the same effect of every selected clip of its kind (the effect selected in
 /// Effect Controls where it is that one, else the clip's first of that kind), its keyframes at the same distance from
-/// the clip's start. A clip without it gets it added, when it is an effect that can be added. Only the selected clips
+/// the clip's start. A clip without it gets it added, when it is an effect that can be added. On the clip it came from,
+/// pasted there alone, an effect that can be added is always added, under the one selected, and becomes the selected
+/// one: over itself the paste would change nothing. Only the selected clips
 /// (and their linked ones) are pasted on: an effect selected on some other clip does not make that clip a target.
 /// When none of them can take the effect the paste is refused, so no undo step is left that undoes nothing. Clips on
 /// locked tracks are left alone, and an effect Essential Sound manages is never the one pasted over.
@@ -447,6 +449,8 @@ pub(crate) fn paste_effect(s: &mut Session) -> Result<Value> {
         targets.into_iter().filter(|c| q.find_item(*c).is_some_and(|(tid, _)| q.track(tid).map(|t| t.kind).unwrap_or_default() == copy.kind)).collect();
     let open = crate::commands::unlocked_effect_targets(s, &fitting)?;
     let skipped = fitting.len() - open.len();
+    let own = fitting == [copy.from.id];
+    let mut added = None;
     let n = s.edit_sequence("Paste Effect", |q, _, _| {
         let (mut n, mut took) = (0, false);
         for c in &open {
@@ -456,6 +460,14 @@ pub(crate) fn paste_effect(s: &mut Session) -> Result<Value> {
             // the copy is the clip's own effect, as one saved in a preset is
             e.essential = false;
             retime_effect(&mut e, &copy.from, &before, false);
+            if own && is_attribute_effect(&e) {
+                let under = chosen.as_ref().filter(|sel| sel.clip == *c).and_then(|sel| sel.index(&before.effects));
+                let at = under.filter(|i| is_attribute_effect(&before.effects[*i])).map_or(before.effects.len(), |i| i + 1);
+                dst.effects.insert(at, e);
+                added = crate::EffectSel::of(*c, &dst.effects, at);
+                (n, took) = (n + 1, true);
+                continue;
+            }
             let over = chosen
                 .as_ref()
                 .filter(|sel| sel.clip == *c && sel.effect == id)
@@ -484,6 +496,9 @@ pub(crate) fn paste_effect(s: &mut Session) -> Result<Value> {
         }
         Ok(n)
     })?;
+    if added.is_some() {
+        s.state.selected_effect = added;
+    }
     Ok(json!({"effect": id, "clips": n, "skippedLocked": skipped}))
 }
 

@@ -4687,7 +4687,7 @@ fn build() -> Vec<CommandSpec> {
             Ok(Value::Null)
         }),
         // ================= Effects =================
-        cmd!("effects.apply", "Apply Effect", [], None, r#"{"clips":[id]?,"effect":"gaussian_blur|Gaussian Blur|…"}"#, has_seq, |s, p| {
+        cmd!("effects.apply", "Apply Effect", [], None, r#"{"clips":[id]?,"effect":"gaussian_blur|Gaussian Blur|…","before":index?}"#, has_seq, |s, p| {
             let name = str_p(p, "effect").ok_or_else(|| bad("effects.apply", "need `effect`"))?;
             let (def, by_clips) = resolve_effect_name(s, p, name).ok_or_else(|| bad("effects.apply", format!("unknown effect `{name}`")))?;
             if filmcraft_project::graphic::is_layer_id(def.id) {
@@ -4718,6 +4718,7 @@ fn build() -> Vec<CommandSpec> {
                 return Err(bad("effects.apply", "audio effects need an audio clip (or a video clip with linked audio)"));
             }
             let clips = unlocked_effect_targets(s, &clips)?;
+            let before = crate::effect_order::before_param(s, p, "effects.apply", &clips)?;
             let (fw, fh) = s.active_sequence().map(|q| (q.settings.width, q.settings.height)).unwrap_or((1920, 1080));
             let label = format!("Apply {}", def.name);
             // standard effects run on the clip's source picture, so "auto" points (the centre) are
@@ -4729,6 +4730,7 @@ fn build() -> Vec<CommandSpec> {
             // Answer `{"applied":[{"clip","index","effect"}]}`: where each instance landed, so an
             // agent can address it (`effects.setParam`, `effects.remove`) without a `sequence_inspect`
             // round trip, as `timeline.place` answers with its clips (#1545).
+            let old = s.project.clone();
             let applied = s.edit_sequence(&label, |q, _, _| {
                 let mut applied = Vec::new();
                 for t in q.all_tracks_mut() {
@@ -4744,8 +4746,8 @@ fn build() -> Vec<CommandSpec> {
                         // at the end of the stack, as in Premiere, so the indices already
                         // handed out (graphics.list effectIndex…) stay valid (#1879); the
                         // renderer applies the intrinsic ones after the standard ones anyway
-                        i.effects.push(inst);
-                        let pos = i.effects.len() - 1;
+                        let pos = before.unwrap_or(i.effects.len());
+                        i.effects.insert(pos, inst);
                         applied.push(json!({"clip": i.id.0, "index": pos, "effect": def.id}));
                     }
                 }
@@ -4755,6 +4757,9 @@ fn build() -> Vec<CommandSpec> {
                 }
                 Ok(applied)
             })?;
+            if before.is_some() {
+                crate::effect_order::follow_history(s, &old);
+            }
             Ok(json!({"applied": applied}))
         }),
         cmd!("effects.remove", "Remove Effect", [], None, r#"{"clip":id,"index":n}"#, has_seq, |s, p| {

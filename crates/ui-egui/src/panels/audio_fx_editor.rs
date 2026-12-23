@@ -15,7 +15,7 @@
 
 use std::sync::{Arc, Weak};
 
-use filmcraft_engine::effect_order::{moved_places, new_place};
+use filmcraft_engine::effect_order::{moved_places, new_place, places_between};
 use filmcraft_project::{ClipId, EffectInstance, ParamKind, ParamValue, Project, TrackId};
 use filmcraft_time::Tick;
 use serde_json::{Value, json};
@@ -749,7 +749,7 @@ fn follow(app: &FilmcraftApp, dialog: &mut FxEditorDialog) -> bool {
 }
 
 /// Where effect `index` of `clip` in the project `seen` is now, followed one history step at a time (a History panel
-/// jump crosses several): by the new order where a step only changed it, else by the effect's [`Anchor`]. `None` when
+/// jump crosses several): by its place where a step tells it ([`places_between`]), else by the effect's [`Anchor`]. `None` when
 /// `seen` has left the history or a step took the effect away.
 fn follow_steps(app: &FilmcraftApp, seen: Weak<Project>, clip: ClipId, index: usize) -> Option<usize> {
     let seq = app.session.state.active_sequence?;
@@ -760,8 +760,8 @@ fn follow_steps(app: &FilmcraftApp, seen: Weak<Project>, clip: ClipId, index: us
         let [before, after] = step else { continue };
         let (before, after) = (effects(before)?, effects(after)?);
         if before != after {
-            at = match moved_places(&before, &after) {
-                Some(places) => *places.get(at)?,
+            at = match places_between(&before, &after) {
+                Some(places) => (*places.get(at)?)?,
                 None => Anchor::of(&before, at)?.find(&after)?,
             };
         }

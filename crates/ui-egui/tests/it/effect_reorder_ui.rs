@@ -3,7 +3,7 @@
 //! in its menu, and the clip's effects take the new order in one undo step. Motion and the other fixed effects keep
 //! their places.
 
-use crate::support::{Drive, Launch, demo_session, driver, reveal_in_effect_controls};
+use crate::support::{Drive, Launch, demo_session, driver, reveal_in_effect_controls, save_shot};
 use filmcraft_project::ClipId;
 use serde_json::json;
 
@@ -94,6 +94,83 @@ fn dragging_down_moves_and_a_fixed_effect_or_a_drag_back_home_moves_nothing() {
     assert_eq!(d.undo_len(), undo, "no undo step for either");
     d.drag_header("crop", "gaussian_blur", |blur| blur[1] + blur[3] + 4.0);
     assert!(d.at(a, "crop") > d.at(a, "gaussian_blur"), "the crop went below the blur: {:?}", d.effects(a));
+}
+
+impl Driver {
+    /// Takes `effect` of the Effects panel by the mouse and holds it over Effect Controls at height `y`.
+    fn hold_over(&mut self, effect: &str, y: f64) -> egui::Pos2 {
+        let item = self.expect_rect(&format!("effects.item.{effect}"));
+        let panel = self.expect_rect("effectControls.dropTarget");
+        let from = egui::pos2((item[0] + 20.0) as f32, (item[1] + item[3] / 2.0) as f32);
+        let to = egui::pos2((panel[0] + 60.0) as f32, y as f32);
+        let press = egui::Event::PointerButton { pos: from, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE };
+        let steps = (1..=8).map(|n| egui::Event::PointerMoved(from + (to - from) * (n as f32 / 8.0)));
+        for event in [egui::Event::PointerMoved(from), press].into_iter().chain(steps) {
+            self.harness.input_mut().events.push(event);
+            self.harness.step();
+        }
+        self.frames(2);
+        to
+    }
+
+    fn let_go(&mut self, pos: egui::Pos2) {
+        let release = egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE };
+        self.harness.input_mut().events.push(release);
+        self.harness.step();
+        self.frames(3);
+    }
+
+    fn shot(&mut self, name: &str) {
+        save_shot(self, 10, &format!("{name}.png"));
+    }
+
+    /// The clip's standard effects, top to bottom.
+    fn standard(&mut self, clip: u64) -> Vec<String> {
+        self.effects(clip).into_iter().filter(|e| filmcraft_project::find_effect(e).is_some_and(|d| !d.intrinsic)).collect()
+    }
+}
+
+/// Nick, 2026-12-23: "when I drag an effect on my Effect Control Pannel I can't choose where level to leave the effect".
+/// An effect of the Effects panel dropped over the list lands at the level under the pointer in one undo step: in front
+/// of the effect whose header it is above, last where it is below them all, and first over the fixed effects. Escape
+/// drops nothing. The rows' kept states stay with their effects.
+#[test]
+fn an_effect_dropped_between_two_effects_lands_there() {
+    let (mut d, a) = Driver::crop_then_blur();
+    d.ok("ui.panel.show", json!({"panel": "Effects"}));
+    d.ok("ui.set", json!({"effectsSearch": "Tint"}));
+    d.frames(3);
+    let head = |d: &mut Driver, effect: &str| d.expect_rect(&format!("effectControls.effect.{effect}"));
+    let (crop, blur, motion) = (head(&mut d, "crop"), head(&mut d, "gaussian_blur"), head(&mut d, "motion"));
+    let below = blur[1] + blur[3] + 40.0;
+    let blur_closed = |d: &mut Driver| {
+        let key = format!("{a}:{}", d.at(a, "gaussian_blur"));
+        d.app().ui.collapsed_fx.contains(&key)
+    };
+    assert!(blur_closed(&mut d), "premise: the blur is folded");
+    let undo = d.undo_len();
+    for (what, y, expected) in [
+        ("between the two", blur[1] + 2.0, ["crop", "tint", "gaussian_blur"]),
+        ("on the lower half of the crop", crop[1] + crop[3] - 2.0, ["crop", "tint", "gaussian_blur"]),
+        ("above the crop", crop[1] + 2.0, ["tint", "crop", "gaussian_blur"]),
+        ("over Motion", motion[1] + 2.0, ["tint", "crop", "gaussian_blur"]),
+        ("below them all", below, ["crop", "gaussian_blur", "tint"]),
+    ] {
+        let at = d.hold_over("tint", y);
+        d.shot(&format!("effect_drop_{}", what.replace(' ', "_")));
+        d.let_go(at);
+        assert_eq!(d.standard(a), expected, "dropped {what}");
+        assert_eq!(d.undo_len(), undo + 1, "one undo step, dropped {what}");
+        assert!(blur_closed(&mut d), "the blur stays folded, dropped {what}");
+        d.ok("ui.key", json!({"key": "Cmd+Z"}));
+        d.frames(3);
+        assert_eq!(d.standard(a), ["crop", "gaussian_blur"], "undone, dropped {what}");
+        assert!(blur_closed(&mut d), "the blur stays folded after Undo, dropped {what}");
+    }
+    let at = d.hold_over("tint", crop[1] + 2.0);
+    d.ok("ui.key", json!({"key": "Escape"}));
+    d.let_go(at);
+    assert_eq!(d.standard(a), ["crop", "gaussian_blur"], "Escape drops nothing");
 }
 
 /// Move Up and Move Down in an effect's menu do the same by keyboard or mouse, one place at a time, and are offered

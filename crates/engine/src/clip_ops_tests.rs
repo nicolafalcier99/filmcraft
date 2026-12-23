@@ -2338,6 +2338,33 @@ fn a_copied_effect_is_added_to_a_clip_without_it() {
     assert_eq!(clip(&s, b.id.0).effects.iter().filter(|e| e.effect == "gaussian_blur").count(), 1, "pasted over it, not beside it");
 }
 
+/// Pasted on several clips, the one the effect came from among them, a copied effect is not doubled there. A cut effect
+/// goes back on its own clip beside another of its kind, not over it.
+#[test]
+fn a_copied_effect_is_doubled_only_on_its_own_clip_alone() {
+    let mut s = demo();
+    let (a, b) = (v1(&s)[0].clone(), v1(&s)[2].clone());
+    let blurs = |s: &Session, id: u64| -> Vec<f64> {
+        clip(s, id).effects.iter().filter(|e| e.effect == "gaussian_blur").map(|e| e.f64_at("blurriness", Tick::ZERO)).collect()
+    };
+    s.execute("effects.apply", json!({"clips": [a.id.0], "effect": "gaussian_blur"})).unwrap();
+    s.execute("effects.setParam", json!({"clip": a.id.0, "effect": "gaussian_blur", "param": "blurriness", "value": 7.0})).unwrap();
+    s.execute("effects.select", json!({"clip": a.id.0, "effect": "gaussian_blur"})).unwrap();
+    s.execute("effects.copy", json!({})).unwrap();
+    select(&mut s, &[a.id.0, b.id.0]);
+    s.execute("edit.paste", json!({})).unwrap();
+    assert_eq!((blurs(&s, a.id.0), blurs(&s, b.id.0)), (vec![7.0], vec![7.0]), "one each");
+
+    select(&mut s, &[a.id.0]);
+    s.execute("edit.paste", json!({})).unwrap();
+    let second = clip(&s, a.id.0).effects.iter().rposition(|e| e.effect == "gaussian_blur").unwrap();
+    s.execute("effects.setParam", json!({"clip": a.id.0, "effect": second, "param": "blurriness", "value": 20.0})).unwrap();
+    s.execute("effects.cut", json!({"clip": a.id.0, "effect": second})).unwrap();
+    assert_eq!(blurs(&s, a.id.0), [7.0]);
+    s.execute("edit.paste", json!({})).unwrap();
+    assert_eq!(blurs(&s, a.id.0), [7.0, 20.0], "the first keeps its value");
+}
+
 /// `effects.cut` copies the selected effect and takes it off its clip in one undo step, leaving the clip in place;
 /// Paste then puts it on another clip. Motion and the other fixed effects cannot be taken off a clip (as with Remove
 /// Effect), so Cut copies one and leaves it, with no undo step, and says so.

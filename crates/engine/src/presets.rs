@@ -906,13 +906,15 @@ fn keep_clip_settings(new: &mut EffectInstance, old: &EffectInstance) {
 /// outside the span the preset animates and the settings the preset leaves alone), others are
 /// added at the end, like `effects.apply`.
 pub fn put_effects(it: &mut TrackItem, effects: Vec<EffectInstance>) {
-    put_effects_then(it, effects, |_| {});
+    put_effects_then(it, effects, None, |_| {});
 }
 
-/// [`put_effects`], with `finish` run on each effect once it holds what it keeps of the clip's: the
-/// commands resolve "auto" points there. Resolved earlier, a point the preset leaves alone would no
-/// longer look untouched and would replace the clip's own.
-fn put_effects_then(it: &mut TrackItem, effects: Vec<EffectInstance>, finish: impl Fn(&mut EffectInstance)) {
+/// [`put_effects`], with the added ones in front of effect `before` where it is given, and with
+/// `finish` run on each effect once it holds what it keeps of the clip's: the commands resolve
+/// "auto" points there. Resolved earlier, a point the preset leaves alone would no longer look
+/// untouched and would replace the clip's own.
+fn put_effects_then(it: &mut TrackItem, effects: Vec<EffectInstance>, before: Option<usize>, finish: impl Fn(&mut EffectInstance)) {
+    let mut place = before;
     for mut e in effects {
         let intrinsic = e.def().is_some_and(|d| d.intrinsic);
         if intrinsic && let Some(slot) = it.effects.iter_mut().find(|x| x.effect == e.effect) {
@@ -923,7 +925,10 @@ fn put_effects_then(it: &mut TrackItem, effects: Vec<EffectInstance>, finish: im
             continue;
         }
         finish(&mut e);
-        it.effects.push(e);
+        let at = place.unwrap_or(it.effects.len());
+        it.effects.insert(at, e);
+        // the next one goes behind it
+        place = Some(at + 1);
     }
 }
 
@@ -955,7 +960,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             save,
             true,
         ),
-        spec("presets.apply", "Apply Preset", r#"{"preset":str,"clips":[id]?}"#, has_seq, apply, true),
+        spec("presets.apply", "Apply Preset", r#"{"preset":str,"clips":[id]?,"before":index?}"#, has_seq, apply, true),
         spec("presets.applyEffect", "Apply Preset to Effect", r#"{"preset":str,"clip":id,"index":n}"#, has_seq, apply_effect, true),
         spec("presets.delete", "Delete Preset", r#"{"name":str}"#, always, delete, true),
         spec("presets.rename", "Rename Preset", r#"{"name":str,"to":str}"#, always, rename, true),
@@ -1061,6 +1066,8 @@ fn apply(s: &mut Session, p: &Value) -> Result<Value> {
         let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
         clips.iter().filter_map(|c| seq.find_item(*c).map(|(_, it)| (*c, clip_size(s, it)))).collect()
     };
+    let before = crate::effect_order::before_param(s, p, "presets.apply", &clips)?;
+    let old = s.project.clone();
     let label = format!("Apply Preset {}", preset.name);
     let blur_angle = crate::motion_blur::angle_for_new_moves(s);
     let n = s.edit_sequence(&label, |q, _, _| {
@@ -1079,7 +1086,7 @@ fn apply(s: &mut Session, p: &Value) -> Result<Value> {
                     .collect();
                 if !fx.is_empty() {
                     let moved = crate::motion_blur::moving(it);
-                    put_effects_then(it, fx, |e| resolve_new_points(std::slice::from_mut(e), frame, size));
+                    put_effects_then(it, fx, before, |e| resolve_new_points(std::slice::from_mut(e), frame, size));
                     crate::motion_blur::switch_on_new_moves(it, &moved, blur_angle);
                     n += 1;
                 }
@@ -1090,6 +1097,9 @@ fn apply(s: &mut Session, p: &Value) -> Result<Value> {
         }
         Ok(n)
     })?;
+    if before.is_some() {
+        crate::effect_order::follow_history(s, &old);
+    }
     Ok(json!({"applied": n}))
 }
 
@@ -1286,7 +1296,7 @@ fn apply_effect(s: &mut Session, p: &Value) -> Result<Value> {
         crate::motion_blur::keep_on(&mut replacement, slot, blur_angle);
         *slot = replacement;
         slot.enabled = enabled;
-        put_effects_then(it, batch.collect(), |e| resolve_new_points(std::slice::from_mut(e), frame, size));
+        put_effects_then(it, batch.collect(), None, |e| resolve_new_points(std::slice::from_mut(e), frame, size));
         crate::motion_blur::switch_on_new_moves(it, &moved, blur_angle);
         Ok(())
     })?;

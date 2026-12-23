@@ -46,7 +46,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         ),
         query("color.spaces", "List Colour Spaces", "{}", spaces),
         query("lumetri.presets", "List Color Grading Presets", r#"{"folder":str?}"#, list_presets),
-        spec("lumetri.applyPreset", "Apply Color Grading Preset", &[], r#"{"name":str,"clips":[id]?}"#, has_seq, apply_preset),
+        spec("lumetri.applyPreset", "Apply Color Grading Preset", &[], r#"{"name":str,"clips":[id]?,"before":index?}"#, has_seq, apply_preset),
         query(
             "lumetri.presetThumbnails",
             "Color Grading Preset Thumbnails",
@@ -487,7 +487,7 @@ fn list_presets(_: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// Color Grading Presets ▸ apply: a new Color Grading configured as the preset on each video clip
-/// (added at the end of the clip's effects, like `effects.apply`).
+/// (added at the end of the clip's effects or in front of effect `before`, like `effects.apply`).
 fn apply_preset(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "lumetri.applyPreset";
     let name = str_p(p, "name").ok_or_else(|| bad(cmd, "need `name`"))?;
@@ -500,12 +500,14 @@ fn apply_preset(s: &mut Session, p: &Value) -> Result<Value> {
         crate::commands::refuse_unknown_clips(s, &clips)?;
     }
     let clips = crate::commands::unlocked_effect_targets(s, &clips)?;
+    let before = crate::effect_order::before_param(s, p, cmd, &clips)?;
     let inst = preset.instance();
+    let old = s.project.clone();
     let n = s.edit_sequence(&format!("Apply {}", preset.name), |q, _, _| {
         let mut n = 0;
         for t in q.video_tracks.iter_mut() {
             for it in t.items.iter_mut().filter(|i| clips.contains(&i.id)) {
-                it.effects.push(inst.clone());
+                it.effects.insert(before.unwrap_or(it.effects.len()), inst.clone());
                 n += 1;
             }
         }
@@ -515,6 +517,9 @@ fn apply_preset(s: &mut Session, p: &Value) -> Result<Value> {
         }
         Ok(n)
     })?;
+    if before.is_some() {
+        crate::effect_order::follow_history(s, &old);
+    }
     Ok(json!({"preset": preset.name, "clips": n}))
 }
 

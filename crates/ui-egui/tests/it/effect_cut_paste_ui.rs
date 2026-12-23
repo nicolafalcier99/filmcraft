@@ -168,6 +168,33 @@ fn cmd_x_on_a_fixed_effect_copies_it_and_leaves_it_on_its_clip() {
     assert_eq!(d.item(b).effects.iter().filter(|e| e.effect == "motion").count(), 1, "not a second Motion");
 }
 
+/// ⌘C and ⌘V on an effect of one clip, with nothing else pressed between them, put a second one on that clip (Nick,
+/// 2026-12-23): the same settings and keyframes, right under the first, picked in Effect Controls, in one undo step.
+/// A fixed effect stays the only one of its kind.
+#[test]
+fn cmd_c_and_cmd_v_on_an_effect_put_a_second_one_on_the_same_clip() {
+    let (mut d, a, _) = Driver::two_clips();
+    d.exec("effects.apply", json!({"clips": [a], "effect": "sharpen"}));
+    let keys = d.blur_keys(a)[0].clone();
+    d.press_clip(a);
+    d.press_effect(BLUR);
+    d.key("Cmd+C");
+    let (clips, undo) = (d.clip_count(), d.undo_len());
+    d.key("Cmd+V");
+    assert_eq!(d.blur_keys(a), [keys.clone(), keys.clone()], "a second blur with the first one's keyframes");
+    let order: Vec<String> = d.item(a).effects.iter().map(|e| e.effect.clone()).filter(|e| e == "gaussian_blur" || e == "sharpen").collect();
+    assert_eq!(order, ["gaussian_blur", "gaussian_blur", "sharpen"], "right under the first");
+    assert_eq!(d.app().session.state.selected_effect.as_ref().map(|e| (e.effect.clone(), e.instance)), Some(("gaussian_blur".into(), 1)), "picked");
+    assert_eq!((d.clip_count(), d.undo_len()), (clips, undo + 1), "no clip is placed, one undo step");
+    d.key("Cmd+Z");
+    assert_eq!(d.blur_keys(a), [keys], "one Undo takes it off");
+
+    d.press_effect(MOTION);
+    d.key("Cmd+C");
+    d.key("Cmd+V");
+    assert_eq!(d.item(a).effects.iter().filter(|e| e.effect == "motion").count(), 1, "never a second Motion");
+}
+
 /// Clips copied in the Timeline still paste as clips, also after an effect was copied.
 #[test]
 fn a_clip_copied_in_the_timeline_still_pastes_a_clip() {
