@@ -173,22 +173,36 @@ pub(crate) fn move_bands(ghosts: &[(ClipId, TrackKind, Tick, Tick)]) -> Vec<Drop
         .collect()
 }
 
-/// The duration the item takes as a drop, and the source range placement counts lanes over: the
+/// The source range a drop of the item places, which placement also counts lanes over: the
 /// Source monitor's dragged range, else the range `timeline.place` takes of the item (its In to
-/// Out marks, where it has them). The duration goes on the sequence's frame grid, at least one
-/// frame, as placement puts the clip.
-fn spans(app: &FilmcraftApp, seq: &Sequence, item: ItemId, source: Option<SourceDrag>) -> (Tick, TimeRange) {
+/// Out marks, where it has them).
+fn source_span(app: &FilmcraftApp, seq: &Sequence, item: ItemId, source: Option<SourceDrag>) -> TimeRange {
+    let still = app.session.prefs.timeline.still_duration(seq.settings.frame_rate);
+    source.map(|s| s.range).or_else(|| app.session.placed_range(item).filter(|r| r.duration.0 > 0)).unwrap_or(TimeRange::new(Tick::ZERO, still))
+}
+
+/// Where a drop at `cursor` puts a clip of `dur` of media that has `room` left from its In: the engine's own
+/// calculation, at least a frame long.
+fn drop_bounds(seq: &Sequence, cursor: Tick, dur: Tick, sound_only: bool, room: Tick) -> TimeRange {
     let rate = seq.settings.frame_rate;
-    let still = app.session.prefs.timeline.still_duration(rate);
-    let range = source.map(|s| s.range).or_else(|| app.session.placed_range(item).filter(|r| r.duration.0 > 0)).unwrap_or(TimeRange::new(Tick::ZERO, still));
-    (rate.snap_nearest(range.duration).max(rate.frame_duration()), range)
+    let (start, end) = filmcraft_engine::commands::placed_bounds(rate, cursor, dur, sound_only, room);
+    TimeRange::from_bounds(start, end.max(start + rate.frame_duration()))
+}
+
+/// Where a drop at `cursor` puts `range` of `item`, which fills `vlanes` video tracks (none: a sound alone). An
+/// unnested sequence's clips go in as long as they are.
+fn item_bounds(app: &FilmcraftApp, seq: &Sequence, item: ItemId, range: TimeRange, cursor: Tick, vlanes: usize) -> TimeRange {
+    match unnested_length(app, item, range) {
+        Some(length) => TimeRange::new(seq.settings.frame_rate.snap_nearest(cursor), length),
+        None => drop_bounds(seq, cursor, range.duration, vlanes == 0, filmcraft_engine::commands::media_room(&app.session, item, range.start)),
+    }
 }
 
 fn item_preview(app: &FilmcraftApp, seq: &Sequence, spot: &Spot, item: ItemId, source: Option<SourceDrag>) -> Option<DropPreview> {
     let dest = destination(app, seq, spot, item, source)?;
-    let (dur, range) = spans(app, seq, item, source);
+    let range = source_span(app, seq, item, source);
     let lanes = app.session.placement_lanes(item, range, source.is_none_or(|s| s.video), source.is_none_or(|s| s.audio));
-    let bands = bands(seq, &dest, lanes, TimeRange::new(spot.at, dur), spot.cmd, 0);
+    let bands = bands(seq, &dest, lanes, item_bounds(app, seq, item, range, spot.at, lanes.0), spot.cmd, 0);
     (!bands.is_empty()).then_some(DropPreview::Bands(bands))
 }
 
@@ -198,25 +212,18 @@ fn item_preview(app: &FilmcraftApp, seq: &Sequence, spot: &Spot, item: ItemId, s
 fn items_preview(app: &FilmcraftApp, seq: &Sequence, spot: &Spot, items: &[ItemId], held: Option<(bool, bool)>) -> Option<DropPreview> {
     let first = *items.first()?;
     // the streams the held keys ask of the first item stand for the drop's destination, as a Source drag's do
-    let carried = held.map(|(video, audio)| SourceDrag { item: first, range: spans(app, seq, first, None).1, video, audio });
+    let carried = held.map(|(video, audio)| SourceDrag { item: first, range: source_span(app, seq, first, None), video, audio });
     let dest = destination(app, seq, spot, first, carried)?;
     let (video, audio) = held.unwrap_or((true, true));
-    let rate = seq.settings.frame_rate;
     let mut all = Vec::new();
     let mut cursor = spot.at;
     for (n, item) in items.iter().enumerate() {
-        let (_, range) = spans(app, seq, *item, None);
+        let range = source_span(app, seq, *item, None);
         let lanes = app.session.placement_lanes(*item, range, video, audio);
-        // `timeline.place` snaps each clip's start and end (from the unrounded length) to the frame grid, at least a
-        // frame apart (an unnested sequence's clips go in as long as they are), and the next item starts where the
-        // previous clip ended
-        let start = rate.snap_nearest(cursor);
-        let end = match unnested_length(app, *item, range) {
-            Some(length) => start + length,
-            None => rate.snap_nearest(Tick(cursor.0.saturating_add(range.duration.0))).max(start + rate.frame_duration()),
-        };
-        cursor = end;
-        all.extend(bands(seq, &dest, lanes, TimeRange::new(start, end - start), spot.cmd && n == 0, n));
+        // the next item starts where the previous clip ended
+        let span = item_bounds(app, seq, *item, range, cursor, lanes.0);
+        cursor = span.end();
+        all.extend(bands(seq, &dest, lanes, span, spot.cmd && n == 0, n));
     }
     (!all.is_empty()).then_some(DropPreview::Bands(all))
 }
@@ -449,20 +456,22 @@ fn files_dest(seq: &Sequence, spot: &Spot) -> Option<Dest> {
     Some(Dest::Row { kind: track.kind, index, id: track.id.0 })
 }
 
-/// The `(video, audio)` lane counts and the duration of the file at `path` as a drop places it. A file
-/// already in the project counts as its item does. Any other is imported: it counts as the image sequence it starts, else by its probe, else by its
+/// The `(video, audio)` lane counts, the duration of the file at `path` as a drop places it and the media it has for
+/// it. A file already in the project counts as its item does. Any other is imported: it counts as the image sequence
+/// it starts, else by its probe, else by its
 /// extension (a probe still running, or one that failed, as `timeline.place` imports such files
 /// anyway). `browser`: a Media Browser drag, whose cached probe counts as it stands.
-fn file_lanes_and_duration(app: &FilmcraftApp, seq: &Sequence, path: &str, browser: bool) -> Option<((usize, usize), Tick)> {
+fn file_lanes_and_duration(app: &FilmcraftApp, seq: &Sequence, path: &str, browser: bool) -> Option<((usize, usize), Tick, Tick)> {
     if let Some(item) = filmcraft_engine::media_browser::item_for_path(&app.session, path) {
-        let (dur, range) = spans(app, seq, item, None);
+        let range = source_span(app, seq, item, None);
         let lanes = app.session.placement_lanes(item, range, true, true);
-        return (lanes != (0, 0)).then_some((lanes, dur));
+        let room = filmcraft_engine::commands::media_room(&app.session, item, range.start);
+        return (lanes != (0, 0)).then_some((lanes, range.duration, room));
     }
     if let Some(probe) = app.tl.sequence_probe.as_ref().filter(|p| p.path == path)
         && let Some(&Some(length)) = probe.length.get()
     {
-        return Some(((1, 0), length));
+        return Some(((1, 0), length, length));
     }
     let still = app.session.prefs.timeline.still_duration(seq.settings.frame_rate);
     // an OS file's cached probe counts only once this drag has refreshed it
@@ -475,12 +484,12 @@ fn file_lanes_and_duration(app: &FilmcraftApp, seq: &Sequence, path: &str, brows
             return None;
         }
         let dur = if info.kind == filmcraft_media::MediaKind::Still || info.duration.0 <= 0 { still } else { info.duration };
-        return Some(((vlanes, alanes), dur));
+        return Some(((vlanes, alanes), dur, dur));
     }
     match filmcraft_engine::media_browser::kind_of(path) {
-        Some("video") => Some(((1, 1), still)),
-        Some("audio") => Some(((0, 1), still)),
-        Some("image") => Some(((1, 0), still)),
+        Some("video") => Some(((1, 1), still, still)),
+        Some("audio") => Some(((0, 1), still, still)),
+        Some("image") => Some(((1, 0), still, still)),
         _ => None,
     }
 }
@@ -492,19 +501,16 @@ fn files_preview(app: &FilmcraftApp, seq: &Sequence, spot: &Spot, paths: &[Strin
     let Some(dest) = files_dest(seq, spot) else {
         return files_placeholder(seq, spot, paths.len());
     };
-    let rate = seq.settings.frame_rate;
     let mut cursor = spot.at;
     let mut all_bands = Vec::new();
     for (file, path) in paths.iter().enumerate() {
-        let Some((lanes, dur)) = file_lanes_and_duration(app, seq, path, browser) else {
+        let Some((lanes, dur, room)) = file_lanes_and_duration(app, seq, path, browser) else {
             continue;
         };
-        // `timeline.place` snaps each clip's start and end to the frame grid, and the next file
-        // starts where the previous clip ended. Files always overwrite, so no band is tagged Insert.
-        let start = rate.snap_nearest(cursor);
-        let end = rate.snap_nearest(start + dur);
-        cursor = end;
-        all_bands.extend(bands(seq, &dest, lanes, TimeRange::new(start, end - start), false, file));
+        // the next file starts where the previous clip ended. Files always overwrite, so no band is tagged Insert.
+        let span = drop_bounds(seq, cursor, dur, lanes.0 == 0, room);
+        cursor = span.end();
+        all_bands.extend(bands(seq, &dest, lanes, span, false, file));
     }
     if all_bands.is_empty() { files_placeholder(seq, spot, paths.len()) } else { DropPreview::Bands(all_bands) }
 }
@@ -565,7 +571,7 @@ fn place_items(app: &mut FilmcraftApp, ctx: &egui::Context, spot: &Spot, items: 
     let params = {
         let Some(seq) = app.session.active_sequence() else { return };
         // the streams the held keys ask of dragged Project items stand for the drop's destination, as a Source drag's do
-        let carried = source.or_else(|| held.map(|(video, audio)| SourceDrag { item: *first, range: spans(app, seq, *first, None).1, video, audio }));
+        let carried = source.or_else(|| held.map(|(video, audio)| SourceDrag { item: *first, range: source_span(app, seq, *first, None), video, audio }));
         let Some(dest) = destination(app, seq, spot, *first, carried) else { return };
         let (video, audio) = match dest {
             Dest::Row { kind, index, id } => pair(seq, kind, index, id),
@@ -842,7 +848,8 @@ mod tests {
             let range = TimeRange::new(Tick::ZERO, Tick(frame.0 * tenths / 10));
             let mut app = FilmcraftApp::new(s, &egui::Context::default());
             let seq = app.session.active_sequence().unwrap().clone();
-            let (previewed, _) = spans(&app, &seq, item, Some(SourceDrag { item, range, video: true, audio: false }));
+            let span = source_span(&app, &seq, item, Some(SourceDrag { item, range, video: true, audio: false }));
+            let previewed = item_bounds(&app, &seq, item, span, Tick::ZERO, 1).duration;
             let params = json!({"item": item.0, "track": "V1", "time": 0, "sourceIn": 0, "duration": range.duration.0, "video": true, "audio": false});
             let placed = ClipId(app.session.execute("timeline.place", params).unwrap()["clips"][0].as_u64().unwrap());
             let placed = app.session.active_sequence().unwrap().find_item(placed).unwrap().1.duration;

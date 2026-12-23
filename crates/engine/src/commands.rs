@@ -2158,21 +2158,9 @@ fn place_one(s: &mut Session, p: &Value) -> Result<Value> {
     // The clip goes on the frame grid: its start and its end (`time + duration`) each snap to the
     // nearest frame, so a sub-frame `time` never pushes the end past the one asked for and the
     // sequence never ends between frames (#1101).
-    let rate = s.sequence_rate();
-    let end = rate.snap_nearest(Tick(at.0.saturating_add(dur.0)));
-    let at = rate.snap_nearest(at);
-    // `sin` is in the media's time; a subclip's length is its own, so its media ends at the
-    // subclip's end (or the media's, when the subclip was cut past it)
-    let media_end = match &pi.kind {
-        // the root media, also under a subclip of a subclip: a parent subclip's length is its own
-        ItemKind::Subclip { range, .. } => {
-            s.project.resolve_media(item).and_then(|(root, ..)| s.project.item(root)).map_or(range.end(), |m| range.end().min(full_duration(s, m)))
-        }
-        _ => full,
-    };
     // a sound alone: no picture is placed, because none was asked for or the item has none (a
     // video track named or targeted places nothing for a sound)
-    let end = sound_end_inside_media(v.is_none() || !has_video, rate, (at, end), dur, media_end - sin);
+    let (at, end) = placed_bounds(s.sequence_rate(), at, dur, v.is_none() || !has_video, media_room(s, item, sin));
     let dur = end - at;
     let ids = place_item(
         s,
@@ -2188,6 +2176,29 @@ fn place_one(s: &mut Session, p: &Value) -> Result<Value> {
         },
     )?;
     Ok(json!({"clips": ids.iter().map(|c| c.0).collect::<Vec<_>>()}))
+}
+
+/// Where `timeline.place` starts and ends a clip asked for `dur` long at `time`: each on the nearest frame, and a
+/// sound alone (`sound_only`) not past the `room` its media has left. The Timeline's drop preview draws these.
+pub fn placed_bounds(rate: FrameRate, time: Tick, dur: Tick, sound_only: bool, room: Tick) -> (Tick, Tick) {
+    let end = rate.snap_nearest(Tick(time.0.saturating_add(dur.0)));
+    let at = rate.snap_nearest(time);
+    (at, sound_end_inside_media(sound_only, rate, (at, end), dur, room))
+}
+
+/// How much media `item` has from `source_in` on, for [`placed_bounds`].
+pub fn media_room(s: &Session, item: ItemId, source_in: Tick) -> Tick {
+    let Some(pi) = s.project.item(item) else { return Tick::MAX };
+    // `source_in` is in the media's time; a subclip's length is its own, so its media ends at the
+    // subclip's end (or the media's, when the subclip was cut past it)
+    let end = match &pi.kind {
+        // the root media, also under a subclip of a subclip: a parent subclip's length is its own
+        ItemKind::Subclip { range, .. } => {
+            s.project.resolve_media(item).and_then(|(root, ..)| s.project.item(root)).map_or(range.end(), |m| range.end().min(full_duration(s, m)))
+        }
+        _ => full_duration(s, pi),
+    };
+    end - source_in
 }
 
 /// Where a placed clip that starts at `at` (on a frame) ends, given `end`, its end rounded to the
