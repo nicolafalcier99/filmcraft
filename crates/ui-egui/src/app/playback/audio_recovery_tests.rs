@@ -1368,7 +1368,7 @@ impl Spoken {
         let file = std::fs::read_dir(&self.dir).unwrap().next().unwrap().unwrap().path();
         let bytes = std::fs::read(file).unwrap();
         let data = bytes.windows(4).position(|w| w == b"data").unwrap() + 8;
-        let samples: Vec<f32> = bytes[data..].chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
+        let samples: Vec<f32> = bytes[data..].as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect();
         assert!(samples.len().abs_diff(seconds * 48_000) < 48_000 / 2, "{what}: {} s were placed", samples.len() as f64 / 48_000.0);
         for second in 0..seconds {
             let heard = samples[second * 48_000 + 24_000];
