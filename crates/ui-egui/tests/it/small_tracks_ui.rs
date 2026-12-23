@@ -146,6 +146,53 @@ fn a_small_track_paints_no_triangle_and_no_duplicate_stripe() {
     assert_eq!(marks(&d, small), (0, 0));
 }
 
+/// The shade of a nest's empty part, which runs past its contents, is left out on a small track with the other marks.
+#[test]
+fn a_small_track_paints_no_empty_part_of_a_nest() {
+    let mut d = Driver::demo();
+    let seq = d.exec("sequence.inspect", json!({}));
+    let outer = d.harness.state().session.state.active_sequence.expect("sequence").0;
+    let first = seq["video"][0]["items"][0]["clip"].as_u64().expect("a video clip");
+    d.exec("timeline.select", json!({"clips": [first]}));
+    let inner = d.exec("clip.nest", json!({"name": "Inner"}))["sequence"].as_u64().expect("the nest's sequence");
+    d.exec("sequence.open", json!({"item": inner}));
+    let (clip, rate) = {
+        let seq = d.harness.state().session.active_sequence().unwrap();
+        let it = seq.video_tracks.iter().flat_map(|t| &t.items).next().expect("the nested clip");
+        (it.id.0, it.duration.0 / seq.settings.frame_rate.frame_duration().0)
+    };
+    d.exec("timeline.trim", json!({"clip": clip, "edge": "out", "mode": "regular", "deltaFrames": -(rate / 2)}));
+    d.exec("sequence.open", json!({"item": outer}));
+    let nest = {
+        let project = &d.harness.state().session.project;
+        let seq = d.harness.state().session.active_sequence().unwrap();
+        seq.video_tracks.iter().flat_map(|t| &t.items).find(|it| project.nest_overhang(it).is_some()).expect("a nest past its contents").id.0
+    };
+    d.ok("ui.set", json!({"timeline": {"pps": 40.0, "scroll": 0.0}}));
+    let mut shaded = |height: u32| {
+        d.heights(height);
+        let [x, y, w, h] = d.expect_rect(&format!("timeline.clip.{nest}")).map(|v| v as f32);
+        let body = egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(w, h)).expand(1.0);
+        shades(&d, body)
+    };
+    assert!(shaded(37) > 0, "premise: the empty part is shaded at 37 points");
+    assert_eq!(shaded(36), 0);
+}
+
+/// The empty-part shades painted in `body`.
+fn shades(d: &Driver, body: egui::Rect) -> usize {
+    fn each(shape: &egui::Shape, body: egui::Rect, seen: &mut usize) {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| each(s, body, seen)),
+            egui::Shape::Rect(r) if r.fill == egui::Color32::from_black_alpha(110) => *seen += usize::from(body.contains_rect(r.rect)),
+            _ => {}
+        }
+    }
+    let mut seen = 0;
+    d.harness.output().shapes.iter().for_each(|s| each(&s.shape, body, &mut seen));
+    seen
+}
+
 /// Pictures of small tracks and the first taller one, with a cross dissolve, a fade in and a fade out: written only with
 /// `FILMCRAFT_UI_SHOTS=<dir>`, dark and light.
 #[test]

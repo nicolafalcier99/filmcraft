@@ -430,7 +430,8 @@ pub(super) fn paint(app: &FilmcraftApp, cx: &ContentPainterCx<'_>, face: &ClipFa
         }
         let axis = Axis::of(info.range, body);
         // a nest that runs past the end of its sequence's contents: that part is empty
-        if previewed.is_none()
+        if !face.compact
+            && previewed.is_none()
             && let (Some(empty), Some(axis)) = (empty_end(app, it), &axis)
         {
             let er = Rect::from_min_max(pos2(axis.x_of(empty.start), body.min.y), pos2(axis.x_of(empty.end()), body.max.y)).intersect(body);
