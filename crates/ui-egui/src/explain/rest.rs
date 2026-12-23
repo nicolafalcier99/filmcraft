@@ -375,7 +375,10 @@ fn dialogs(key: &str) -> Option<Explain> {
             .needs(tl!("Wait until the speech is made, or check the text and the voice.")),
         "tts.save" => Explain::new(tl!("Makes a sound clip of your text in the timeline, or updates the one you edit."))
             .needs(tl!("Wait until the speech is made, or check the sequence, the text and the voice.")),
-        "tts.download" => Explain::new(tl!("Asks first, then downloads the natural voices once from the internet.")),
+        // also the text of the notice that asks and of the one that shows the running download
+        "tts.download" => Explain::new(tl!("Downloads the natural voices once from the internet, but only after you say yes.")),
+        "tts.download.cancel" => Explain::new(tl!("Stops the download of the natural voices.")),
+        "tts.download.dismiss" => Explain::new(tl!("Closes this question. Nothing is downloaded.")),
         "tts.download.confirm" => Explain::new(tl!("Starts downloading the natural voices to this computer.")),
         "systemInfo.copy" => Explain::new(tl!("Copies the text about your computer, so you can paste it in a message.")),
         "exportFrame.path.browse" => Explain::new(tl!("Lets you choose the folder for the saved picture.")),
@@ -1338,6 +1341,10 @@ fn more_buttons(key: &str) -> Option<Explain> {
         "settings.autoSave.recoveryIntervalSeconds" => {
             Explain::new(tl!("The most seconds your unsaved changes can be missing from the recovery copy used after a crash."))
                 .needs(tl!("Turn on the recovery copy first."))
+        }
+        // the star on the chip of a theme, before the chip itself
+        k if like("settings.appearance.theme.*.favorite", k) => {
+            Explain::new(tl!("Adds this theme to your favorites, or takes it out. The colors of the app do not change. Press OK to keep it."))
         }
         "settings.media.growingRefreshSeconds" => {
             Explain::new(tl!("How often FilmCraft looks at files that are still being recorded, in seconds.")).needs(tl!("Turn on the choice above first."))
