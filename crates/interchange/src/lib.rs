@@ -89,6 +89,20 @@ fn warn_ducking_loss(project: &Project, sequences: &[ItemId], report: &mut Repor
     }
 }
 
+/// Warns about the submixes of `sequences` that a live Ducking turns down, for OTIO: it keeps the effect on audio tracks
+/// and the Mix, but has no submixes.
+fn warn_submix_ducking_loss(project: &Project, sequences: &[ItemId], report: &mut Report) {
+    let submixes: usize = sequences
+        .iter()
+        .filter_map(|&id| project.sequence(id))
+        .map(|q| q.submix_tracks.iter().filter(|t| t.effects.iter().any(|e| e.enabled && e.effect == filmcraft_project::mixer::DUCKING_EFFECT)).count())
+        .sum();
+    if submixes > 0 {
+        let text = "This format does not keep submixes, so the live Ducking of a submix is left out: what it turns down is written at its full level.";
+        report.push_n(Level::Warning, text, u32::try_from(submixes).unwrap_or(u32::MAX));
+    }
+}
+
 /// Warn once when an export cannot carry exact marker metadata, including nested/source markers.
 fn warn_marker_metadata_loss(project: &Project, sequence: ItemId, report: &mut Report) {
     if !project.custom_colors.is_empty() {
@@ -633,6 +647,9 @@ pub fn export(project: &Project, sequence: ItemId, format: Format, opts: &Export
         warn_motion_blur_loss(project, sequence, &mut report);
         warn_curve_loss(project, sequence, &mut report);
         warn_ducking_loss(project, &timeline_model::written_sequences(project, sequence), &mut report);
+    }
+    if format == Format::Otio {
+        warn_submix_ducking_loss(project, &timeline_model::written_sequences(project, sequence), &mut report);
     }
     // an EDL holds the one sequence; a nested one is a single event in it
     if format == Format::Edl {

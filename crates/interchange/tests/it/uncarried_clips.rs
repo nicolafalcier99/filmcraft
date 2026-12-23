@@ -340,7 +340,7 @@ fn an_xml_export_counts_the_curves_of_the_nested_sequences_it_writes() {
     }
 }
 
-/// The live Ducking is an effect of a track, a submix or the Mix: OTIO alone has a place for it.
+/// The live Ducking is an effect of a track, a submix or the Mix: OTIO alone has a place for it, on a track or the Mix.
 #[test]
 fn an_export_says_that_a_live_ducking_is_left_out() {
     let (mut p, inner) = project_with_a_title();
@@ -372,5 +372,14 @@ fn an_export_says_that_a_live_ducking_is_left_out() {
     for format in [Format::Fcp7Xml, Format::Fcpxml, Format::Aaf] {
         let report = export_report(&p, outer, format).1;
         assert_eq!(about_ducking(&report), [2], "{format:?}: {report}");
+    }
+    // OTIO has no submixes: the Ducking of one is left out, those of the track and the Mix are not
+    let id = filmcraft_project::TrackId(p.alloc_id());
+    let mut bus = filmcraft_project::Track::new(id, TrackKind::Audio, "Bus".into());
+    bus.effects.push(find_effect("ducking").unwrap().instance());
+    p.sequence_mut(inner).unwrap().submix_tracks.push(bus);
+    for root in [inner, outer] {
+        let report = export_report(&p, root, Format::Otio).1;
+        assert_eq!(about_ducking(&report), [1], "{report}");
     }
 }
