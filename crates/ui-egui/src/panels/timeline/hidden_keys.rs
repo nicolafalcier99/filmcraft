@@ -4,16 +4,19 @@
 use std::cmp::Ordering;
 
 use filmcraft_project::TrackItem;
+use filmcraft_project::graphic::is_layer;
 use filmcraft_project::mask::MASK_PARAMS;
 use filmcraft_time::Tick;
 
 use crate::panels::timeline_volume::placed;
 
 /// How many of the keyframes Effect Controls shows as diamonds on `it` play before the clip's start and past its end.
+/// The layers of a graphic with Responsive Design – Time move with its ends, so theirs count only outside the designed
+/// range.
 pub(super) fn of(it: &TrackItem) -> (u32, u32) {
     let (mut before, mut after) = (0u32, 0u32);
-    // the same edge rule as the Volume line's
-    let mut count = |media: Tick| match placed(it, media).1 {
+    let designed = it.graphic.as_deref().filter(|meta| meta.has_responsive_time());
+    let mut count = |side: Ordering| match side {
         Ordering::Less => before = before.saturating_add(1),
         Ordering::Greater => after = after.saturating_add(1),
         Ordering::Equal => {}
@@ -21,14 +24,36 @@ pub(super) fn of(it: &TrackItem) -> (u32, u32) {
     for effect in &it.effects {
         // an effect this build does not know has no rows in Effect Controls
         let Some(def) = effect.def() else { continue };
+        let designed = designed.filter(|_| is_layer(effect));
         let own = def.params.iter().filter_map(|pd| effect.params.get(pd.id));
         let masks = effect.masks.iter().flat_map(|mask| MASK_PARAMS.iter().filter_map(|id| mask.param(id)));
         // one diamond for each time: X and Y with their own keyframes share the Position row's
         for param in own.chain(masks).filter(|param| param.is_animated()) {
-            param.key_times().into_iter().for_each(&mut count);
+            for media in param.key_times() {
+                // the same edge rule as the Volume line's, but for a responsive layer
+                count(match designed {
+                    Some(meta) => outside(media, meta.design_in, meta.design_duration, it.reverse),
+                    None => placed(it, media).1,
+                });
+            }
         }
     }
     (before, after)
+}
+
+/// Where a layer's key at media time `m` stands against the range designed from `from` for `length`, which Responsive
+/// Design – Time plays between the clip's ends: a reversed clip plays it backwards. A few rounding ticks past an end
+/// are on it.
+fn outside(m: Tick, from: Tick, length: Tick, reverse: bool) -> Ordering {
+    const SLACK: i64 = 4;
+    let side = if m.0 < from.0.saturating_sub(SLACK) {
+        Ordering::Less
+    } else if m.0 > from.0.saturating_add(length.0).saturating_add(SLACK) {
+        Ordering::Greater
+    } else {
+        Ordering::Equal
+    };
+    if reverse { side.reverse() } else { side }
 }
 
 #[cfg(test)]
@@ -122,5 +147,54 @@ mod tests {
         (it.reverse, it.duration) = (true, Tick(40 * FRAME));
         let media = it.source_in + Tick(40 * FRAME);
         assert_eq!(keyed(it, media), (0, 0), "set running forward, then reversed and trimmed to it");
+    }
+
+    /// On a graphic with Responsive Design – Time the layers' keyframes move with the trimmed clip's ends: those of
+    /// the designed range all play, and only those outside it are counted. The clip's own effects stay where their
+    /// media times are.
+    #[test]
+    fn layer_keyframes_of_a_responsive_graphic_count_by_the_designed_range() {
+        use filmcraft_project::graphic_design::GraphicMeta;
+        let sec = Tick::from_seconds_f64;
+        let graphic = |intro: f64, outro: f64| {
+            let mut it = clip();
+            (it.source_in, it.duration) = (Tick::ZERO, sec(3.0));
+            let size = filmcraft_geom::Vec2::new(100.0, 100.0);
+            it.effects.push(filmcraft_project::graphic::new_shape_layer(0, size, size, vec![]));
+            let meta = GraphicMeta { intro: sec(intro), outro: sec(outro), design_duration: sec(5.0), ..Default::default() };
+            it.graphic = Some(Box::new(meta));
+            it
+        };
+        let keyed = |it: &mut TrackItem, effect: &str, at: &[f64]| {
+            let opacity = it.effect_mut(effect).and_then(|e| e.param_mut("opacity")).expect("opacity");
+            at.iter().for_each(|&t| {
+                opacity.put_keyframe(sec(t), ParamValue::Float(50.0));
+            });
+        };
+        let layer = filmcraft_project::graphic::SHAPE_LAYER;
+
+        let mut it = graphic(0.0, 1.0);
+        keyed(&mut it, layer, &[4.0, 5.0]);
+        assert_eq!(of(&it), (0, 0), "the outro moves with the end");
+        keyed(&mut it, "opacity", &[4.0, 5.0]);
+        assert_eq!(of(&it), (0, 2), "the clip's own keyframes do not");
+        keyed(&mut it, layer, &[-1.0, 6.0]);
+        assert_eq!(of(&it), (1, 3), "outside the designed range");
+
+        // an In trim: the intro moves with the start
+        let mut it = graphic(1.0, 0.0);
+        it.source_in = sec(2.0);
+        keyed(&mut it, layer, &[0.0, 1.0]);
+        assert_eq!(of(&it), (0, 0), "the intro moves with the start");
+        keyed(&mut it, layer, &[-1.0, 6.0]);
+        assert_eq!(of(&it), (1, 1), "outside the designed range");
+        it.reverse = true;
+        keyed(&mut it, layer, &[7.0]);
+        assert_eq!(of(&it), (2, 1), "reversed, what is past the designed end stands before the start");
+
+        // without an intro or outro the layers are read like the clip's own effects
+        let mut it = graphic(0.0, 0.0);
+        keyed(&mut it, layer, &[4.0, 5.0]);
+        assert_eq!(of(&it), (0, 2), "no Responsive Design");
     }
 }
