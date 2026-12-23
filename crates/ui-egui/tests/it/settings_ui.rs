@@ -520,3 +520,20 @@ fn preferences_sidebar_keeps_the_clicked_page() {
         assert_eq!(d.draft()["page"], page);
     }
 }
+
+/// A row that depends on a row that depends on a third is greyed out while any of them is off.
+#[test]
+fn the_tool_tip_delay_is_greyed_out_while_tool_tips_are_off() {
+    let mut d = Driver::demo();
+    if !filmcraft_text::fonts::CRAFT_FONTS.iter().any(|font| font.scripts.contains(&"Jpan")) {
+        d.harness.ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+    }
+    d.menu("app.settings.general");
+    let mut usable = |rows: Value| {
+        d.edit(rows);
+        d.find_element("settings.general.toolTipWait").expect("the delay row")["enabled"].clone()
+    };
+    assert_eq!(usable(json!({"general.showToolTips": true, "general.showRichToolTips": true})), true);
+    assert_eq!(usable(json!({"general.showToolTips": true, "general.showRichToolTips": false})), false);
+    assert_eq!(usable(json!({"general.showToolTips": false, "general.showRichToolTips": true})), false, "no tool tips, no delay");
+}

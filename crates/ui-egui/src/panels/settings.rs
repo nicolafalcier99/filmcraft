@@ -287,6 +287,11 @@ pub struct SettingsModel<'a> {
     label_options: Vec<(String, String, Rgba)>,
 }
 
+/// Whether the switch `by` that a field belongs to is on, and every switch above that one.
+fn switched_on(values: &Value, by: Option<&str>) -> bool {
+    by.is_none_or(|key| get(values, key).as_bool().unwrap_or(true) && switched_on(values, settings::field(key).and_then(|switch| switch.enabled_by)))
+}
+
 impl<'a> SettingsModel<'a> {
     fn new(app: &'a mut FilmcraftApp, ctx: egui::Context, mut draft: SettingsDraft) -> Self {
         if draft.devices.is_none() {
@@ -331,7 +336,7 @@ impl<'a> SettingsModel<'a> {
         }
         let values = &self.draft.values;
         let cur = get(values, f.key);
-        let enabled = !f.unavailable && f.enabled_by.is_none_or(|k| get(values, k).as_bool().unwrap_or(true));
+        let enabled = !f.unavailable && switched_on(values, f.enabled_by);
         let label = t(f.label);
         let with_unit = |kind: RowKind<'s>, unit: &'static str| if unit.is_empty() { kind } else { kind.unit_text(t(unit)) };
         let kind = match f.kind {
