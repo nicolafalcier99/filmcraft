@@ -47,16 +47,19 @@ impl FilmcraftApp {
     }
 
     /// The presses of the buttons that have a command, as key presses of those commands, so the rules of the panel in
-    /// focus hold for them too ([`Self::apply_key_rules`]).
+    /// focus hold for them too ([`Self::apply_key_rules`]). While a text field of this window holds the keyboard, the
+    /// presses that are the field's ([`text_field_takes`]) are left out.
     pub(crate) fn side_button_commands(&self, ctx: &egui::Context, pressed: (bool, bool)) -> Vec<Fired> {
         if pressed == (false, false) || self.dialog.is_some() || crate::panels::dialogs::host(ctx).with(|host| host.shows_modal()) {
             return Vec::new();
         }
         let mouse = &self.session.prefs.mouse;
         let time = ctx.input(|i| i.time);
+        let typing = ctx.text_edit_focused();
         [(pressed.0, &mouse.back), (pressed.1, &mouse.forward)]
             .into_iter()
             .filter(|(pressed, command)| *pressed && !command.is_empty())
+            .filter(|(_, command)| !(typing && text_field_takes(ctx, command)))
             .map(|(_, command)| Fired::new(CommandRef::new(command.as_str()), FireSource::Key, FirePhase::Press, time))
             .collect()
     }
@@ -73,17 +76,19 @@ impl FilmcraftApp {
         };
         // The framework takes the bare and Shift number keys for a canvas tool's opacity (`toolOpacity.*`), which
         // FilmCraft's tools have none of: run what FilmCraft's own keymap has on that key for the panel in focus, else
-        // for the application. Another panel's key does nothing here.
+        // for the application. With neither (none, or only another panel's), the key does nothing.
         let id = match opacity_chord(&id).filter(|_| fired.source == FireSource::Key) {
             Some(chord) => {
                 let active = Active::panel(self.ui.focused.context_name());
                 let own = |command: &CommandRef| !command.id.starts_with("toolOpacity.");
-                match self.session.shortcuts.keymap().lookup_where(&chord, false, &active, &[], &own) {
-                    Lookup::Run(command) => command.id.to_string(),
+                let found = match self.session.shortcuts.keymap().lookup_where(&chord, false, &active, &[], &own) {
+                    Lookup::Run(command) => Some(command.id.to_string()),
                     // tools that share the key: the first of them
-                    Lookup::Cycle(commands) => commands.first().map_or(id, |command| command.id.to_string()),
-                    _ => id,
-                }
+                    Lookup::Cycle(commands) => commands.first().map(|command| command.id.to_string()),
+                    _ => None,
+                };
+                let Some(found) = found else { return };
+                found
             }
             None => id,
         };
@@ -245,6 +250,18 @@ impl FilmcraftApp {
         }
         false
     }
+}
+
+/// Whether the side button's `command` is one a focused text field takes from the keys, and so from the button too.
+/// Paste asks the platform for the clipboard, which reaches the field as ⌘V's does; Clear and Ripple Delete do nothing
+/// there, rather than edit the sequence behind the field.
+fn text_field_takes(ctx: &egui::Context, command: &str) -> bool {
+    match command {
+        "edit.paste" => ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste),
+        "edit.clear" | "edit.delete" | "edit.rippleDelete" => {}
+        _ => return false,
+    }
+    true
 }
 
 /// Whether `events` hold a Cut clipboard event and no Delete key press: Windows' Shift+Delete, which the framework reads
@@ -409,5 +426,11 @@ mod tests {
             press(&mut app, &ctx, "toolOpacity.opacity_five", FirePhase::Press);
             assert_eq!(tool(&app), in_panel);
         }
+        // a digit with no command runs nothing and says nothing
+        let mut app = demo_app();
+        app.session.execute("shortcuts.clear", json!({"command": "multicam.selectCamera7", "panel": "Application"})).unwrap();
+        app.ui.status = "as it was".into();
+        press(&mut app, &ctx, "toolOpacity.opacity_seven", FirePhase::Press);
+        assert_eq!(app.ui.status, "as it was");
     }
 }
