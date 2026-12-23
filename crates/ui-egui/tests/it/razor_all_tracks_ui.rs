@@ -142,15 +142,18 @@ fn shift_click_on_empty_lane_space_cuts_every_track_in_one_step() {
 }
 
 /// A locked track's clip: Shift cuts the other tracks through it and leaves it whole; without
-/// Shift the click does nothing and the pointer refuses.
+/// Shift the click does nothing and the pointer is the blade alone, as over empty space.
 #[test]
 fn shift_click_on_a_locked_clip_cuts_the_other_tracks() {
     let (mut d, t, x) = razor();
     d.lock("V1", true);
     let at = pos2(x, d.rect("timeline.track.V1").center().y);
     let before = d.counts();
+    let empty = d.empty_lane(t, x);
+    d.hover_at(empty);
+    let blade = d.cursor_image().expect("the razor over empty space");
     d.hover_at(at);
-    assert_eq!(d.harness.output().platform_output.cursor_icon, egui::CursorIcon::NotAllowed, "the locked track refuses");
+    assert_eq!(d.cursor_image().map(|i| i.rgba), Some(blade.rgba), "no line on the razor over a locked clip");
     d.click_at(at, Modifiers::NONE);
     assert_eq!(d.counts(), before);
     let want = d.cut_counts(t);
@@ -180,7 +183,8 @@ fn shift_click_with_nothing_to_cut_is_no_step() {
 }
 
 /// The line and the pointer follow the key without the mouse moving: held, one line runs across
-/// every track; released, it goes back to the clip under the pointer.
+/// every track; released, it goes back to the clip under the pointer. Where nothing is cut the
+/// pointer is the blade alone.
 #[test]
 fn the_line_crosses_every_track_only_while_shift_is_held() {
     let (mut d, _, x) = razor();
@@ -196,12 +200,18 @@ fn the_line_crosses_every_track_only_while_shift_is_held() {
     d.hold(Modifiers::NONE);
     assert!(!d.line_spans(x, top, bottom), "released: the one clip again");
     assert!(d.line_spans(x, row.top(), row.bottom()));
-    // over empty lane space the pointer and the line need the key
+    // over empty lane space the line needs the key
     let (t, _) = d.middle_of_first_clip();
     let empty = d.empty_lane(t, x);
     d.hover_at(empty);
-    assert_eq!(d.cursor_image(), None, "no razor over empty space without the key");
+    let blade = d.cursor_image().expect("the razor over empty space");
+    assert_ne!(blade.rgba, razor.rgba, "without its line");
     d.hold(Modifiers::SHIFT);
-    assert!(d.cursor_image().is_some(), "the razor over empty space with it");
+    assert_eq!(d.cursor_image().map(|i| i.rgba), Some(razor.rgba), "with the key it cuts, so the line is back");
     assert!(d.line_spans(x, top, bottom));
+    // past the last clip there is nothing to cut on any track
+    let end = pos2(d.rect("timeline.tracks").right() - 40.0, empty.y);
+    d.hover_at(end);
+    assert_eq!(d.cursor_image().map(|i| i.rgba), Some(blade.rgba), "the blade alone, also with the key");
+    assert!(!d.line_spans(end.x, top, bottom));
 }
