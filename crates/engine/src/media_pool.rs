@@ -1165,8 +1165,8 @@ impl MediaPool {
         let src = filmcraft_media::reader::open_reader_within(&file_name(&file), reader, &filmcraft_codecs::reader_openers(), &openers, 0).ok()?;
         let (source, state, _) = self.unsupported_as_slate(item, path, with_item_raw_settings(src, m, path));
         state.bound.store(seen, Ordering::Relaxed);
-        // a copy of a file that changed since the job began has no generation of its own to go by
-        let read = if seen == u64::MAX { (true, unique_number()) } else { (false, seen) };
+        // the file is opened anew and may hold what no look has seen yet: its bytes go by no generation of the pool's
+        let read = (true, unique_number());
         Some(OwnCopy { source, state, read })
     }
 

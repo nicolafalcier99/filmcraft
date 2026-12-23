@@ -772,6 +772,26 @@ fn auto_reframe_of_a_job_on_the_old_file_does_not_frame_the_new_one() {
     assert!(psnr(&after, &reference) > 40.0, "framed by the new picture: {} lit pixels", lit(&after));
 }
 
+/// An export opens each file anew, also one replaced on disk that no look has seen yet: it frames what it reads.
+#[test]
+fn auto_reframe_of_a_job_frames_a_file_replaced_before_any_refresh() {
+    let root = tmp_dir("watch-reframe-unseen");
+    let (a, fresh) = (root.join("a.mov"), root.join("fresh.mov"));
+    square_movie(&a, 10);
+    square_movie(&fresh, 260);
+    let reference = frame_rgba(&mut portrait(&[&fresh]).0, 3, 1.0).2;
+    assert!(lit(&reference) > 1000, "premise: a fresh look finds the square");
+    let (mut s, _) = portrait(&[&a]);
+    refresh(&mut s);
+    assert!(lit(&frame_rgba(&mut s, 3, 1.0).2) > 1000, "premise: the old picture is framed");
+    square_movie(&a, 260);
+    let (project, seq) = (s.project.clone(), s.state.active_sequence.unwrap());
+    let job = s.media.full_res_provider(project.clone(), s.services.clone()).own_sources();
+    let t = project.sequence(seq).unwrap().settings.frame_rate.tick_of(3);
+    let frame = filmcraft_render::render_sequence_rgba8(&project, seq, t, Default::default(), &job).2;
+    assert!(psnr(&frame, &reference) > 40.0, "framed by the new picture: {} lit pixels", lit(&frame));
+}
+
 #[test]
 fn auto_reframe_of_a_nest_looks_again_after_an_edit_inside_it() {
     let root = tmp_dir("watch-reframe-nest");
