@@ -185,8 +185,8 @@ pub(crate) struct VolumesDrag {
     pub taken: bool,
     /// How far (dB) the levels can go down and up together: to where the first of them reaches an end of the range.
     limits: (f64, f64),
-    /// How far the dragged clip goes while it goes alone: any way, or with its line dragged as a whole, to where the
-    /// first of its own levels reaches an end of the range.
+    /// How far the dragged clip goes while it goes alone: any way, or with a line of keyframes dragged as a whole, to
+    /// where the first of them reaches an end of the range.
     alone: (f64, f64),
 }
 
@@ -215,7 +215,8 @@ impl VolumesDrag {
             _ => from,
         };
         let mut drag = Self::of_levels(session, id, clip, from, levels);
-        if whole {
+        // one plain level has no shape to keep, so it stays free to follow the pointer, however far under the line's range
+        if whole && drag.levels.iter().any(|(c, (time, _))| *c == clip && time.is_some()) {
             let own = drag.levels.iter().filter(|(c, _)| *c == clip).map(|(_, (_, level))| *level);
             drag.alone = level_room(own, *FADER_RANGE.start(), *FADER_RANGE.end());
         }

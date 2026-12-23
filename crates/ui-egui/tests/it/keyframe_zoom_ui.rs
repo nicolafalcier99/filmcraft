@@ -479,10 +479,56 @@ fn shift_in_a_whole_line_drag_moves_every_key() {
     d.frames(2);
     d.send(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
     d.frames(2);
-    d.button(to, false);
-    d.frames(3);
     let moved: Vec<f64> = d.levels(clip).iter().zip(&before).map(|(a, b)| a - b).collect();
     assert!(moved[0] > 0.1 && moved.iter().all(|m| (m - moved[0]).abs() < 1e-6), "every key moved alike: {moved:?}");
+    // going alone again, it stops where its first key reaches silence
+    let low = egui::pos2(at.x, at.y + 300.0);
+    d.send(egui::Event::PointerMoved(low));
+    d.button(low, false);
+    d.frames(3);
+    let down = d.levels(clip);
+    assert!(down.iter().zip([-93.0, -87.0, -87.0, -96.0]).all(|(a, b)| (a - b).abs() < 1e-6), "{down:?}");
+}
+
+/// Zoomed out, a clip with one plain level follows the pointer after Shift is let go, also from far below the lowest
+/// level its line shows.
+#[test]
+fn a_quiet_clip_without_keys_follows_the_pointer_after_shift() {
+    let (mut d, clip) = Driver::plain();
+    let seq = d.exec("sequence.inspect", json!({}));
+    let other = seq["audio"][0]["items"][1]["clip"].as_u64().expect("a second clip on A1");
+    d.exec("effects.setParam", json!({"clip": clip, "effect": "volume", "param": "level", "value": -200.0}));
+    d.exec("timeline.select", json!({"clips": [clip, other], "linked": false}));
+    d.zoom(14.0);
+    let level = |d: &Driver, clip: u64| {
+        let seq = d.harness.state().session.active_sequence().unwrap();
+        seq.find_item(ClipId(clip))
+            .unwrap()
+            .1
+            .effects
+            .iter()
+            .find(|e| e.effect == "volume")
+            .and_then(|e| e.param("level"))
+            .and_then(|p| p.value.as_f64())
+            .unwrap()
+    };
+    let beside = level(&d, other);
+    let line = d.rect(&format!("timeline.clip.{clip}.volume"));
+    // the line lies along the bottom of its clip
+    let body = d.rect(&format!("timeline.clip.{clip}"));
+    let at = egui::pos2(line.left() + line.width() * 0.5, line.top() + 1.0);
+    let to = egui::pos2(at.x, body.center().y);
+    d.hold(at, to);
+    let pointed = level(&d, clip);
+    assert!(pointed > -96.0, "premise: raised into the range the line shows: {pointed}");
+    d.send(egui::Event::ModifiersChanged(egui::Modifiers::SHIFT));
+    d.frames(2);
+    d.send(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+    d.frames(2);
+    assert_eq!(level(&d, clip), pointed, "it stands where the pointer is");
+    d.button(to, false);
+    d.frames(3);
+    assert_eq!((level(&d, clip), level(&d, other)), (pointed, beside));
 }
 
 /// Dragging one of two selected keyframes keeps them drawn when the Pen is put down.
