@@ -428,6 +428,26 @@ fn eyedropper_picks_a_key_color_on_a_selected_clip() {
     assert_ne!(color(&mut d), before, "the eyedropper filled Key Color from the Program picture");
 }
 
+/// Regression: over the Program picture the armed eyedropper showed a plain crosshair, not its pipette.
+#[test]
+fn an_armed_eyedropper_shows_its_pipette_over_the_program_picture() {
+    use craft::behavior::Cursor;
+    let mut d = Driver::demo();
+    let clip = track_clips(&d.sequence(), 0)[0]["clip"].clone();
+    d.exec("timeline.select", json!({"clips": [clip]}));
+    d.exec("effects.apply", json!({"effect": "Color Key"}));
+    d.ok("ui.panel.show", json!({"panel": "EffectControls"}));
+    d.frames(4);
+    d.reveal("effectControls.color_key.color.eyedropper");
+    d.ok("ui.click", json!({"id": "effectControls.color_key.color.eyedropper"}));
+    let pic = d.expect_rect("program.picture");
+    let over = egui::pos2((pic[0] + pic[2] / 2.0) as f32, (pic[1] + pic[3] / 2.0) as f32);
+    d.harness.input_mut().events.push(egui::Event::PointerMoved(over));
+    d.frames(3);
+    let pipette = craft::color_ui::ui::eyedropper_cursor();
+    assert_eq!(craft::ui::runtime::cursor::current(&d.harness.ctx), Some(Cursor::Painted(pipette)));
+}
+
 /// A click on the Program picture before the effect-off sampling frame is ready waits for that frame instead of
 /// being lost.
 #[test]
