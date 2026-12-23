@@ -578,8 +578,8 @@ in the UI and markers outside In/Out, sorted by start then id. The UTF-8 CSV has
 records; quotes, commas and embedded newlines are escaped. Columns are Sequence, Marker ID, Name,
 Comment, Kind, Color, Start Timecode, End Timecode, Duration Frames, Start Ticks, Duration Ticks,
 Frame Rate (exact numerator/denominator), Author, and URL. Custom colors use canonical `#RRGGBB`;
-preset Color uses the user's display label from Settings ▸ Labels. Timecodes include the sequence's start timecode and
-drop-frame setting; End is exclusive, and a point marker's End equals Start. Duration Frames is
+a preset Color is the marker color's name (Red, Orange, …, Pink), whatever Settings ▸ Labels
+calls the clip label. Timecodes include the sequence's start timecode and drop-frame setting; End is exclusive, and a point marker's End equals Start. Duration Frames is
 rounded down; tick columns preserve sub-frame timing (254016000000 ticks per second).
 An empty sequence writes just the header. User text starting with a spreadsheet formula character
 (`=`, `+`, `-`, `@`, including after whitespace) gets a leading apostrophe in the exported cell.
@@ -687,9 +687,9 @@ its color: it adds at the playhead of the active sequence, or to the Source clip
 other than `null` is an error (`null` is the same as leaving it out); use `markers.add` to
 choose any color. Through `engine.execute` they always add a marker. From a key, a button or
 the menu, on a frame that already has a marker, they open that marker's Edit Marker dialog
-instead, as Add Marker does. The menu items, `shortcuts.list` and
-`shortcuts.get` use the label names from Settings ▸ Labels; the Edit ▸ Keyboard Shortcuts dialog
-names the built-in color (its command names come from the shortcut catalogue).
+instead, as Add Marker does. The menu items, `shortcuts.list`,
+`shortcuts.get` and the Edit ▸ Keyboard Shortcuts dialog name the marker colors by these names;
+Settings ▸ Labels names clip labels, not marker colors.
 `markers.add` keeps its own key and its Green default.
 
 ### Marker authors and custom colors

@@ -1,6 +1,5 @@
 //! Sequence review notes as a spreadsheet-safe CSV, using the host's atomic file service.
 
-use filmcraft_project::Label;
 use filmcraft_time::{Tick, format_timecode_frames};
 use serde_json::{Value, json};
 
@@ -10,10 +9,6 @@ use crate::{EngineError, Result, Session};
 const CMD: &str = "markers.exportCsv";
 const MAX_BYTES: usize = 16 * 1024 * 1024;
 const MAX_MARKERS: usize = 100_000;
-
-fn label_name(s: &Session, color: Label) -> &str {
-    s.prefs.labels.colors.get(&crate::settings::label_id(color)).map(|c| c.name.trim()).filter(|n| !n.is_empty()).unwrap_or(color.name())
-}
 
 pub(crate) fn export(s: &mut Session, p: &Value) -> Result<Value> {
     let path = p
@@ -37,7 +32,7 @@ pub(crate) fn export(s: &mut Session, p: &Value) -> Result<Value> {
             .and_then(|n| n.checked_add(m.name.len()))
             .and_then(|n| n.checked_add(m.comment.len()))
             .and_then(|n| n.checked_add(m.url.len()))
-            .and_then(|n| n.checked_add(marker_color_name(s, m).len()))
+            .and_then(|n| n.checked_add(marker_color_name(m).len()))
             .and_then(|n| n.checked_mul(2))
             .and_then(|n| n.checked_add(1024));
         bound = row.and_then(|n| bound.checked_add(n)).filter(|n| *n <= MAX_BYTES).ok_or_else(|| bad(CMD, "marker report exceeds the 16 MiB limit"))?;
@@ -63,7 +58,7 @@ pub(crate) fn export(s: &mut Session, p: &Value) -> Result<Value> {
             m.name.clone(),
             m.comment.clone(),
             format!("{:?}", m.kind),
-            marker_color_name(s, m),
+            marker_color_name(m),
             tc(m.start)?,
             tc(Tick(end))?,
             // the frames between the start and end timecodes: `frame_at(duration)` reads one short
@@ -99,8 +94,10 @@ pub(crate) fn export(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"path": path, "markers": seq.markers.len(), "bytes": csv.len()}))
 }
 
-fn marker_color_name(s: &Session, marker: &filmcraft_project::Marker) -> String {
-    marker.custom_color.map_or_else(|| label_name(s, marker.color).to_string(), filmcraft_project::HexColor::hex)
+/// The marker's own colour: the custom one, else the plain name of its marker colour. Settings ▸ Labels names clip
+/// labels, not marker colours.
+fn marker_color_name(marker: &filmcraft_project::Marker) -> String {
+    marker.custom_color.map_or_else(|| marker.color.marker_name().to_string(), filmcraft_project::HexColor::hex)
 }
 
 #[cfg(test)]
@@ -257,11 +254,20 @@ mod tests {
             .unwrap();
             s.execute(CMD, json!({"path":"safe.csv"})).unwrap();
             assert_eq!(written(&files).matches(&format!("\"'{text}\"")).count(), 5);
-            s.prefs.labels.colors.get_mut("iris").unwrap().name = text.into();
-            s.execute(CMD, json!({"path":"safe-label.csv"})).unwrap();
-            assert!(written(&files).contains(&format!("\"Chapter\",\"'{}\"", text.trim())));
-            s.prefs.labels.colors.get_mut("iris").unwrap().name = "Iris".into();
         }
+    }
+
+    #[test]
+    fn a_marker_color_is_named_as_in_the_menus_not_as_the_clip_label() {
+        let files = Arc::new(Files::default());
+        let mut s = session(files.clone());
+        let mut m = marker(100, Tick::ZERO, Tick::ZERO, "Note");
+        m.color = Label::Rose;
+        set_markers(&mut s, vec![m]);
+        s.prefs.labels.colors.get_mut("rose").unwrap().name = "Interviews".into();
+        s.execute(CMD, json!({"path":"red.csv"})).unwrap();
+        let csv = written(&files);
+        assert!(csv.contains("\"Chapter\",\"Red\""), "{csv}");
     }
 
     #[test]
@@ -341,7 +347,6 @@ mod tests {
             Ok(())
         })
         .unwrap();
-        s.prefs.labels.colors.get_mut("iris").unwrap().name = "Review, \"urgent\"\n紫".into();
         let id = s.state.active_sequence.unwrap();
         s.edit("Review name", |p, _| {
             p.items.get_mut(&id).unwrap().name = "Cut, \"night\"\n日本語".into();
@@ -354,7 +359,7 @@ mod tests {
         assert_eq!(files.writes.lock().unwrap().last().unwrap().0, path);
         let csv = written(&files);
         assert!(csv.contains("\"Cut, \"\"night\"\"\n日本語\""));
-        assert!(csv.contains("\"Review, \"\"urgent\"\"\n紫\""));
+        assert!(csv.contains("\"Chapter\",\"Cyan\""), "{csv}");
         assert!(csv.contains("\"A, \"\"B\"\"\n字幕\""));
         assert!(csv.find("\"100\"").unwrap() < csv.find("\"101\"").unwrap());
         assert!(csv.contains(&format!("\"00:00:01:00\",\"00:00:01:00\",\"0\",\"{}\",\"1\",\"24000/1001\"", rate.tick_of(24).0 + 1)));

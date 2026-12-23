@@ -82,12 +82,13 @@ Frame has no default key; the Premiere preset moves Shift+E to Export Frame and 
 
 ## One key per marker color
 
-Edit ▸ Keyboard Shortcuts lists an Add Marker command for each of the 16 marker colors
+Edit ▸ Keyboard Shortcuts lists an Add Marker command for each of the eight marker colors
 (`markers.add.<color>`, under Markers), unbound in every built-in preset. Bind one to add a
 marker of that color in one keystroke; it marks the Source clip when the Source monitor has
 focus, as Add Marker does. On a frame that already has a marker, the key opens that marker's
-Edit Marker dialog instead of adding a second one, as Add Marker's key does. A color renamed in Settings ▸ Labels shows under its new name in
-the Markers menu and in `shortcuts.list`; the Keyboard Shortcuts dialog names the built-in color.
+Edit Marker dialog instead of adding a second one, as Add Marker's key does. Marker colors have
+their own names, the same in the Markers menu, in `shortcuts.list` and in the Keyboard Shortcuts
+dialog; Settings ▸ Labels names clip labels, not marker colors.
 Tests: `crates/engine/src/marker_color_commands.rs` and
 `crates/ui-egui/tests/it/marker_color_keys_ui.rs`.
 
