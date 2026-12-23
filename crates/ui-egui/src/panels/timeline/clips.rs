@@ -343,6 +343,14 @@ fn fx_badge(tokens: &craft::theme::Tokens, on: bool, fill: craft::theme::Rgba, c
     FxBadge { plate, letters: ensure_contrast(panel, plate, min) }
 }
 
+/// The fx badge's plate at the end of `clear`, the name band without the corner boxes, for letters `size` large with
+/// `pad` round them; `None` where the boxes leave it no room.
+fn badge_plate(band: Rect, clear: Rect, size: egui::Vec2, pad: f32) -> Option<Rect> {
+    // The plate keeps half a pad around the letters and stays inside the name band.
+    let plate = Rect::from_center_size(pos2(clear.max.x - pad - size.x / 2.0, band.center().y), vec2(size.x + pad, (size.y + pad / 2.0).min(band.height())));
+    (clear == band || plate.min.x >= clear.min.x).then_some(plate)
+}
+
 /// Paints what a clip carries over the fill and name its lane draws: `face` is the lane's split of the body, `visible`
 /// the part of the body inside the lane and `info` the clip as the model lists it. The clip is read from the previewed
 /// item while a gesture changes it, so a waveform stays on its media.
@@ -396,16 +404,7 @@ pub(super) fn paint(app: &FilmcraftApp, cx: &ContentPainterCx<'_>, face: &ClipFa
                 let run = TextRun::new("fx").role(TypeRole::Caption).color(sx.color(badge.letters));
                 let layout = draw.layout(&run, face.name_band.width());
                 let size = layout.size();
-                // The plate keeps half a pad around the letters and stays inside the name band, clear of the boxes that
-                // count hidden keyframes: it stands before the one at the clip's end, and gives way where both leave
-                // no room.
-                let plate = Rect::from_center_size(
-                    pos2(face.clear_band.max.x - pad - size.x / 2.0, face.name_band.center().y),
-                    vec2(size.x + pad, (size.y + pad / 2.0).min(face.name_band.height())),
-                );
-                if face.clear_band != face.name_band && plate.min.x < face.clear_band.min.x {
-                    return;
-                }
+                let Some(plate) = badge_plate(face.name_band, face.clear_band, size, pad) else { return };
                 draw.fill(&PaintShape::Rect(plate, craft::ui::style::UiTokens::corner(tokens.shape.radius.sm)), sx.color(badge.plate));
                 draw.galley(pos2(plate.center().x - size.x / 2.0, plate.center().y - size.y / 2.0), &layout);
             });
@@ -450,6 +449,18 @@ pub(super) fn paint(app: &FilmcraftApp, cx: &ContentPainterCx<'_>, face: &ClipFa
 
 #[cfg(test)]
 mod tests {
+    /// The badge stands at the end of the name band, before a box there, and gives way where two boxes leave no room.
+    #[test]
+    fn the_fx_badge_stands_clear_of_the_corner_boxes() {
+        let band = Rect::from_min_size(pos2(0.0, 0.0), vec2(200.0, 17.0));
+        let (size, pad) = (vec2(10.0, 13.0), 6.0);
+        let end = |clear: Rect| badge_plate(band, clear, size, pad).map(|plate| plate.max.x);
+        assert_eq!(end(band), Some(197.0), "no box");
+        assert_eq!(end(band.with_max_x(158.0)), Some(155.0), "a box at the end");
+        assert_eq!(end(band.with_min_x(42.0).with_max_x(158.0)), Some(155.0), "both boxes, room between");
+        assert_eq!(end(band.with_min_x(42.0).with_max_x(58.0)), None, "both boxes, no room");
+    }
+
     #[test]
     fn trim_head_reversed_in_only() {
         let mut session = filmcraft_engine::Session::default();

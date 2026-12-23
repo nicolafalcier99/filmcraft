@@ -5,6 +5,8 @@
 //! Automation ids: `timeline.clip.<id>.volume` (the line) and `timeline.clip.<id>.volume.kf.<n>`
 //! (the keyframes).
 
+use std::cmp::Ordering;
+
 use craft::behavior::GestureId;
 use craft::timeline::ValueKey;
 use filmcraft_project::{ClipId, ItemId, Param, ParamKind, ParamValue, TrackItem};
@@ -44,6 +46,24 @@ pub(super) fn timeline_time(it: &TrackItem, m: Tick) -> Tick {
     Tick(it.start.0.saturating_add((rel as f64 / it.speed.abs().max(1e-6)).round() as i64))
 }
 
+/// Where a keyframe at media time `m` of `it` stands: the timeline time it plays at, and whether that is before the
+/// clip (`Less`), on it (`Equal`) or past its end (`Greater`). The clip's first and last moment are on it. Speed
+/// changes round each of a clip's times to whole ticks, so a key a few of them past an end (far less than an audio
+/// sample) is on that end, and stands there.
+pub(super) fn placed(it: &TrackItem, m: Tick) -> (Tick, Ordering) {
+    let t = timeline_time(it, m);
+    let end = Tick(it.start.0.saturating_add(it.duration.0.max(0)));
+    // two media ticks either way, in timeline ticks
+    let slack = (4.0 / it.speed.abs().max(1e-6)).ceil() as i64;
+    if t.0 < it.start.0.saturating_sub(slack) {
+        (t, Ordering::Less)
+    } else if t.0 > end.0.saturating_add(slack) {
+        (t, Ordering::Greater)
+    } else {
+        (t.max(it.start).min(end), Ordering::Equal)
+    }
+}
+
 /// The fader position (0 to 1) of `db`; a level that is not a number sits at the bottom.
 fn position(db: f64) -> f32 {
     let p = FADER_SCALE.position(&FADER_RANGE, db) as f32;
@@ -59,10 +79,9 @@ fn shown_keys(it: &TrackItem) -> impl Iterator<Item = (Tick, &filmcraft_project:
 
 /// Every keyframe of `it`'s Volume, with the timeline time it plays at and whether the line shows it.
 fn placed_keys(it: &TrackItem) -> impl Iterator<Item = (Tick, &filmcraft_project::Keyframe, bool)> {
-    let end = Tick(it.start.0.saturating_add(it.duration.0.max(0)));
     level(it).into_iter().flat_map(|param| param.keyframes.iter()).map(move |k| {
-        let t = timeline_time(it, k.time);
-        (t, k, it.start <= t && t <= end)
+        let (t, side) = placed(it, k.time);
+        (t, k, side == Ordering::Equal)
     })
 }
 
@@ -348,6 +367,38 @@ mod tests {
             assert_eq!(line.hidden, (2, 1), "speed {speed}, reverse {reverse}");
             assert_eq!(line.keys.len() + 3, times.len(), "speed {speed}, reverse {reverse}");
         }
+    }
+
+    /// Speed changes round a clip's times to whole ticks, so a key on the clip's first or last moment can come back a
+    /// tick past it: after a cut of a stretched clip, after trims that bring its whole length back, and once reversed.
+    #[test]
+    fn a_key_a_rounding_tick_past_an_end_is_on_the_clip() {
+        const FRAME: i64 = 8_467_200_000;
+        let keyed = |mut it: TrackItem, media: Tick| {
+            let level = it.effect_mut("volume").and_then(|e| e.param_mut("level")).unwrap();
+            level.put_keyframe(media, filmcraft_project::ParamValue::Float(-6.0));
+            let line = clip_line(&it).unwrap();
+            (line.hidden, line.keys.len())
+        };
+        let stretched = || {
+            let mut it = clip(100.0 / 137.0, false);
+            it.duration = Tick(137 * FRAME);
+            it
+        };
+        for cut in 1..137 {
+            let mut it = stretched();
+            let media = it.moving_source_time_at(it.start + Tick(cut * FRAME));
+            it.duration = Tick(cut * FRAME);
+            assert_eq!(keyed(it, media), ((0, 0), 1), "cut at frame {cut}");
+        }
+        let mut it = stretched();
+        let media = it.moving_source_time_at(it.start);
+        it.source_in += Tick(1);
+        assert_eq!(keyed(it, media), ((0, 0), 1), "the In edge is a tick later than it was");
+        let mut it = clip(1.0, true);
+        it.duration = Tick(40 * FRAME);
+        let media = it.source_in + Tick(40 * FRAME);
+        assert_eq!(keyed(it, media), ((0, 0), 1), "set running forward, then reversed and trimmed to it");
     }
 
     #[test]

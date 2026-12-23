@@ -1,24 +1,22 @@
 //! The keyframes a picture clip's trim hides, which its corners count. An audio clip's corners count the keys of its
 //! Volume line instead ([`crate::panels::timeline_volume`]).
 
+use std::cmp::Ordering;
+
 use filmcraft_project::TrackItem;
 use filmcraft_project::mask::MASK_PARAMS;
 use filmcraft_time::Tick;
 
-use crate::panels::timeline_volume::timeline_time;
+use crate::panels::timeline_volume::placed;
 
 /// How many of the keyframes Effect Controls shows as diamonds on `it` play before the clip's start and past its end.
 pub(super) fn of(it: &TrackItem) -> (u32, u32) {
-    // the same edge rule as the Volume line's: a key on the clip's start or end is on the clip
-    let end = Tick(it.start.0.saturating_add(it.duration.0.max(0)));
     let (mut before, mut after) = (0u32, 0u32);
-    let mut count = |media: Tick| {
-        let t = timeline_time(it, media);
-        if t < it.start {
-            before = before.saturating_add(1);
-        } else if t > end {
-            after = after.saturating_add(1);
-        }
+    // the same edge rule as the Volume line's
+    let mut count = |media: Tick| match placed(it, media).1 {
+        Ordering::Less => before = before.saturating_add(1),
+        Ordering::Greater => after = after.saturating_add(1),
+        Ordering::Equal => {}
     };
     for effect in &it.effects {
         // an effect this build does not know has no rows in Effect Controls
@@ -94,5 +92,35 @@ mod tests {
         let feather = opacity.masks[0].param_mut("feather").expect("feather");
         feather.put_keyframe(Tick(0), ParamValue::Float(3.0));
         assert_eq!(of(&it), (1, 2), "a mask's keyframe before the start");
+    }
+
+    /// A key a rounding tick past an end is on the clip, as on its Volume line.
+    #[test]
+    fn a_picture_key_a_rounding_tick_past_an_end_is_on_the_clip() {
+        const FRAME: i64 = 8_467_200_000;
+        let keyed = |mut it: TrackItem, media: Tick| {
+            let opacity = it.effect_mut("opacity").and_then(|e| e.param_mut("opacity")).expect("opacity");
+            opacity.put_keyframe(media, ParamValue::Float(50.0));
+            of(&it)
+        };
+        let stretched = || {
+            let mut it = clip();
+            (it.speed, it.duration) = (100.0 / 137.0, Tick(137 * FRAME));
+            it
+        };
+        for cut in 1..137 {
+            let mut it = stretched();
+            let media = it.moving_source_time_at(it.start + Tick(cut * FRAME));
+            it.duration = Tick(cut * FRAME);
+            assert_eq!(keyed(it, media), (0, 0), "cut at frame {cut}");
+        }
+        let mut it = stretched();
+        let media = it.moving_source_time_at(it.start);
+        it.source_in += Tick(1);
+        assert_eq!(keyed(it, media), (0, 0), "the In edge is a tick later than it was");
+        let mut it = clip();
+        (it.reverse, it.duration) = (true, Tick(40 * FRAME));
+        let media = it.source_in + Tick(40 * FRAME);
+        assert_eq!(keyed(it, media), (0, 0), "set running forward, then reversed and trimmed to it");
     }
 }

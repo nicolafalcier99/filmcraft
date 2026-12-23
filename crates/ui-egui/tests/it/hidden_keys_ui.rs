@@ -10,6 +10,22 @@ use serde_json::json;
 
 driver!(Driver);
 
+/// The pointer held and moved, a frame at a time.
+impl Driver {
+    fn send(&mut self, event: egui::Event) {
+        self.harness.input_mut().events.push(event);
+        self.frames(1);
+    }
+
+    fn button(&mut self, at: egui::Pos2, pressed: bool) {
+        self.send(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() });
+    }
+
+    fn move_to(&mut self, at: egui::Pos2) {
+        self.send(egui::Event::PointerMoved(at));
+    }
+}
+
 /// The demo's first linked pair, the start of both and their length in frames.
 struct Clips {
     video: u64,
@@ -160,4 +176,39 @@ fn trimmed_off_keyframes_are_counted_at_their_own_end() {
     d.zoom(&clips, 200.0);
     assert!(d.hidden().len() >= 4, "both sides of both cuts hide keys: {:?}", d.hidden());
     d.shots(&clips, "cut");
+}
+
+/// While an edge or a Slip drag is held, the picture clip counts what the release would hide.
+#[test]
+fn a_held_drag_counts_what_its_release_would_hide() {
+    let (mut d, clips) = Driver::demo();
+    // head and tail media to slip into
+    d.trim(&clips, "in", 0.2);
+    d.trim(&clips, "out", -0.2);
+    d.opacity_key(&clips, 0.3);
+    d.ok("ui.set", json!({"snapping": false}));
+    d.zoom(&clips, 330.0);
+    assert_eq!(d.hidden(), Vec::<String>::new());
+    let [x, y, w, h] = d.expect_rect(&format!("timeline.clip.{}", clips.video)).map(|v| v as f32);
+
+    // the Out edge, held well before the key
+    let edge = egui::pos2(x + w - 2.0, y + h - 4.0);
+    d.move_to(edge);
+    d.button(edge, true);
+    d.move_to(edge - egui::vec2(20.0, 0.0));
+    d.move_to(edge - egui::vec2(w * 0.9, 0.0));
+    assert_eq!(d.hidden(), vec![said(0, 1)], "during the trim");
+    d.move_to(edge);
+    d.button(edge, false);
+    assert_eq!(d.hidden(), Vec::<String>::new());
+
+    // a Slip to later media moves the key off the start
+    d.ok("ui.set", json!({"tool": "slip"}));
+    let middle = egui::pos2(x + w / 2.0, y + h - 4.0);
+    d.move_to(middle);
+    d.button(middle, true);
+    d.move_to(middle - egui::vec2(8.0, 0.0));
+    d.move_to(middle - egui::vec2(w * 0.5, 0.0));
+    assert!(d.harness.state().tl.preview.slip().is_some(), "the slip drag runs");
+    assert!(d.hidden().contains(&said(1, 0)), "during the slip: {:?}", d.hidden());
 }

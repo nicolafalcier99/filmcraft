@@ -74,8 +74,8 @@ pub(super) struct ClipIndex {
     names: HashMap<u64, String>,
     track_lines: HashMap<u64, LineData>,
     audio: HashMap<u64, AudioSlot>,
-    /// Each picture clip's track and place, for the keys its trim hides.
-    video: HashMap<u64, (usize, usize)>,
+    /// Each picture clip's track and place, and the keys its trim hides once a pass has asked for them.
+    video: HashMap<u64, (usize, usize, OnceLock<(u32, u32)>)>,
     ends: HashMap<TrackId, Vec<Tick>>,
 }
 
@@ -131,8 +131,12 @@ impl ClipIndex {
                 audio.insert(it.id.0, AudioSlot { track, item, line: OnceLock::new() });
             }
         }
-        let video =
-            seq.video_tracks.iter().enumerate().flat_map(|(track, tr)| tr.items.iter().enumerate().map(move |(item, it)| (it.id.0, (track, item)))).collect();
+        let video = seq
+            .video_tracks
+            .iter()
+            .enumerate()
+            .flat_map(|(track, tr)| tr.items.iter().enumerate().map(move |(item, it)| (it.id.0, (track, item, OnceLock::new()))))
+            .collect();
         let ends = seq.all_tracks().filter_map(|tr| Some((tr.id, prefix_ends(&tr.items)?))).collect();
         let index = Arc::new(Self { project, sequence, language, show_names, lanes, names: clip_names(app, seq), track_lines, audio, video, ends });
         *slot = Some(index.clone());
@@ -576,10 +580,20 @@ impl ct::TimelineModel for SequenceModel<'_> {
     }
 
     fn clip_hidden_keys(&self, clip: ct::ClipId) -> (u32, u32) {
-        let Some(&(track, item)) = self.storage.index.video.get(&clip.0) else { return (0, 0) };
+        let Some((track, item, counted)) = self.storage.index.video.get(&clip.0) else { return (0, 0) };
+        let id = ClipId(clip.0);
+        let preview = &self.app.tl.preview;
         // a live trim shows its own clip, so the number follows the drag
-        let item = self.app.tl.preview.item(ClipId(clip.0)).or_else(|| self.seq.video_tracks.get(track)?.items.get(item));
-        item.map_or((0, 0), super::hidden_keys::of)
+        if let Some(previewed) = preview.item(id) {
+            return super::hidden_keys::of(previewed);
+        }
+        let stored = || self.seq.video_tracks.get(*track)?.items.get(*item);
+        // a slip previews no picture (its thumbnails wait for the release), only the source In it would commit
+        let slipped = preview.slip().and_then(|slip| slip["clips"].as_array()?.iter().find(|c| c["clip"].as_u64() == Some(id.0)));
+        if let Some(source_in) = slipped.and_then(|c| c["sourceIn"].as_i64()) {
+            return stored().map_or((0, 0), |it| super::hidden_keys::of(&TrackItem { source_in: Tick(source_in), ..it.clone() }));
+        }
+        *counted.get_or_init(|| stored().map_or((0, 0), super::hidden_keys::of))
     }
 
     fn selected_line_keys(&self) -> Vec<ct::ui::LineKey> {
