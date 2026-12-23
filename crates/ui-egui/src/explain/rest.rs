@@ -890,8 +890,10 @@ fn export_button(key: &str) -> Option<Explain> {
 /// The Text panel: transcript, captions and graphics.
 fn text(key: &str) -> Option<Explain> {
     Some(match key {
-        "text.transcript.generate" => Explain::new(tl!("Listens to the sequence and writes out the spoken words with their times."))
-            .needs(tl!("This version of the app cannot turn speech into text.")),
+        "text.transcript.generate" => {
+            Explain::new(tl!("Writes out the speech of the clips selected in the Project panel, or else of the sequence. Replaces their old transcript."))
+                .needs(tl!("This version has no speech-to-text."))
+        }
         "text.transcribing.cancel" => Explain::new(tl!("Stops writing out the speech.")).needs(tl!("It is stopping already.")),
         "text.transcript.extract" => Explain::new(tl!("Cuts the selected words out of the sequence and closes the gap.")).needs(tl!("Select words first.")),
         "text.transcript.lift" => Explain::new(tl!("Removes the selected words from the sequence and leaves an empty gap.")).needs(tl!("Select words first.")),

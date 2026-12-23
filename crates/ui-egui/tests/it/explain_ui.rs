@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::support::{Drive, Launch, allow_host_error_text, builder, demo_session, driver, in_browser_dir};
 use craft::ui::runtime::access::Role;
 use egui_kittest::HarnessBuilder;
+use filmcraft_engine::transcript::speech_available;
 use filmcraft_ui_egui::{FilmcraftApp, explain};
 use serde_json::{Value, json};
 
@@ -326,7 +327,7 @@ fn type_over(d: &mut Driver, id: &str, text: &str) {
 /// Commands that open no window from the menu over the demo: they ask where to save a file, or need what the demo has
 /// not, such as a transcript, a copied clip or saved guides. The scenes of this test open the windows of most of them
 /// another way; [`UNSEEN`] holds the buttons of those it does not. A command that starts to open must leave this list,
-/// and a new one that does not open must be looked at.
+/// and a new one that does not open must be looked at. A build with speech-to-text leaves out [`SPEECH`].
 const NOT_OPENED: &[&str] = &[
     "captions.export",
     "clip.editOffline",
@@ -352,6 +353,12 @@ const NOT_OPENED: &[&str] = &[
     "transcript.generate",
     "view.guideTemplates.save",
 ];
+
+/// The commands of [`NOT_OPENED`] that only a build without speech-to-text refuses. A build with it (the app's own, whose
+/// features the tests of this crate share when both are tested together) opens the form of Transcribe Sequence.
+/// `transcript.generate` has no form: there it would offer the speech model's download, which [`notices`] shows, or with
+/// the model on the computer start to transcribe, so the test does not run it.
+const SPEECH: [&str; 2] = ["sequence.transcribe", "transcript.generate"];
 
 /// Buttons that remove, replace or overwrite. They need an explanation even when they read OK, which [`PLAIN_NAMES`]
 /// lets pass.
@@ -397,10 +404,10 @@ const DESTRUCTIVE: &[&str] = &[
 ];
 
 /// Buttons of windows this test does not open, and whether each can be greyed out: importing from EffectCraft starts the
-/// other app, Full Screen on Monitor lists the screens of the computer that runs the test, Transcribe Sequence needs a
-/// build with speech-to-text, the download in Text to Speech one with the natural voices, and Merge Clips a picture and a
-/// sound file. In Keyboard Shortcuts, two links wait for keys that two commands share. Each needs an explanation, and one
-/// that can be greyed out must say what it needs.
+/// other app, Full Screen on Monitor lists the screens of the computer that runs the test, Transcribe Sequence opens only
+/// in a build with speech-to-text, the download in Text to Speech needs one with the natural voices, and Merge Clips a
+/// picture and a sound file. In Keyboard Shortcuts, two links wait for keys that two commands share. Each needs an
+/// explanation, and one that can be greyed out must say what it needs.
 const UNSEEN: &[(&str, bool)] = &[
     ("craftLinkImport.ok", true),
     ("craftLinkImport.retry", false),
@@ -1178,6 +1185,9 @@ fn screens(seen: &mut Buttons) -> BTreeSet<String> {
         if command.contains("quit") || command.contains("exit") || ["help.revealLogFiles", "app.checkForUpdates"].contains(&command.as_str()) {
             continue;
         }
+        if command == "transcript.generate" && speech_available() {
+            continue;
+        }
         let opened = |d: &mut Driver| d.call("ui.menu.invoke", json!({"id": command, "params": {}}))["ok"] == json!(true);
         if !opened(&mut d) {
             // some act on a file of the Project panel, not on a clip of the sequence
@@ -1254,7 +1264,8 @@ fn every_button_has_an_explanation() {
     assert!(unreached.is_empty(), "never on a screen of this test: {unreached:?}");
     let usable: Vec<_> = GREYED_OUT.iter().filter(|key| seen.get(**key).is_none_or(|button| button.enabled)).collect();
     assert!(usable.is_empty(), "never greyed out on a screen of this test: {usable:?}");
-    let expected: BTreeSet<String> = NOT_OPENED.iter().map(|command| (*command).to_owned()).collect();
+    let expected: BTreeSet<String> =
+        NOT_OPENED.iter().filter(|command| !(speech_available() && SPEECH.contains(command))).map(|command| (*command).to_owned()).collect();
     assert_eq!(not_opened, expected, "the windows this test does not open");
     let listed = DESTRUCTIVE.iter().copied().chain(UNSEEN.iter().map(|(key, _)| *key)).chain(NEEDS.iter().copied());
     for key in seen.keys().map(String::as_str).chain(listed) {
