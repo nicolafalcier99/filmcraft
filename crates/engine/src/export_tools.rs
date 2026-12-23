@@ -1239,6 +1239,10 @@ pub struct QueueItem {
     /// An export of the item has made its file: a file at its path may be its own.
     #[serde(skip)]
     pub started: bool,
+    /// The names of the item's files the session had given out already when it was queued ([`ExportQueue::given`]): no
+    /// export takes such a name again, so it was not taken since.
+    #[serde(skip)]
+    pub(crate) given_before: Vec<String>,
     /// The item's last export made its files only where none was ([`ExportSettings::exclusive_output`]), so the
     /// caption file it wrote is its own to offer or to remove.
     #[serde(skip)]
@@ -1776,6 +1780,8 @@ fn enqueue(s: &mut Session, p: &Value, project: Arc<Project>, preset: Option<&Ex
     for PendingExport { sequence, settings, source_item, version } in items {
         s.export_queue.next_id += 1;
         let id = s.export_queue.next_id;
+        let mut given_before: Vec<String> = output_files(&project, sequence, &settings, &settings.path).iter().map(|file| queue_path_key(file)).collect();
+        given_before.retain(|key| s.export_queue.given.iter().any(|(given, _)| given == key));
         if let Some(version) = version.as_ref().filter(|version| version.automatic) {
             let files = output_files(&project, sequence, &settings, &version.path);
             s.export_queue.given.extend(files.iter().map(|file| (queue_path_key(file), Some(id))));
@@ -1794,6 +1800,7 @@ fn enqueue(s: &mut Session, p: &Value, project: Arc<Project>, preset: Option<&Ex
             reached: None,
             version_number: version.map(|version| version.number),
             started: false,
+            given_before,
             exclusive_run: false,
             reserved: None,
             project: project.clone(),
@@ -1903,7 +1910,7 @@ fn queue_retry(s: &mut Session, p: &Value) -> Result<Value> {
                 let key = queue_path_key(file);
                 claims.holds_file(&key)
                     || running_export_writes(s, &key)
-                    || s.export_queue.given.iter().any(|(given, holder)| *given == key && *holder != Some(it.id))
+                    || (!it.given_before.contains(&key) && s.export_queue.given.iter().any(|(given, holder)| *given == key && *holder != Some(it.id)))
             });
             if let Some(held) = taken {
                 return Err(bad(cmd, format!("{} is taken since; export it again for another number", file_name(held))));

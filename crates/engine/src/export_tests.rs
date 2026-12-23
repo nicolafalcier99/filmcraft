@@ -2300,6 +2300,19 @@ fn a_retried_versioned_export_whose_name_is_taken_is_refused() {
     assert_eq!(again["warnings"], json!([]), "{again}");
 }
 
+/// A typed number that `add` accepted over a file an earlier export of the session made is still accepted by `retry`.
+#[test]
+fn a_typed_version_accepted_over_an_earlier_export_can_be_retried() {
+    let mut s = demo();
+    let dir = Scratch::new("version-retry-earlier");
+    s.execute("file.exportMedia", wav(dir.path("clip.wav"), json!({"versionNumber": true, "wait": true}))).unwrap();
+    s.execute("export.queue.add", wav(dir.path("clip.wav"), json!({"versionNumber": 1}))).unwrap();
+    let id = queue(&mut s).pop().unwrap()["id"].clone();
+    s.execute("export.queue.start", json!({"wait": true})).unwrap();
+    let retried = s.execute("export.queue.retry", json!({"id": id, "start": true, "wait": true})).unwrap();
+    assert_eq!(queue(&mut s).pop().unwrap()["status"], json!("done"), "{retried}");
+}
+
 /// A queued export with an automatic version number whose file was made while it waited writes nothing over it: the
 /// item fails and says why.
 #[test]

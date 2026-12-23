@@ -929,7 +929,6 @@ pub(crate) fn place_on_new_tracks(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn delete_tracks(s: &mut Session, p: &Value) -> Result<Value> {
-    let seq_id = s.state.active_sequence.ok_or(EngineError::NoSequence)?;
     let q = s.active_sequence().ok_or(EngineError::NoSequence)?;
     let mut doomed: Vec<TrackId> = Vec::new();
     for (key, kind) in [("video", TrackKind::Video), ("audio", TrackKind::Audio)] {
