@@ -135,6 +135,25 @@ mod tests {
         assert_ne!(search, text(Some("plugins.violet"), None, true));
     }
 
+    /// The star sits on the chip of the theme, and a click on it does not pick the theme.
+    #[test]
+    fn the_star_of_a_theme_is_not_explained_as_picking_the_theme() {
+        for chip in ["settings.appearance.theme.dark.craft.charcoal", "settings.appearance.theme.light.craft.pro"] {
+            let star = text(Some(&format!("{chip}.favorite")), None, true);
+            assert!(star.is_some(), "{chip}");
+            assert_ne!(star, text(Some(chip), None, true), "{chip}");
+        }
+    }
+
+    /// An action without a text of its own shows that of its notice.
+    #[test]
+    fn stopping_the_download_of_the_natural_voices_is_not_explained_as_starting_it() {
+        let texts = ["tts.download", "tts.download.cancel", "tts.download.confirm", "tts.download.dismiss"].map(|key| text(Some(key), None, true));
+        for (at, found) in texts.iter().enumerate() {
+            assert!(found.is_some() && !texts[..at].contains(found), "{at}: {found:?}");
+        }
+    }
+
     /// The lookup does not know which of the two greys the button out, so the text has to be true for both.
     #[test]
     fn a_button_of_the_shortcuts_window_names_its_own_need_and_an_open_question() {
