@@ -723,8 +723,15 @@ impl DockPanels<PanelKind> for FilmPanels<'_> {
         crate::framework::app_style(ui);
         // The main window's presses are read by the logic pass; a window of its own has its own input.
         if ui.ctx().viewport_id() != egui::ViewportId::ROOT {
-            let (back, forward) = FilmcraftApp::side_button_presses(ui.ctx());
-            self.side_presses = (self.side_presses.0 || back, self.side_presses.1 || forward);
+            let pressed = FilmcraftApp::side_button_presses(ui.ctx());
+            // once a window and frame: every panel of the window comes here, and a field takes its paste once
+            let id = egui::Id::unique(("filmcraft-side-buttons-window", ui.ctx().viewport_id()));
+            let frame = ui.ctx().cumulative_frame_nr();
+            if pressed != (false, false) && ui.ctx().data(|data| data.get_temp::<u64>(id)) != Some(frame) {
+                ui.ctx().data_mut(|data| data.insert_temp(id, frame));
+                let (back, forward) = self.app.side_presses_past_field(ui.ctx(), pressed);
+                self.side_presses = (self.side_presses.0 || back, self.side_presses.1 || forward);
+            }
         }
         let rect = ui.max_rect();
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).id_salt(("panel", panel.id())));

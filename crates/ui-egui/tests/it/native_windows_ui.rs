@@ -681,6 +681,42 @@ fn a_number_pad_key_in_a_floating_window_is_not_the_number_rows() {
     }
 }
 
+/// A text field of a floating window keeps a side button's Paste and Clear from the sequence, as a docked one does.
+#[test]
+fn a_side_button_leaves_the_sequence_to_a_floating_text_field() {
+    let mut d = Driver::new(5);
+    let main = d
+        .app()
+        .session
+        .project
+        .items
+        .values()
+        .find(|item| matches!(item.kind, filmcraft_project::ItemKind::Sequence(_)) && item.duration().0 > 0)
+        .map(|item| item.id.0)
+        .expect("the demo sequence");
+    let run = |d: &mut Driver, command: &str, params: serde_json::Value| d.ok("engine.execute", json!({"command": command, "params": params}));
+    run(&mut d, "sequence.open", json!({"item": main}));
+    let clip = d.app().session.active_sequence().unwrap().video_tracks[0].items[0].id.0;
+    run(&mut d, "timeline.select", json!({"clips": [clip]}));
+    run(&mut d, "edit.copy", json!({}));
+    run(&mut d, "prefs.set", json!({"key": "mouse.back", "value": "edit.clear"}));
+    run(&mut d, "prefs.set", json!({"key": "mouse.forward", "value": "edit.paste"}));
+    d.float("Project", [900.0, 120.0, 680.0, 420.0]);
+    d.frames(3);
+    let search = rect(&d.element("project.search")).center();
+    click_in(&mut d, true, search);
+    run(&mut d, "playhead.end", json!({}));
+    run(&mut d, "timeline.select", json!({"clips": [clip]}));
+    let undo = d.app().session.history.undo.len();
+    for side in [egui::PointerButton::Extra1, egui::PointerButton::Extra2] {
+        for pressed in [true, false] {
+            window_frame(&mut d, vec![egui::Event::PointerButton { pos: search, button: side, pressed, modifiers: egui::Modifiers::NONE }]);
+        }
+        d.frames(3);
+        assert_eq!(d.app().session.history.undo.len(), undo, "{side:?} is the field's");
+    }
+}
+
 /// A side button with a command runs it over a floating window, once, also when the frame takes a second pass.
 #[test]
 fn a_side_button_in_a_floating_window_runs_its_command_once() {

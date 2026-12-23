@@ -36,7 +36,8 @@ impl FilmcraftApp {
     /// one walks folders in the panels that show them (`panels::folder_walk`). A dialog that is up gets the press.
     /// A press in a floating window arrives through the dock (`dock_ui`).
     fn run_side_buttons(&mut self, ctx: &egui::Context) {
-        for fired in self.side_button_commands(ctx, Self::side_button_presses(ctx)) {
+        let pressed = self.side_presses_past_field(ctx, Self::side_button_presses(ctx));
+        for fired in self.side_button_commands(ctx, pressed) {
             self.run_fired(ctx, fired);
         }
     }
@@ -46,20 +47,33 @@ impl FilmcraftApp {
         ctx.input(|i| (i.pointer.button_pressed(egui::PointerButton::Extra1), i.pointer.button_pressed(egui::PointerButton::Extra2)))
     }
 
+    /// The presses left for the app in the window `ctx` is showing: while one of its text fields holds the keyboard,
+    /// those that are the field's ([`text_field_takes`]) go to it. Keyboard focus is per window, so each window's
+    /// presses are asked there, once.
+    pub(crate) fn side_presses_past_field(&self, ctx: &egui::Context, pressed: (bool, bool)) -> (bool, bool) {
+        if pressed == (false, false) || !ctx.text_edit_focused() || self.side_buttons_held(ctx) {
+            return pressed;
+        }
+        let mouse = &self.session.prefs.mouse;
+        (pressed.0 && !text_field_takes(ctx, &mouse.back), pressed.1 && !text_field_takes(ctx, &mouse.forward))
+    }
+
+    /// Whether a dialog is up to take the buttons' presses.
+    fn side_buttons_held(&self, ctx: &egui::Context) -> bool {
+        self.dialog.is_some() || crate::panels::dialogs::host(ctx).with(|host| host.shows_modal())
+    }
+
     /// The presses of the buttons that have a command, as key presses of those commands, so the rules of the panel in
-    /// focus hold for them too ([`Self::apply_key_rules`]). While a text field of this window holds the keyboard, the
-    /// presses that are the field's ([`text_field_takes`]) are left out.
+    /// focus hold for them too ([`Self::apply_key_rules`]).
     pub(crate) fn side_button_commands(&self, ctx: &egui::Context, pressed: (bool, bool)) -> Vec<Fired> {
-        if pressed == (false, false) || self.dialog.is_some() || crate::panels::dialogs::host(ctx).with(|host| host.shows_modal()) {
+        if pressed == (false, false) || self.side_buttons_held(ctx) {
             return Vec::new();
         }
         let mouse = &self.session.prefs.mouse;
         let time = ctx.input(|i| i.time);
-        let typing = ctx.text_edit_focused();
         [(pressed.0, &mouse.back), (pressed.1, &mouse.forward)]
             .into_iter()
             .filter(|(pressed, command)| *pressed && !command.is_empty())
-            .filter(|(_, command)| !(typing && text_field_takes(ctx, command)))
             .map(|(_, command)| Fired::new(CommandRef::new(command.as_str()), FireSource::Key, FirePhase::Press, time))
             .collect()
     }
