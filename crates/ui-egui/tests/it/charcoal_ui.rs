@@ -25,6 +25,17 @@ fn painted(shape: &egui::Shape, out: &mut Vec<(egui::Color32, egui::Rect)>) {
     }
 }
 
+/// The fill colours of the filled outlines (a path, or the mesh a polygon is drawn as) that lie inside `area`.
+fn filled(shape: &egui::Shape, area: egui::Rect, out: &mut Vec<egui::Color32>) {
+    let inside = area.contains_rect(shape.visual_bounding_rect());
+    match shape {
+        egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| filled(s, area, out)),
+        egui::Shape::Path(p) if inside => out.push(p.fill),
+        egui::Shape::Mesh(mesh) if inside && mesh.texture_id == egui::TextureId::default() => out.extend(mesh.vertices.iter().map(|v| v.color)),
+        _ => {}
+    }
+}
+
 #[test]
 fn drop_marks_on_both_tracks_take_the_drop_line_and_the_playhead_keeps_its_own_colour() {
     let mut session = demo_session();
@@ -84,6 +95,14 @@ fn drop_marks_on_both_tracks_take_the_drop_line_and_the_playhead_keeps_its_own_c
     let lines: Vec<_> = shapes.iter().filter(|(_, r)| panel.contains_rect(*r) && r.width() < 6.0 && r.height() > 100.0).map(|(c, _)| *c).collect();
     if !lines.contains(&ink(color.line.playhead)) || lines.contains(&ink(color.line.focus)) {
         wrong.push("the playhead is not in line.playhead alone".to_string());
+    }
+    // its head on the ruler: the filled mark on the ruler, above the tracks
+    // (the playhead stands at the sequence's start, where the head reaches past the ruler's start)
+    let ruler = egui_rect(d.expect_rect("timeline.ruler")).expand2(egui::vec2(24.0, 1.0));
+    let mut fills = Vec::new();
+    d.harness.output().shapes.iter().for_each(|c| filled(&c.shape, ruler, &mut fills));
+    if !fills.contains(&ink(color.line.playhead)) || fills.contains(&ink(color.line.focus)) {
+        wrong.push(format!("the playhead's head is not in line.playhead alone: {fills:?}"));
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
     send(&mut d, button(to, false));
