@@ -546,7 +546,7 @@ fn closing_a_gap_moves_sync_locked_captions_by_the_ripple_delete_rule() {
 }
 
 /// A gap that ends on a sound's edge between two frames: captions still land on frames, whether one follows the gap
-/// or only reaches across its end.
+/// or only reaches across its end. A caption the stretch does not touch has no say, also when it is off the frames.
 #[test]
 fn closing_a_between_frames_sound_gap_keeps_captions_on_frames() {
     for (start, after) in [(60, (36, 10)), (30, (10, 6))] {
@@ -558,9 +558,12 @@ fn closing_a_between_frames_sound_gap_keeps_captions_on_frames() {
         fx.seq.find_item_mut(sound).unwrap().1.start = f(34) + half;
         let c1 = fx.add_caption_track("C1", CaptionFormat::Subtitle);
         fx.add_caption(c1, start, 10, "words");
+        fx.add_caption(c1, 100, 10, "far later");
+        fx.seq.caption_track_mut(c1).unwrap().captions[1].start += half;
         close_gap(&mut fx.seq, a1, f(20)).unwrap();
-        let c = &fx.seq.caption_track(c1).unwrap().captions[0];
-        assert_eq!((c.start, c.duration), (f(after.0), f(after.1)), "caption at {start}");
+        let captions = &fx.seq.caption_track(c1).unwrap().captions;
+        assert_eq!((captions[0].start, captions[0].duration), (f(after.0), f(after.1)), "caption at {start}");
+        assert_eq!((captions[1].start, captions[1].duration), (f(76) + half, f(10)), "the far one moves whole frames");
         assert_eq!(fx.seq.find_item(sound).unwrap().1.start, f(10) + half, "the sound moves by the same whole frames");
     }
 }

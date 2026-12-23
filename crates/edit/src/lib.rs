@@ -629,13 +629,15 @@ pub fn follows_ripple(track: &CaptionTrack) -> bool {
 
 /// Close `span` on the caption tracks that follow a ripple delete ([`captions::extract_range`]). Captions stand on
 /// frames, so where a sound edge puts the span between two frames they lose the same length from the frame before it.
-/// A track whose captions there are off the frame grid already (the sequence's frame rate was changed) loses exactly
-/// the span, as the clips do. What is left of a caption the stretch took from goes too when it is shorter than a frame.
+/// The captions the stretch touches decide: when one of them is off the frame grid already (after a change of the
+/// sequence's frame rate, or a ripple speed change), the track loses exactly the span, as the clips do. What is left of a caption the stretch took from goes too when it is shorter than a frame.
 fn close_captions(seq: &mut Sequence, span: TimeRange) {
     let rate = seq.settings.frame_rate;
     let floored = TimeRange::new(rate.snap(span.start), span.duration);
     for track in seq.caption_tracks.iter_mut().filter(|c| follows_ripple(c)) {
-        let on_frames = track.captions.iter().filter(|c| c.end() > floored.start).all(|c| rate.snap(c.start) == c.start && rate.snap(c.end()) == c.end());
+        // later captions move by the same length either way, so they have no say
+        let mut touched = track.captions.iter().filter(|c| c.end() > floored.start && c.start < span.end());
+        let on_frames = touched.all(|c| rate.snap(c.start) == c.start && rate.snap(c.end()) == c.end());
         let taken = if on_frames { floored } else { span };
         let cut: HashSet<ClipId> = track.captions.iter().filter(|c| c.start < taken.end() && c.end() > taken.start).map(|c| c.id).collect();
         captions::extract_range(track, taken);
