@@ -7019,6 +7019,9 @@ fn install_with_migration(s: &mut Session, mut proj: Project, path: Option<Strin
     // path and the pool refuses it (#3067).
     crate::doc_path::absolutize(&mut proj, path.as_deref(), crate::doc_path::FindMedia::of(s));
     let proxies = s.media.use_proxies();
+    // The new pool counts its link recoveries from none: what the old one counted stays in the render revision, so
+    // pictures cached for the project before are not taken for this one's.
+    s.revision = s.revision.saturating_add(s.media.link_recoveries());
     s.media = std::sync::Arc::new(crate::MediaPool::default());
     s.media.set_use_proxies(proxies);
     s.offline = Default::default();

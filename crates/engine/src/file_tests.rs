@@ -802,3 +802,66 @@ fn opening_a_file_at_launch_tells_auto_save_the_project_is_clean() {
     s.shutdown();
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// Reverting or opening a project after a linked composition read again still moves the render revision, so a picture
+/// cached for the project before is not shown for the new one.
+#[test]
+fn replacing_the_project_after_a_link_recovery_moves_the_render_revision() {
+    use filmcraft_frame::{AudioBuffer, VideoFrame};
+    use filmcraft_media::generators::GeneratorSource;
+    use filmcraft_media::{FrameRequest, Generator, MediaError, MediaInfo, MediaSource};
+    use filmcraft_project::{ItemKind, Label, MediaClip, MediaRef, Project};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    /// A source whose first frame fails as a link that is gone does.
+    struct FailsOnce(MediaInfo, AtomicBool);
+    impl MediaSource for FailsOnce {
+        fn info(&self) -> &MediaInfo {
+            &self.0
+        }
+        fn video_frame(&self, _: FrameRequest) -> filmcraft_media::Result<Arc<VideoFrame>> {
+            if self.1.swap(true, Ordering::Relaxed) {
+                Ok(Arc::new(VideoFrame::rgba8(2, 2, vec![7; 16])))
+            } else {
+                Err(MediaError::Offline("the application is gone".into()))
+            }
+        }
+        fn audio(&self, _: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<AudioBuffer> {
+            Ok(AudioBuffer::silence(sample_rate, 1, frames))
+        }
+    }
+
+    let info = GeneratorSource::new(Generator::ColorMatte { color: [0.0; 4] }, 16, 8, Default::default(), filmcraft_time::Tick(100)).info().clone();
+    let mut links = Project::new("links");
+    let media = MediaClip {
+        media: MediaRef::File { path: "/nowhere/intro.craftlink".into() },
+        info: info.clone(),
+        interpret: Default::default(),
+        mark_in: None,
+        mark_out: None,
+        markers: vec![],
+        offline: false,
+        proxy: None,
+        proxy_made_from: None,
+        identity: None,
+        last_read: None,
+    };
+    let item = links.add_item("Intro", Label::Iris, ItemKind::Media(Box::new(media)), None);
+
+    let d = temp_dir("revert-render-revision");
+    let path = d.join("a.fcproj").to_string_lossy().into_owned();
+    let copy = d.join("b.fcproj").to_string_lossy().into_owned();
+    let mut s = demo();
+    s.execute("file.saveAs", json!({"path": path})).unwrap();
+    s.execute("file.saveCopy", json!({"path": copy})).unwrap();
+    for (command, params) in [("file.revert", json!({})), ("file.open", json!({"path": copy}))] {
+        let monitor = s.media.monitor_source(&links, item, Arc::new(FailsOnce(info.clone(), AtomicBool::new(false))));
+        for _ in 0..2 {
+            monitor.video_frame(FrameRequest { time: filmcraft_time::Tick(0), scale: 1.0 }).unwrap();
+        }
+        assert_eq!(s.media.link_recoveries(), 1, "setup: one failure and one recovery");
+        let before = s.render_revision();
+        s.execute(command, params).unwrap();
+        assert!(s.render_revision() > before, "{command}");
+    }
+}
