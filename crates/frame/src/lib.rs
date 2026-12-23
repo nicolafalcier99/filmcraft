@@ -21,12 +21,7 @@ use serde::{Deserialize, Serialize};
 const YUV8_PAIR_TABLE_MIN_PIXELS: usize = 1 << 18;
 
 /// One subsampled chroma plane of a `size` picture at full size (see [`VideoFrame::with_full_chroma`]).
-fn upsample<T: Copy + Into<f32> + Sync, O: Copy + Default + Send>(
-    plane: &[T],
-    size: (usize, usize),
-    chroma: Chroma,
-    round: impl Fn(f32) -> O + Sync,
-) -> Option<Vec<O>> {
+fn upsample<T: Copy + Into<f32> + Sync>(plane: &[T], size: (usize, usize), chroma: Chroma, round: impl Fn(f32) -> u16 + Sync) -> Option<Vec<u16>> {
     let (w, h) = size;
     let (sx, sy) = chroma.shifts();
     let (cw, ch) = (w.div_ceil(1 << sx), h.div_ceil(1 << sy));
@@ -44,7 +39,8 @@ fn upsample<T: Copy + Into<f32> + Sync, O: Copy + Default + Send>(
             .collect()
     };
     let (xs, ys) = (taps(w, cw), taps(h, ch));
-    let mut out = vec![O::default(); w * h];
+    let mut out = pool::take_u16(w * h);
+    out.resize(w * h, 0);
     out.par_chunks_mut(w).zip(ys.par_iter()).for_each(|(row, &(y0, y1, ty))| {
         let (Some(a), Some(b)) = (plane.get(y0 * cw..(y0 + 1) * cw), plane.get(y1 * cw..(y1 + 1) * cw)) else { return };
         for (o, &(x0, x1, tx)) in row.iter_mut().zip(&xs) {
@@ -55,6 +51,18 @@ fn upsample<T: Copy + Into<f32> + Sync, O: Copy + Default + Send>(
         }
     });
     Some(out)
+}
+
+/// The `w`×`h` samples of an 8-bit plane times `scale`, in 16 bits (see [`VideoFrame::with_full_chroma`]).
+fn widen(plane: &[u8], (w, h): (usize, usize), scale: u16) -> Vec<u16> {
+    let mut out = pool::take_u16(w * h);
+    out.resize(w * h, 0);
+    out.par_chunks_mut(w).zip(plane.par_chunks(w)).for_each(|(row, codes)| {
+        for (o, &c) in row.iter_mut().zip(codes) {
+            *o = u16::from(c) * scale;
+        }
+    });
+    out
 }
 
 /// Chroma subsampling of planar Y'CbCr.
@@ -246,19 +254,21 @@ impl VideoFrame {
     /// The frame with its subsampled chroma planes brought to full size, bilinearly between the
     /// chroma samples' centres as the GPU compositor samples them, so a picture decoded on the CPU
     /// matches the same picture drawn by the GPU. `None` when there is nothing to do (no subsampled
-    /// planes, or planes that do not hold the frame).
+    /// planes, or planes that do not hold the frame). The new planes come from the [`pool`]: hand the
+    /// frame back with [`pool::recycle`].
     pub fn with_full_chroma(&self) -> Option<VideoFrame> {
         let (w, h) = (self.width as usize, self.height as usize);
+        let whole = |luma: usize, alpha: Option<usize>| luma >= w * h && alpha.is_none_or(|a| a >= w * h);
         let data = match &self.data {
             PixelData::Nv12(_) => return self.cpu_pixels().ok()?.with_full_chroma(),
-            PixelData::Yuv8 { planes: [y, u, v], chroma, alpha } if *chroma != Chroma::C444 => {
+            PixelData::Yuv8 { planes: [y, u, v], chroma, alpha } if *chroma != Chroma::C444 && whole(y.len(), alpha.as_ref().map(|a| a.len())) => {
                 // in 16 bits, so that the values between two samples are not rounded to 8
                 let (scale, shift) = match self.color.range {
                     Range::Limited => (256.0, 0.0),
                     Range::Full => (257.0, 128.0),
                 };
                 let full = |p: &[u8]| upsample(p, (w, h), *chroma, |c| (c * scale - shift + 0.5) as u16);
-                let wide = |p: &[u8], scale: u16| Arc::new(p.iter().map(|&c| u16::from(c) * scale).collect::<Vec<u16>>());
+                let wide = |p: &[u8], scale: u16| Arc::new(widen(p, (w, h), scale));
                 PixelData::Yuv16 {
                     planes: [wide(y, scale as u16), Arc::new(full(u)?), Arc::new(full(v)?)],
                     chroma: Chroma::C444,
@@ -266,7 +276,7 @@ impl VideoFrame {
                     alpha: alpha.as_ref().map(|a| wide(a, 257)),
                 }
             }
-            PixelData::Yuv16 { planes: [y, u, v], chroma, bits, alpha } if *chroma != Chroma::C444 => {
+            PixelData::Yuv16 { planes: [y, u, v], chroma, bits, alpha } if *chroma != Chroma::C444 && whole(y.len(), alpha.as_ref().map(|a| a.len())) => {
                 let full = |p: &[u16]| upsample(p, (w, h), *chroma, |v| (v + 0.5) as u16);
                 PixelData::Yuv16 { planes: [y.clone(), Arc::new(full(u)?), Arc::new(full(v)?)], chroma: Chroma::C444, bits: *bits, alpha: alpha.clone() }
             }
