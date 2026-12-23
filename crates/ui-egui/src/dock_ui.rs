@@ -752,6 +752,7 @@ impl FilmPanels<'_> {
             row("audioWaveforms", "timeline.audioWaveforms"),
             row("videoNames", "timeline.videoNames"),
             row("audioNames", "timeline.audioNames"),
+            row("hideKeyframesFromZoom", "timeline.hideKeyframesFromZoom"),
             row("workAreaBar", "sequence.workAreaBar"),
         ];
         // The Timeline's tabs are its open sequences: its closing rows close the active one and keep the

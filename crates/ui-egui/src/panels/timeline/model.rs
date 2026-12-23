@@ -573,13 +573,20 @@ impl ct::TimelineModel for SequenceModel<'_> {
             Some(live) => live.get_or_init(make),
             None => slot.line.get_or_init(make),
         };
-        // Settings › Timeline says how far out the keyframes stay
-        let cover = self.app.session.prefs.timeline.keyframe_cover();
+        // A cover of no time at all leaves the keys out at this zoom
+        let hidden = super::keys_hidden(self.app);
         let together = super::line_keys::selected(self.app).len() > 1;
-        line.as_ref().map(|line| line.info().keys_hide_past(cover).moves_selected(together))
+        line.as_ref().map(|line| {
+            let info = line.info().keys_hide_past(hidden.then_some(0.0)).moves_selected(together);
+            // an audio clip's hidden-keyframes box leaves with the keys
+            if hidden { info.hidden_keys(0, 0) } else { info }
+        })
     }
 
     fn clip_hidden_keys(&self, clip: ct::ClipId) -> (u32, u32) {
+        if super::keys_hidden(self.app) {
+            return (0, 0);
+        }
         let Some((track, item, counted)) = self.storage.index.video.get(&clip.0) else { return (0, 0) };
         let id = ClipId(clip.0);
         let preview = &self.app.tl.preview;
@@ -601,7 +608,7 @@ impl ct::TimelineModel for SequenceModel<'_> {
     }
 
     fn track_line(&self, track: ct::TrackId) -> Option<ct::ValueLineInfo<'_>> {
-        let cover = self.app.session.prefs.timeline.keyframe_cover();
+        let cover = super::keys_hidden(self.app).then_some(0.0);
         self.storage.index.track_lines.get(&track.0).map(|line| line.info().keys_hide_past(cover))
     }
 

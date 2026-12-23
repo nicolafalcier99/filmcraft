@@ -136,6 +136,11 @@ pub(crate) fn keys_at(it: &TrackItem, at: &[Tick]) -> Vec<(Tick, f64)> {
     shown_keys(it).filter(|(t, _)| at.contains(t)).map(|(_, k)| (k.time, k.value.as_f64().unwrap_or(0.0))).collect()
 }
 
+/// The media time and level of every keyframe of `it`'s Volume, also those its trim hides.
+pub(crate) fn every_key(it: &TrackItem) -> Vec<(Tick, f64)> {
+    placed_keys(it).map(|(_, k, _)| (k.time, k.value.as_f64().unwrap_or(0.0))).collect()
+}
+
 /// A level (dB) a Shift drag moves: a keyframe's, named by its media time, or with `None` the one of a clip without any.
 pub(crate) type Level = (Option<Tick>, f64);
 

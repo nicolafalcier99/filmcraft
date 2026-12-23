@@ -210,8 +210,6 @@ const AUTO_SCROLL: &[(&str, &str)] = &[("noScroll", "No Scroll"), ("pageScroll",
 
 const MOUSE_SCROLL: &[(&str, &str)] = &[("vertical", "Vertical"), ("horizontal", "Horizontal")];
 
-const HIDE_KEYFRAMES: &[(&str, &str)] = &[("never", "Never"), ("late", "Late"), ("normal", "Normal"), ("early", "Early")];
-
 const HW_DECODE: &[(&str, &str)] = &[("auto", "Auto"), ("off", "Off")];
 
 const TRACKS: &[(&str, &str)] = &[("useFile", "Use File"), ("mono", "Mono"), ("stereo", "Stereo"), ("5.1", "5.1"), ("adaptive", "Adaptive")];
@@ -603,7 +601,8 @@ pub(super) static CATEGORIES: &[Category] = &[
             f("timeline.autoScroll", "Timeline Playback Auto-Scrolling", Kind::Choice(AUTO_SCROLL), true),
             f("timeline.mouseScrolling", "Timeline Mouse Scrolling", Kind::Choice(MOUSE_SCROLL), true),
             b("timeline.showEffectControls", "Show Effect Controls When a Clip or Transition Is Clicked", true),
-            f("timeline.hideKeyframes", "Hide Keyframes When Zoomed Out", Kind::Choice(HIDE_KEYFRAMES), true),
+            b("timeline.hideZoomedKeyframes", "Hide Keyframes When Zoomed Out", true),
+            sub("timeline.keyframeZoomLimit", "Zoom Limit", float(0.1, 10_000.0, 1, "pt/s"), "timeline.hideZoomedKeyframes", true),
             b("timeline.motionBlurOnKeyframes", "Turn on motion blur for clips I animate", true),
             sub("timeline.motionBlurAngle", "Shutter Angle", float(0.0, 360.0, 0, "°"), "timeline.motionBlurOnKeyframes", true),
             Row::Group(
@@ -754,6 +753,11 @@ pub fn sanitize(v: &mut Value, defaults: &Value) {
             }
         }
     }
+    if let Some(slot) = v.pointer_mut("/timeline/hideZoomedKeyframes")
+        && !slot.is_boolean()
+    {
+        *slot = json!(true);
+    }
     for (_, f) in fields() {
         let path: Vec<&str> = f.key.split('.').collect();
         let Some(slot) = path.iter().try_fold(&mut *v, |v, k| v.get_mut(*k)) else { continue };
@@ -804,6 +808,13 @@ pub fn migrate(v: &mut Value) {
             audio.remove("scrubAudio");
         }
         m.insert("version".into(), json!(3));
+    }
+    // "Hide Keyframes When Zoomed Out" was a choice of how far out; a file that chose never keeps its keyframes
+    if let Some(t) = m.get_mut("timeline").and_then(Value::as_object_mut)
+        && !t.contains_key("hideZoomedKeyframes")
+        && t.get("hideKeyframes").and_then(Value::as_str) == Some("never")
+    {
+        t.insert("hideZoomedKeyframes".into(), json!(false));
     }
     // Files from before appearance modes had one Color Theme: keep showing it, as a fixed Dark or
     // Light mode, instead of switching established users to another theme or to Auto.

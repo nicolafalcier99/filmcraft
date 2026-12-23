@@ -50,6 +50,7 @@ mod interface_zoom_ui;
 mod key_beside_frame_ui;
 mod keyboard_ui;
 mod keyframe_curves_ui;
+mod keyframe_zoom_ui;
 mod keyframes_ui;
 mod label_selection_ui;
 mod level_speech_ui;

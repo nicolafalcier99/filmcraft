@@ -184,6 +184,12 @@ impl HeaderWheel {
     }
 }
 
+/// Whether the Timeline leaves its keyframes and hidden-keyframes boxes out: zoomed out to the limit of Settings ▸
+/// Timeline, unless the Pen works them or one is being dragged.
+pub(crate) fn keys_hidden(app: &FilmcraftApp) -> bool {
+    app.session.prefs.timeline.hides_keyframes_at(app.ui.timeline.time.points_per_second) && app.ui.tool != Tool::Pen && app.key_drag.is_none()
+}
+
 /// The framework tool for the app's tool; the monitor-only tools press as the Selection tool.
 pub(super) fn timeline_tool(tool: Tool) -> TimelineTool {
     match tool {

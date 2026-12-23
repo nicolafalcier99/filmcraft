@@ -245,6 +245,8 @@ pub struct FilmcraftApp {
     pub(crate) line_grabs: HashMap<craft::behavior::GestureId, (f64, Vec<(filmcraft_time::Tick, f64)>)>,
     /// The running Shift drag of a Volume line, which moves every selected audio clip's level.
     pub(crate) volumes_drag: Option<panels::timeline_volume::VolumesDrag>,
+    /// The gesture dragging a keyframe on the Timeline, which stays drawn at every zoom until it ends.
+    pub(crate) key_drag: Option<craft::behavior::GestureId>,
     /// The selected keyframes of the clips' Volume lines.
     /// The running drag of keyframes in Effect Controls.
     pub(crate) live_keys: Option<panels::effect_controls::live_keys::LiveKeys>,
