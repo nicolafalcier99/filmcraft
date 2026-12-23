@@ -23,6 +23,7 @@ use craft::ui::menu::{ContextMenuShortcuts, MenuIcons, ValueMark};
 use craft::ui::patterns::form_dialogs::FormLook;
 use craft::ui::patterns::form_dialogs::{GuideOrientationChoice, OrientationControl, OrientationOrder};
 use craft::ui::patterns::panels::InspectorEmptyLook;
+use craft::ui::primitives::DrawingCursorLook;
 use craft::ui::rails::FlyoutReleaseAway;
 use craft::ui::runtime::env::{RootEnv, SignSpacing, SystemState};
 use craft::ui::runtime::focus::DialogFocus;
@@ -121,6 +122,8 @@ pub fn root_env(selection: &Accepted, system: &SystemState, highlight: &str) -> 
     // Production's pages and canvases stand on a plain surface, with no pattern over the surround.
     env.canvas_pattern = false;
     env.values.set(DocumentTabLook::Underline);
+    // The painted pointers (the pen and the other tools') are black and white in every theme, none in the accent.
+    env.values.set(DrawingCursorLook::Monochrome);
     // Markers show in eight bright colours of their own with plain names, apart from the clip labels; a light theme
     // takes their deep set, which stands out on its light ruler.
     env.values.set(crate::panels::labels::marker_palette(mode == Mode::Light));

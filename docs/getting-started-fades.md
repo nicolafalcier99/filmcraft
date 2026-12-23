@@ -133,6 +133,10 @@ keyframe's time can remove that keyframe. A plain click selects the clip; draggi
 changes its level. Dragging the line between two keyframes adjusts both surrounding points,
 so grab an individual diamond when shaping one end of a fade.
 
+The pointer shows the pen's nib while the Pen Tool is over the Timeline, with a plus where a
+click adds a keyframe (also with Alt or Option held under the Selection Tool). The painted
+pointers are black with a white edge in every theme.
+
 ## Adjust and remove keyframes
 
 ### Change a fade's timing or level

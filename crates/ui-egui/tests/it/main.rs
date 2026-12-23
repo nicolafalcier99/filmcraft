@@ -79,6 +79,7 @@ mod open_project_prompt_ui;
 mod os_requests_ui;
 mod panels_ui;
 mod par_ui;
+mod pen_pointer_ui;
 mod perf_ui;
 mod playback_clock_ui;
 mod playhead_scrub_snap_ui;
