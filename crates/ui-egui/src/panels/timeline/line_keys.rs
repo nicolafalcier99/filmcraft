@@ -266,7 +266,7 @@ pub(crate) fn picked(app: &FilmcraftApp) -> Option<Value> {
 
 /// Selects the Volume keyframes an engine command names in its reply.
 pub(crate) fn select_named(app: &mut FilmcraftApp, done: &Value) {
-    let named = |key: &Value| Some((ClipId(key["clip"].as_u64()?), Tick(key["time"].as_i64()?))).filter(|_| key["param"] == "level");
+    let named = |key: &Value| (key["param"] == "level").then_some((ClipId(key["clip"].as_u64()?), Tick(key["time"].as_i64()?)));
     let keys: Vec<Key> = done["keyframes"].as_array().into_iter().flatten().filter_map(named).filter(|key| exists(app, key)).collect();
     app.line_keys.picked_in = here(app);
     app.line_keys.keys = keys;

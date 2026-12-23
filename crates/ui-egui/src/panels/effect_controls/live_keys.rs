@@ -57,7 +57,7 @@ pub(super) fn follow(app: &mut FilmcraftApp, event: &EditEvent<Tick>, copy: bool
             let by = (*value, copy && *value != Tick::ZERO);
             if by != live.by {
                 app.session.project = live.moved.clone();
-                app.session.revert_to(live.mark.clone());
+                app.session.revert_to(live.mark);
                 if *value != Tick::ZERO {
                     let params = json!({"keyframes": app.ui.keyframe_selection, "delta": value.0, "copy": by.1});
                     if let Err(error) = app.session.execute("effects.moveKeyframes", params) {
