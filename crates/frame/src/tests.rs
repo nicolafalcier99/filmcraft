@@ -729,7 +729,7 @@ fn full_chroma_is_the_bilinear_picture_of_every_planar_format() {
 }
 
 #[test]
-fn full_chroma_leaves_a_picture_with_short_planes_alone() {
+fn full_chroma_leaves_a_picture_with_short_planes_or_no_pixels_alone() {
     let cut = |mut f: VideoFrame, plane: usize, len: usize| {
         match &mut f.data {
             PixelData::Yuv8 { planes, alpha, .. } => Arc::make_mut(if plane == 3 { alpha.as_mut().unwrap() } else { &mut planes[plane] }).truncate(len),
@@ -743,6 +743,13 @@ fn full_chroma_leaves_a_picture_with_short_planes_alone() {
         assert!(whole().with_full_chroma().is_some());
         for (plane, len) in [(0, 28), (1, 15), (2, 15), (3, 40)] {
             assert!(cut(whole(), plane, len).with_full_chroma().is_none(), "{bits}-bit, plane {plane} cut to {len} samples");
+        }
+        for (w, h) in [(0, 8), (8, 0), (0, 0)] {
+            let empty = planar((w, h), Chroma::C420, bits, Range::Limited, true, &|_, _| 0.5);
+            assert!(empty.with_full_chroma().is_none(), "{bits}-bit, {w}x{h}");
+            // and one that says it is empty but carries samples
+            let hollow = VideoFrame { width: w as u32, height: h as u32, ..whole() };
+            assert!(hollow.with_full_chroma().is_none(), "{bits}-bit, {w}x{h} with the planes of 8x8");
         }
     }
 }

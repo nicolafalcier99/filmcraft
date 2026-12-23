@@ -253,11 +253,14 @@ impl VideoFrame {
 
     /// The frame with its subsampled chroma planes brought to full size, bilinearly between the
     /// chroma samples' centres as the GPU compositor samples them, so a picture decoded on the CPU
-    /// matches the same picture drawn by the GPU. `None` when there is nothing to do (no subsampled
-    /// planes, or planes that do not hold the frame). The new planes come from the [`pool`]: hand the
+    /// matches the same picture drawn by the GPU. `None` when there is nothing to do (no pixels, no
+    /// subsampled planes, or planes that do not hold the frame). The new planes come from the [`pool`]: hand the
     /// frame back with [`pool::recycle`].
     pub fn with_full_chroma(&self) -> Option<VideoFrame> {
         let (w, h) = (self.width as usize, self.height as usize);
+        if w == 0 || h == 0 {
+            return None;
+        }
         let whole = |luma: usize, alpha: Option<usize>| luma >= w * h && alpha.is_none_or(|a| a >= w * h);
         let data = match &self.data {
             PixelData::Nv12(_) => return self.cpu_pixels().ok()?.with_full_chroma(),
