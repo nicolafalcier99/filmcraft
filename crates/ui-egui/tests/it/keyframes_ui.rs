@@ -412,7 +412,8 @@ fn selected_keyframes_move_together_and_undo_as_one_edit() {
     let before = serde_json::to_value(&d.harness.state().session.project).unwrap();
     let to = from + egui::vec2(half_gap(&mut d, &first, &second), 0.0);
     d.press_drag(from, to, egui::Modifiers::NONE);
-    assert_eq!(serde_json::to_value(&d.harness.state().session.project).unwrap(), before, "the preview does not edit the project");
+    let held = d.scale(&clip).0;
+    assert!(held.len() == 2 && held.iter().zip(&keys).all(|(t, k)| *t > k.time.0), "the project follows the drag: {held:?}");
     d.release(to, egui::Modifiers::NONE);
     let selected = &d.harness.state().ui.keyframe_selection;
     assert_eq!(selected.len(), 3);
@@ -508,7 +509,8 @@ fn alt_drag_copies_keyframes_in_effect_controls() {
     let to = from + egui::vec2(half_gap(&mut d, &first, &second), 0.0);
     let alt = egui::Modifiers { alt: true, ..egui::Modifiers::NONE };
     d.press_drag(from, to, alt);
-    assert_eq!(serde_json::to_value(&d.harness.state().session.project).unwrap(), before, "the preview does not edit the project");
+    let held = d.scale(&clip).0;
+    assert!(held.len() == 4 && keys.iter().all(|k| held.contains(&k.time.0)), "the project shows the copies during the drag: {held:?}");
     d.release(to, alt);
     let selected = d.harness.state().ui.keyframe_selection.clone();
     assert_eq!(selected.len(), 2, "the copied keyframes become the new selection");
