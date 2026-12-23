@@ -926,7 +926,9 @@ fn shortcuts(key: &str) -> Option<Explain> {
         "shortcuts.delete" => Explain::new(tl!("Asks first, then deletes the chosen set of shortcuts.")).needs(tl!("Built-in sets cannot be deleted.")),
         "shortcuts.export" => Explain::new(tl!("Saves this set of shortcuts to a file.")),
         "shortcuts.import" => Explain::new(tl!("Loads a set of shortcuts from a file.")),
-        "shortcuts.context" => Explain::new(tl!("Chooses in which panel the key you record will work.")),
+        "shortcuts.context" => {
+            Explain::new(tl!("FilmCraft lists every command under each of these choices. Where a new key works is chosen under Context, not here."))
+        }
         "shortcuts.mouse.assign.back" => {
             Explain::new(tl!("Makes the Back side button of the mouse run the selected command.")).needs(tl!("Select a command first."))
         }
@@ -1138,7 +1140,7 @@ fn settings(key: &str) -> Option<Explain> {
         "settings.timeline.dropImportToTimeline" => Explain::new(tl!("A file dropped on the timeline is placed there, not only imported.")),
         "settings.timeline.selectionFollowsPlayhead" => Explain::new(tl!("Selects the clip under the current time automatically.")),
         "settings.trim.selectionToolRollRipple" => Explain::new(tl!("The Selection tool can move cuts (roll and ripple trim) without holding a key.")),
-        "settings.trim.playheadDeterminesLoop" => Explain::new(tl!("In trim view, looping playback starts from where the current time is.")),
+        "settings.trim.playheadDeterminesLoop" => Explain::new(tl!("In trim view, looping playback plays around the current time instead of around the cut.")),
         "settings.craftLink.effectcraftPath" => Explain::new(tl!("Where EffectCraft is installed. Leave it empty to find it automatically.")),
         "settings.integrations.connectAgents" => Explain::new(tl!("Lets AI programs on this computer open, change and save projects in this window.")),
         "settings.help" => Explain::new(tl!("Opens the help page about these settings in your web browser.")),
