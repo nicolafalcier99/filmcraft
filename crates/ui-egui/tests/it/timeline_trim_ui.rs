@@ -847,10 +847,11 @@ fn a_click_on_empty_space_releases_the_edit_points() {
     assert_eq!(d.app().ui.status, status);
 }
 
-/// Only that click releases them: one with Shift or Cmd/Ctrl, one with another Timeline tool and a selection box that
-/// takes nothing, finished or cancelled, leave the edit points selected.
+/// Past the last clip, only that click releases them: one with Shift or Cmd/Ctrl, one with another Timeline tool that
+/// picks no clip, and a selection box that takes nothing, finished or cancelled, leave the edit points selected. (On a
+/// gap, a click with Shift or Cmd/Ctrl selects the gap, which releases them.)
 #[test]
-fn other_presses_on_empty_space_keep_the_edit_points() {
+fn other_presses_past_the_last_clip_keep_the_edit_points() {
     let mut d = Driver::demo_snap_off();
     let at = d.past_the_end();
     let to = json!({"x": at.x + 40.0, "y": at.y + 4.0});
