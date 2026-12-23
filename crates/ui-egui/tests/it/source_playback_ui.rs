@@ -357,3 +357,55 @@ fn stepping_a_source_counted_in_samples_reaches_every_frame_and_play_at_the_end_
         h.state_mut().stop_source();
     }
 }
+
+/// The Source volume is of the monitor, not of a clip: at the bottom every source clip is silent, a change is heard in the
+/// sound that already plays, and the project and the Program monitor do not take it.
+#[test]
+fn the_source_volume_turns_down_every_source_clip_and_nothing_else() {
+    let fill: Arc<Mutex<Option<Fill>>> = Arc::new(Mutex::new(None));
+    let mut app = app(11);
+    app.audio = Some(Box::new(Out { frames: Arc::new(AtomicU64::new(0)), fill: fill.clone(), stalled: false }));
+    let mut h = crate::support::harness().with_step_dt(0.01).with_size(egui::vec2(1280.0, 800.0)).build_eframe(move |cc| {
+        filmcraft_ui_egui::framework::install_headless(&cc.egui_ctx);
+        app
+    });
+    h.step();
+    let before = h.state().session.project.to_json();
+    // the loudest sample of the next buffers, once the reader ahead has some
+    let peak = || {
+        (0..40).fold(0.0_f32, |loudest, _| {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            let mut buffer = vec![0.0; 960];
+            if let Some(f) = fill.lock().unwrap().as_mut() {
+                f(&mut buffer, 2);
+            }
+            buffer.iter().fold(loudest, |a, x| a.max(x.abs()))
+        })
+    };
+    let set = |h: &mut egui_kittest::Harness<'static, FilmcraftApp>, db: f64| {
+        h.state_mut().session.execute("prefs.set", json!({"key": "audio.sourceVolume", "value": db})).unwrap();
+        h.step();
+    };
+    set(&mut h, -60.0);
+    for item in [11, 5] {
+        h.state_mut().session.execute("source.open", json!({"item": item})).unwrap();
+        h.step();
+        h.state_mut().play_source().unwrap();
+        h.step();
+        assert_eq!(peak(), 0.0, "clip {item} is silent");
+    }
+    set(&mut h, 0.0);
+    assert!(peak() > 0.001, "turned up while it plays");
+    set(&mut h, -60.0);
+    h.state_mut().stop_source();
+    h.state_mut().session.execute("playhead.set", json!({"seconds": 1.0})).unwrap();
+    let ctx = h.ctx.clone();
+    menus::invoke(h.state_mut(), &ctx, "playback.toggle", json!({"monitor": "program"})).unwrap();
+    // its sound starts a few frames after Play
+    let heard = (0..20).any(|_| {
+        h.step();
+        peak() > 0.001
+    });
+    assert!(heard, "the Program monitor keeps its own level");
+    assert_eq!(h.state().session.project.to_json(), before);
+}

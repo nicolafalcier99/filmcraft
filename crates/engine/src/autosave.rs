@@ -448,6 +448,9 @@ impl Default for LevelSpeechPreset {
     }
 }
 
+/// The range of the Source monitor's volume (dB); its bottom is silence.
+pub const SOURCE_VOLUME: std::ops::RangeInclusive<f64> = -60.0..=6.0;
+
 /// Preferences ▸ Audio (the mixer-automation part) and the Track Mixer panel-menu toggle.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -467,6 +470,8 @@ pub struct AudioPrefs {
     /// "5.1 Mixdown Type": `front` | `frontRear` | `frontLfe` | `frontRearLfe`.
     pub mixdown_type: String,
     pub sum_to_mono_in_source: bool,
+    /// How loud the Source monitor plays every clip (dB), for listening only.
+    pub source_volume: f64,
     pub scrub_audio: bool,
     /// The Source monitor counts in audio samples, so In and Out can be set between frames.
     pub time_units_in_source: bool,
@@ -497,6 +502,7 @@ impl Default for AudioPrefs {
             switch_to_touch_after_write: true,
             mixdown_type: "frontRear".into(),
             sum_to_mono_in_source: true,
+            source_volume: 0.0,
             scrub_audio: false,
             time_units_in_source: false,
             maintain_pitch_shuttling: true,
@@ -529,6 +535,7 @@ impl AudioPrefs {
         self.automatch_time = if self.automatch_time.is_finite() { self.automatch_time.clamp(0.0, 30.0) } else { 1.0 };
         self.large_volume_adjustment = if self.large_volume_adjustment.is_finite() { self.large_volume_adjustment.clamp(0.0, 96.0) } else { 6.0 };
         self.minimum_time_ms = self.minimum_time_ms.clamp(1, 10_000);
+        self.source_volume = if self.source_volume.is_finite() { self.source_volume.clamp(*SOURCE_VOLUME.start(), *SOURCE_VOLUME.end()) } else { 0.0 };
         for (v, d) in [
             (&mut self.dialogue_target_lufs, -23.0),
             (&mut self.music_target_lufs, -25.0),

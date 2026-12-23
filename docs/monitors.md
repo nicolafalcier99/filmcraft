@@ -71,6 +71,12 @@ shuttle plays sound from 0.5× to 4× in either direction; its ¼× and 8× spee
 sequences are not yet supported and report an explanatory error. A failed audio device leaves
 the picture advancing with a status message; a decoding error stops Source.
 
+The volume dial and the number beside it, under the picture, set how loud Source plays: one volume
+for every source clip, kept after a restart (`prefs.set` `audio.sourceVolume`, -60 to 6 dB, where -60 is
+silence). A click of the mouse wheel on either, or a double-click on the dial, sets 0 dB. It is heard while playing
+and while scrubbing in Source, and changes no clip, sequence or export. Automation ids: `source.volume` and
+`source.volume.value`.
+
 Commands: `source.playback.play`, `source.playback.stop`, `source.playback.toggle` (no parameters),
 available through the UI command registry, CLI bridge and MCP. `playback.toggle`,
 `playback.forward`, `playback.reverse`, `playback.slowForward` and `playback.slowReverse` also

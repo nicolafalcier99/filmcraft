@@ -270,3 +270,45 @@ fn a_long_source_name_is_cut_in_the_middle_and_told_whole_on_hover() {
     }
     assert!(told(&h), "the whole name and the folder: {:?}", h.query_all(By::new()).filter_map(|n| n.accesskit_node().label()).collect::<Vec<_>>());
 }
+
+/// The volume's dial and number are one value: the wheel over the dial moves the number's, a typed number the dial's, and
+/// a click of the mouse wheel on either sets 0 dB. Opening another clip leaves it as it is.
+#[test]
+fn the_source_volume_dial_and_number_are_one_value_and_a_wheel_click_sets_it_back() {
+    let mut h = harness(5);
+    let volume = |h: &Harness<'static, FilmcraftApp>| h.state().session.prefs.audio.source_volume;
+    let middle = |h: &mut Harness<'static, FilmcraftApp>, at: egui::Pos2| {
+        h.input_mut().events.push(egui::Event::PointerMoved(at));
+        for pressed in [true, false] {
+            h.input_mut().events.push(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Middle, pressed, modifiers: egui::Modifiers::NONE });
+            step(h);
+        }
+        settle(h);
+    };
+    let (dial, number) = (rect(&h, "source.volume").center(), rect(&h, "source.volume.value").center());
+    let down = dial + egui::vec2(0.0, 12.0);
+    let press = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    for event in [egui::Event::PointerMoved(dial), press(dial, true), egui::Event::PointerMoved(dial + egui::vec2(0.0, 6.0)), egui::Event::PointerMoved(down)] {
+        h.input_mut().events.push(event);
+        step(&mut h);
+    }
+    let turning = volume(&h);
+    h.input_mut().events.push(press(down, false));
+    settle(&mut h);
+    let turned = volume(&h);
+    assert!(turned < -1.0 && turning == 0.0, "a drag down turns it down, kept at its end: {turning}, {turned}");
+    middle(&mut h, dial);
+    assert_eq!(volume(&h), 0.0, "a wheel click on the dial");
+
+    click(&mut h, number);
+    h.input_mut().events.push(egui::Event::Text("-18".into()));
+    step(&mut h);
+    h.key_press(egui::Key::Enter);
+    settle(&mut h);
+    assert_eq!(volume(&h), -18.0, "typed");
+    h.state_mut().session.execute("source.open", json!({"item": 6})).unwrap();
+    settle(&mut h);
+    assert_eq!(volume(&h), -18.0, "another clip plays at the same volume");
+    middle(&mut h, number);
+    assert_eq!(volume(&h), 0.0, "a wheel click on the number");
+}

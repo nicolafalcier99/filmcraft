@@ -217,7 +217,10 @@ impl FilmcraftApp {
         self.scrub.last_move = now;
         self.scrub.sound = Some((sound, now));
         self.scrub.rate = sr;
-        let fill = grain_fill(mix, self.scrub.grain.clone(), self.scrub.ramp);
+        let mut fill = grain_fill(mix, self.scrub.grain.clone(), self.scrub.ramp);
+        if matches!(sound, Sound::Source(_)) {
+            fill = self.source_playback.level.over(fill);
+        }
         if let Some(out) = self.scrub_out.as_mut() {
             // Opens on the output's own thread: a cold device takes ~0.6 s, too long for this frame.
             self.scrub.open = true;

@@ -319,6 +319,7 @@ pub(super) static CATEGORIES: &[Category] = &[
             f("audio.automatchTime", "Automatch Time", float(0.0, 30.0, 3, "seconds"), true),
             f("audio.mixdownType", "5.1 Mixdown Type", Kind::Choice(MIXDOWN), true),
             f("audio.largeVolumeAdjustment", "Large Volume Adjustment", float(0.0, 96.0, 0, "dB"), true),
+            f("audio.sourceVolume", "Source Volume", float(*crate::autosave::SOURCE_VOLUME.start(), *crate::autosave::SOURCE_VOLUME.end(), 1, "dB"), true),
             b("audio.sumToMonoInSource", "Sum multichannel outputs to mono in Source Monitor", false),
             b("audio.scrubAudio", "Play audio while scrubbing in Source and Program Monitors", false),
             b("audio.timeUnitsInSource", "Show Audio Time Units in the Source Monitor", true),

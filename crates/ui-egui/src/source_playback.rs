@@ -9,6 +9,7 @@ use filmcraft_render::SourceProvider;
 use filmcraft_time::Tick;
 use serde_json::json;
 
+use crate::panels::source_volume::{self, Level};
 use crate::{AUDIO_RETRY_S, AUDIO_STALL_S, FilmcraftApp, Playback, shuttle};
 
 #[derive(Default)]
@@ -20,6 +21,10 @@ pub struct SourcePlayback {
     shown: Tick,
     range_start: Option<Tick>,
     failure: Arc<Mutex<Option<String>>>,
+    /// The volume the playing sound follows.
+    pub(crate) level: Level,
+    /// The volume (dB) while its dial or number is dragged, before it is kept.
+    pub(crate) turning: Option<f64>,
 }
 
 /// The sound of `media`, the file of item `id`, up to `end` in frames at rate `sr`: fills a buffer from a cursor at that
@@ -187,6 +192,7 @@ impl FilmcraftApp {
     }
 
     fn start_source_audio(&mut self, now: f64) {
+        source_volume::follow(self);
         self.source_playback.clock.audio_clock = false;
         if (self.source_playback.clock.speed - 1.0).abs() > 1e-9 {
             if let Some(audio) = self.audio.as_mut() {
@@ -274,7 +280,7 @@ impl FilmcraftApp {
                 }
                 _ => return,
             };
-            match audio.start(fill) {
+            match audio.start(self.source_playback.level.over(fill)) {
                 Ok(rate) if rate != sr => {
                     audio.stop();
                     if again {
@@ -300,6 +306,7 @@ impl FilmcraftApp {
     /// Advance Source audition playback while playing; stop on a missing or unavailable item or a failure, and re-anchor when the Source playhead is moved
     /// externally.
     pub(crate) fn advance_source_playback(&mut self, ctx: &egui::Context) {
+        source_volume::follow(self);
         if !self.source_playback.clock.playing {
             return;
         }

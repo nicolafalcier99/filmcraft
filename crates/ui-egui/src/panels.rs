@@ -244,6 +244,7 @@ pub mod custom_colors;
 pub mod marker_menu;
 pub mod marker_properties;
 pub mod source_drag;
+pub(crate) mod source_volume;
 
 pub mod markers_panel;
 pub mod palette_manager;

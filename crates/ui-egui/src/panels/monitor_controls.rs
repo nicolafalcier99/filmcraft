@@ -421,6 +421,7 @@ pub(crate) fn controls(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, 
             }
             if source {
                 super::source_drag::buttons(app, ui);
+                super::source_volume::show(app, ui);
             }
             if !one_line {
                 resolution(app, ui, which);
