@@ -16,6 +16,25 @@ use serde_json::{Value, json};
 use super::{ParamAt, keys, rows, timeline_time_of};
 use crate::{FilmcraftApp, state::KeyframeRef};
 
+/// What a graph's curves were when it last showed: the range that fits them, and how many steps Redo had.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Fitted {
+    range: (f64, f64),
+    redo: usize,
+}
+
+impl Fitted {
+    fn id(range_key: &str) -> egui::Id {
+        egui::Id::unique(("effect controls graph fit", range_key))
+    }
+
+    /// Whether Undo has just changed the curves: a graph that widened to a curve now taken back fits the ones there are.
+    /// Any other change of the curves leaves the range, which only widens.
+    fn undone(self, before: Option<Self>) -> bool {
+        before.is_some_and(|before| self.redo > before.redo && self.range != before.range)
+    }
+}
+
 fn components(value: &ParamValue) -> Vec<f64> {
     match value {
         ParamValue::Float(v) => vec![*v],
@@ -225,7 +244,16 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, cell: Cell, at: Pa
             let legend = if components(&param.value).len() == 2 { vec![tl!("X").to_owned(), tl!("Y").to_owned()] } else { Vec::new() };
             GraphScale::new(tl!("Value"), range.mode, format!("{:.*}", decimals, range.high)).low(format!("{:.*}", decimals, range.low)).legend(legend)
         };
-        scale.plot_height(height).show(ui);
+        // the lane knows the curves; its first pass comes before there is anything to scale
+        let fitted = ui.data(|d| d.get_temp::<Fitted>(Fitted::id(&range_key)));
+        let scale = scale.plot_height(height).automation_key(format!("effectControls.{}.graph.{}", pd.id, if speed { "velocityScale" } else { "scale" }));
+        match fitted {
+            Some(fitted) => {
+                scale.scales(Bind::bound(&mut range), fitted.range).show(ui);
+                app.ui.graph_ranges.insert(range_key, range);
+            }
+            None => _ = scale.show(ui),
+        }
         return;
     }
     if cell != Cell::DetailLane {
@@ -288,14 +316,21 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, cell: Cell, at: Pa
         }
         curves.push(graph_curve);
     }
-    // A graph shown for the first time starts at its curves' own range, which it then widens and holds.
-    if !app.ui.graph_ranges.contains_key(&range_key) {
-        (range.low, range.high) = craft::timeline::ui::auto_range(&curves, range.mode);
+    // while a graph is dragged none of them rescales: the velocity's follows the value's curve too
+    let held = app.graph_drag.is_some() && ui.input(|i| i.pointer.any_down());
+    // A graph shown for the first time starts at its curves' own range, which it then widens and holds until Undo takes
+    // back what it widened to, or until the user scales it by its scale.
+    let fitted = Fitted { range: craft::timeline::ui::auto_range(&curves, range.mode), redo: app.session.history.redo.len() };
+    let kept = Fitted::id(&range_key);
+    let before = ui.data(|d| d.get_temp::<Fitted>(kept));
+    if !held {
+        ui.data_mut(|d| d.insert_temp(kept, fitted));
+    }
+    if !app.ui.graph_ranges.contains_key(&range_key) || range.auto_zoom && !held && fitted.undone(before) {
+        (range.low, range.high) = fitted.range;
     }
     // read before the editor runs: its plot takes the clicks
     let double = ui.input(|i| i.pointer.button_double_clicked(egui::PointerButton::Primary).then(|| i.pointer.interact_pos()).flatten());
-    // while a graph is dragged none of them rescales: the velocity's follows the value's curve too
-    let held = app.graph_drag.is_some() && ui.input(|i| i.pointer.any_down());
     let shown = Stack::new().fill_width().gap(Gap::None).show(ui, |ui, _| {
         let output = GraphEditor::new(rows::param_label(pd), Bind::bound(&mut range), &curves, &selected)
             .layout(GraphLayout::Inline)
@@ -400,8 +435,8 @@ fn insert_on_double_click(
         return;
     }
     let Some(axis) = craft::timeline::ui::time_axis(&Env::of(ui).view()) else { return };
-    // The plot's value scale, as the inline graph draws it: its range widened to its curves.
-    let auto = craft::timeline::ui::auto_range(curves, range.mode);
+    // The plot's value scale, as the inline graph draws it: its range widened to its curves, unless the user scaled it.
+    let auto = if range.auto_zoom { craft::timeline::ui::auto_range(curves, range.mode) } else { (range.low, range.high) };
     let (low, high) = (range.low.min(auto.0), range.high.max(auto.1));
     let span = (high - low).max(f64::EPSILON);
     let height = f64::from(plot.height().max(f32::EPSILON));

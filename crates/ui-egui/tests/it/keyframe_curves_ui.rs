@@ -268,6 +268,54 @@ fn option_splits_the_limbs_and_shift_joins_them() {
     assert!(alike(into.slope, out.slope) && (into.length - out.length).abs() <= Tick(2), "one line again: {into:?} {out:?}");
 }
 
+/// Option and Shift count while they are held: let go during the drag, both limbs move as they did before. Shift stops
+/// the limbs at level, and so does Shift pressed after Option, for the one limb; Option pressed after Shift moves both
+/// past level freely.
+#[test]
+fn option_and_shift_change_a_limb_drag_only_while_they_are_held() {
+    let alt = egui::Modifiers { alt: true, ..NONE };
+    let shift = egui::Modifiers { shift: true, ..NONE };
+    let both = egui::Modifiers { alt: true, shift: true, ..NONE };
+    let (mut d, clip) = Driver::rotation();
+    let start = d.limbs(clip, "rotation");
+    let undo = d.undo_len();
+    let key = {
+        let id = d.part(clip, "rotation", ROTATION, "keyframe");
+        d.rect(&id).center()
+    };
+    let grab = d.handle(clip, "rotation", ROTATION, ".out");
+    // two points under the keyframe's height, and well over it
+    let near = egui::pos2(grab.x + 4.0, key.y + 2.0);
+    let far = egui::pos2(grab.x + 4.0, key.y - 45.0);
+    d.push(egui::Event::PointerMoved(grab));
+    d.frames(1);
+    d.button(grab, true, NONE);
+    let mut limbs = |held: egui::Modifiers, at: egui::Pos2| {
+        d.push(egui::Event::ModifiersChanged(held));
+        d.push(egui::Event::PointerMoved(at));
+        d.frames(2);
+        (d.limbs(clip, "rotation"), d.param(clip, "rotation").keyframes[1].split)
+    };
+    let plain = limbs(NONE, far);
+    assert!(!plain.1 && alike(plain.0.0.slope, plain.0.1.slope), "the premise: both move");
+    let alone = limbs(alt, far);
+    assert!(alone.1 && alone.0.0 == start.0 && alone.0.1 == plain.0.1, "Option: this limb alone, {alone:?}");
+    assert_eq!(limbs(NONE, far), plain, "Option let go: both again");
+    let level = limbs(shift, near);
+    assert!(!level.1 && level.0.0.slope == 0.0 && level.0.1.slope == 0.0, "Shift: both stop at level, {level:?}");
+    let free = limbs(both, near);
+    assert!(!free.1 && free.0.0.slope != 0.0 && alike(free.0.0.slope, free.0.1.slope), "Shift, then Option: both past level, {free:?}");
+    assert_eq!(limbs(shift, near), level);
+    assert_eq!(limbs(NONE, near), free, "Shift let go: nothing stops them");
+    limbs(alt, near);
+    let one = limbs(both, near);
+    assert!(one.1 && one.0.0 == start.0 && one.0.1.slope == 0.0, "Option, then Shift: this limb stops at level, {one:?}");
+    limbs(NONE, far);
+    d.button(far, false, NONE);
+    d.frames(2);
+    assert_eq!((d.limbs(clip, "rotation"), d.undo_len()), (plain.0, undo + 1), "one undo step");
+}
+
 /// On a reversed and retimed clip the limb under the pointer is the one that moves, to where the pointer is.
 #[test]
 fn a_limb_follows_the_pointer_on_a_reversed_and_a_fast_clip() {
@@ -622,6 +670,61 @@ fn a_graph_can_be_made_taller_and_stays_so() {
     d.frames(2);
     assert_eq!(d.harness.state().ui.graph_heights, kept);
     assert!((d.rect("effectControls.scale.graph").height() - other).abs() < 1.0);
+}
+
+/// A curve dragged far too high widens its graph; Undo gives the graph back the scale the curve had, in the value graph
+/// and the one of its velocity. A graph the user scaled stays as it is.
+#[test]
+fn undo_gives_a_graph_its_scale_back() {
+    for scaled in [false, true] {
+        let (mut d, clip) = Driver::rotation();
+        if scaled {
+            let scale = d.rect("effectControls.rotation.graph.scale").center();
+            d.drag(scale, egui::vec2(0.0, -10.0), NONE);
+        }
+        let spans = |d: &Driver| {
+            let ranges = &d.harness.state().ui.graph_ranges;
+            [":false", ":true"].map(|kind| ranges.iter().find(|(key, _)| key.ends_with(kind)).map(|(_, range)| (range.low, range.high)).expect("a range"))
+        };
+        let before = spans(&d);
+        let grab = d.handle(clip, "rotation", ROTATION, ".out");
+        d.drag(grab, egui::vec2(3.0, -400.0), NONE);
+        d.frames(2);
+        let wide = spans(&d);
+        assert_eq!(wide[0].1 > before[0].1 * 2.0, !scaled, "{wide:?} from {before:?}");
+        d.exec("edit.undo", json!({}));
+        d.frames(3);
+        let after = spans(&d);
+        let near = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0).abs() + (a.1 - b.1).abs() < 0.05 * (b.1 - b.0);
+        assert!(near(after[0], before[0]) && near(after[1], before[1]), "scaled {scaled}: {after:?}, not {before:?}");
+    }
+}
+
+/// A drag on the scale beside a graph makes its curve larger or smaller, which changes nothing in the project, and a
+/// double-click fits the curve.
+#[test]
+fn the_scale_beside_a_graph_changes_how_large_its_curve_is() {
+    let (mut d, clip) = Driver::rotation();
+    let (project, undo) = (d.project(), d.undo_len());
+    let keys = |d: &mut Driver| {
+        let id = d.part(clip, "rotation", ROTATION, "keyframe");
+        let middle = d.rect(&id).center().y;
+        let time = d.param(clip, "rotation").key_times()[2].0;
+        (middle - d.rect(&format!("{ROTATION}.keyframe.{time}")).center().y).abs()
+    };
+    let fitted = keys(&mut d);
+    let scale = d.rect("effectControls.rotation.graph.scale").center();
+    d.drag(scale, egui::vec2(0.0, 40.0), NONE);
+    let smaller = keys(&mut d);
+    assert!(smaller < fitted * 0.8, "{smaller} from {fitted}");
+    d.shot("graph-scaled-smaller");
+    d.drag(scale, egui::vec2(0.0, -25.0), NONE);
+    assert!(keys(&mut d) > smaller * 1.2);
+    d.frames(60);
+    d.ok("ui.click", json!({"x": scale.x, "y": scale.y, "count": 2}));
+    d.frames(3);
+    assert!((keys(&mut d) - fitted).abs() < 2.0, "fitted again");
+    assert_eq!((d.project() == project, d.undo_len()), (true, undo));
 }
 
 /// With two graphs of a kind open, a drag of the lower one's grip makes only that graph taller, so the grip stays under
