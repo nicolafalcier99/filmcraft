@@ -42,8 +42,9 @@ T selects FilmCraft's Ripple Edit tool. Roll, Slip and Slide remain separate too
 
 Ripple delete, on a clip or on a selected gap, moves everything that starts in or after the gap left on every track
 whose Sync Lock is on. A clip that starts before the gap, such as music under the cut, stays where it is, and linked
-picture and sound stay together. It is refused only when a clip would land on another one, and the message names all of
-them. Locked tracks stay as they are. Captions on unlocked, sync-locked caption tracks follow: a later one moves, one
+picture and sound stay together. It is refused when a clip would land on another one or before the start of the
+sequence, and the message then names up to six clips in the way and counts any more, or when the gap is shorter than one frame and video or
+captions would have to move with it. Locked tracks stay as they are. Captions on unlocked, sync-locked caption tracks follow: a later one moves, one
 inside the closed stretch is removed, one across its edge is cut back.
 The two deletion shortcuts above apply when the Timeline has focus. See the
 [agreed key mapping](https://github.com/storytold/filmcraft/issues/6090#issuecomment-7685393612)
