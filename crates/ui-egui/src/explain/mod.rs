@@ -129,16 +129,42 @@ mod tests {
     }
 
     #[test]
-    fn a_button_of_the_shortcuts_window_says_its_own_need_before_that_of_an_open_question() {
+    fn the_search_field_of_the_plug_ins_is_not_explained_as_a_plug_in() {
+        let search = text(Some("plugins.search"), None, true);
+        assert!(search.is_some());
+        assert_ne!(search, text(Some("plugins.violet"), None, true));
+    }
+
+    /// The lookup does not know which of the two greys the button out, so the text has to be true for both.
+    #[test]
+    fn a_button_of_the_shortcuts_window_names_its_own_need_and_an_open_question() {
         let needs = |key: &str| {
             let on = text(Some(key), None, true).expect("the premise: the button has a text");
             text(Some(key), None, false).expect("and one while it is greyed out")[on.len()..].to_owned()
         };
         // greyed out only while the window asks something
         let question = needs("shortcuts.export");
-        assert!(!question.is_empty());
-        for key in ["shortcuts.assignKey", "shortcuts.detail.assign", "shortcuts.detail.useDefault", "shortcuts.detail.clear", "shortcuts.setForm.ok"] {
-            assert!(!needs(key).is_empty() && needs(key) != question, "{key}: {}", needs(key));
+        assert!(question.contains("the question"), "{question}");
+        for key in [
+            "shortcuts.assignKey",
+            "shortcuts.delete",
+            "shortcuts.detail.assign",
+            "shortcuts.detail.clear",
+            "shortcuts.detail.useDefault",
+            "shortcuts.mouse.assign.back",
+            "shortcuts.mouse.assign.forward",
+            "shortcuts.mouse.resetAll",
+            "shortcuts.redo",
+            "shortcuts.rename",
+            "shortcuts.resetAll",
+            "shortcuts.restore.edit.undo",
+            "shortcuts.revert",
+            "shortcuts.save",
+            "shortcuts.setForm.ok",
+            "shortcuts.undo",
+        ] {
+            let needs = needs(key);
+            assert!(needs.contains("the question") && !needs.trim().to_lowercase().starts_with("answer"), "{key}: {needs}");
         }
     }
 

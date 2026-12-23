@@ -544,6 +544,12 @@ fn a_title(seen: &mut Buttons) {
     for layers in [vec![], vec![0], vec![1]] {
         d.app().session.state.graphic_layers = layers.clone();
         for panel in ["Properties", "EssentialGraphics", "EffectControls"] {
+    let mut asking = Buttons::new();
+    collect(&mut d, "the question of Reset All", &mut asking);
+    // the question greys out the rest of the window, whatever each button waits for by itself
+    let waiting = asking.iter().filter(|(key, button)| !button.enabled && key.starts_with("shortcuts."));
+    let silent: Vec<_> = waiting.filter_map(|(key, _)| explain::text(Some(key), None, false)).filter(|text| !text.contains("the question")).collect();
+    assert!(silent.is_empty(), "greyed out by an open question, and they do not say so: {silent:#?}");
             d.ok("ui.panel.show", json!({"panel": panel}));
             collect(&mut d, &format!("a title, layers {layers:?}, {panel}"), seen);
         }

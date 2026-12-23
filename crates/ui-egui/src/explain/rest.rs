@@ -16,7 +16,8 @@ pub(super) fn explain(key: &str) -> Option<Explain> {
             .or_else(|| settings(key))
     });
     match found {
-        // the shortcuts window waits for the answer to the question it asks under its list, such as that of Reset All
+        // The shortcuts window waits for the answer to the question it asks under its list, such as that of Reset All. The
+        // lookup does not know whether it asks one, so a button with a need of its own names both in its `needs`.
         Some(found) if key.starts_with("shortcuts.") => Some(found.or_needs(tl!("Answer the question below first."))),
         found => found,
     }
@@ -357,6 +358,7 @@ fn dialogs(key: &str) -> Option<Explain> {
         "exportFrame.path.browse" => Explain::new(tl!("Lets you choose the folder for the saved picture.")),
         "exportFrame.import" => Explain::new(tl!("Also adds the saved picture to your project.")),
         "exportFrame.replace.ok" => {
+        "plugins.search" => Explain::new(tl!("Type a word here: the list shows only the plug-ins that have it in their name, description or folder.")),
             Explain::new(tl!("Saves the picture over the file that has the same name. The old file is lost and cannot be brought back."))
         }
         "exportFrame.depth.8" => Explain::new(tl!("Saves 8 bits per color, the normal choice with smaller files.")),
@@ -938,20 +940,22 @@ fn script(key: &str) -> Option<Explain> {
 /// The keyboard and mouse shortcuts window.
 fn shortcuts(key: &str) -> Option<Explain> {
     Some(match key {
-        "shortcuts.undo" => Explain::new(tl!("Takes back your last shortcut change in this window.")).needs(tl!("Change a shortcut first.")),
-        "shortcuts.redo" => Explain::new(tl!("Puts back the shortcut change you just undid.")).needs(tl!("Undo a change first.")),
-        "shortcuts.resetAll" => Explain::new(tl!("Asks first, then puts every keyboard shortcut back to how it came.")).needs(tl!("Change a shortcut first.")),
-        "shortcuts.delete" => Explain::new(tl!("Asks first, then deletes the chosen set of shortcuts.")).needs(tl!("Built-in sets cannot be deleted.")),
+        "shortcuts.undo" => {
+            Explain::new(tl!("Takes back your last shortcut change in this window.")).needs(tl!("Change a shortcut first, or answer the question above."))
+        }
+        "shortcuts.redo" => Explain::new(tl!("Puts back the shortcut change you just undid.")).needs(tl!("Undo a change first, or answer the question above.")),
+        "shortcuts.resetAll" => Explain::new(tl!("Asks first, then puts every keyboard shortcut back to how it came."))
+            .needs(tl!("Change a shortcut first, or answer the question above.")),
+        "shortcuts.delete" => Explain::new(tl!("Asks first, then deletes the chosen set of shortcuts."))
+            .needs(tl!("Choose a set you made (not a built-in one), or answer the question below.")),
         "shortcuts.export" => Explain::new(tl!("Saves this set of shortcuts to a file.")),
         "shortcuts.import" => Explain::new(tl!("Loads a set of shortcuts from a file.")),
         "shortcuts.context" => {
             Explain::new(tl!("FilmCraft lists every command under each of these choices. Where a new key works is chosen under Context, not here."))
         }
         "shortcuts.clashes" => Explain::new(tl!("Lists only the commands that share their keys with another command, so you can change one of them.")),
-        "shortcuts.assignKey" => {
-            Explain::new(tl!("Gives the key picked on the drawn keyboard to the selected command. A command that used it in the same place loses it."))
-                .needs(tl!("Select a command first."))
-        }
+        "shortcuts.assignKey" => Explain::new(tl!("Gives the key you picked to the selected command. A command that used it in the same place loses it."))
+            .needs(tl!("Select a command first, or answer the question below.")),
         k if like("shortcuts.keyHolder.*", k) => Explain::new(tl!("Goes to this command in the list. No shortcut is changed.")),
         "shortcuts.message.goToConflict" => Explain::new(tl!("Goes to the command that lost these keys, so you can give it other ones.")),
         "shortcuts.prompt.resetAll" => Explain::new(tl!("Puts every keyboard shortcut back to how it came. Undo in this window takes it back.")),
@@ -963,16 +967,16 @@ fn shortcuts(key: &str) -> Option<Explain> {
             Explain::new(tl!("Throws away the changes to this set that are not saved yet, then goes on. Undo does not bring them back."))
         }
         "shortcuts.setForm.basedOn" => Explain::new(tl!("Chooses which shortcuts the new set starts with: the ones shown now, or those of a saved set.")),
-        "shortcuts.setForm.ok" => Explain::new(tl!("Makes the new set, or gives the current set its new name. A name that another set has is not accepted."))
-            .needs(tl!("Type a name first.")),
+        "shortcuts.setForm.ok" => Explain::new(tl!("Makes the new set, or gives the current set its new name. A name another set has is not accepted."))
+            .needs(tl!("Type a name first, or answer the question below.")),
         k if k.starts_with("shortcuts.detail.") => return shortcut_detail(k),
-        "shortcuts.mouse.assign.back" => {
-            Explain::new(tl!("Makes the Back side button of the mouse run the selected command.")).needs(tl!("Select a command first."))
+        "shortcuts.mouse.assign.back" => Explain::new(tl!("Makes the Back side button of the mouse run the selected command."))
+            .needs(tl!("Select a command first, or answer the question below.")),
+        "shortcuts.mouse.assign.forward" => Explain::new(tl!("Makes the Forward side button of the mouse run the selected command."))
+            .needs(tl!("Select a command first, or answer the question below.")),
+        "shortcuts.mouse.resetAll" => {
+            Explain::new(tl!("Puts all mouse actions back to how they came.")).needs(tl!("Change a mouse action first, or answer the question below."))
         }
-        "shortcuts.mouse.assign.forward" => {
-            Explain::new(tl!("Makes the Forward side button of the mouse run the selected command.")).needs(tl!("Select a command first."))
-        }
-        "shortcuts.mouse.resetAll" => Explain::new(tl!("Puts all mouse actions back to how they came.")).needs(tl!("Nothing has been changed yet.")),
         k if like("shortcuts.mouse.reset.*", k) => Explain::new(tl!("Gives this mouse side button its normal job back: moving back or forward in folders.")),
         k if like("shortcuts.mouse.tool.*", k) => Explain::new(tl!("Shows what the mouse does while this tool is active.")),
         k if like("shortcuts.mouse.open.*", k) => Explain::new(tl!("Shows the choices for what this mouse click or drag does.")),
@@ -995,12 +999,12 @@ fn shortcut_detail(key: &str) -> Option<Explain> {
         "context" => {
             Explain::new(tl!("Chooses in which panel the next key you add to this command works. Default is the place where the command normally works."))
         }
-        "assign" => Explain::new(tl!("Gives the typed keys to this command. Another command that used them in the same place loses them."))
-            .needs(tl!("Click Type… and enter keys first.")),
-        "useDefault" => {
-            Explain::new(tl!("Gives this command back the keys it came with. Undo in this window takes it back.")).needs(tl!("Change its keys first."))
-        }
-        "clear" => Explain::new(tl!("Removes all keys of this command. Undo in this window brings them back.")).needs(tl!("This command has no keys yet.")),
+        "assign" => Explain::new(tl!("Gives the typed keys to this command. A command that used them in the same place loses them."))
+            .needs(tl!("Click Type… and enter keys first, or answer the question below.")),
+        "useDefault" => Explain::new(tl!("Gives this command back the keys it came with. Undo in this window takes it back."))
+            .needs(tl!("Change its keys first, or answer the question below.")),
+        "clear" => Explain::new(tl!("Removes all keys of this command. Undo in this window brings them back."))
+            .needs(tl!("Give this command a key first, or answer the question below.")),
         k if like("replace.*", k) => {
             Explain::new(tl!("Click, then press new keys to use instead of these. Another command that used them in the same place loses them."))
         }
@@ -1257,19 +1261,19 @@ fn more_buttons(key: &str) -> Option<Explain> {
         "shortcuts.filter" => Explain::new(tl!("Chooses which commands the list shows, for example only the ones you changed or that clash.")),
         "shortcuts.set" => Explain::new(tl!("Chooses which saved set of shortcuts is in use. If you changed this one, it asks to save first.")),
         "shortcuts.new" => Explain::new(tl!("Makes a new set of shortcuts, copied from the current one or from another set, under a name you type.")),
-        "shortcuts.rename" => Explain::new(tl!("Gives the current set of shortcuts a new name.")).needs(tl!("Built-in sets cannot be renamed.")),
+        "shortcuts.rename" => Explain::new(tl!("Gives the current set of shortcuts a new name."))
+            .needs(tl!("Choose a set you made (not a built-in one), or answer the question below.")),
         "shortcuts.save" => Explain::new(tl!("Saves your changes in the current set. For a built-in set, it asks for a name for a new one."))
-            .needs(tl!("Change a shortcut first.")),
+            .needs(tl!("Change a shortcut first, or answer the question below.")),
         "shortcuts.revert" => Explain::new(tl!("Puts back the keys saved in this set and drops your unsaved changes. Undo brings them back."))
-            .needs(tl!("Change a shortcut first.")),
+            .needs(tl!("Change a shortcut first, or answer the question below.")),
         "shortcuts.keyboard" => Explain::new(tl!("Shows or hides the drawing of the keyboard, which shows what each key does.")),
         "shortcuts.searchKey" => Explain::new(tl!("Click, then press keys: the list shows only the commands that use those keys.")),
         k if like("shortcuts.add.*", k) => {
             Explain::new(tl!("Click, then press the keys you want for this command. Keys another command uses move to this one."))
         }
-        k if like("shortcuts.restore.*", k) => {
-            Explain::new(tl!("Gives this command back the keys it came with. Undo in this window takes it back.")).needs(tl!("Change its keys first."))
-        }
+        k if like("shortcuts.restore.*", k) => Explain::new(tl!("Gives this command back the keys it came with. Undo in this window takes it back."))
+            .needs(tl!("Change its keys first, or answer the question below.")),
         "settings.appearance.mode" => Explain::new(tl!("Chooses a light look, a dark look, or the same as your computer.")),
         "settings.appearance.contrast" => Explain::new(tl!("Chooses how strongly text and controls stand out, or follows your computer.")),
         "settings.appearance.motion" => Explain::new(tl!("Chooses whether menus and panels move smoothly or change at once, or follows your computer.")),
