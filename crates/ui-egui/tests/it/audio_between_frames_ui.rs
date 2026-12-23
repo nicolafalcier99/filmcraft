@@ -316,6 +316,59 @@ fn effect_controls_drags_audio_keys_between_frames_and_video_keys_on_frames() {
     }
 }
 
+/// A volume key dragged in Effect Controls far past either end of a music clip that starts and ends between frames: the
+/// drag shows it where the drop leaves it, on the clip's last frame and on its first.
+#[test]
+fn an_audio_key_dragged_past_a_clip_cut_between_frames_stops_on_its_first_and_last_frames() {
+    let mut d = Driver::demo();
+    d.ok("ui.panel.show", json!({"panel": "EffectControls"}));
+    d.exec(COMMAND, json!({"on": true}));
+    let (music, ..) = d.clips();
+    let samples = FrameRate::new(i64::from(d.harness.state().session.active_sequence().expect("sequence").settings.sample_rate), 1);
+    for (edge, delta) in [("in", samples.tick_of(300)), ("out", -samples.tick_of(700))] {
+        d.exec("timeline.trim", json!({"clip": music, "edge": edge, "mode": "regular", "delta": delta.0}));
+    }
+    let (start, end) = d.span(music);
+    assert!(!d.on_grids(start).0 && !d.on_grids(end).0, "premise: the music starts and ends between frames: {start:?}..{end:?}");
+    let rate = d.harness.state().session.sequence_rate();
+    let frames: Vec<Tick> = (0..).map(|n| rate.tick_of(n)).skip_while(|t| *t < start).take_while(|t| *t < end).collect();
+    d.exec("effects.addKeyframe", json!({"clip": music, "effect": "volume", "param": "level", "time": d.music_frame(100).0}));
+    d.exec("timeline.select", json!({"clips": [music], "linked": false}));
+    d.frames(3);
+    let prefix = "effectControls.volume.level.keyframe.";
+    for (by, edge) in [(2000.0, frames.last()), (-4000.0, frames.first())] {
+        let key = d.ids(prefix).first().expect("the lane's key").clone();
+        reveal_in_effect_controls(&mut d, &key, |d, id| d.element_rect(id).unwrap_or_else(|| panic!("no element {id}")));
+        let from = d.centre_of(&key);
+        let to = from + egui::vec2(by, 0.0);
+        let before = d.music_keys()[0];
+        let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        for event in [egui::Event::PointerMoved(from), button(from, true), egui::Event::PointerMoved(from.lerp(to, 0.5)), egui::Event::PointerMoved(to)] {
+            d.harness.input_mut().events.push(event);
+            d.frames(2);
+        }
+        // the lane's mark, and the key as the session holds it while the button is down
+        let (marked, held) = (before + d.harness.state().ui.key_drag, d.music_keys());
+        d.harness.input_mut().events.push(button(to, false));
+        d.frames(3);
+        let dropped = d.music_keys();
+        assert_eq!((&held, marked), (&dropped, dropped[0]), "the drop leaves what the drag showed");
+        assert_eq!(dropped.first(), edge, "a drag by {by} points");
+    }
+    // a key between frames, inside the last step: Shift with an arrow takes it the rest of the way
+    let last = *frames.last().expect("frames");
+    d.exec("effects.addKeyframe", json!({"clip": music, "effect": "volume", "param": "level", "time": (last - samples.tick_of(300)).0}));
+    d.frames(3);
+    assert_eq!(d.music_keys().last(), Some(&(last - samples.tick_of(300))), "premise: the key stands between frames");
+    let keys = d.ids(prefix);
+    let mark = keys.iter().map(|id| d.centre_of(id)).max_by(|a, b| a.x.total_cmp(&b.x)).expect("the lane's keys");
+    d.ok("ui.click", json!({"x": mark.x, "y": mark.y}));
+    d.frames(3);
+    d.ok("ui.key", json!({"key": "ArrowRight", "shift": true}));
+    d.frames(3);
+    assert_eq!(d.music_keys().last(), Some(&last), "the nudge");
+}
+
 /// A double-click on the empty value graph of an audio clip adds a key on an audio sample between two frames while the
 /// switch is on, and on a frame while it is off.
 #[test]
