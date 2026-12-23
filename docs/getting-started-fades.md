@@ -135,7 +135,8 @@ so grab an individual diamond when shaping one end of a fade.
 
 The pointer shows the pen's nib while the Pen Tool is over the Timeline, with a plus where a
 click adds a keyframe (also with Alt or Option held under the Selection Tool). The painted
-pointers are black with a white edge in every theme.
+pointers are black and white in every theme: the pen and the other tool pointers are black
+with a white body and edge, and the hand, zoom and move pointers are white with a black edge.
 
 ## Adjust and remove keyframes
 
