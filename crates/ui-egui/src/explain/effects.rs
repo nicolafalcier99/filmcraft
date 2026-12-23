@@ -111,6 +111,8 @@ fn effect_rows(key: &str) -> Option<Explain> {
             Explain::new(tl!("Drag to move this keyframe (a saved value) inside the clip. Hold Alt to copy it. Right-click for more."))
                 .needs(tl!("Another setting of this effect turns it off."))
         }
+        k if still_lane(k) => Explain::new(tl!("This setting cannot have keyframes (saved values). Drag a box from here to select those of other settings."))
+            .needs(tl!("Another setting of this effect turns it off.")),
         k if like("effectControls.*.lane", k) => {
             Explain::new(tl!("Shows the keyframes (saved values) of this setting over time. Drag a box around several to select them."))
                 .needs(tl!("Another setting of this effect turns it off."))
@@ -168,6 +170,13 @@ fn effect_rows(key: &str) -> Option<Explain> {
 fn standard_effect(key: &str) -> bool {
     let def = key.strip_prefix("effectControls.effect.").and_then(filmcraft_project::find_effect);
     def.is_some_and(|def| !def.intrinsic && !filmcraft_project::graphic::is_layer_id(def.id))
+}
+
+/// Whether `key` is the lane of a setting that cannot have keyframes, such as a switch or a list: every row has a lane.
+fn still_lane(key: &str) -> bool {
+    let row = key.strip_prefix("effectControls.").and_then(|key| key.strip_suffix(".lane")).and_then(|row| row.split_once('.'));
+    let param = row.and_then(|(effect, param)| filmcraft_project::find_effect(effect)?.param(param));
+    param.is_some_and(|param| !param.animatable)
 }
 
 /// Whether `key` is the `part` of an Ultra Key slider that its ready Settings fill: a change of one makes Setting Custom.

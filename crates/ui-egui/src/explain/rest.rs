@@ -1242,7 +1242,7 @@ fn settings(key: &str) -> Option<Explain> {
         "settings.timeline.hideKeyframes" => Explain::new(tl!("Chooses how far you can zoom out before the keyframe points on clips are hidden.")),
         "settings.timeline.motionBlurOnKeyframes" => Explain::new(tl!("Clips you animate get motion blur, a smear that makes movement look natural.")),
         "settings.timeline.rippleDeleteClipUnderPlayhead" => Explain::new(tl!(
-            "With nothing selected, the Ripple Delete keys remove the clip at the current time on a targeted (chosen) track and close the gap."
+            "With nothing selected, the Ripple Delete keys (on Windows not Shift+Delete) remove the clip at the current time on a targeted track and close the gap."
         )),
         "settings.timeline.snapPlayhead" => Explain::new(tl!("With Snap on, the current time line jumps to cuts and markers when dragged.")),
         "settings.timeline.returnToBeginning" => Explain::new(tl!("Pressing Play at the end starts again from the beginning.")),

@@ -193,6 +193,19 @@ mod tests {
     }
 
     #[test]
+    fn the_lane_of_a_setting_that_cannot_have_keyframes_does_not_offer_to_show_them() {
+        let lane = |effect: &str, setting: &str| text(Some(&format!("effectControls.{effect}.{setting}.lane")), None, true).expect("a lane has a text");
+        let (moving, still) = (lane("motion", "scale"), lane("motion", "uniform_scale"));
+        assert_ne!(moving, still);
+        for effect in filmcraft_project::effect_defs() {
+            for setting in &effect.params {
+                let expected = if setting.animatable { &moving } else { &still };
+                assert_eq!(lane(effect.id, setting.id), *expected, "{}.{}", effect.id, setting.id);
+            }
+        }
+    }
+
+    #[test]
     fn a_star_stands_for_one_or_more_characters() {
         assert!(like("timeline.track.*.locked", "timeline.track.V1.locked"));
         assert!(like("effect.*.reset", "effect.3.radius.reset"));
