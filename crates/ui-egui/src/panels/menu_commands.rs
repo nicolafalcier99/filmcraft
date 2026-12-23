@@ -117,6 +117,7 @@ pub(crate) fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, param
         }
         "view.editAudioBetweenFrames" => {
             app.ui.extras.audio_between_frames = params.get("on").and_then(Value::as_bool).unwrap_or(!app.ui.extras.audio_between_frames);
+            app.session.audio_between_frames = app.ui.extras.audio_between_frames;
             Some(Ok(json!({"editAudioBetweenFrames": app.ui.extras.audio_between_frames})))
         }
         "view.centeredAudioWaveforms" => {

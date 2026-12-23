@@ -217,17 +217,20 @@ fn apply_at_edges(s: &mut Session, edges: Vec<(TrackKind, ClipId, &'static str)>
     if planned.is_empty() {
         return Err(EngineError::Other(errors.into_iter().next().unwrap_or_else(|| "no transition could be applied to the selection".into())));
     }
+    let q = s.active_sequence().ok_or(EngineError::NoSequence)?;
+    let sample = crate::commands::transition_grid(s, settings, q, TrackKind::Audio).map(|grid| grid.frame_duration());
     let ids = s.edit_sequence(label, |q, ctx, _| {
         let mut ids = Vec::new();
         let frame = q.settings.frame_rate.sane().frame_duration();
         for (track, mut tr) in planned {
+            let least = sample.filter(|_| q.track(track).is_some_and(|t| t.kind == TrackKind::Audio)).unwrap_or(frame);
             // planned against the unchanged sequence: size it again beside the ones added before it,
             // so two on a short clip share it
             if let Some(on) = q.track(track) {
-                tr = edit::transitions::fit(on, &tr, frame);
+                tr = edit::transitions::fit(on, &tr, least);
             }
-            if tr.duration < frame {
-                errors.push("no room for a transition at this cut: the clip(s) around it are shorter than a frame".into());
+            if tr.duration < least {
+                errors.push(crate::commands::no_room(least < frame).into());
                 continue;
             }
             match edit::add_transition(q, track, tr, ctx) {

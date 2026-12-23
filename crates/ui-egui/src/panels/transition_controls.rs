@@ -36,7 +36,7 @@ use craft::ui::style::TypeRole;
 use egui::Rect;
 use filmcraft_edit::transitions::{self as trn, Alignment};
 use filmcraft_project::{EffectKind, ParamValue, Transition, TransitionId};
-use filmcraft_time::Tick;
+use filmcraft_time::{FrameRate, Tick, TimeDisplay};
 use serde_json::json;
 
 use crate::FilmcraftApp;
@@ -47,16 +47,64 @@ const MIN_LANE_W: f32 = 60.0;
 const RULER_H: f32 = 24.0;
 const BAR_H: f32 = 18.0;
 
-/// The selected transition, when it still exists, with its alignment and how many frames it may
-/// last at most (the clips it joins).
-fn lookup(app: &FilmcraftApp, id: TransitionId) -> Option<(Transition, Alignment, i64)> {
+/// How a transition's length is counted and shown: in frames of the sequence, or, for sound while audio is edited
+/// between frames, in audio samples.
+#[derive(Clone, Copy)]
+struct Length {
+    unit: FrameRate,
+    samples: bool,
+    format: TimeFormat,
+}
+
+impl Length {
+    fn of(app: &FilmcraftApp, id: TransitionId) -> Option<Self> {
+        let seq = app.session.active_sequence()?;
+        let track = seq.all_tracks().find(|tr| tr.transitions.iter().any(|x| x.id == id))?;
+        let rate = seq.settings.frame_rate.sane();
+        let format = TimeFormat::timecode(rate).drop_frame(seq.settings.drop_frame);
+        Some(match super::timeline::audio_grid(app, seq, track.id) {
+            Some(unit) => {
+                let mut format = TimeFormat::timecode(unit).display(TimeDisplay::AudioSamples);
+                format.sample_rate = craft::timeline::SampleRate::new(seq.settings.sample_rate);
+                Self { unit, samples: true, format }
+            }
+            None => Self { unit: rate, samples: false, format },
+        })
+    }
+
+    /// How many units of this length the room `room` holds, at least one.
+    fn most(self, room: Tick) -> i64 {
+        self.unit.frame_at(room).max(1)
+    }
+
+    /// Frames (or samples) a point of a drag on the number moves: samples go by the millisecond, the arrow keys by one.
+    fn drag_step(self) -> u32 {
+        if self.samples { u32::try_from(self.unit.num / 1000).unwrap_or(1) } else { 1 }
+    }
+
+    /// The request that gives transition `id` the length `t`.
+    fn set(self, id: TransitionId, t: Tick) -> serde_json::Value {
+        if self.samples { json!({"transition": id.0, "duration": t.0}) } else { json!({"transition": id.0, "frames": self.unit.frame_at(t)}) }
+    }
+
+    fn field<'a>(self, value: &'a mut Tick, room: Tick) -> TimecodeField<'a> {
+        TimecodeField::new(tl!("Duration"), Bind::bound(value), self.format)
+            .min(self.unit.tick_of(1))
+            .max(self.unit.tick_of(self.most(room)))
+            .drag_step(self.drag_step())
+    }
+}
+
+/// The selected transition, when it still exists, with its alignment and how long it may last at
+/// most (the clips it joins).
+fn lookup(app: &FilmcraftApp, id: TransitionId) -> Option<(Transition, Alignment, Tick)> {
     let seq = app.session.active_sequence()?;
     let rate = seq.settings.frame_rate.sane();
     seq.all_tracks().find_map(|tr| {
         let x = tr.transitions.iter().find(|x| x.id == id)?;
         let (lo, cut, hi) = trn::bounds(tr, x)?;
-        let max = rate.frame_at(hi - lo).max(1);
-        Some((x.clone(), trn::alignment(x, cut, rate.frame_duration()), max))
+        let sample = super::timeline::audio_grid(app, seq, tr.id).map(|g| g.frame_duration());
+        Some((x.clone(), trn::alignment_between(x, cut, rate.frame_duration(), sample), hi - lo))
     })
 }
 /// The first selected transition that still exists.
@@ -198,9 +246,9 @@ fn fields(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId, key: &'st
         ParamValue::{Bool, Choice},
         vtransition::{STRETCH_CUSTOM, cube_field, plateau_lift, plateau_step_field, repeated_roll},
     };
-    let Some((x, align, max_frames)) = lookup(app, id) else { return };
+    let Some((x, align, room)) = lookup(app, id) else { return };
+    let Some(length) = Length::of(app, id) else { return };
     let Some(seq) = app.session.active_sequence() else { return };
-    let (rate, drop_frame) = (seq.settings.frame_rate.sane(), seq.settings.drop_frame);
     let center = [f64::from(seq.settings.width) * 0.5, f64::from(seq.settings.height) * 0.5];
     let radial = x.effect.effect == "radial_wipe";
     let iris = radial && matches!(x.effect.param("style").map(|p| &p.value), Some(Choice(1)));
@@ -210,19 +258,11 @@ fn fields(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId, key: &'st
         // Each control starts at the value column; the alignment menu and the check box are as wide as their content.
         Field::new(tl!("Duration")).show(ui, |ui, _| {
             let mut duration = x.duration;
-            let format = TimeFormat::timecode(rate).drop_frame(drop_frame);
             // A boxed field as wide as its timecode, as production's.
-            let shown = TimecodeField::new(tl!("Duration"), Bind::bound(&mut duration), format)
-                .sizing(Sizing::Content)
-                .min(rate.tick_of(1))
-                .max(rate.tick_of(max_frames))
-                .automation_key(format!("{key}.duration"))
-                .show(ui);
+            let shown = length.field(&mut duration, room).sizing(Sizing::Content).automation_key(format!("{key}.duration")).show(ui);
             for event in &shown.edit.events {
-                let frames = rate.frame_at(event.value().copied().unwrap_or(x.duration));
-                if let Err(error) =
-                    crate::value_edit::run(app, event, "sequence.setTransition", json!({"transition": id.0, "frames": frames}), &format!("transition:{}", id.0))
-                {
+                let params = length.set(id, event.value().copied().unwrap_or(x.duration));
+                if let Err(error) = crate::value_edit::run(app, event, "sequence.setTransition", params, &format!("transition:{}", id.0)) {
                     app.ui.status = error;
                 }
             }
@@ -373,6 +413,7 @@ fn timeline(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, id: Transitio
     let Some(track) = seq.all_tracks().find(|tr| tr.transitions.iter().any(|x| x.id == id)) else { return };
     let Some(x) = track.transitions.iter().find(|x| x.id == id) else { return };
     let Some((lo, cut, hi)) = trn::bounds(track, x) else { return };
+    let grid = super::timeline::audio_grid(app, seq, track.id);
     let rate = seq.settings.frame_rate.sane();
     let format = TimeFormat::timecode(rate).drop_frame(seq.settings.drop_frame).display(seq.settings.display);
     let half = x.duration.max(rate.frame_duration()).max(Tick(1)).mul_ratio(3, 2);
@@ -386,8 +427,12 @@ fn timeline(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, id: Transitio
         if x.effect.def().is_some_and(|d| d.kind == filmcraft_project::EffectKind::AudioTransition) { TransitionKind::Audio } else { TransitionKind::Video };
     let name = x.effect.def().map_or(x.effect.effect.as_str(), |d| d.name);
     let (left, right) = (x.from, x.to);
+    // a roll that takes a picture along goes by its frames, also under sound edited between them
+    let mut roll_grid = None;
     let roll = match (left, right) {
         (Some(a), Some(b)) => {
+            let limits = filmcraft_engine::rolls::RollLimits::new(seq, app.session.state.linked_selection);
+            roll_grid = limits.picture_cut(&limits.cuts(a, b)).map(|_| seq.settings.frame_rate);
             // the roll stays within the clips the transition joins, so their reach bounds the probe
             let low = filmcraft_engine::commands::roll_delta(&app.session, a, b, lo - cut).unwrap_or(Tick::ZERO);
             let high = filmcraft_engine::commands::roll_delta(&app.session, a, b, hi - cut).unwrap_or(Tick::ZERO);
@@ -401,6 +446,7 @@ fn timeline(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, id: Transitio
         .kind(kind)
         .reach(TimeRange::from_bounds(lo, hi))
         .roll(roll)
+        .roll_grid(roll_grid)
         .ends(ends);
     let a = left.and_then(|id| track.item(id)).map(|item| clip_info(track.id.0, item));
     let b = right.and_then(|id| track.item(id)).map(|item| clip_info(track.id.0, item));
@@ -428,6 +474,7 @@ fn timeline(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, id: Transitio
                     let lane = TransitionLane::new(tl!("Transition"), &info, a.as_ref(), b.as_ref())
                         .fill(ClipFill::Neutral)
                         .face(TransitionFace::Outlined)
+                        .grid(grid)
                         .automation_key("effectControls.transition.timeline")
                         .show(ui);
                     (ruler, lane)
@@ -470,50 +517,49 @@ fn timeline(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, id: Transitio
 
 /// Double-click a transition in the Timeline: Set Transition Duration.
 pub fn open_duration(app: &mut FilmcraftApp, ctx: &egui::Context, id: TransitionId) {
-    let Some((x, _, max_frames)) = lookup(app, id) else { return };
-    let Some(seq) = app.session.active_sequence() else { return };
-    let rate = seq.settings.frame_rate.sane();
-    let format = TimeFormat::timecode(rate).drop_frame(seq.settings.drop_frame);
-    let frames = rate.frame_at(x.duration).max(1);
+    let Some((x, _, room)) = lookup(app, id) else { return };
+    let Some(length) = Length::of(app, id) else { return };
+    let frames = length.unit.frame_at(x.duration).max(1);
     if let Err(error) = app.session.execute("timeline.select", json!({"transitions": [id.0]})) {
         app.ui.status = error.to_string();
     }
     let fields = DialogFields::from_pairs([("value", frames)]);
     let form = HostedParamDialog::command(ctx, "transitionDuration", fields, move |fields| {
         let row = Param::custom("value", tl!("Duration"), move |ui, fields, cx| {
-            let frames = fields.int("value").unwrap_or(1).clamp(1, max_frames);
-            let mut time = rate.tick_of(frames);
-            let mut field = TimecodeField::new(tl!("Duration"), Bind::bound(&mut time), format).min(rate.tick_of(1)).max(rate.tick_of(max_frames));
+            let frames = fields.int("value").unwrap_or(1).clamp(1, length.most(room));
+            let mut time = length.unit.tick_of(frames);
+            let mut field = length.field(&mut time, room);
             if let Some(key) = cx.part_key("value") {
                 field = field.automation_key(key);
             }
             let shown = field.show(ui);
-            fields.set("value", rate.frame_at(time).clamp(1, max_frames));
+            fields.set("value", length.unit.frame_at(time).clamp(1, length.most(room)));
             shown.response().clone()
         });
         ParamDialog::command("transitionDuration", tl!("Set Transition Duration"), vec![row]).values(Bind::bound(fields))
     });
-    if let Err(error) = crate::panels::command_forms::open(app, ctx, form, Box::new(DurationOwner { id })) {
+    if let Err(error) = crate::panels::command_forms::open(app, ctx, form, Box::new(DurationOwner { id, length })) {
         app.ui.status = error;
     }
 }
 
 struct DurationOwner {
     id: TransitionId,
+    /// What the number in the form counts, as it was when the form opened.
+    length: Length,
 }
 
 impl crate::panels::command_forms::FormOwner for DurationOwner {
     fn accept(&mut self, app: &mut FilmcraftApp, _: &egui::Context, result: &ParamResult) -> crate::panels::command_forms::Accepted {
         use crate::panels::command_forms::Accepted;
-        let Some((transition, _, max_frames)) = lookup(app, self.id) else { return Accepted::Close };
-        let Some(seq) = app.session.active_sequence() else { return Accepted::Close };
-        let rate = seq.settings.frame_rate.sane();
+        let Some((transition, _, room)) = lookup(app, self.id) else { return Accepted::Close };
+        let length = self.length;
         let Some(frames) = result.fields.int("value") else { return Accepted::Refused(tl!("Invalid duration").to_string()) };
-        let frames = frames.clamp(1, max_frames);
-        if frames == rate.frame_at(transition.duration) {
+        let frames = frames.clamp(1, length.most(room));
+        if frames == length.unit.frame_at(transition.duration) {
             return Accepted::Close;
         }
-        match app.session.execute("sequence.setTransition", json!({"transition": self.id.0, "frames": frames})) {
+        match app.session.execute("sequence.setTransition", length.set(self.id, length.unit.tick_of(frames))) {
             Ok(_) => Accepted::Close,
             Err(error) => Accepted::Refused(error.to_string()),
         }
