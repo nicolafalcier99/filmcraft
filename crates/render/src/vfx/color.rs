@@ -222,7 +222,7 @@ pub fn ultra_key(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     let sluma = pf("spill_luma", fv(e, "spill_luma", cx)) / 100.0;
     let (cc_s, cc_h, cc_l) = (fv(e, "cc_saturation", cx) / 100.0, fv(e, "cc_hue", cx) / 360.0, fv(e, "cc_luminance", cx) / 100.0);
     let cc = (cc_s - 1.0).abs() > 1e-4 || cc_h.abs() > 1e-6 || (cc_l - 1.0).abs() > 1e-4;
-    let near = if spill > 0.0 { NearRemoved::new(img, &alpha) } else { None };
+    let near = if spill > 0.0 { NearRemoved::new(img, &alpha, cx.after_key) } else { None };
     let w = img.w.max(1);
     img.px.par_chunks_mut(w * 4).zip(alpha.par_chunks(w)).enumerate().for_each(|(y, (row, matte))| {
         for (x, (p, &a)) in row.as_chunks_mut::<4>().0.iter_mut().zip(matte).enumerate() {
@@ -240,7 +240,7 @@ pub fn ultra_key(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
                 continue;
             }
             // spill goes only where the key took part of a pixel away, before Contrast or after it,
-            // next to what it removed: not at all where the pixel was opaque all along, fully from
+            // next to what it or a key before it removed: not at all where the pixel was opaque all along, fully from
             // 2 % removed, as the fringe of a screen is green long before the matte takes much of it
             let least = thinned.as_ref().and_then(|t| t.get(y * w + x)).map_or(a, |t| t.min(a));
             let weight = match &near {
@@ -304,9 +304,10 @@ impl NearRemoved {
     /// than an eighth.
     const REACH: f32 = 1.0 / 12.0;
 
-    /// From the matte of `img`; `None` when the key removed nothing. A pixel counts as removed
-    /// when less than an eighth of it stays; the source's own transparency does not count.
-    fn new(img: &Image, matte: &[f32]) -> Option<Self> {
+    /// From the matte of `img`; `None` when nothing was removed. A pixel counts as removed
+    /// when less than an eighth of it stays. One that was transparent before counts only `after_key`, when a
+    /// key before this one can have removed it; the source's own transparency does not count otherwise.
+    fn new(img: &Image, matte: &[f32], after_key: bool) -> Option<Self> {
         let long = img.w.max(img.h);
         let cell = (long as f32 / Self::CELLS as f32).round().max(1.0) as usize;
         let (w, h) = (img.w.div_ceil(cell), img.h.div_ceil(cell));
@@ -319,6 +320,8 @@ impl NearRemoved {
                         let i = y * img.w + x;
                         if img.px[i * 4 + 3] > 1e-6 {
                             sum += (1.0 - 8.0 * matte[i]).max(0.0);
+                        } else if after_key {
+                            sum += 1.0;
                         }
                         n += 1;
                     }

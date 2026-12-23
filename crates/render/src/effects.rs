@@ -40,6 +40,9 @@ pub struct FxCtx<'a> {
     /// The sequence's working colour space: Color Grading grades HDR (PQ / HLG) working spaces in their
     /// own signal, normalised to HDR White ([`filmcraft_color::GradeSpace`]).
     pub working: filmcraft_color::WorkingSpace,
+    /// A key that is on stands before the effect on the same clip or adjustment layer: what is transparent
+    /// may be what that key removed.
+    pub after_key: bool,
 }
 
 pub(crate) fn f(e: &EffectInstance, id: &str, cx: &FxCtx) -> f32 {
@@ -1022,6 +1025,7 @@ mod tests {
             frame_rate: 24.0,
             speed: 1.0,
             working: filmcraft_color::WorkingSpace::Rec709,
+            after_key: false,
         }
     }
 
@@ -1892,6 +1896,7 @@ mod lumetri_cpu_parity_tests {
             frame_rate: 24.0,
             speed: 1.0,
             working: filmcraft_color::WorkingSpace::Rec709,
+            after_key: false,
         };
 
         for (name, params) in cases {
@@ -1934,6 +1939,7 @@ mod lumetri_cpu_parity_tests {
             frame_rate: 24.0,
             speed: 1.0,
             working: filmcraft_color::WorkingSpace::Rec709,
+            after_key: false,
         };
         let render = |roundness: f64| {
             let e = effect(&[

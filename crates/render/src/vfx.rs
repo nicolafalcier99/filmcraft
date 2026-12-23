@@ -144,13 +144,14 @@ impl FxEnv for ItemEnv<'_> {
             frame_rate: self.seq.settings.frame_rate.as_f64(),
             speed: self.item.effect_speed(),
             working: self.seq.settings.color.working,
+            after_key: false,
         };
         for e in &self.item.effects {
             if std::ptr::eq(e, upto) {
                 break;
             }
             if e.def().is_some_and(|d| !d.intrinsic) && !filmcraft_project::graphic::is_layer(e) && !is_temporal(&e.effect) {
-                crate::mask::apply_effect(&mut img, e, &cx);
+                crate::mask::apply_effect(&mut img, e, &FxCtx { after_key: crate::after_key(self.item, e), ..cx });
             }
         }
         Some(img)

@@ -21,6 +21,7 @@ fn cx() -> FxCtx<'static> {
         frame_rate: 24.0,
         speed: 1.0,
         working: filmcraft_color::WorkingSpace::Rec709,
+        after_key: false,
     }
 }
 

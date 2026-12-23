@@ -23,6 +23,7 @@ fn cx(working: WorkingSpace) -> FxCtx<'static> {
         frame_rate: 24.0,
         speed: 1.0,
         working,
+        after_key: false,
     }
 }
 

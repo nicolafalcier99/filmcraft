@@ -47,14 +47,7 @@ fn render_top(picture: &dyn Fn(usize, usize) -> ([f32; 3], f32), effect: (&str, 
 }
 
 fn render_tracks(picture: &dyn Fn(usize, usize) -> ([f32; 3], f32), effect: Option<(&str, &[(&str, ParamValue)])>, tracks: std::ops::Range<usize>) -> Image {
-    let px = (0..W * H)
-        .flat_map(|i| {
-            let (c, a) = picture(i % W, i / W);
-            let c = c.map(|v| srgb_to_linear(v) * a);
-            [c[0], c[1], c[2], a]
-        })
-        .collect();
-    let s = stack(VideoFrame::rgba_f32(W as u32, H as u32, px), tracks, None, &|track, item| {
+    let s = stack(float_frame(picture), tracks, None, &|track, item| {
         if let (1, Some((id, params))) = (track, effect) {
             item.effects.push(with_params(id, params));
         }
@@ -507,6 +500,83 @@ fn ultra_key_does_not_take_a_clips_own_transparency_for_removed_screen() {
     assert!(d <= 1.0, "nothing was removed, yet the disc changed by {d} steps");
 }
 
+/// Color Key that takes the whole screen of [`green_screen`] away and leaves most of its soft edge.
+fn screen_gone() -> filmcraft_project::EffectInstance {
+    with_params("color_key", &[("color", colour(SCREEN)), ("tolerance", fl(80.0)), ("feather", fl(0.0))])
+}
+
+/// Ultra Key at its default setting, showing the colours it leaves.
+fn ultra_colours() -> filmcraft_project::EffectInstance {
+    with_params("ultra_key", &[("key_color", colour(SCREEN)), ("output", ParamValue::Choice(2))])
+}
+
+/// `picture` as a frame of float pixels.
+fn float_frame(picture: &dyn Fn(usize, usize) -> ([f32; 3], f32)) -> VideoFrame {
+    let px = (0..W * H).flat_map(|i| {
+        let (c, a) = picture(i % W, i / W);
+        let c = c.map(|v| srgb_to_linear(v) * a);
+        [c[0], c[1], c[2], a]
+    });
+    VideoFrame::rgba_f32(W as u32, H as u32, px.collect())
+}
+
+/// Frame 13 of [`green_screen`] with `effects`, on the clip or on an adjustment layer over it.
+fn screen_with(effects: &[filmcraft_project::EffectInstance], adjustment: bool) -> Image {
+    let rate = FrameRate::FPS_24;
+    let mut s = stack(float_frame(&|x, y| (green_screen(x, y), 1.0)), 0..1, None, &|_, item| {
+        if !adjustment {
+            item.effects.extend(effects.iter().cloned());
+        }
+    });
+    if adjustment {
+        let kind = ItemKind::AdjustmentLayer { width: W as u32, height: H as u32, rate, duration: rate.tick_of(48) };
+        let layer = s.p.add_item("Adjustment Layer", Label::Lavender, kind, None);
+        let mut item = s.p.make_track_item(layer, TrackKind::Video, Tick::ZERO, TimeRange::new(Tick::ZERO, rate.tick_of(48)), rate).unwrap();
+        item.effects.extend(effects.iter().cloned());
+        s.p.sequence_mut(s.seq).unwrap().video_tracks[1].items.push(item);
+    }
+    render_sequence(&s.p, s.seq, rate.tick_of(13), RenderOptions::default(), &s.map)
+}
+
+#[test]
+fn ultra_key_suppresses_spill_beside_screen_an_earlier_key_removed() {
+    let alone = screen_with(&[ultra_colours()], false);
+    let held = with_params("posterize_time", &[("rate", fl(12.0))]);
+    let between = with_params("invert", &[("blend", fl(100.0))]);
+    for (what, effects, adjustment) in [
+        ("on the clip", vec![screen_gone(), ultra_colours()], false),
+        ("with an effect between them", vec![screen_gone(), between, ultra_colours()], false),
+        ("in a held picture", vec![screen_gone(), ultra_colours(), held], false),
+        ("on an adjustment layer", vec![screen_gone(), ultra_colours()], true),
+    ] {
+        let pair = screen_with(&effects, adjustment);
+        assert!((0..80).all(|x| pair.get(x, 90)[3] == 0.0), "{what}: the screen is still there");
+        let straight = |img: &Image, x: usize, y: usize| Image::unpremul(img.get(x, y));
+        let mut fringe = 0;
+        for (x, y) in (84..104).flat_map(|x| (0..H).map(move |y| (x, y))) {
+            if pair.get(x, y)[3] < 0.5 {
+                continue;
+            }
+            let of = |c: [f32; 3]| green([c[0], c[1], c[2], 1.0]);
+            let (was, want, is) = (of(green_screen(x, y).map(srgb_to_linear)), of(straight(&alone, x, y)), of(straight(&pair, x, y)));
+            fringe += usize::from(was - want > 5.0);
+            assert!((is - want).abs() < 0.5, "{what}: {x}, {y}: {is} steps of green of {was}, {want} with Ultra Key alone");
+        }
+        assert!(fringe > 50, "{what}: only {fringe} pixels of the edge have a fringe to lose");
+    }
+}
+
+#[test]
+fn a_key_that_is_off_or_comes_later_does_not_make_transparency_removed_screen() {
+    let one = render_with_alpha(&disc, None);
+    let off = filmcraft_project::EffectInstance { enabled: false, ..screen_gone() };
+    for (what, effects) in [("off", [off, ultra_colours()]), ("later", [ultra_colours(), idle_key()])] {
+        let s = stack(float_frame(&disc), 1..2, None, &|_, item| item.effects.extend(effects.iter().cloned()));
+        let d = worst(&one, &render_sequence(&s.p, s.seq, Tick::ZERO, RenderOptions::default(), &s.map), |_, _| true);
+        assert!(d <= 1.0, "{what}: nothing was removed before Ultra Key, yet the disc changed by {d} steps");
+    }
+}
+
 /// Ultra Key at its default setting on a picture of `w`×`h` pixels that shows a `scale` of its clip's:
 /// the source colours, the matte, and the colour each pixel keeps.
 fn keyed_alone(w: usize, h: usize, scale: f32, picture: &(dyn Fn(usize, usize) -> [f32; 3] + Sync)) -> (Image, Image, Image) {
@@ -532,6 +602,7 @@ fn keyed_alone(w: usize, h: usize, scale: f32, picture: &(dyn Fn(usize, usize) -
             frame_rate: 24.0,
             speed: 1.0,
             working: filmcraft_color::WorkingSpace::Rec709,
+            after_key: false,
         };
         effects::apply(&mut img, &e, &cx);
         img

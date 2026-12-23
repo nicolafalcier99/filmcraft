@@ -391,9 +391,11 @@ fn adjustment_layer(project: &Project, seq: &Sequence, item: &TrackItem, t: Tick
         frame_rate: seq.settings.frame_rate.as_f64(),
         speed: item.effect_speed(),
         working: seq.settings.color.working,
+        after_key: false,
     };
     let ss = &seq.settings;
     for e in item.effects.iter().filter(|e| e.def().is_some_and(|d| !d.intrinsic)) {
+        let cx = effects::FxCtx { after_key: after_key(item, e), ..cx };
         // no `env` here: a burn-in's Feet + Frames / Frames format comes as the sequence time in
         // the `timecode` string
         match vfx::film_time_format(e) {
@@ -617,6 +619,11 @@ pub(crate) fn is_keyer(e: &filmcraft_project::EffectInstance) -> bool {
     e.enabled && matches!(e.effect.as_str(), "color_key" | "luma_key" | "ultra_key")
 }
 
+/// Whether a key that is on stands before `e`, an effect of `item` ([`effects::FxCtx::after_key`]).
+pub(crate) fn after_key(item: &TrackItem, e: &filmcraft_project::EffectInstance) -> bool {
+    standard_effects(item).take_while(|other| !std::ptr::eq(*other, e)).any(is_keyer)
+}
+
 /// Whether a placement matrix leaves the layer exactly where it is.
 fn identity_placement(m: &Affine) -> bool {
     (m.a - 1.0).abs() < 1e-9 && (m.d - 1.0).abs() < 1e-9 && m.b == 0.0 && m.c == 0.0 && m.e.abs() < 1e-9 && m.f.abs() < 1e-9
@@ -735,6 +742,7 @@ pub(crate) fn item_layer_ex(
             frame_rate: seq.settings.frame_rate.as_f64(),
             speed: item.effect_speed(),
             working: seq.settings.color.working,
+            after_key: after_key(item, e),
         };
         mask::apply_effect(img, e, &cx);
     };

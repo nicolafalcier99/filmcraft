@@ -680,6 +680,7 @@ fn shutter_load(project: &Project, it: &TrackItem, e: &filmcraft_project::Effect
             frame_rate: seq.settings.frame_rate.as_f64(),
             speed: it.effect_speed(),
             working: seq.settings.color.working,
+            after_key: false,
         };
         match e.effect.as_str() {
             "move" => {
