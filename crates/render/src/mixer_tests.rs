@@ -1300,6 +1300,25 @@ fn bypassed_ducking_changes_nothing() {
     assert_eq!(left(&r, 3.0)[at(2.5)], full);
 }
 
+/// The voice of [`voice`] on the right channel only.
+fn right_voice(i: i64, c: usize) -> f32 {
+    if c == 1 { voice(i, c) } else { 0.0 }
+}
+
+/// A channel the track's input map leaves out is not heard, so it does not turn the music down.
+#[test]
+fn ducking_hears_only_what_the_input_map_of_the_voice_track_takes() {
+    let full = full_level();
+    let mut r = Rig::new(&[right_voice, dc]);
+    own_ids(&mut r, 2_400_000);
+    r.track(0).volume_db = -96.0;
+    let voice_id = r.track(0).id;
+    r.track(1).effects.push(ducking(&[voice_id]));
+    assert!(left(&r, 3.0)[at(2.5)] < 0.6 * full, "control: the right channel is heard and ducks");
+    r.track(0).mixer.input_map = filmcraft_project::InputMap::Left;
+    assert!(left(&r, 3.0).iter().all(|&s| s == full), "input Left takes the silent side: full level");
+}
+
 #[test]
 fn ducking_ignores_a_muted_track_a_missing_track_and_itself() {
     let full = full_level();
