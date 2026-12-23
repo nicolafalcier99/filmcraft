@@ -497,3 +497,129 @@ fn a_short_typed_duration_is_read_in_samples() {
     }
     assert_eq!(length(&d), sample(700), "typed in Set Transition Duration");
 }
+
+/// Points on the timeline that a drag stops short of the time it should snap to: 240 samples at 48 kHz.
+const SHORT: f64 = 3.0;
+
+impl Driver {
+    /// The demo with snapping on, at `fps` and `sample_rate`, Effect Controls open and the switch as given.
+    fn snapping(fps: f64, sample_rate: u32, between: bool) -> Self {
+        let mut d = Self::demo();
+        d.exec("sequence.settings", json!({"fps": fps, "sampleRate": sample_rate}));
+        d.exec("sequence.snap", json!({"on": true}));
+        d.ok("ui.panel.show", json!({"panel": "EffectControls"}));
+        d.exec(COMMAND, json!({"on": between}));
+        d
+    }
+
+    fn transition(&self, id: u64) -> filmcraft_project::Transition {
+        let seq = self.harness.state().session.active_sequence().expect("sequence");
+        seq.audio_tracks.iter().flat_map(|t| &t.transitions).find(|x| x.id.0 == id).expect("the audio transition").clone()
+    }
+
+    /// The first frame from `t` on that is not on an audio sample, when the rates have one (and `t`'s frame otherwise).
+    fn frame_off_the_samples(&self, t: Tick) -> Tick {
+        let rate = self.harness.state().session.sequence_rate();
+        let first = rate.frame_at(t);
+        let found = (first..first + 8).map(|n| rate.tick_of(n)).find(|t| !self.on_grids(*t).1);
+        found.expect("a frame between two samples")
+    }
+
+    /// Drags the start (or the end) of the transition `id` so the pointer stops `SHORT` points away from `target`, on
+    /// the side given by `short`: -1.0 before it, 1.0 after it.
+    fn drag_edge(&mut self, id: u64, end: bool, target: Tick, short: f64) {
+        let x = self.transition(id);
+        let edge = if end { x.end() } else { x.start };
+        // zoomed in, with the dragged edge and its target in view
+        let scroll = (edge.min(target) - Tick::from_seconds_f64(0.5)).max(Tick::ZERO);
+        self.ok("ui.set", json!({"timeline": {"pps": PPS, "scroll": scroll.seconds()}}));
+        self.frames(3);
+        let r = self.element_rect(&format!("timeline.transition.{id}")).expect("the transition on the Timeline");
+        let grab = if end { r[0] + r[2] - 2.0 } else { r[0] + 2.0 };
+        let from = pos2(grab as f32, (r[1] + r[3] * 0.5) as f32);
+        let by = (target - edge).seconds() * PPS + short * SHORT;
+        pointer_drag(self, from, from + egui::vec2(by as f32, 0.0), 12);
+        self.frames(2);
+    }
+}
+
+/// A dragged audio transition snaps to the playhead, a picture cut and a marker with Edit Audio Between Frames on as it
+/// does with it off, also where a frame is not a whole number of samples (29.97 and 59.94 fps, 44.1 kHz).
+#[test]
+fn a_dragged_audio_transition_snaps_to_frame_times_between_two_samples() {
+    let mut missed = Vec::new();
+    for (fps, sample_rate) in [(30000.0 / 1001.0, 48_000), (60000.0 / 1001.0, 48_000), (30000.0 / 1001.0, 44_100)] {
+        for between in [true, false] {
+            let mut d = Driver::snapping(fps, sample_rate, false);
+            let (music, ..) = d.clips();
+            let rate = d.harness.state().session.sequence_rate();
+            // as in a sequence cut at this rate from the start: the music ends on a frame, and the fade is made in frames
+            let end = rate.tick_of(rate.frame_at(d.span(music).1));
+            d.exec("timeline.trim", json!({"clip": music, "edge": "out", "mode": "regular", "delta": (end - d.span(music).1).0}));
+            assert_eq!(d.span(music).1, end, "premise: the music ends on a frame");
+            let before = |seconds: f64| end - Tick::from_seconds_f64(seconds);
+            let cut = d.frame_off_the_samples(before(0.5));
+            let marker = d.frame_off_the_samples(before(0.25));
+            d.exec("timeline.razor", json!({"time": cut.0, "track": "V1"}));
+            d.exec("markers.add", json!({"time": marker.0}));
+            let id = d.exec("sequence.applyAudioTransition", json!({"clip": music, "edge": "out"}))["transition"].as_u64().expect("transition");
+            d.exec(COMMAND, json!({"on": between}));
+            let first = rate.frame_at(before(0.85));
+            let playhead = (first..first + 5).map(|n| ("playhead", rate.tick_of(n)));
+            for (what, target) in playhead.chain([("picture cut", cut), ("marker", marker)]) {
+                if what == "playhead" {
+                    d.harness.state_mut().session.set_playhead(target);
+                }
+                d.drag_edge(id, false, target, 1.0);
+                let start = d.transition(id).start;
+                if start != target {
+                    let off = (start - target).seconds() * f64::from(sample_rate);
+                    missed.push(format!("{fps:.2} fps, {sample_rate} Hz, switch {between}: {what} {target:?}, {off:.0} samples off"));
+                }
+            }
+        }
+    }
+    assert!(missed.is_empty(), "{} drags did not snap:\n{}", missed.len(), missed.join("\n"));
+}
+
+/// An audio transition edge snapped onto a cut between two samples stays there: it reads Start at Cut or End at Cut,
+/// Duration shows it and takes it, and a new duration leaves that edge on the cut.
+#[test]
+fn a_transition_edge_snapped_between_two_samples_stays_through_duration_changes() {
+    use filmcraft_project::TransitionAlign;
+    for (end_edge, short, align) in [(false, -1.0, TransitionAlign::StartAtCut), (true, 1.0, TransitionAlign::EndAtCut)] {
+        let mut d = Driver::snapping(30000.0 / 1001.0, 48_000, true);
+        let (music, ..) = d.clips();
+        let cut = d.frame_off_the_samples(d.span(music).1 - Tick::from_seconds_f64(0.8));
+        d.exec("timeline.razor", json!({"time": cut.0, "clip": music}));
+        assert_eq!(d.span(music).1, cut, "premise: the music is cut between two samples");
+        d.harness.state_mut().session.set_playhead(Tick::ZERO);
+        let id = d.exec("sequence.applyAudioTransition", json!({"clip": music, "edge": "out"}))["transition"].as_u64().expect("transition");
+        let edge = |d: &Driver| {
+            let x = d.transition(id);
+            if end_edge { x.end() } else { x.start }
+        };
+        d.drag_edge(id, end_edge, cut, short);
+        assert_eq!(edge(&d), cut, "the engine keeps the snapped time");
+        assert_eq!(d.transition(id).align, align);
+        d.exec("timeline.select", json!({"transitions": [id]}));
+        d.frames(3);
+        let field = "effectControls.transition.duration";
+        let held = d.transition(id);
+        let text = d.find_element(field).expect("the Duration field")["value"].as_str().unwrap_or("").to_owned();
+        let shown: i64 = text.split(':').next_back().and_then(|s| s.parse().ok()).expect("samples");
+        let samples = held.duration.seconds() * 48_000.0;
+        assert!(samples < 48_000.0 && (shown as f64 - samples).abs() < 1.0, "Duration shows the length: {text}, {samples} samples");
+        d.click(field);
+        d.ok("ui.key", json!({"key": "Enter"}));
+        d.frames(3);
+        assert_eq!((d.transition(id).start, d.transition(id).duration), (held.start, held.duration), "taking the shown number changes nothing");
+        d.click(field);
+        d.ok("ui.type", json!({"text": "+480"}));
+        d.ok("ui.key", json!({"key": "Enter"}));
+        d.frames(3);
+        let more = d.transition(id).duration;
+        assert!(((more - held.duration).seconds() * 48_000.0 - 480.0).abs() < 1.0, "480 samples longer: {held:?} → {more:?}");
+        assert_eq!((edge(&d), d.transition(id).align), (cut, align), "the edge stays on the cut");
+    }
+}
