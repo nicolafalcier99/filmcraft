@@ -1,5 +1,5 @@
 //! Effects dragged from the Effects panel onto the Timeline: a drop on one of the selected clips
-//! applies to the whole selection and keeps it; a drop on a clip outside it applies to that clip.
+//! applies to the whole selection and keeps it; a drop on a clip outside it applies to that clip. Locked tracks take none.
 
 use crate::support::{Drive, Launch, driver};
 use filmcraft_project::ClipId;
@@ -85,4 +85,62 @@ fn an_effect_dropped_on_a_locked_clip_changes_nothing() {
     d.exec("timeline.setTrack", json!({"track": "V1", "locked": false}));
     d.drop_on("gaussian_blur", clip);
     assert_eq!(d.count(clip, "gaussian_blur"), 1, "the unlocked clip takes the effect");
+}
+
+/// The first picture on V1 with sound linked to it, that sound, and its track ("A1").
+fn linked_pair(d: &mut Driver) -> (u64, u64, String) {
+    let seq = d.app().session.active_sequence().expect("a sequence");
+    let pairs = seq.video_tracks[0].items.iter().filter(|v| v.link.is_some()).find_map(|v| {
+        let sound = |t: &filmcraft_project::Track| t.items.iter().find(|a| a.link == v.link).map(|a| a.id.0);
+        seq.audio_tracks.iter().enumerate().find_map(|(k, t)| Some((v.id.0, sound(t)?, format!("A{}", k + 1))))
+    });
+    pairs.expect("V1 holds a picture with linked sound")
+}
+
+/// An audio effect dropped on a picture goes on its linked sound, so a locked picture track does not stop it: the sound
+/// is not locked.
+#[test]
+fn an_audio_effect_dropped_on_a_locked_picture_goes_on_its_unlocked_sound() {
+    let mut d = Driver::demo();
+    let (picture, sound, _) = linked_pair(&mut d);
+    d.ok("ui.panel.show", json!({"panel": "Effects"}));
+    d.ok("ui.set", json!({"effectsSearch": "Parametric Equalizer"}));
+    d.exec("timeline.setTrack", json!({"track": "V1", "locked": true}));
+    d.drop_on("parametric_eq", picture);
+    assert_eq!(d.count(sound, "parametric_eq"), 1, "the linked sound takes the effect");
+    assert_eq!(d.count(picture, "parametric_eq"), 0, "the locked picture stays as it is");
+}
+
+/// The other way round: the picture is open but its sound, the clip an audio effect would change, is locked.
+#[test]
+fn an_audio_effect_dropped_on_a_picture_with_locked_sound_changes_nothing() {
+    let mut d = Driver::demo();
+    let (picture, _, track) = linked_pair(&mut d);
+    d.ok("ui.panel.show", json!({"panel": "Effects"}));
+    d.ok("ui.set", json!({"effectsSearch": "Parametric Equalizer"}));
+    d.exec("timeline.setTrack", json!({"track": track, "locked": true}));
+    let (project, status) = (d.app().session.project.clone(), d.app().ui.status.clone());
+    d.drop_on("parametric_eq", picture);
+    assert!(*d.app().session.project == *project, "the drop changed the project");
+    assert_eq!(d.app().ui.status, status, "the Timeline takes no such drop, so nothing is tried and refused");
+}
+
+/// A selected picture whose sound can take the audio effect passes it to the whole selection, also with the pictures
+/// locked.
+#[test]
+fn an_audio_effect_dropped_on_a_selected_locked_picture_lands_on_the_selections_sound() {
+    let mut d = Driver::demo();
+    let seq = d.app().session.active_sequence().expect("a sequence");
+    let sound_of = |link| seq.audio_tracks.iter().flat_map(|t| &t.items).find(|a| a.link == Some(link)).map(|a| a.id.0);
+    let pairs: Vec<(u64, u64)> = seq.video_tracks[0].items.iter().filter_map(|v| Some((v.id.0, sound_of(v.link?)?))).collect();
+    let [(picture, sound), (_, other), ..] = pairs[..] else { panic!("V1 holds two pictures with linked sound: {pairs:?}") };
+    d.ok("ui.panel.show", json!({"panel": "Effects"}));
+    d.ok("ui.set", json!({"effectsSearch": "Parametric Equalizer"}));
+    d.exec("timeline.select", json!({"clips": [picture, other]}));
+    let selected = d.app().session.state.selection.clone();
+    d.exec("timeline.setTrack", json!({"track": "V1", "locked": true}));
+    d.drop_on("parametric_eq", picture);
+    assert_eq!(d.count(sound, "parametric_eq"), 1, "the sound of the picture under the pointer");
+    assert_eq!(d.count(other, "parametric_eq"), 1, "the other selected clip");
+    assert_eq!(d.app().session.state.selection, selected, "the selection stays");
 }

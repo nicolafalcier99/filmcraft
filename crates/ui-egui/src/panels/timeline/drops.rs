@@ -339,10 +339,8 @@ fn effect_preview(app: &FilmcraftApp, seq: &Sequence, spot: &Spot, effect: &str)
         let plan = transition_plan(app, seq, effect, &l, spot.at)?;
         return Some(DropPreview::span(l.track, plan.range, plan.cut, plan.label));
     }
-    // a locked track takes no effect or preset, as it takes no transition: no outline, no drop
-    if l.locked {
-        return None;
-    }
+    // nothing it can change is on an unlocked track: no outline and no drop, as for a transition
+    dropped_on(app, effect, l.clip)?;
     Some(DropPreview::outline(l.track, TimeRange::new(l.start, l.end - l.start)))
 }
 
@@ -613,11 +611,25 @@ fn apply_template(app: &mut FilmcraftApp, spot: &Spot, template: &str) {
     }
 }
 
+/// The clips an effect or preset dropped on `clip` goes on, and whether they are the whole selection: it is, when
+/// `clip` is one of the selected clips. `None` when the drop on `clip` itself could change nothing, so the rest of the
+/// selection is not changed in its place. An audio effect changes the linked sound of a picture, so the sound's track
+/// decides; a picture without one stands for itself, so the command can say what is missing.
+fn dropped_on(app: &FilmcraftApp, effect: &str, clip: ClipId) -> Option<(Vec<ClipId>, bool)> {
+    let audio = filmcraft_project::find_effect(effect).is_some_and(|d| d.kind == filmcraft_project::EffectKind::Audio);
+    let sounds = if audio { filmcraft_engine::commands::audio_effect_targets(&app.session, &[clip]) } else { Vec::new() };
+    let targets = if sounds.is_empty() { vec![clip] } else { sounds };
+    filmcraft_engine::commands::unlocked_effect_targets(&app.session, &targets).ok()?;
+    let selection = &app.session.state.selection;
+    let whole = selection.contains(&clip);
+    Some((if whole { selection.iter().copied().collect() } else { vec![clip] }, whole))
+}
+
 /// Applies a dropped effect or preset to the clip under the pointer and selects that clip; dropped
 /// on one of the selected clips, it goes to the whole selection, as a double-click on its row does,
 /// and the selection stays. A transition goes on the edge under the pointer.
 fn apply_effect(app: &mut FilmcraftApp, spot: &Spot, effect: &str) {
-    let (clip, whole, transition) = {
+    let (clip, transition) = {
         let Some(seq) = app.session.active_sequence() else { return };
         let Some(l) = landing(seq, spot) else { return };
         let transition = if transition_kind(effect).is_some() {
@@ -626,12 +638,11 @@ fn apply_effect(app: &mut FilmcraftApp, spot: &Spot, effect: &str) {
         } else {
             None
         };
-        // a clip on a locked track is sent alone, so the engine's refusal names the lock and the
-        // rest of the selection is not changed in its place
-        let whole = transition.is_none() && !l.locked && app.session.state.selection.contains(&l.clip);
-        (l.clip, whole, transition)
+        (l.clip, transition)
     };
-    let clips: Vec<u64> = if whole { app.session.state.selection.iter().map(|c| c.0).collect() } else { vec![clip.0] };
+    // a clip that can take nothing is sent alone, so the engine's refusal names the lock
+    let (clips, whole) = transition.is_none().then(|| dropped_on(app, effect, clip)).flatten().unwrap_or_else(|| (vec![clip], false));
+    let clips: Vec<u64> = clips.iter().map(|c| c.0).collect();
     let result = if let Some(name) = effect.strip_prefix("preset:") {
         app.session.execute("presets.apply", json!({"preset": name, "clips": clips}))
     } else if let Some(name) = effect.strip_prefix(crate::drag::LUMETRI_PRESET_PREFIX) {
