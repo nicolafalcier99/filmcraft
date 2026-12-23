@@ -174,9 +174,9 @@ pub(crate) fn end_transport(app: &mut FilmcraftApp) -> bool {
         return true;
     }
     app.stop();
-    let unplaced = app.session.voiceover.recording();
-    let held = unplaced && !app.take_held;
-    app.take_held = unplaced;
+    let unplaced = app.session.voiceover.take_number();
+    let held = unplaced.is_some() && unplaced != app.held_take;
+    app.held_take = unplaced;
     !held
 }
 
@@ -488,6 +488,31 @@ mod tests {
         assert!(intercept_quit(&mut app, &ctx), "held");
         assert!(app.ui.status.contains("locked"), "{}", app.ui.status);
         assert!(app.session.voiceover.recording(), "the take is still there");
+        assert!(!intercept_quit(&mut app, &ctx), "asked again, it quits");
+    }
+
+    #[test]
+    fn a_second_take_that_cannot_be_placed_holds_the_quit_too() {
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = saved_in(dir.path(), |_| {});
+        let lock = |app: &mut FilmcraftApp, locked: bool| {
+            app.session.execute("timeline.setTrack", json!({"track": "A1", "locked": locked})).unwrap();
+            app.session.saved_revision = app.session.revision;
+        };
+        start_take(&mut app);
+        lock(&mut app, true);
+        assert!(!end_transport(&mut app), "held");
+        // placed after all, with the microphone button
+        lock(&mut app, false);
+        crate::panels::voiceover::toggle(&mut app, None).unwrap();
+        assert!(!app.session.voiceover.recording() && has_take(&app), "{}", app.ui.status);
+        app.session.saved_revision = app.session.revision;
+        start_take(&mut app);
+        lock(&mut app, true);
+        assert!(intercept_quit(&mut app, &ctx), "the second take is held as the first was");
+        assert!(app.session.voiceover.recording());
         assert!(!intercept_quit(&mut app, &ctx), "asked again, it quits");
     }
 

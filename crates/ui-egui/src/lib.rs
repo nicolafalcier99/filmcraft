@@ -479,8 +479,8 @@ pub struct FilmcraftApp {
     /// The next close request quits without asking to save (Save / Don't Save was chosen in the
     /// quit prompt, or the control channel's `app.quit`).
     pub quit_confirmed: bool,
-    /// A close or a quit waited for a voice-over take that could not be placed; the next one goes on.
-    take_held: bool,
+    /// The voice-over take that could not be placed and that a close or a quit has waited for: the next one goes on.
+    held_take: Option<u64>,
     fonts_ready: bool,
     /// Where every language change installs the interface fonts from.
     font_source: appearance::FontSource,

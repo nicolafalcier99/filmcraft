@@ -196,11 +196,17 @@ pub struct VoiceOver {
     captured: Vec<f32>,
     /// A stopped take awaiting a successful save; retries keep its original end point.
     pending_stop: Option<Tick>,
+    /// How many takes were started: tells one from the next.
+    takes: u64,
 }
 
 impl VoiceOver {
     pub fn recording(&self) -> bool {
         self.rec.is_some()
+    }
+    /// The take being recorded, or waiting to be saved: a number no other take of this session has.
+    pub fn take_number(&self) -> Option<u64> {
+        self.rec.as_ref().map(|_| self.takes)
     }
     fn input(&mut self) -> &mut Box<dyn AudioInput> {
         self.input.get_or_insert_with(|| Box::new(SyntheticInput::clicks()))
@@ -368,6 +374,7 @@ fn start(s: &mut Session, p: &Value) -> Result<Value> {
     let channel = vo.input_channel.min(format.channels.saturating_sub(1) as u32);
     s.voiceover.captured.clear();
     s.voiceover.pending_stop = None;
+    s.voiceover.takes = s.voiceover.takes.wrapping_add(1);
     s.voiceover.rec = Some(Recording { seq: seq_id, track, record_start, capture_start, punch_out, format, channel, epoch: s.document_epoch });
     let cues: Vec<i64> = if vo.countdown_sound_cues { cue_times(capture_start, record_start).into_iter().map(|t| t.0).collect() } else { Vec::new() };
     let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
