@@ -1008,24 +1008,31 @@ impl Side {
             Side::AudioOut => "Audio Out",
         }
     }
-    /// Set this split point; a split point of the same channel on the wrong side of it is cleared.
-    fn set(self, m: &mut SplitMarks, t: Tick) {
+    fn is_out(self) -> bool {
+        matches!(self, Side::VideoOut | Side::AudioOut)
+    }
+    /// Set this split point, marked at `t`; a split point of the same channel on the wrong side of it is cleared.
+    /// A stored Out stands `back` before where it was marked ([`source_out_back`]; zero on the sequence side).
+    fn set(self, m: &mut SplitMarks, t: Tick, back: Tick) {
+        // an Out stored at `o` keeps the In at `t` when the range does not end before it begins
+        let out_keeps = |o: Tick| if back == Tick::ZERO { o >= t } else { o + back > t };
+        let in_keeps = |i: Tick| if back == Tick::ZERO { i <= t } else { i < t };
         match self {
             Side::VideoIn => {
                 m.video_in = Some(t);
-                m.video_out = m.video_out.filter(|o| *o >= t);
+                m.video_out = m.video_out.filter(|o| out_keeps(*o));
             }
             Side::VideoOut => {
-                m.video_out = Some(t);
-                m.video_in = m.video_in.filter(|i| *i <= t);
+                m.video_out = Some(t - back);
+                m.video_in = m.video_in.filter(|i| in_keeps(*i));
             }
             Side::AudioIn => {
                 m.audio_in = Some(t);
-                m.audio_out = m.audio_out.filter(|o| *o >= t);
+                m.audio_out = m.audio_out.filter(|o| out_keeps(*o));
             }
             Side::AudioOut => {
-                m.audio_out = Some(t);
-                m.audio_in = m.audio_in.filter(|i| *i <= t);
+                m.audio_out = Some(t - back);
+                m.audio_in = m.audio_in.filter(|i| in_keeps(*i));
             }
         }
     }
@@ -1056,14 +1063,32 @@ fn source_marks(s: &Session, item: ItemId) -> (Option<Tick>, Option<Tick>) {
     }
 }
 
+/// How far before its marked place a Source Out is stored. A stored Out is the start of the last frame in the range;
+/// in Audio Time Units the range ends where Out is marked, so it is stored one frame before that, as Mark Out does.
+fn source_out_back(s: &Session, item: ItemId) -> Tick {
+    if crate::clip_ops::source_sample_grid(s, item).is_none() {
+        return Tick::ZERO;
+    }
+    crate::clip_ops::source_view(s, item).map_or(Tick::ZERO, |v| v.rate.frame_duration())
+}
+
 fn mark_split(s: &mut Session, p: &Value, side: Side) -> Result<Value> {
     let label = format!("Mark Split {}", side.label());
     if str_p(p, "target") == Some("source") {
         let item = s.state.source_item.ok_or_else(|| EngineError::Other("no clip in the Source monitor".into()))?;
-        let t = source_mark_time(s, p, item);
+        let mut t = source_mark_time(s, p, item);
+        // a picture split point lands on a frame of the source
+        if matches!(side, Side::VideoIn | Side::VideoOut)
+            && let Some(view) = crate::clip_ops::source_view(s, item)
+        {
+            let near = view.rate.snap_nearest(t);
+            // an In nearest the end of the source stays on its last frame
+            t = if side == Side::VideoIn && !view.contains(near) && view.contains(t) { view.rate.snap(t) } else { near };
+        }
+        let back = source_out_back(s, item);
         let split = s.edit(&label, |pr, _| {
             let it = pr.item_mut(item).ok_or_else(|| EngineError::Other("no such item".into()))?;
-            side.set(&mut it.split, t);
+            side.set(&mut it.split, t, back);
             Ok(it.split)
         })?;
         return Ok(serde_json::to_value(split).unwrap_or_default());
@@ -1071,7 +1096,7 @@ fn mark_split(s: &mut Session, p: &Value, side: Side) -> Result<Value> {
     s.active_sequence().ok_or(EngineError::NoSequence)?;
     let t = side.land(time_p(s, p, "").unwrap_or(s.playhead()), s.sequence_rate());
     let split = s.edit_sequence(&label, |q, _, _| {
-        side.set(&mut q.split, t);
+        side.set(&mut q.split, t, Tick::ZERO);
         Ok(q.split)
     })?;
     Ok(serde_json::to_value(split).unwrap_or_default())
@@ -1084,6 +1109,11 @@ fn go_to_split(s: &mut Session, p: &Value, side: Side) -> Result<Value> {
         let (mi, mo) = source_marks(s, item);
         let split = s.project.item(item).map(|i| i.split).unwrap_or_default();
         let t = side.get(&split, mi, mo).ok_or_else(none)?;
+        let back = if side.is_out() { source_out_back(s, item) } else { Tick::ZERO };
+        if back != Tick::ZERO {
+            // back to where it was marked, kept on the Source ruler as Go to Out keeps it
+            return s.execute("source.setPlayhead", json!({"time": (t + back).0}));
+        }
         s.state.source_playhead = t;
         return Ok(json!({"time": t.0}));
     }
@@ -1106,10 +1136,14 @@ pub(crate) fn split_source_ranges(s: &Session, item: ItemId, full: TimeRange) ->
     // points were set: past what the Source monitor shows there is no frame of the item to place.
     // A subclip that doesn't restrict trims shows its movie, so the bound is the Source ruler, not
     // the ordinary In/Out.
-    if let Some(view) = crate::clip_ops::source_view(s, item)
-        && [sp.video_in, sp.video_out, sp.audio_in, sp.audio_out].into_iter().flatten().any(|t| !view.contains(t))
-    {
-        return Err(EngineError::Other("a split point is outside the Source clip".into()));
+    if let Some(view) = crate::clip_ops::source_view(s, item) {
+        // an Out stored one frame before its marked place is shown when the range it ends is
+        let back = source_out_back(s, item);
+        let out_shown = |o: Tick| if back == Tick::ZERO { view.contains(o) } else { o + back > view.start && o + back <= view.end };
+        let ins = [sp.video_in, sp.audio_in].into_iter().flatten().all(|t| view.contains(t));
+        if !(ins && [sp.video_out, sp.audio_out].into_iter().flatten().all(out_shown)) {
+            return Err(EngineError::Other("a split point is outside the Source clip".into()));
+        }
     }
     // an Out point takes in its whole frame: a subclip's is a frame of the media its chain ends in
     let rate = s.project.item_rate(item);

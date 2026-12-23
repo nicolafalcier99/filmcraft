@@ -2188,3 +2188,31 @@ fn a_ripple_of_sound_stopped_between_frames_keeps_later_pictures_on_frames() {
         assert_eq!(start, f(20) + d, "grouped={grouped}");
     }
 }
+
+/// A group rate stretch of a linked pair whose sound was trimmed apart gives both one speed, keeps
+/// the picture on frames and each clip its media.
+#[test]
+fn a_group_rate_stretch_gives_a_split_linked_pair_one_speed() {
+    for (edge, from_sound) in [(Edge::Out, false), (Edge::Out, true), (Edge::In, false), (Edge::In, true)] {
+        let mut fx = Fx::new();
+        let (v1, a1) = (fx.v(0), fx.a(0));
+        let pic = fx.put(v1, 100, 33, 0);
+        let snd = fx.put(a1, 100, 50, 0);
+        for clip in [pic, snd] {
+            fx.seq.find_item_mut(clip).unwrap().1.link = Some(1);
+        }
+        let (lead, half) = if from_sound { (snd, 25) } else { (pic, 16) };
+        let delta = if edge == Edge::Out { f(-half) } else { f(half) };
+        let mut n = fx.next;
+        rate_stretch_group(&mut fx.seq, &[pic, snd], lead, edge, delta, &mut Fx::ctx(&mut n)).unwrap();
+        let (p, a) = (fx.seq.find_item(pic).unwrap().1.clone(), fx.seq.find_item(snd).unwrap().1.clone());
+        let what = format!("{edge:?} from the {}", if from_sound { "sound" } else { "picture" });
+        assert!((p.speed - a.speed).abs() < 1e-12, "{what}: picture {} sound {}", p.speed, a.speed);
+        assert_eq!((R.snap(p.start), R.snap(p.end())), (p.start, p.end()), "{what}: the picture is on frames");
+        for (it, media) in [(&p, f(33)), (&a, f(50))] {
+            assert!(it.duration < media, "{what}: stretched shorter");
+            assert!((it.duration.0 as f64 * it.speed - media.0 as f64).abs() <= 2.0, "{what}: the media is kept");
+        }
+        fx.seq.check().unwrap();
+    }
+}

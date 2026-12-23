@@ -2239,3 +2239,37 @@ fn negative_place_and_marker_times_are_refused() {
     s.execute("markers.add", json!({"frame": 0, "name": "start"})).unwrap();
     assert!(s.active_sequence().unwrap().markers.iter().any(|m| m.start == Tick::ZERO && m.name == "start"));
 }
+
+/// Q and W on empty space bounded by a sound that ends (Q) or starts (W) between two frames close
+/// the whole frames of the gap on that side, and leave that sound alone.
+#[test]
+fn q_and_w_close_a_gap_up_to_a_sound_edge_between_two_frames() {
+    for (cmd, next) in [("trim.ripplePrevious", false), ("trim.rippleNext", true)] {
+        let mut s = demo();
+        s.execute("file.newSequence", json!({"name": "Gap", "video": 1, "audio": 1})).unwrap();
+        let rate = s.sequence_rate();
+        let item = s.project.items.values().find(|i| i.has_video() && i.has_audio() && i.as_media().is_some()).unwrap().id;
+        for frame in [0, 20] {
+            let p = json!({"item": item.0, "frame": frame, "sourceIn": rate.tick_of(24).0, "duration": rate.tick_of(10).0});
+            s.execute("timeline.place", p).unwrap();
+        }
+        // the sound that bounds the gap on the side of the command reaches part of a frame into it
+        let part = Tick(rate.frame_duration().0 * 3 / 10);
+        let sound = s.active_sequence().unwrap().audio_tracks[0].items[usize::from(next)].id;
+        let (edge, delta) = if next { ("in", -part) } else { ("out", part) };
+        s.execute("timeline.trim", json!({"clip": sound.0, "edge": edge, "mode": "regular", "delta": delta.0, "linked": false})).unwrap();
+        s.execute("playhead.set", json!({"frame": 15})).unwrap();
+        let r = s.execute(cmd, json!({})).unwrap();
+        let (from, to) = if next { (15, 19) } else { (11, 15) };
+        assert_eq!(r["range"], json!([rate.tick_of(from).0, rate.tick_of(to).0]), "{cmd}");
+        assert_eq!(s.playhead(), rate.tick_of(if next { 15 } else { 11 }), "{cmd}");
+        let q = s.active_sequence().unwrap();
+        assert_eq!(q.video_tracks[0].items[1].start, rate.tick_of(16), "{cmd}: the later picture moved by whole frames");
+        let (_, kept) = q.find_item(sound).unwrap();
+        if next {
+            assert_eq!(kept.start, rate.tick_of(16) - part, "{cmd}: the sound keeps its offset");
+        } else {
+            assert_eq!(kept.end(), rate.tick_of(10) + part, "{cmd}: the sound is not cut");
+        }
+    }
+}

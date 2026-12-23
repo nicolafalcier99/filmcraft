@@ -1180,7 +1180,8 @@ fn clamp_trim_linked(q: &filmcraft_project::Sequence, clips: &[ClipId], edge: Ed
     // A picture in the group stands on frames: a partner's limit between two frames (sound trimmed apart with Alt)
     // stops the whole group on the frame inside it, so each clip keeps its offset and the picture stays on the grid.
     let frame = q.settings.frame_rate.frame_duration();
-    let picture = clips.iter().any(|c| q.find_item(*c).and_then(|(t, _)| q.track(t)).is_some_and(|t| t.kind != TrackKind::Audio));
+    // A locked picture stays where it is, so it does not hold its sound to frames.
+    let picture = !audio_only(q, clips.iter().copied().filter(|c| open(q, *c)));
     if picture && frame > Tick::ZERO {
         d = Tick(d.0 / frame.0 * frame.0);
     }
@@ -2479,7 +2480,19 @@ fn edit_at_source(s: &mut Session, insert: bool) -> Result<Value> {
     let as_clips = s.state.sequences_as_clips && s.project.item(item).and_then(|i| i.as_sequence()).is_some_and(|q| q.multicam.is_none());
     let placed = [(has_video && tg.video_dest.is_some()).then_some(vr), (has_audio && tg.audio_dest.is_some()).then_some(if as_clips { vr } else { ar })];
     let at = source_edit_start(s, mark_in, mark_out, base, &placed);
-    let (vat, aat) = (at + (vr.start - base), at + (ar.start - base));
+    let (mut vat, mut aat) = (at + (vr.start - base), at + (ar.start - base));
+    // A picture starts on a frame, also when the split Ins stand between frames of the sequence (sound marked in
+    // Audio Time Units). The sound keeps its offset from the picture, and neither starts before the sequence.
+    if placed[0].is_some() {
+        let rate = s.sequence_rate();
+        let offset = ar.start - vr.start;
+        vat = rate.snap_nearest(vat);
+        if placed[1].is_some() && !as_clips && vat + offset < Tick::ZERO {
+            // the first frame that leaves room for the sound before the picture
+            vat = rate.tick_of(rate.frame_at(Tick::ZERO - offset - Tick(1)).saturating_add(1));
+        }
+        aat = vat + offset;
+    }
     let ids =
         place_item(s, ItemPlacement { item, range: vr, at: vat, vdest: tg.video_dest, adest: tg.audio_dest, insert, label, audio_split: Some((ar, aat)) })?;
     // the next edit follows what was placed: a clip runs at least a sequence frame however short its
@@ -4511,7 +4524,7 @@ fn build() -> Vec<CommandSpec> {
             let n = if let Some(c) = clip {
                 let clips = with_links(s, &[c]);
                 s.edit_sequence("Razor", |q, ctx, _| {
-                    let t = if audio_only(q, clips.iter().copied()) { t } else { q.settings.frame_rate.snap_nearest(t) };
+                    let t = if audio_only(q, clips.iter().copied().filter(|c| open(q, *c))) { t } else { q.settings.frame_rate.snap_nearest(t) };
                     Ok(edit::razor_items(q, &clips, t, ctx))
                 })?
             } else {
@@ -6113,9 +6126,20 @@ fn nest(s: &mut Session, p: &Value) -> Result<Value> {
     // on one track and that track is free for the nest's whole length. With sound on several
     // tracks, or another clip in the way on its track, the nest is picture only: the selected sound
     // stays where it is in this sequence, and a copy of it goes into the nest.
-    let sound_blocked = |ai: usize| q.audio_tracks.get(ai).is_none_or(|t| t.items.iter().any(|i| !sel.contains(&i.id) && i.range().overlaps(&span)));
-    let video_only = !video_tracks.is_empty() && (audio_tracks.len() > 1 || audio_tracks.first().is_some_and(|ai| sound_blocked(*ai)));
+    // Rounding the span out to frames can reach a sound that only touches the selection between two frames: that
+    // does not block the track. The nest's sound then keeps the extent of the selected sound.
+    let reaches =
+        |ai: usize, range: &TimeRange| q.audio_tracks.get(ai).is_none_or(|t| t.items.iter().any(|i| !sel.contains(&i.id) && i.range().overlaps(range)));
+    let extent = TimeRange::from_bounds(items.iter().map(|i| i.2.start).min().unwrap_or(start), items.iter().map(|i| i.2.end()).max().unwrap_or(start));
+    let video_only = !video_tracks.is_empty() && (audio_tracks.len() > 1 || audio_tracks.first().is_some_and(|ai| reaches(*ai, &extent)));
     let (lowest_v, lowest_a) = (video_tracks.first().copied(), audio_tracks.first().copied().filter(|_| !video_only));
+    let sound_span = if lowest_a.is_some_and(|ai| reaches(ai, &span)) {
+        let sound = || items.iter().filter(|i| i.0 == TrackKind::Audio);
+        let first = sound().map(|i| i.2.start).min().unwrap_or(start);
+        TimeRange::from_bounds(first, sound().map(|i| i.2.end()).max().unwrap_or(first))
+    } else {
+        span
+    };
     // In the nest, picture tracks keep their positions (V1 up to the highest one used). Sound
     // tracks do not: A1 is always there, and the other tracks used follow it in order
     // (A1 + A3 become A1, A2; A3 alone becomes an empty A1 and A2).
@@ -6175,7 +6199,14 @@ fn nest(s: &mut Session, p: &Value) -> Result<Value> {
         for e in &mut v.effects {
             resolve_auto_points(e, (q.settings.width, q.settings.height), (q.settings.width, q.settings.height));
         }
-        let a = pr.make_track_item(nid, TrackKind::Audio, start, whole, rate).ok_or_else(|| EngineError::Other("cannot place the nested sequence".into()))?;
+        let mut a =
+            pr.make_track_item(nid, TrackKind::Audio, start, whole, rate).ok_or_else(|| EngineError::Other("cannot place the nested sequence".into()))?;
+        // sound that keeps its own extent shows the same part of the nest, and need not end on a frame
+        if sound_span != span {
+            a.start = sound_span.start;
+            a.duration = sound_span.duration;
+            a.source_in = sound_span.start - start;
+        }
         let (link, new_video, new_audio) = (pr.alloc_id(), pr.alloc_id(), pr.alloc_id());
         let seq = pr.sequence_mut(seq_id).ok_or(EngineError::NoSequence)?;
         edit::delete_items(seq, &removed);
@@ -6203,7 +6234,8 @@ fn nest(s: &mut Session, p: &Value) -> Result<Value> {
         for (kind, lowest, mut clip, new_track) in [(TrackKind::Video, lowest_v, v, new_video), (TrackKind::Audio, lowest_a, a, new_audio)] {
             let Some(lowest) = lowest else { continue };
             let tracks = seq.tracks_mut(kind);
-            let clear = |i: usize| tracks.get(i).is_some_and(|t| !t.locked && edit::track_range_empty(t, span));
+            let placed = if kind == TrackKind::Audio { sound_span } else { span };
+            let clear = |i: usize| tracks.get(i).is_some_and(|t| !t.locked && edit::track_range_empty(t, placed));
             let selection_clear = |t: usize| kind != TrackKind::Video || video_tracks.iter().filter(|i| **i >= t && **i + 1 < highest_sound).all(|i| clear(*i));
             let free = (lowest..tracks.len()).find(|t| clear(*t) && selection_clear(*t));
             let at = match free {

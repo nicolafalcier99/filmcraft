@@ -205,3 +205,38 @@ fn a_rate_stretch_of_two_linked_pictures_keeps_both_on_frames() {
         }
     }
 }
+
+/// A picture on a locked track stays where it is, so it holds its linked sound to no whole frame:
+/// Extend to Playhead, a trim of part of a frame and a Razor cut of the sound go where asked.
+#[test]
+fn a_locked_picture_does_not_hold_its_sound_to_frames() {
+    let lock = |s: &mut Session| {
+        s.execute("timeline.setTrack", json!({"track": "V1", "locked": true})).unwrap();
+    };
+    let end = |s: &Session, id: ClipId| state(s, id).0 + state(s, id).1;
+
+    let (mut s, video, sound) = linked_pair();
+    let rate = s.sequence_rate();
+    let part = Tick(rate.frame_duration().0 / 3);
+    let picture = state(&s, video);
+    s.execute("timeline.trim", json!({"clip": sound.0, "edge": "out", "mode": "regular", "delta": -part.0, "linked": false})).unwrap();
+    lock(&mut s);
+    s.execute("trim.selectEditPoint", json!({"clip": sound.0, "edge": "out", "kind": "trim"})).unwrap();
+    s.execute("playhead.set", json!({"frame": 30})).unwrap();
+    s.execute("trim.extendToPlayhead", json!({})).unwrap();
+    assert_eq!(end(&s, sound), rate.tick_of(30), "the sound lands on the playhead");
+    assert_eq!(state(&s, video), picture, "the locked picture stays");
+
+    let (mut s, _, sound) = linked_pair();
+    lock(&mut s);
+    let before = end(&s, sound);
+    s.execute("timeline.trim", json!({"clip": sound.0, "edge": "out", "mode": "regular", "delta": -part.0})).unwrap();
+    assert_eq!(end(&s, sound), before - part, "the sound moves by the part of a frame");
+
+    let (mut s, _, sound) = linked_pair();
+    lock(&mut s);
+    let at = rate.tick_of(10) + part;
+    s.execute("timeline.razor", json!({"time": at.0, "clip": sound.0})).unwrap();
+    let first = &s.active_sequence().unwrap().audio_tracks[0].items[0];
+    assert_eq!(first.end(), at, "the cut lands where asked");
+}

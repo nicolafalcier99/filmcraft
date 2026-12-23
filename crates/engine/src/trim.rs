@@ -256,8 +256,11 @@ fn trim_all_raw(s: &mut Session, delta_for: &dyn Fn(&Sequence, &EditPoint) -> Op
         let group = linked_points(s, *ep);
         // The group moves by one delta: read it from a picture edge, which stays on frames, so
         // an audio edge between frames keeps its offset instead of moving the picture off them.
-        let picture = |e: &&EditPoint| seq.find_item(e.clip).is_some_and(|(t, _)| seq.track(t).is_some_and(|tr| tr.kind != TrackKind::Audio));
-        let basis = Some(ep).filter(picture).or_else(|| group.iter().find(picture)).unwrap_or(ep);
+        // A locked clip stays where it is, so it is not read: neither its place nor its frames count.
+        let open = |e: &&EditPoint| seq.find_item(e.clip).is_some_and(|(t, _)| seq.track(t).is_some_and(|tr| !tr.locked));
+        let picture = |e: &&EditPoint| open(e) && seq.find_item(e.clip).is_some_and(|(t, _)| seq.track(t).is_some_and(|tr| tr.kind != TrackKind::Audio));
+        let basis =
+            Some(ep).filter(picture).or_else(|| group.iter().find(picture)).or_else(|| Some(ep).filter(open)).or_else(|| group.iter().find(open)).unwrap_or(ep);
         let Some(delta) = delta_for(seq, basis) else { continue };
         let (id, params) = match ep.kind {
             TrimKind::Roll => {
@@ -306,7 +309,9 @@ pub fn extend_to_playhead(s: &mut Session) -> Result<Value> {
 /// both do in an empty sequence). Nothing is cut, so they refuse with "no empty space on that side of
 /// the playhead to close", changing nothing, if a clip or caption on a track that would move lies
 /// inside that range. That includes a playhead on a clip's edge, where the nearest edit on the clip's
-/// side is its far end: Q at a clip's end or W at its start would delete it. The lift variants
+/// side is its far end: Q at a clip's end or W at its start would delete it. Where a picture would
+/// move and a sound bounds the gap between two frames, only the whole frames of the gap close; with
+/// none left they refuse the same way. The lift variants
 /// (⌥Q/⌥W) have nothing to lift on empty space and still need a clip under the playhead.
 pub fn to_playhead(s: &mut Session, p: &Value) -> Result<Value> {
     let next = p.get("side").and_then(Value::as_str) == Some("next");
@@ -349,17 +354,24 @@ pub fn to_playhead(s: &mut Session, p: &Value) -> Result<Value> {
     let edge = if before_first { Some(Tick::ZERO) } else { edge };
     let edge = edge.ok_or_else(|| EngineError::Other("no edit point".into()))?;
     // Sound may be edited between frames, pictures may not: when the range cuts or moves a picture
-    // (or caption) track, a sound edge between frames goes to the frame on its far side from the
-    // playhead. No picture edit lies between the two, and the range stays non-empty.
+    // (or caption) track, a sound edge between frames goes to a whole frame. Under the playhead that
+    // is the frame on its far side from the playhead: no picture edit lies between the two, and the
+    // range stays non-empty. On empty space it is the frame toward the playhead, so the range does
+    // not take in the end (Q) or the start (W) of the sound that bounds the gap.
     let rate = seq.settings.frame_rate;
     let moves_picture = seq.video_tracks.iter().any(|t| !t.locked && (tracks.contains(&t.id) || (ripple && t.sync_lock)))
         || (ripple && seq.caption_tracks.iter().any(|c| !c.locked && c.sync_lock));
-    let edge = match (moves_picture, next) {
-        (false, _) => edge,
-        (true, false) => rate.snap(edge),
-        (true, true) if rate.snap(edge) == edge => edge,
-        (true, true) => rate.tick_of(rate.frame_at(edge).saturating_add(1)),
+    let edge = if !moves_picture || rate.snap(edge) == edge {
+        edge
+    } else if next != in_gap {
+        rate.tick_of(rate.frame_at(edge).saturating_add(1))
+    } else {
+        rate.snap(edge)
     };
+    // no whole frame of the gap is left between its edge and the playhead
+    if in_gap && (if next { edge <= ph } else { edge >= ph }) {
+        return Err(EngineError::Other("no empty space on that side of the playhead to close".into()));
+    }
     let range = if next { TimeRange::from_bounds(ph, edge) } else { TimeRange::from_bounds(edge, ph) };
     if in_gap {
         let overlaps = |start: Tick, end: Tick| start < range.end() && range.start < end;

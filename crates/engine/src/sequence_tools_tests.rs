@@ -1212,3 +1212,48 @@ fn a_paste_insert_of_sound_between_frames_moves_markers_with_the_pictures() {
     assert!(start > f(&s, 100), "the picture moved right");
     assert_eq!(q.markers[0].start, start, "the marker stays on the picture");
 }
+
+/// A split Audio In marked between two frames in the Source leaves the inserted picture on frames,
+/// and the sound keeps exactly the offset marked. A split Video In lands on a frame of the source.
+#[test]
+fn a_split_audio_in_between_frames_leaves_the_picture_on_frames() {
+    // a third and two thirds of a frame: the sound's offset rounds to either side
+    for thirds in [1, 2] {
+        let (mut s, bars) = fresh();
+        s.execute("source.open", json!({"item": bars})).unwrap();
+        let r = s.sequence_rate();
+        let source_rate = s.project.item(ItemId(bars)).unwrap().frame_rate();
+        s.execute("project.setMarks", json!({"item": bars, "in": r.tick_of(48).0, "out": r.tick_of(95).0})).unwrap();
+        s.execute("markers.markSplitVideoIn", json!({"target": "source", "time": (source_rate.tick_of(48) + Tick(777)).0})).unwrap();
+        assert_eq!(s.project.item(ItemId(bars)).unwrap().split.video_in, Some(source_rate.tick_of(48)));
+        let audio_in = r.tick_of(35) + Tick(r.frame_duration().0 * thirds / 3);
+        s.execute("markers.markSplitAudioIn", json!({"target": "source", "time": audio_in.0})).unwrap();
+        s.execute("playhead.set", json!({"frame": 0})).unwrap();
+        s.execute("source.overwrite", json!({})).unwrap();
+        let q = s.active_sequence().unwrap();
+        let (v, a) = (&q.video_tracks[0].items[0], &q.audio_tracks[0].items[0]);
+        assert_eq!((r.snap(v.start), r.snap(v.end())), (v.start, v.end()), "{thirds}: the picture is on frames");
+        assert_eq!(v.start - a.start, v.source_in - a.source_in, "{thirds}: the sound offset is exact");
+        assert!(a.start >= Tick::ZERO && a.start < r.tick_of(1), "{thirds}: the edit starts at the playhead's frame");
+    }
+}
+
+/// In Audio Time Units the range ends where Out is marked, for Mark Split Audio Out as for Mark Out.
+#[test]
+fn mark_out_and_mark_split_audio_out_on_one_sample_give_the_same_end() {
+    let mut s = demo();
+    let item = s.project.items.values().find(|i| i.has_audio() && !i.has_video() && i.as_media().is_some()).unwrap().id;
+    s.execute("source.open", json!({"item": item.0})).unwrap();
+    let grid = crate::clip_ops::source_sample_grid(&s, item).expect("a sound-only source counts in samples");
+    let rate = crate::clip_ops::source_view(&s, item).unwrap().rate;
+    let at = grid.snap(rate.tick_of(30) + Tick(rate.frame_duration().0 / 3));
+    s.execute("markers.markOut", json!({"target": "source", "time": at.0})).unwrap();
+    let full = crate::clip_ops::source_view(&s, item).unwrap().selected_range();
+    assert_eq!(full.end(), at);
+    s.execute("markers.markSplitAudioOut", json!({"target": "source", "time": at.0})).unwrap();
+    let (_, sound) = crate::sequence_tools::split_source_ranges(&s, item, full).unwrap();
+    assert_eq!(sound.end(), at);
+    s.execute("source.setPlayhead", json!({"time": 0})).unwrap();
+    s.execute("markers.goToSplitAudioOut", json!({"target": "source"})).unwrap();
+    assert_eq!(s.state.source_playhead, at, "Go to Split goes where the Out was marked");
+}
