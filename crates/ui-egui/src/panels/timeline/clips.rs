@@ -343,6 +343,9 @@ fn fx_badge(tokens: &craft::theme::Tokens, on: bool, fill: craft::theme::Rgba, c
     FxBadge { plate, letters: ensure_contrast(panel, plate, min) }
 }
 
+/// How far a small row's fx badge stays from the clip's top and bottom.
+const SMALL_BADGE_INSET: f32 = 6.0;
+
 /// The fx badge's plate at the end of `clear`, the name band without the corner boxes, for letters `size` large with
 /// `pad` round them; `None` where the boxes leave it no room.
 fn badge_plate(band: Rect, clear: Rect, size: egui::Vec2, pad: f32) -> Option<Rect> {
@@ -404,7 +407,9 @@ pub(super) fn paint(app: &FilmcraftApp, cx: &ContentPainterCx<'_>, face: &ClipFa
                 let run = TextRun::new("fx").role(TypeRole::Caption).color(sx.color(badge.letters));
                 let layout = draw.layout(&run, face.name_band.width());
                 let size = layout.size();
-                let Some(plate) = badge_plate(face.name_band, face.clear_band, size, pad) else { return };
+                // a small row's lowest points are a transition bar's, and the badge stands clear of them
+                let inset = vec2(0.0, if face.compact { SMALL_BADGE_INSET } else { 0.0 });
+                let Some(plate) = badge_plate(face.name_band.shrink2(inset), face.clear_band.shrink2(inset), size, pad) else { return };
                 draw.fill(&PaintShape::Rect(plate, craft::ui::style::UiTokens::corner(tokens.shape.radius.sm)), sx.color(badge.plate));
                 draw.galley(pos2(plate.center().x - size.x / 2.0, plate.center().y - size.y / 2.0), &layout);
             });

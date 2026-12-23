@@ -1,7 +1,7 @@
 //! Small tracks: a track lower than 37 points shows its clips' colour and name and no more, and asks for none of the
 //! pictures and waveforms it leaves out.
 
-use crate::support::{Drive, Launch, builder, demo_session, driver};
+use crate::support::{Drive, Launch, builder, demo_session, driver, shots_dir};
 use filmcraft_engine::project::ItemId;
 use serde_json::json;
 
@@ -93,4 +93,38 @@ fn a_small_tracks_hidden_line_takes_no_pen_press() {
     d.ok("ui.click", json!({"x": line.0, "y": line.1}));
     d.frames(3);
     assert_eq!(d.audio_clip().1, keys + 1, "the premise: the same press on the taller track adds one");
+}
+
+/// Pictures of small tracks and the first taller one, with a cross dissolve, a fade in and a fade out: written only with
+/// `FILMCRAFT_UI_SHOTS=<dir>`, dark and light.
+#[test]
+fn small_track_pictures() {
+    let Some(dir) = shots_dir() else { return };
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut d = Driver::open(demo_session(), builder().with_size(egui::vec2(1600.0, 1100.0)).wgpu().with_pixels_per_point(2.0));
+    d.frames(3);
+    let seq = d.exec("sequence.inspect", json!({}));
+    let clip = |track: &str, n: usize| seq[track][0]["items"][n]["clip"].as_u64().expect("a clip");
+    for (at, edge) in [(1, "in"), (2, "out")] {
+        d.exec("sequence.applyVideoTransition", json!({"effect": "Cross Dissolve", "clip": clip("video", at), "edge": edge}));
+        d.exec("sequence.applyAudioTransition", json!({"effect": "Constant Power", "clip": clip("audio", at), "edge": edge}));
+    }
+    d.ok("ui.set", json!({"timeline": {"pps": 40.0, "scroll": 0.0}}));
+    for height in [24, 36, 37] {
+        d.heights(height);
+        for theme in ["dark", "light"] {
+            d.ok("ui.set", json!({"theme": theme}));
+            for _ in 0..40 {
+                d.frames(1);
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            let [_, top, ..] = d.expect_rect(&format!("timeline.clip.{}", clip("video", 0))).map(|v| v as f32 * 2.0);
+            let [x, y, _, h] = d.expect_rect(&format!("timeline.clip.{}", clip("audio", 0))).map(|v| v as f32 * 2.0);
+            let image = d.harness.render().expect("wgpu render");
+            let (left, top) = ((x - 40.0).max(0.0) as u32, (top - 20.0).max(0.0) as u32);
+            let (width, height_px) = (1600, (y + h + 20.0) as u32 - top);
+            let part = image::imageops::crop_imm(&image, left, top, width.min(image.width() - left), height_px.min(image.height() - top));
+            part.to_image().save(dir.join(format!("small{height}-{theme}.png"))).unwrap();
+        }
+    }
 }
