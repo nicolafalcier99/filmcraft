@@ -1842,6 +1842,17 @@ impl Session {
         }
         self.state.open_sequences.retain(|s| p.sequence(*s).is_some());
         self.state.timeline_views.retain(|s, _| p.sequence(*s).is_some());
+        // A patch left naming no track of its kind (its Add Tracks was undone) goes back to V1 or A1: edits would be
+        // refused, and the next track added gets the freed id, whatever its kind. An unpatched source stays so.
+        self.state.targeting.retain(|s, tg| {
+            let Some(q) = p.sequence(*s) else { return false };
+            for (dest, tracks) in [(&mut tg.video_dest, &q.video_tracks), (&mut tg.audio_dest, &q.audio_tracks)] {
+                if dest.is_some_and(|id| tracks.iter().all(|t| t.id != id)) {
+                    *dest = tracks.first().map(|t| t.id);
+                }
+            }
+            true
+        });
         if let Some(s) = self.state.source_item
             && p.item(s).is_none()
         {
@@ -2195,6 +2206,8 @@ mod panels_tests;
 mod par_tests;
 #[cfg(test)]
 mod paste_media_tests;
+#[cfg(test)]
+mod patch_history_tests;
 #[cfg(test)]
 mod place_items_tests;
 #[cfg(test)]
