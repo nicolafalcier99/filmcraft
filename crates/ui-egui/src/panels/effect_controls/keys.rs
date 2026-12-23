@@ -347,8 +347,9 @@ pub(crate) fn select_named(app: &mut FilmcraftApp, done: &serde_json::Value) {
 pub(crate) fn copy(app: &mut FilmcraftApp, ctx: &egui::Context, keyframes: &serde_json::Value) -> Result<serde_json::Value, String> {
     let done = app.session.execute("effects.copyKeyframes", json!({"keyframes": keyframes})).map_err(|e| e.to_string());
     match &done {
-        Ok(_) => craft::ui::runtime::commands::ClipboardHandle::of(ctx)
-            .put(&[craft::ui::runtime::commands::ClipItem::Text(tl!("Keyframes").to_string().into())]),
+        Ok(_) => {
+            craft::ui::runtime::commands::ClipboardHandle::of(ctx).put(&[craft::ui::runtime::commands::ClipItem::Text(tl!("Keyframes").to_string().into())])
+        }
         Err(e) => app.ui.status = e.clone(),
     }
     done

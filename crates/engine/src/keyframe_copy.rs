@@ -69,7 +69,8 @@ pub(crate) fn copy(s: &mut Session, p: &Value) -> Result<Value> {
     let q = s.active_sequence().ok_or(EngineError::NoSequence)?;
     let lanes = lanes_of(q, &keys, COPY)?;
     let item = |lane: &Lane| q.find_item(ClipId(lane.0));
-    let earliest = lanes.iter().filter_map(|(lane, times)| Some((item(lane)?.1, times))).flat_map(|(it, times)| times.iter().map(|t| it.timeline_time_of(*t))).min();
+    let earliest =
+        lanes.iter().filter_map(|(lane, times)| Some((item(lane)?.1, times))).flat_map(|(it, times)| times.iter().map(|t| it.timeline_time_of(*t))).min();
     let earliest = earliest.ok_or_else(|| bad(COPY, "need keyframes"))?;
     let mut curves = Vec::new();
     for (lane, times) in &lanes {

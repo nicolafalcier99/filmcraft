@@ -121,7 +121,8 @@ fn a_paste_on_a_reversed_faster_clip_looks_the_same() {
     s.execute(PASTE, json!({})).unwrap();
     assert_same_curve(&s, (clip, first_key(&s, clip)), (other, at));
     // and back onto the clip they came from, over the same keyframes
-    let pasted: Vec<Value> = scale(&s, other).iter().map(|k| json!({"clip": other.0, "effect": motion(&s, other).0, "param": "scale", "time": k.time.0})).collect();
+    let pasted: Vec<Value> =
+        scale(&s, other).iter().map(|k| json!({"clip": other.0, "effect": motion(&s, other).0, "param": "scale", "time": k.time.0})).collect();
     let before = motion(&s, clip).1;
     s.execute(COPY, json!({"keyframes": pasted})).unwrap();
     s.execute("playhead.set", json!({"time": first_key(&s, clip).0})).unwrap();
@@ -182,7 +183,8 @@ fn one_coordinate_pastes_alone() {
     let from = position(&s, clip);
     let x = &from.lanes()[0];
     assert_eq!(x.keyframes.len(), 2);
-    let picked: Vec<Value> = x.keyframes.iter().map(|k| json!({"clip": clip.0, "effect": keys[0]["effect"], "param": "position.x", "time": k.time.0})).collect();
+    let picked: Vec<Value> =
+        x.keyframes.iter().map(|k| json!({"clip": clip.0, "effect": keys[0]["effect"], "param": "position.x", "time": k.time.0})).collect();
     s.execute(COPY, json!({"keyframes": picked})).unwrap();
     let y = position(&s, other).value.as_vec2().unwrap().y;
     s.state.selection = vec![other];

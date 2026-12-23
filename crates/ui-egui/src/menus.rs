@@ -1645,7 +1645,9 @@ fn picked_keyframes(app: &FilmcraftApp) -> Option<Value> {
         PanelKind::Timeline => crate::panels::timeline::line_keys::picked(app),
         PanelKind::EffectControls => {
             let shown = crate::panels::effect_controls::selected_clips(app);
-            let on_show = |key: &&crate::state::KeyframeRef| shown.iter().any(|(clip, it, _)| clip.0 == key.clip && crate::panels::effect_controls::keys::keyframe_exists(it, key));
+            let on_show = |key: &&crate::state::KeyframeRef| {
+                shown.iter().any(|(clip, it, _)| clip.0 == key.clip && crate::panels::effect_controls::keys::keyframe_exists(it, key))
+            };
             let keys: Vec<_> = app.ui.keyframe_selection.iter().filter(on_show).collect();
             (!keys.is_empty()).then(|| json!(keys))
         }
