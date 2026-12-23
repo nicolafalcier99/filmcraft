@@ -28,6 +28,7 @@ mod edits;
 mod effect_waves;
 pub(crate) use edits::switch_range;
 mod empty;
+mod hidden_keys;
 pub(crate) mod line_keys;
 pub(super) mod lines;
 mod menus;

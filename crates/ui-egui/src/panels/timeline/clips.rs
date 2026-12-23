@@ -395,11 +395,16 @@ pub(super) fn paint(app: &FilmcraftApp, cx: &ContentPainterCx<'_>, face: &ClipFa
                 let run = TextRun::new("fx").role(TypeRole::Caption).color(sx.color(badge.letters));
                 let layout = draw.layout(&run, face.name_band.width());
                 let size = layout.size();
-                // The plate keeps half a pad around the letters and stays inside the name band.
+                // The plate keeps half a pad around the letters and stays inside the name band, clear of the boxes that
+                // count hidden keyframes: it stands before the one at the clip's end, and gives way where both leave
+                // no room.
                 let plate = Rect::from_center_size(
-                    pos2(face.name_band.max.x - pad - size.x / 2.0, face.name_band.center().y),
+                    pos2(face.clear_band.max.x - pad - size.x / 2.0, face.name_band.center().y),
                     vec2(size.x + pad, (size.y + pad / 2.0).min(face.name_band.height())),
                 );
+                if face.clear_band != face.name_band && plate.min.x < face.clear_band.min.x {
+                    return;
+                }
                 draw.fill(&PaintShape::Rect(plate, craft::ui::style::UiTokens::corner(tokens.shape.radius.sm)), sx.color(badge.plate));
                 draw.galley(pos2(plate.center().x - size.x / 2.0, plate.center().y - size.y / 2.0), &layout);
             });

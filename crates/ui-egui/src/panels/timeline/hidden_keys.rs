@@ -1,0 +1,98 @@
+//! The keyframes a picture clip's trim hides, which its corners count. An audio clip's corners count the keys of its
+//! Volume line instead ([`crate::panels::timeline_volume`]).
+
+use filmcraft_project::TrackItem;
+use filmcraft_project::mask::MASK_PARAMS;
+use filmcraft_time::Tick;
+
+use crate::panels::timeline_volume::timeline_time;
+
+/// How many of the keyframes Effect Controls shows as diamonds on `it` play before the clip's start and past its end.
+pub(super) fn of(it: &TrackItem) -> (u32, u32) {
+    // the same edge rule as the Volume line's: a key on the clip's start or end is on the clip
+    let end = Tick(it.start.0.saturating_add(it.duration.0.max(0)));
+    let (mut before, mut after) = (0u32, 0u32);
+    let mut count = |media: Tick| {
+        let t = timeline_time(it, media);
+        if t < it.start {
+            before = before.saturating_add(1);
+        } else if t > end {
+            after = after.saturating_add(1);
+        }
+    };
+    for effect in &it.effects {
+        // an effect this build does not know has no rows in Effect Controls
+        let Some(def) = effect.def() else { continue };
+        let own = def.params.iter().filter_map(|pd| effect.params.get(pd.id));
+        let masks = effect.masks.iter().flat_map(|mask| MASK_PARAMS.iter().filter_map(|id| mask.param(id)));
+        // one diamond for each time: X and Y with their own keyframes share the Position row's
+        for param in own.chain(masks).filter(|param| param.is_animated()) {
+            param.key_times().into_iter().for_each(&mut count);
+        }
+    }
+    (before, after)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use filmcraft_project::{ParamValue, TrackKind};
+
+    /// The demo's first picture clip, trimmed out of the middle of longer media.
+    fn clip() -> TrackItem {
+        let mut session = filmcraft_engine::Session::default();
+        session.execute("file.openDemoProject", serde_json::json!({})).expect("demo project");
+        let seq = session.active_sequence().expect("sequence");
+        let track = seq.all_tracks().find(|t| t.kind == TrackKind::Video && !t.items.is_empty()).expect("picture track");
+        let mut it = track.items[0].clone();
+        it.source_in = Tick::from_seconds_f64(100.0);
+        it.duration = Tick(4_000_000);
+        it
+    }
+
+    /// Puts keys of `effect`'s `param` where the clip as it is now plays them: at `at` ticks from its start.
+    fn keys(it: &mut TrackItem, effect: &str, param: &str, value: ParamValue, at: &[i64]) {
+        let out = it.source_out().0 - 1;
+        let (source_in, speed, reverse) = (it.source_in.0, it.speed, it.reverse);
+        let param = it.effect_mut(effect).and_then(|e| e.param_mut(param)).expect("parameter");
+        for &t in at {
+            let rel = (t as f64 * speed) as i64;
+            param.put_keyframe(Tick(if reverse { out - rel } else { source_in + rel }), value.clone());
+        }
+    }
+
+    /// Position and Opacity keys each count once at the end of the clip they are trimmed past: the first and the last
+    /// moment of the clip are on it, as they are for the Volume line, and a reversed or re-timed clip counts by where
+    /// its keys play, not by their media times.
+    #[test]
+    fn picture_keys_are_counted_past_the_end_of_the_clip_they_play_past() {
+        for (speed, reverse) in [(1.0, false), (2.0, false), (0.5, false), (1.0, true), (2.0, true)] {
+            let mut it = clip();
+            (it.speed, it.reverse) = (speed, reverse);
+            assert_eq!(of(&it), (0, 0), "no keyframes");
+            let end = it.duration.0;
+            let point = ParamValue::Vec2(filmcraft_geom::Vec2::new(10.0, 20.0));
+            keys(&mut it, "motion", "position", point, &[-400, 0, 2_000, end, end + 200]);
+            keys(&mut it, "opacity", "opacity", ParamValue::Float(50.0), &[-200, -100, 1_000, end + 400, end + 600]);
+            assert_eq!(of(&it), (3, 3), "speed {speed}, reverse {reverse}");
+        }
+    }
+
+    /// X and Y given their own keyframes count once for each time that has one, as the Position row draws them; a mask's
+    /// keyframes count too.
+    #[test]
+    fn separated_coordinates_and_mask_keyframes_count() {
+        let mut it = clip();
+        let end = it.duration.0;
+        let point = ParamValue::Vec2(filmcraft_geom::Vec2::new(10.0, 20.0));
+        keys(&mut it, "motion", "position", point, &[end + 200, end + 400]);
+        assert!(it.effect_mut("motion").and_then(|e| e.param_mut("position")).expect("position").separate());
+        assert_eq!(of(&it), (0, 2), "X and Y keyed together");
+        let mask = filmcraft_project::mask::Mask::new("Mask 1", filmcraft_project::mask::MaskPath::rect(0.0, 0.0, 10.0, 10.0));
+        let opacity = it.effect_mut("opacity").expect("opacity");
+        opacity.masks.push(mask);
+        let feather = opacity.masks[0].param_mut("feather").expect("feather");
+        feather.put_keyframe(Tick(0), ParamValue::Float(3.0));
+        assert_eq!(of(&it), (1, 2), "a mask's keyframe before the start");
+    }
+}

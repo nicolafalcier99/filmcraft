@@ -39,7 +39,7 @@ pub(super) fn waveform_gain(it: &TrackItem) -> impl Fn(Tick) -> f32 + '_ {
 }
 
 /// Timeline time of media time `m`, the inverse of [`TrackItem::moving_source_time_at`].
-fn timeline_time(it: &TrackItem, m: Tick) -> Tick {
+pub(super) fn timeline_time(it: &TrackItem, m: Tick) -> Tick {
     let rel = if it.reverse { it.source_out().0.saturating_sub(1).saturating_sub(m.0) } else { m.0.saturating_sub(it.source_in.0) };
     Tick(it.start.0.saturating_add((rel as f64 / it.speed.abs().max(1e-6)).round() as i64))
 }
@@ -100,13 +100,16 @@ pub(super) fn clip_line(it: &TrackItem) -> Option<LineData> {
         // it reads in dB, worded as the mixer words a level ("-6.0 dB"), not as its place on the fader
         let db = Some(level_at(it, it.start)).filter(|db| db.is_finite());
         let text = db.map(|db| format!("{} dB", super::mixer::db_text(db)));
-        return Some(LineData { points, keys: Vec::new(), name: None, text, key: format!("timeline.clip.{}.volume", it.id.0) });
+        return Some(LineData { points, keys: Vec::new(), name: None, text, key: format!("timeline.clip.{}.volume", it.id.0), hidden: (0, 0) });
     }
     let keys: Vec<ValueKey> = shown_keys(it).map(|(t, k)| ValueKey::new(t, position(k.value.as_f64().unwrap_or(0.0)))).collect();
+    let hidden = placed_keys(it)
+        .filter(|(_, _, shown)| !shown)
+        .fold((0u32, 0u32), |(before, after), (t, ..)| if t < it.start { (before.saturating_add(1), after) } else { (before, after.saturating_add(1)) });
     let mut anchors = vec![it.start, end];
     anchors.extend(keys.iter().map(|k| k.at));
     let points = sampled(anchors, |t| position(level_at(it, t)));
-    Some(LineData { points, keys, name: None, text: None, key: format!("timeline.clip.{}.volume", it.id.0) })
+    Some(LineData { points, keys, name: None, text: None, key: format!("timeline.clip.{}.volume", it.id.0), hidden })
 }
 
 /// The media time and level (dB) of each keyframe of `it` that the Volume line shows at one of the timeline times `at`.
@@ -322,6 +325,29 @@ mod tests {
         let line = clip_line(&it).unwrap();
         assert_eq!(line.keys.iter().map(|k| k.at).collect::<Vec<_>>(), vec![it.start, Tick(3_000)], "the trimmed-off key is not shown");
         assert_eq!(keys_at(&it, &[it.start]), vec![(Tick(500), -6.0)], "the key at the In, not the one trimmed off");
+    }
+
+    /// The line's keys and the keys its clip's corners count are all of the Volume's keys: one on the first or the
+    /// last moment the line shows is drawn, not hidden, and each corner counts its own side, also of a reversed clip.
+    #[test]
+    fn every_key_is_drawn_or_counted_hidden_past_its_own_end() {
+        for (speed, reverse) in [(1.0, false), (2.0, false), (0.5, false), (1.0, true), (2.0, true)] {
+            let mut it = clip(speed, reverse);
+            let out = it.source_out().0 - 1;
+            let media = |t: i64| {
+                let rel = ((t - it.start.0) as f64 * speed) as i64;
+                Tick(if reverse { out - rel } else { it.source_in.0 + rel })
+            };
+            let end = it.end().0;
+            let times = [it.start.0 - 200, it.start.0 - 100, it.start.0, it.start.0 + 2_000, end, end + 100].map(media);
+            let level = it.effect_mut("volume").and_then(|e| e.param_mut("level")).unwrap();
+            for time in times {
+                level.put_keyframe(time, filmcraft_project::ParamValue::Float(-6.0));
+            }
+            let line = clip_line(&it).unwrap();
+            assert_eq!(line.hidden, (2, 1), "speed {speed}, reverse {reverse}");
+            assert_eq!(line.keys.len() + 3, times.len(), "speed {speed}, reverse {reverse}");
+        }
     }
 
     #[test]

@@ -74,6 +74,8 @@ pub(super) struct ClipIndex {
     names: HashMap<u64, String>,
     track_lines: HashMap<u64, LineData>,
     audio: HashMap<u64, AudioSlot>,
+    /// Each picture clip's track and place, for the keys its trim hides.
+    video: HashMap<u64, (usize, usize)>,
     ends: HashMap<TrackId, Vec<Tick>>,
 }
 
@@ -129,8 +131,10 @@ impl ClipIndex {
                 audio.insert(it.id.0, AudioSlot { track, item, line: OnceLock::new() });
             }
         }
+        let video =
+            seq.video_tracks.iter().enumerate().flat_map(|(track, tr)| tr.items.iter().enumerate().map(move |(item, it)| (it.id.0, (track, item)))).collect();
         let ends = seq.all_tracks().filter_map(|tr| Some((tr.id, prefix_ends(&tr.items)?))).collect();
-        let index = Arc::new(Self { project, sequence, language, show_names, lanes, names: clip_names(app, seq), track_lines, audio, ends });
+        let index = Arc::new(Self { project, sequence, language, show_names, lanes, names: clip_names(app, seq), track_lines, audio, video, ends });
         *slot = Some(index.clone());
         index
     }
@@ -569,6 +573,13 @@ impl ct::TimelineModel for SequenceModel<'_> {
         let cover = self.app.session.prefs.timeline.keyframe_cover();
         let together = super::line_keys::selected(self.app).len() > 1;
         line.as_ref().map(|line| line.info().keys_hide_past(cover).moves_selected(together))
+    }
+
+    fn clip_hidden_keys(&self, clip: ct::ClipId) -> (u32, u32) {
+        let Some(&(track, item)) = self.storage.index.video.get(&clip.0) else { return (0, 0) };
+        // a live trim shows its own clip, so the number follows the drag
+        let item = self.app.tl.preview.item(ClipId(clip.0)).or_else(|| self.seq.video_tracks.get(track)?.items.get(item));
+        item.map_or((0, 0), super::hidden_keys::of)
     }
 
     fn selected_line_keys(&self) -> Vec<ct::ui::LineKey> {
