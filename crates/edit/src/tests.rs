@@ -647,20 +647,32 @@ fn captions_off_the_frame_grid_lose_exactly_the_closed_stretch() {
     }
 }
 
-/// A caption that only ends inside a sound gap starting on a frame loses nothing to a shift by whole frames, so the
-/// gap closes fully, also when it ends between two frames.
+/// A caption that only ends inside a sound gap loses nothing that matters to a shift by the exact length, also when the
+/// gap starts or ends between two frames: what is left of it ends on a frame, so the gap closes fully. A caption that
+/// reaches from before the gap to its end would be left off the frames, so then the shift is whole frames.
 #[test]
 fn a_between_frames_sound_gap_closes_fully_past_captions_that_end_inside_it() {
     let half = Tick(R.frame_duration().0 / 2);
+    let left = |start, dur| vec![(start, dur, "words".to_string())];
+    // the gap is [10, 34.5) or [10.5, 35): where it starts, the caption, what is left of it, where the next sound lands
+    let cases = [
+        (f(10), (12, 18), vec![], f(10)),
+        (f(10), (5, 15), left(5, 5), f(10)),
+        (f(10) + half, (12, 8), vec![], f(10) + half),
+        (f(10) + half, (5, 15), left(5, 5), f(10) + half),
+        (f(10) + half, (5, 30), left(5, 6), f(11)),
+    ];
     for delete_the_sound in [true, false] {
-        for (start, dur, left) in [(12, 18, vec![]), (5, 15, vec![(5, 5, "words".to_string())])] {
+        for (from, (start, dur), after, lands) in cases.clone() {
             let mut fx = Fx::new();
             let a1 = fx.a(0);
-            fx.put(a1, 0, 10, 0);
+            let first = fx.put(a1, 0, 10, 0);
             let middle = fx.put(a1, 10, 24, 0);
             let next = fx.put(a1, 40, 10, 0);
-            fx.seq.find_item_mut(middle).unwrap().1.duration = f(24) + half;
-            fx.seq.find_item_mut(next).unwrap().1.start = f(34) + half;
+            fx.seq.find_item_mut(first).unwrap().1.duration = from;
+            let item = fx.seq.find_item_mut(middle).unwrap().1;
+            (item.start, item.duration) = (from, f(24) + half);
+            fx.seq.find_item_mut(next).unwrap().1.start = from + f(24) + half;
             let c1 = fx.add_caption_track("C1", CaptionFormat::Subtitle);
             fx.add_caption(c1, start, dur, "words");
             if delete_the_sound {
@@ -669,8 +681,9 @@ fn a_between_frames_sound_gap_closes_fully_past_captions_that_end_inside_it() {
                 delete_items(&mut fx.seq, &[middle]);
                 close_gap(&mut fx.seq, a1, f(20)).unwrap();
             }
-            assert_eq!(fx.seq.find_item(next).unwrap().1.start, f(10), "delete the sound: {delete_the_sound}, caption at {start}");
-            assert_eq!(fx.caption_spans(c1), left, "delete the sound: {delete_the_sound}, caption at {start}");
+            let case = format!("delete the sound: {delete_the_sound}, gap from {from:?}, caption at {start} for {dur}");
+            assert_eq!(fx.seq.find_item(next).unwrap().1.start, lands, "{case}");
+            assert_eq!(fx.caption_spans(c1), after, "{case}");
         }
     }
 }

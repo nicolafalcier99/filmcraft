@@ -26,7 +26,7 @@ pub mod transitions;
 
 use std::collections::{HashMap, HashSet};
 
-use filmcraft_project::{CaptionTrack, ClipId, ItemId, Sequence, Track, TrackId, TrackItem, TrackKind, Transition, TransitionId};
+use filmcraft_project::{Caption, CaptionTrack, ClipId, ItemId, Sequence, Track, TrackId, TrackItem, TrackKind, Transition, TransitionId};
 use filmcraft_time::{FrameRate, Tick, TimeRange};
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -665,7 +665,7 @@ pub fn frame_safe_gap(seq: &Sequence, gap: TimeRange, tracks: impl Fn(&Track) ->
 
 /// How a Ripple Delete closes `gap`, which is empty on the `edited` tracks: the part of it that closes and the clips
 /// that move left by its length. It is whole frames when video moves, or when a caption of the tracks `captions` picks
-/// reaches past the end of the gap, or into a gap that starts between two frames.
+/// reaches past the end of the gap, or starts before a gap between two frames and would be left off the frames.
 ///
 /// On the edited and the sync-locked tracks a clip that starts before the gap stays where it is, also when it runs on
 /// into the gap (a music bed), and a clip that starts in or after it moves. Linked clips stay together: the clip on
@@ -699,10 +699,11 @@ fn ripple_plan(
     };
     let moving: HashSet<ClipId> = tracks.iter().flat_map(|t| t.items.iter().filter(|i| moves(t, i)).map(|i| i.id)).collect();
     let rate = seq.settings.frame_rate;
-    // A caption that ends inside a gap starting on a frame keeps only what lies before it: any shift leaves it there.
-    let after = if rate.snap(gap.start) == gap.start { gap.end() } else { gap.start };
+    // What the exact length would leave off the frames: a later caption, or one that starts before the gap and reaches
+    // past the stretch taken out of it from the frame before (`close_captions`). The others are cut on a frame or go.
+    let left_off = |x: &Caption| x.end() > gap.end() || (x.start < gap.start && x.end() > rate.snap(gap.start) + gap.duration);
     let on_frames = tracks.iter().any(|t| t.kind == TrackKind::Video && t.items.iter().any(|i| moving.contains(&i.id)))
-        || seq.caption_tracks.iter().filter(|&c| captions(c)).any(|c| c.captions.iter().any(|x| x.end() > after));
+        || seq.caption_tracks.iter().filter(|&c| captions(c)).any(|c| c.captions.iter().any(left_off));
     let by = if on_frames { rate.snap(gap.duration) } else { gap.duration };
     let blocked = clips_in_the_way(seq, &tracks, &moving, by);
     if !blocked.is_empty() {
