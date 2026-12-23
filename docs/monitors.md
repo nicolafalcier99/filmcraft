@@ -96,6 +96,9 @@ Drag the **Video only**, **Audio only**, or **Video + audio** icons between Fit 
 resolution to an open
 sequence. Drop video on a video track and audio on an audio track. Both uses the dropped track
 and its corresponding track of the other kind, creating linked clips in one undoable edit.
+While dragging, small icons at the lower left of the pointer show what a drop would take: a film strip for
+the picture and a waveform for the sound. Hold Option (Alt) to take the sound alone or Control to take the
+picture alone; the icons change with the key. Project items dragged over the timeline show them too.
 Unavailable stream choices are disabled. Dragging the video picture also brings its available
 streams; a vertical drag from an audio waveform brings sound, while a horizontal drag scrubs.
 The drag captures the selected range at its start. Source playback pauses when lifting a clip.

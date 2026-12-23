@@ -274,6 +274,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| empty::show(app, ui));
         return;
     };
+    drops::pointer_icons(app, &ctx, rect);
     let wheel_input = ctx.plugin_or_default::<HeaderWheel>();
     wheel_input.lock().apply(app, &ctx, seq_id);
     refit_after_first_clip(&mut app.ui.timeline, seq.duration().seconds() <= 0.0);

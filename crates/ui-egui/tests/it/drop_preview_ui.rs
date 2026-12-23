@@ -148,6 +148,32 @@ fn a_clip_with_picture_and_sound_previews_its_video_and_audio_tracks() {
     }
 }
 
+/// Project items show the streams a drop would take beside the pointer over the Timeline, where Option and Control pick
+/// one, and nothing on the way there.
+#[test]
+fn the_pointer_shows_the_streams_of_a_project_item_over_the_timeline() {
+    let mut d = Driver::demo();
+    let (_, from) = d.footage_item(true, true).expect("the demo has a clip with picture and sound");
+    let row = d.rect("timeline.track.V1.target");
+    let over = egui::pos2(d.rect("panel.Timeline").min.x + d.harness.state().ui.timeline.header_w + 60.0, row.center().y);
+    let icons = |d: &mut Driver| -> Vec<_> {
+        d.frames(2);
+        craft::ui::runtime::drag::pointer_icons(&d.harness.ctx).iter().map(|icon| icon.name().to_owned()).collect()
+    };
+    d.send(egui::Event::PointerMoved(from));
+    d.send(egui::Event::PointerButton { pos: from, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() });
+    d.send(egui::Event::PointerMoved(from + egui::vec2(0.0, 12.0)));
+    assert!(icons(&mut d).is_empty(), "in the Project panel");
+    d.send(egui::Event::PointerMoved(over));
+    assert_eq!(icons(&mut d), ["film", "audio"], "over the Timeline");
+    d.send(egui::Event::ModifiersChanged(egui::Modifiers { alt: true, ..Default::default() }));
+    assert_eq!(icons(&mut d), ["audio"], "Option");
+    d.send(egui::Event::ModifiersChanged(egui::Modifiers { ctrl: true, ..Default::default() }));
+    assert_eq!(icons(&mut d), ["film"], "Control");
+    d.send(egui::Event::PointerMoved(from));
+    assert!(icons(&mut d).is_empty(), "back in the Project panel");
+}
+
 #[test]
 fn a_picture_only_item_over_an_audio_track_previews_the_video_track_it_goes_to() {
     let mut d = Driver::demo();

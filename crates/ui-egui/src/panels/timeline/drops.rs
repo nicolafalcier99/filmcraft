@@ -4,7 +4,7 @@
 use std::any::Any;
 use std::sync::{Arc, OnceLock};
 
-use craft::behavior::DropOperation;
+use craft::behavior::{DropOperation, IconId};
 use craft::timeline::ui::{DropBand, DropHover, DropPreview, TimelineDrop};
 use craft::timeline::{TrackId as LaneId, TrackKind as LaneKind};
 use craft::ui::runtime::drag::{DropMark, DropTarget, OsFiles};
@@ -117,6 +117,30 @@ fn held_item_streams(mods: craft::keymap::Mods) -> Option<(bool, bool)> {
         (false, true) => Some((true, false)),
         _ => None,
     }
+}
+
+/// The icons the pointer carries during a drag towards the timeline `rect`: a film strip for the picture and a
+/// waveform for the sound a drop would take with the keys held now. A Source drag shows them everywhere, as only the
+/// timeline takes it; Project items show them over the timeline alone, as elsewhere the keys do not pick a stream.
+pub(crate) fn pointer_icons(app: &FilmcraftApp, ctx: &egui::Context, rect: Rect) {
+    use craft::ui::runtime::drag;
+    let Some((payload, at)) = drag::dragging::<DragPayload>(ctx) else { return };
+    let mods = drag::drop_modifiers(ctx);
+    let (video, audio) = match &*payload {
+        DragPayload::Source(source) => {
+            let held = held_streams(app, *source, mods);
+            (held.video, held.audio)
+        }
+        DragPayload::Item(items) if rect.contains(at) => {
+            let (video, audio) = held_item_streams(mods).unwrap_or((true, true));
+            let has = items.iter().map(|item| app.session.project.source_streams(*item));
+            let (has_video, has_audio) = has.fold((false, false), |all, one| (all.0 || one.0, all.1 || one.1));
+            (video && has_video, audio && has_audio)
+        }
+        _ => (false, false),
+    };
+    let icons = [(video, "film"), (audio, "audio")];
+    drag::set_pointer_icons(ctx, icons.into_iter().filter(|(shown, _)| *shown).map(|(_, icon)| IconId::new(icon)).collect());
 }
 
 /// The `(video, audio)` destination track ids of a drop on the row `index` of `kind`: the other kind

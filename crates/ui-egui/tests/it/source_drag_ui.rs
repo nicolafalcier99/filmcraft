@@ -160,6 +160,37 @@ fn the_drop_preview_follows_option_and_control_while_the_pointer_stands_still() 
     }
 }
 
+/// The icons beside the pointer say what a drop would take: picture and sound, the sound alone with Option, the picture
+/// alone with Control. They show from the start of the drag and follow the keys while the pointer stands still.
+#[test]
+fn the_pointer_shows_the_streams_a_source_drag_would_drop() {
+    let icons =
+        |h: &Harness<'static, FilmcraftApp>| -> Vec<_> { craft::ui::runtime::drag::pointer_icons(&h.ctx).iter().map(|icon| icon.name().to_owned()).collect() };
+    let option = egui::Modifiers { alt: true, ..Default::default() };
+    let control = egui::Modifiers { ctrl: true, ..Default::default() };
+    let none = egui::Modifiers::NONE;
+    let both = &["film", "audio"][..];
+    // a sound file has no picture to take: Control changes nothing
+    for (item, from, wants) in [
+        (5, "source.drag.both", [(none, both), (option, &["audio"][..]), (control, &["film"][..]), (none, both)]),
+        (11, "source.drag.audio", [(none, &["audio"][..]), (option, &["audio"][..]), (control, &["audio"][..]), (none, &["audio"][..])]),
+    ] {
+        let mut h = harness(item);
+        let start = control_rect(&h, from).center() + egui::vec2(0.0, 9.0);
+        pointer(&mut h, start - egui::vec2(0.0, 9.0), Some(true));
+        pointer(&mut h, start, None);
+        for (held, want) in wants {
+            h.input_mut().events.push(egui::Event::ModifiersChanged(held));
+            step(&mut h);
+            step(&mut h);
+            assert_eq!(icons(&h), want, "{from} holding {held:?}");
+        }
+        pointer(&mut h, start, Some(false));
+        step(&mut h);
+        assert!(icons(&h).is_empty(), "{from}: gone after the release");
+    }
+}
+
 #[test]
 fn drag_captures_marked_range_before_later_marker_changes() {
     let mut h = harness(5);
