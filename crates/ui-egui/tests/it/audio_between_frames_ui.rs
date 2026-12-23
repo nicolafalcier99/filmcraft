@@ -623,3 +623,57 @@ fn a_transition_edge_snapped_between_two_samples_stays_through_duration_changes(
         assert_eq!((edge(&d), d.transition(id).align), (cut, align), "the edge stays on the cut");
     }
 }
+
+/// The cut under the sound of a picture rolls the picture along, so it goes to the frame nearest the pointer, switch on
+/// as off, on the Timeline and in Effect Controls.
+#[test]
+fn a_cut_under_an_audio_transition_with_a_linked_picture_rolls_to_the_nearest_frame() {
+    let mut wrong = Vec::new();
+    for between in [true, false] {
+        let mut d = Driver::demo();
+        let (_, video, audio) = d.clips();
+        d.ok("ui.panel.show", json!({"panel": "EffectControls"}));
+        d.exec(COMMAND, json!({"on": between}));
+        d.frames(2);
+        let id = d.exec("sequence.applyAudioTransition", json!({"clip": audio, "edge": "out"}))["transition"].as_u64().expect("transition");
+        d.exec("timeline.select", json!({"transitions": [id]}));
+        let rate = d.harness.state().session.sequence_rate();
+        let x = d.transition(id);
+        assert_eq!(x.from.map(|c| c.0), Some(audio), "premise: a crossfade out of the sound");
+        let next = x.to.expect("premise: a crossfade").0;
+        let cut = d.span(audio).1;
+        assert_eq!(d.span(video).1, cut, "premise: the picture is cut with its sound");
+        d.ok("ui.set", json!({"timeline": {"pps": PPS, "scroll": (cut - Tick::from_seconds_f64(1.0)).max(Tick::ZERO).seconds()}}));
+        d.frames(3);
+        for surface in ["timeline", "effectControls"] {
+            for (frames, lands) in [(1.8, 2), (2.8, 3), (-1.8, -2), (-2.8, -3)] {
+                let (element, pps) = if surface == "timeline" {
+                    (format!("timeline.transition.{id}.cut"), PPS)
+                } else {
+                    // the lane's view is three lengths of the transition wide
+                    let width = d.element_rect("effectControls.transition.timeline.ruler").expect("the ruler")[2];
+                    ("effectControls.transition.timeline.cut".to_owned(), width / (3.0 * d.transition(id).duration.seconds()))
+                };
+                let at = d.centre_of(&element);
+                let by = (frames * rate.tick_of(1).seconds() * pps) as f32;
+                pointer_drag(&mut d, at, at + egui::vec2(by, 0.0), 12);
+                d.frames(3);
+                assert_eq!(d.span(next).0, d.span(audio).1, "premise: the sound still meets at the cut");
+                let moved = d.span(audio).1 - cut;
+                assert_eq!(d.span(video).1 - cut, moved, "the picture rolled with its sound");
+                if moved != rate.tick_of(lands) {
+                    wrong.push(format!(
+                        "switch {between}, {surface}: pointer {frames} frames, cut moved {:?} of {lands} frames",
+                        moved.0 as f64 / rate.tick_of(1).0 as f64
+                    ));
+                }
+                if moved != Tick::ZERO {
+                    d.exec("edit.undo", json!({}));
+                    d.frames(3);
+                    assert_eq!(d.span(audio).1, cut, "premise: undone");
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} drags rolled to another frame:\n{}", wrong.len(), wrong.join("\n"));
+}

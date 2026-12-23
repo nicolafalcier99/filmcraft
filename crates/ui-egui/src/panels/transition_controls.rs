@@ -427,8 +427,12 @@ fn timeline(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, id: Transitio
         if x.effect.def().is_some_and(|d| d.kind == filmcraft_project::EffectKind::AudioTransition) { TransitionKind::Audio } else { TransitionKind::Video };
     let name = x.effect.def().map_or(x.effect.effect.as_str(), |d| d.name);
     let (left, right) = (x.from, x.to);
+    // a roll that takes a picture along goes by its frames, also under sound edited between them
+    let mut roll_grid = None;
     let roll = match (left, right) {
         (Some(a), Some(b)) => {
+            let limits = filmcraft_engine::rolls::RollLimits::new(seq, app.session.state.linked_selection);
+            roll_grid = limits.picture_cut(&limits.cuts(a, b)).map(|_| seq.settings.frame_rate);
             // the roll stays within the clips the transition joins, so their reach bounds the probe
             let low = filmcraft_engine::commands::roll_delta(&app.session, a, b, lo - cut).unwrap_or(Tick::ZERO);
             let high = filmcraft_engine::commands::roll_delta(&app.session, a, b, hi - cut).unwrap_or(Tick::ZERO);
@@ -442,6 +446,7 @@ fn timeline(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, id: Transitio
         .kind(kind)
         .reach(TimeRange::from_bounds(lo, hi))
         .roll(roll)
+        .roll_grid(roll_grid)
         .ends(ends);
     let a = left.and_then(|id| track.item(id)).map(|item| clip_info(track.id.0, item));
     let b = right.and_then(|id| track.item(id)).map(|item| clip_info(track.id.0, item));
