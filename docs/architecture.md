@@ -349,19 +349,22 @@ file ──► codecs (MP4/MOV, MKV, audio)        demux + decode, GOP-aware see
   defaults show that clip. Two parts of Ultra Key change the colours it keeps. Color Correction, with
   Saturation, Hue or Luminance off its default, works on every pixel that stays and limits it to
   white. Spill suppression changes only pixels the matte takes a part of (also those that its
-  Contrast then makes opaque again), within a twelfth of the picture's longer side of something it
-  removed, in full to half of that: there the soft edge differs from the clip below. A removed part
-  has this reach when it fills a quarter of a cell of the grid the key looks for it on (4 pixels in
-  a picture 1920 wide, 16 at 3840, one where the longer side is under 1200); a smaller one works
-  less and less far. What the level of Choke removes counts too, but not what only the blur of Choke
-  and Soften thins, such as the picture's own border. Screen under a mask of the effect, or under
-  the frame or an opacity mask of its adjustment layer, counts to the share the mask or frame
-  covers, so not at all outside it, where it stays in the picture. What was transparent before Ultra
-  Key counts as removed only when a key that is on (or on a clip a Track Matte Key with a matte) can
-  have removed it: one before Ultra Key on the same clip or adjustment layer, one at work at that
-  time in the nested sequence the clip shows, or for an adjustment layer one at work on the tracks
-  below it. All that is transparent counts then, the clip's own transparency included. Every media
-  clip and subclip the CPU draws into
+  Contrast then makes opaque again), near something it removed: there the soft edge differs from the
+  clip below. How far depends on the size of the removed part: about one and a quarter to two and a
+  half times half the side of the largest square that fits into it, in full to half of that, and
+  never more than about a twelfth of the picture's longer side (160 pixels at 1920, for a square of
+  about 130 pixels or more). The picture's border does not end a square, and some grain that stays
+  in the screen does not either. A part too small for such a square, down to a speck of a few
+  pixels, reaches two cells of the grid the key looks for it on (8 pixels in a picture 1920 wide),
+  so a few removed leaves do not dull the green around them. What the level of Choke removes counts
+  too, but not what only the blur of Choke and Soften thins, such as the picture's own border.
+  Screen under a mask of the effect, or under the frame or an opacity mask of its adjustment layer,
+  counts to the share the mask or frame covers, so not at all outside it, where it stays in the
+  picture. What was transparent before Ultra Key counts as removed only when a key that is on (or on
+  a clip a Track Matte Key with a matte) can have removed it: one before Ultra Key on the same clip
+  or adjustment layer, one at work at that time in the nested sequence the clip shows, or for an
+  adjustment layer one at work on the tracks below it. All that is transparent counts then, the
+  clip's own transparency included. Every media clip and subclip the CPU draws into
   a plan, also inside a nested sequence, reads its subsampled chroma bilinearly, as the shader does
   (`RenderOptions::smooth_chroma`), so one copy of a clip that a key shows through another has the
   same colours whichever of the two draws it, as long as the copies are not resized, not rotated and

@@ -293,8 +293,8 @@ pub fn ultra_key(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
 /// the same share of the picture at every resolution of a shot; the grid is not, as its cells are whole
 /// pixels.
 struct NearRemoved {
-    /// 1 where a quarter of a cell or more is removed, less for a smaller part, falling evenly with the
-    /// distance: from 1 to 0 over [`Self::REACH`].
+    /// 1 or more beside a removed part, falling evenly with the distance to 0 at the part's reach, which
+    /// grows with its size: [`Self::REACH_OF_HALF`].
     near: Vec<f32>,
     w: usize,
     h: usize,
@@ -305,12 +305,20 @@ impl NearRemoved {
     /// Cells along the picture's longer side, about: each is a whole number of pixels wide, 4 at 1920
     /// and 8 at 3840.
     const CELLS: usize = 480;
-    /// How far from a removed part `near` reaches 0, as a share of the longer side: 160 pixels at
-    /// 1920. The suppression works in full to half of it, past the middle of an edge that motion or
-    /// defocus spreads over 200 pixels. Both hold for a removed part that fills a quarter of a cell (4
-    /// pixels at 1920, 16 at 3840). A smaller one works less far, and in full nowhere when it fills less
-    /// than an eighth.
+    /// How far the largest removed parts reach, about, as a share of the longer side: 160 pixels at 1920.
+    /// The suppression works in full to half of it, past the middle of an edge that motion or defocus
+    /// spreads over 200 pixels.
     const REACH: f32 = 1.0 / 12.0;
+    /// The reach of a smaller part, in halves of the side of the largest square that fits into it: a few
+    /// removed leaves must not dull all the green around them. The sizes looked for double from one cell on
+    /// each side of the middle one, so a part reaches between a half of this and all of it. The full
+    /// [`Self::REACH`] takes a square of 130 pixels at 1920.
+    const REACH_OF_HALF: f32 = 2.5;
+    /// The reach of a removed part too small for any such square, in cells: in full to the next cell.
+    const LEAST_REACH: f32 = 2.0;
+    /// The share of a square that must be removed for it to count at all, and to count in full: some
+    /// pixels of a grainy screen stay.
+    const FILLED: (f32, f32) = (0.75, 0.9);
 
     /// From what the key leaves of each pixel of `img` (`left`); `None` when nothing was removed. A pixel
     /// counts as removed when less than an eighth of it stays, and only to the share the picture takes of the
@@ -321,16 +329,16 @@ impl NearRemoved {
         let long = img.w.max(img.h);
         let cell = (long as f32 / Self::CELLS as f32).round().max(1.0) as usize;
         let (w, h) = (img.w.div_ceil(cell), img.h.div_ceil(cell));
-        let mut near = vec![0.0f32; w * h];
-        near.par_chunks_mut(w.max(1)).enumerate().for_each(|(gy, row)| {
+        let mut gone = vec![0.0f32; w * h];
+        gone.par_chunks_mut(w.max(1)).enumerate().for_each(|(gy, row)| {
             for (gx, out) in row.iter_mut().enumerate() {
                 let (mut sum, mut n) = (0.0f32, 0u32);
                 for y in gy * cell..((gy + 1) * cell).min(img.h) {
                     for x in gx * cell..((gx + 1) * cell).min(img.w) {
                         let i = y * img.w + x;
                         if img.px[i * 4 + 3] > 1e-6 {
-                            let gone = (1.0 - 8.0 * left(i)).max(0.0);
-                            sum += if gone > 0.0 { gone * cx.reach.at(i) } else { 0.0 };
+                            let part = (1.0 - 8.0 * left(i)).max(0.0);
+                            sum += if part > 0.0 { part * cx.reach.at(i) } else { 0.0 };
                         } else if cx.after_key {
                             sum += cx.reach.transparent(i);
                         }
@@ -339,20 +347,52 @@ impl NearRemoved {
                 }
                 // a quarter of a cell is as good as all of it: a hole of a few pixels has a fringe
                 // like any other. One noisy pixel does less, and the less the larger the picture: half
-                // the suppression and a quarter of the reach at 1920. Where the longer side is under
+                // the suppression at 1920. Where the longer side is under
                 // 1200 a cell has 4 pixels at most, and one is enough for all of it.
                 *out = (sum * 4.0 / n.max(1) as f32).min(1.0);
+            }
+        });
+        if gone.iter().all(|v| *v <= 0.0) {
+            return None;
+        }
+        let largest = Self::REACH * long as f32 / cell as f32;
+        let reaches: Vec<f32> = std::iter::successors(Some(largest), |r| Some(r / 2.0)).take_while(|r| *r >= Self::REACH_OF_HALF).collect();
+        let sums = sums(&gone, w, h);
+        let of_squares: Vec<Vec<f32>> = reaches.par_iter().filter_map(|&reach| Self::near_squares(&sums, w, h, reach)).collect();
+        let mut near = gone;
+        spread(&mut near, w, h, 1.0 / Self::LEAST_REACH);
+        for plane in &of_squares {
+            near.iter_mut().zip(plane).for_each(|(n, v)| *n = n.max(*v));
+        }
+        Some(Self { near, w, h, cell })
+    }
+
+    /// `near` of the removed squares that reach `reach` cells, from the [`sums`] of what is removed; `None`
+    /// when there are none.
+    fn near_squares(sums: &[f64], w: usize, h: usize, reach: f32) -> Option<Vec<f32>> {
+        let half = (reach / Self::REACH_OF_HALF).round() as usize;
+        // counted from the middle of a square, so that it ends at the reach from its rim
+        let middle = 1.0 + half as f32 / reach;
+        let mut near = vec![0.0f32; w * h];
+        near.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
+            for (x, out) in row.iter_mut().enumerate() {
+                // the part of the square inside the picture: a screen does not end at the border
+                let (x0, x1) = (x.saturating_sub(half), (x + half + 1).min(w));
+                let (y0, y1) = (y.saturating_sub(half), (y + half + 1).min(h));
+                let at = |x: usize, y: usize| sums[y * (w + 1) + x];
+                let filled = (at(x1, y1) - at(x0, y1) - at(x1, y0) + at(x0, y0)) as f32 / ((x1 - x0) * (y1 - y0)) as f32;
+                *out = ((filled - Self::FILLED.0) / (Self::FILLED.1 - Self::FILLED.0)).clamp(0.0, 1.0) * middle;
             }
         });
         if near.iter().all(|v| *v <= 0.0) {
             return None;
         }
-        spread(&mut near, w, h, cell as f32 / (Self::REACH * long as f32));
-        Some(Self { near, w, h, cell })
+        spread(&mut near, w, h, 1.0 / reach);
+        Some(near)
     }
 
-    /// The share of the suppression at a pixel: 1 up to half the reach from a removed part that fills a
-    /// quarter of a cell, 0 from the reach on.
+    /// The share of the suppression at a pixel: 1 up to half the reach of a removed part, 0 from the reach
+    /// on.
     #[inline]
     fn at(&self, x: usize, y: usize) -> f32 {
         let fx = ((x as f32 + 0.5) / self.cell as f32 - 0.5).clamp(0.0, (self.w - 1) as f32);
@@ -365,6 +405,20 @@ impl NearRemoved {
         let bottom = s(x0, y1) + (s(x1, y1) - s(x0, y1)) * tx;
         ((top + (bottom - top) * ty) * 2.0).min(1.0)
     }
+}
+
+/// For every corner of the cells of a `w`×`h` plane, the sum of the values above and left of it, in rows of
+/// `w + 1`.
+fn sums(plane: &[f32], w: usize, h: usize) -> Vec<f64> {
+    let mut sums = vec![0.0f64; (w + 1) * (h + 1)];
+    for (y, row) in plane.chunks(w).enumerate() {
+        let mut line = 0.0;
+        for (x, v) in row.iter().enumerate() {
+            line += f64::from(*v);
+            sums[(y + 1) * (w + 1) + x + 1] = sums[y * (w + 1) + x + 1] + line;
+        }
+    }
+    sums
 }
 
 /// Every value of the `w`×`h` plane spread over its neighbourhood: each cell gets the largest of what

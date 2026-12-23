@@ -923,6 +923,84 @@ fn ultra_key_suppresses_spill_beside_dim_screen_that_choke_removes() {
     }
 }
 
+#[test]
+fn ultra_key_leaves_a_thinned_surface_around_a_removed_speck() {
+    let surface = [0.35, 0.50, 0.28];
+    // at every place on the grid the search for removed parts works on
+    for shift in 0..4 {
+        let at = 960 + shift;
+        let speck = |x: usize, y: usize| if (at..at + 2).contains(&x) && (200..202).contains(&y) { SCREEN } else { surface };
+        let (one, matte, kept) = keyed_alone(1920, 400, 1.0, &speck);
+        assert!(matte_at(&matte, at, 200) < 0.01 && (0.3..0.95).contains(&matte_at(&matte, 300, 200)), "the speck goes, the surface is thinned");
+        let far = |i: &usize| (i % 1920).abs_diff(at) >= 40 || (i / 1920).abs_diff(200) >= 40;
+        let d = (0..1920 * 400).filter(far).map(|i| steps(&one, &kept, i % 1920, i / 1920)).fold(0.0, f32::max);
+        assert!(d <= 1.0, "a speck at {at} changed the surface 40 px and more away by {d} steps");
+    }
+}
+
+/// Smooth noise from 0 to 1 whose features are `size` pixels wide.
+fn noise(x: usize, y: usize, size: usize, seed: u32) -> f32 {
+    let corner = |x: usize, y: usize| {
+        let mut h = (x as u32).wrapping_mul(0x9E37_79B1) ^ (y as u32).wrapping_mul(0x85EB_CA77) ^ seed.wrapping_mul(0xC2B2_AE3D);
+        h = (h ^ (h >> 15)).wrapping_mul(0x2C1B_3C6D);
+        h = (h ^ (h >> 12)).wrapping_mul(0x297A_2D39);
+        ((h ^ (h >> 15)) >> 8) as f32 / (1u32 << 24) as f32
+    };
+    let (gx, gy) = (x / size, y / size);
+    let (tx, ty) = ((x % size) as f32 / size as f32, (y % size) as f32 / size as f32);
+    let top = corner(gx, gy) + (corner(gx + 1, gy) - corner(gx, gy)) * tx;
+    let bottom = corner(gx, gy + 1) + (corner(gx + 1, gy + 1) - corner(gx, gy + 1)) * tx;
+    top + (bottom - top) * ty
+}
+
+/// Leaves in light and shade, from yellow to blue greens.
+fn foliage(x: usize, y: usize) -> [f32; 3] {
+    let light = 0.45 * noise(x, y, 40, 1) + 0.30 * noise(x, y, 12, 2) + 0.25 * noise(x, y, 4, 3);
+    let hue = 0.5 * noise(x, y, 30, 4) + 0.5 * noise(x, y, 8, 5);
+    let g = 0.15 + 0.6 * light;
+    [g * (0.17 + 0.6 * hue), g, g * (0.2 + 0.3 * noise(x, y, 10, 6))]
+}
+
+#[test]
+fn ultra_key_leaves_the_colour_strength_of_a_natural_picture() {
+    let (w, h) = (960, 540);
+    let (one, matte, kept) = keyed_alone(w, h, 1.0, &foliage);
+    let gone = (0..w * h).filter(|i| matte_at(&matte, i % w, i / w) < 0.125).count() as f32 / (w * h) as f32;
+    assert!((0.02..0.08).contains(&gone), "a few percent of the leaves are removed: {gone}");
+    // the keyed copy over the clip itself, and the mean of its strongest less its weakest channel
+    let strength = |colour: &dyn Fn(usize, usize) -> [f32; 3]| {
+        let of = |i: usize| {
+            let c = colour(i % w, i / w).map(|v| linear_to_srgb(v.max(0.0)));
+            f64::from(c[0].max(c[1]).max(c[2]) - c[0].min(c[1]).min(c[2])) * 255.0
+        };
+        (0..w * h).map(of).sum::<f64>() / (w * h) as f64
+    };
+    let below = strength(&|x, y| foliage(x, y).map(srgb_to_linear));
+    let pair = strength(&|x, y| {
+        let (a, over, under) = (matte_at(&matte, x, y), kept.get(x, y), one.get(x, y));
+        [0, 1, 2].map(|k| over[k] * a + under[k] * (1.0 - a))
+    });
+    // the soft edges of what is removed do lose some
+    assert!((below - pair).abs() < below * 0.03, "colour strength {below} of the one clip, {pair} of the pair");
+}
+
+#[test]
+fn ultra_key_reaches_as_far_from_a_grainy_screen_as_from_a_clean_one() {
+    // a screen in the corner of a small picture, with single pixels that stay, and a wide soft edge
+    let screen = |grain: bool| {
+        keyed_alone(640, 120, 1.0, &move |x: usize, y: usize| {
+            if grain && x < 126 && noise(x, y, 1, 9) < 0.05 { SUBJECT } else { screen_to_subject((x as f32 - 133.0) / 46.0) }
+        })
+    };
+    let ((_, _, clean), (_, matte, grainy)) = (screen(false), screen(true));
+    let stay = (0..126 * 120).filter(|i| matte_at(&matte, i % 126, i / 126) > 0.9).count();
+    assert!(stay > 400, "only {stay} pixels of grain stay");
+    for (x, y) in (133..179).flat_map(|x| (0..120).map(move |y| (x, y))) {
+        let d = steps(&clean, &grainy, x, y);
+        assert!(d <= 1.0, "{x}, {y}: {d} steps between the edges of a clean and a grainy screen");
+    }
+}
+
 /// Highlights above white, as HDR footage has them, in soft ramps of brightness and hue.
 fn bright(x: usize, y: usize) -> [f32; 3] {
     let v = 2.0 * x as f32 / W as f32;
