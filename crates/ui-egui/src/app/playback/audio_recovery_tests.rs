@@ -1198,3 +1198,63 @@ fn loop_does_not_start_a_voice_over_take_over() {
     assert!(app.ui.status.contains("Voice-over recorded"), "{}", app.ui.status);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// An output takes a while from opening to its first sound, and the microphone runs meanwhile: at
+/// the start of a take the capture starts over with that sound, or the take would land late.
+#[test]
+fn a_take_captures_from_the_first_sound_of_an_output_that_opens_slowly() {
+    let mut take = Take::start(false);
+    let synced = take.discards();
+    take.step(10.3);
+    assert_eq!((take.app.session.playhead(), take.discards()), (Tick::ZERO, synced), "premise: nothing has played");
+    take.headset.played.store(480, Ordering::Relaxed);
+    take.step(10.6);
+    assert_eq!(take.discards(), synced + 1, "what came before the first sound is not part of the take");
+    take.headset.played.store(48_480, Ordering::Relaxed);
+    take.step(11.6);
+    let shown = take.app.session.playhead().seconds();
+    assert!((shown - 1.0).abs() < 0.2, "a second after the capture started over the playhead shows {shown}");
+    assert_eq!(take.discards(), synced + 1, "and only once");
+    take.end();
+}
+
+/// The stream that brings the sound back after headphones woke mid-take takes a while to play:
+/// the timeline moves on by that, and nothing recorded is dropped.
+#[test]
+fn a_slow_stream_after_a_wake_in_a_take_does_not_shift_it() {
+    let mut take = Take::start(false);
+    let synced = take.discards();
+    take.headset.played.store(48_000, Ordering::Relaxed);
+    take.assert_in_step(11.0);
+    take.headset.waking.store(true, Ordering::Relaxed);
+    take.assert_in_step(11.6);
+    take.wake();
+    take.assert_in_step(12.4);
+    assert!(!take.app.playback.audio_behind, "premise: the mix is opened again");
+    take.headset.played.store(480, Ordering::Relaxed);
+    take.assert_in_step(12.7);
+    take.headset.played.store(48_480, Ordering::Relaxed);
+    take.assert_in_step(13.7);
+    assert_eq!(take.discards(), synced, "nothing that was recorded is dropped");
+    take.end();
+}
+
+/// The same for the stream a retry opens after the output was lost.
+#[test]
+fn a_slow_stream_after_a_retry_in_a_take_does_not_shift_it() {
+    let mut take = Take::start(false);
+    let synced = take.discards();
+    take.headset.played.store(48_000, Ordering::Relaxed);
+    take.assert_in_step(11.0);
+    take.headset.lost.store(true, Ordering::Relaxed);
+    take.step(11.01);
+    assert!(!take.app.playback.audio_clock, "premise: the output is lost");
+    take.assert_in_step(11.01 + AUDIO_RETRY_S);
+    assert!(take.app.playback.audio_clock, "premise: the retry opened it");
+    take.headset.played.store(480, Ordering::Relaxed);
+    take.assert_in_step(11.31 + AUDIO_RETRY_S);
+    take.headset.played.store(48_480, Ordering::Relaxed);
+    take.assert_in_step(12.31 + AUDIO_RETRY_S);
+    assert_eq!(take.discards(), synced, "nothing that was recorded is dropped");
+    take.end();
+}

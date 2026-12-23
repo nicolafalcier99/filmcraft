@@ -11,6 +11,10 @@ use filmcraft_time::FrameRate;
 /// headphones that wake: the microphone does not pause with the output.
 const TAKE_PAUSE_S: f64 = 0.3;
 
+/// A stream that began to play at least this long after it was asked to made a voice-over take
+/// wait; less is the grain of the device's buffers.
+const TAKE_OPEN_WAIT_S: f64 = 0.05;
+
 impl FilmcraftApp {
     // ---------------------------------------------------------------- playback
 
@@ -362,9 +366,36 @@ impl FilmcraftApp {
             // waiting for the headphones is no stall, and the drawn playhead waits with the clock
             self.playback.audio_seen.1 = now;
             self.playback.smooth_playhead = None;
-        } else if audio.played_frames().is_some_and(|f| f > 0) {
+        } else if let Some(f) = audio.played_frames().filter(|f| *f > 0) {
             // a wait that only ran out does not move the timeline: the stall check does
+            if self.playback.audio_first_wake {
+                // the timeline stood until now: none of that wait is for `count_open_wait`
+                self.playback.anchor_time = now - f as f64 / f64::from(audio.sample_rate().max(1));
+            }
             self.end_first_wake();
+        }
+    }
+
+    /// The stream opened at the clock's anchor has played for the first time (`frames` at `sr`). A
+    /// voice-over microphone does not wait while a device opens: at the start of a take the capture
+    /// starts over with the first sound, and later in it the timeline moves on by the wait.
+    fn count_open_wait(&mut self, frames: u64, sr: u32, now: f64) {
+        if sr == 0 || self.playback.audio_behind || self.playback.audio_first_wake {
+            return;
+        }
+        let heard = frames as f64 / f64::from(sr);
+        let wait = now - self.playback.anchor_time - heard;
+        if wait < TAKE_OPEN_WAIT_S {
+            return;
+        }
+        let frame = self.session.sequence_rate().frame_duration();
+        let Some(capture_start) = self.session.voiceover.rec.as_ref().map(|r| r.capture_start) else { return };
+        self.playback.anchor_time = now - heard;
+        // the timeline still stands where the capture began: nothing of the take is before this sound
+        if (self.playback.anchor_tick.0 - capture_start.0).abs() < frame.0 {
+            panels::voiceover::on_play(self);
+        } else {
+            self.playback.anchor_tick += Tick::from_seconds_f64(wait * self.playback.speed);
         }
     }
 
@@ -485,6 +516,10 @@ impl FilmcraftApp {
         }
         if let Some((f, sr)) = reading {
             if f != self.playback.audio_seen.0 {
+                // every open starts the count over at 0
+                if self.playback.audio_seen.0 == 0 {
+                    self.count_open_wait(f, sr, now);
+                }
                 self.playback.audio_seen = (f, now);
             } else if now - self.playback.audio_seen.1 >= AUDIO_STALL_S {
                 // the device stopped consuming samples: continue from where the audio got to on
