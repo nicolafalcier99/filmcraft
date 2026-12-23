@@ -725,6 +725,16 @@ fn the_scale_beside_a_graph_changes_how_large_its_curve_is() {
     d.frames(3);
     assert!((keys(&mut d) - fitted).abs() < 2.0, "fitted again");
     assert_eq!((d.project() == project, d.undo_len()), (true, undo));
+    // the arrow keys stay the timeline's
+    d.drag(scale, egui::vec2(0.0, 40.0), NONE);
+    let at = d.harness.state().session.playhead();
+    d.ok("ui.key", json!({"key": "ArrowLeft"}));
+    d.frames(2);
+    assert_ne!(d.harness.state().session.playhead(), at, "a step to the left");
+    // another project's clip of the same id fits its own curve
+    d.harness.state_mut().session.document_epoch += 1;
+    d.frames(3);
+    assert!((keys(&mut d) - fitted).abs() < 2.0, "fitted in another project");
 }
 
 /// With two graphs of a kind open, a drag of the lower one's grip makes only that graph taller, so the grip stays under

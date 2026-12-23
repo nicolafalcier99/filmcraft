@@ -16,11 +16,13 @@ use serde_json::{Value, json};
 use super::{ParamAt, keys, rows, timeline_time_of};
 use crate::{FilmcraftApp, state::KeyframeRef};
 
-/// What a graph's curves were when it last showed: the range that fits them, and how many steps Redo had.
+/// What a graph's curves were when it last showed: the range that fits them, how many steps Redo had, and the document
+/// they are of, whose ids another project gives to its own clips.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Fitted {
     range: (f64, f64),
     redo: usize,
+    epoch: u64,
 }
 
 impl Fitted {
@@ -244,8 +246,11 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, cell: Cell, at: Pa
             let legend = if components(&param.value).len() == 2 { vec![tl!("X").to_owned(), tl!("Y").to_owned()] } else { Vec::new() };
             GraphScale::new(tl!("Value"), range.mode, format!("{:.*}", decimals, range.high)).low(format!("{:.*}", decimals, range.low)).legend(legend)
         };
-        // the lane knows the curves; its first pass comes before there is anything to scale
-        let fitted = ui.data(|d| d.get_temp::<Fitted>(Fitted::id(&range_key)));
+        // the lane knows the curves; its first pass comes before there is anything to scale, also for a graph whose
+        // place another effect had, or another project
+        let fitted = ui
+            .data(|d| d.get_temp::<Fitted>(Fitted::id(&range_key)))
+            .filter(|fitted| fitted.epoch == app.session.document_epoch && app.ui.graph_ranges.contains_key(&range_key));
         let scale = scale.plot_height(height).automation_key(format!("effectControls.{}.graph.{}", pd.id, if speed { "velocityScale" } else { "scale" }));
         match fitted {
             Some(fitted) => {
@@ -320,14 +325,17 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, cell: Cell, at: Pa
     let held = app.graph_drag.is_some() && ui.input(|i| i.pointer.any_down());
     // A graph shown for the first time starts at its curves' own range, which it then widens and holds until Undo takes
     // back what it widened to, or until the user scales it by its scale.
-    let fitted = Fitted { range: craft::timeline::ui::auto_range(&curves, range.mode), redo: app.session.history.redo.len() };
+    let fitted =
+        Fitted { range: craft::timeline::ui::auto_range(&curves, range.mode), redo: app.session.history.redo.len(), epoch: app.session.document_epoch };
     let kept = Fitted::id(&range_key);
     let before = ui.data(|d| d.get_temp::<Fitted>(kept));
     if !held {
         ui.data_mut(|d| d.insert_temp(kept, fitted));
     }
-    if !app.ui.graph_ranges.contains_key(&range_key) || range.auto_zoom && !held && fitted.undone(before) {
+    let other_project = before.is_some_and(|before| before.epoch != fitted.epoch);
+    if !app.ui.graph_ranges.contains_key(&range_key) || other_project || range.auto_zoom && !held && fitted.undone(before) {
         (range.low, range.high) = fitted.range;
+        range.auto_zoom = true;
     }
     // read before the editor runs: its plot takes the clicks
     let double = ui.input(|i| i.pointer.button_double_clicked(egui::PointerButton::Primary).then(|| i.pointer.interact_pos()).flatten());
