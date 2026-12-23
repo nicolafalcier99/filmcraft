@@ -196,3 +196,54 @@ fn a_keyframe_picked_after_a_move_stays_with_its_effect_through_undo_and_redo() 
         assert_eq!(d.app().ui.keyframe_selection[0].effect, place, "{command}");
     }
 }
+
+/// What a row keeps (closed, open graph, graph range, closed mask) is stored under its effect's index: it goes with the
+/// effect when that moves, and back with Undo. Entries of other panels in the same lists stay.
+#[test]
+fn the_rows_states_stay_with_their_effect_when_it_moves() {
+    let mut d = Driver::open(demo_session(), crate::support::builder().with_size(egui::vec2(1600.0, 1100.0)));
+    d.ok("ui.panel.show", json!({"panel": "EffectControls"}));
+    let seq = d.exec("sequence.inspect", json!({}));
+    let a = seq["video"][0]["items"][0]["clip"].as_u64().unwrap();
+    for _ in 0..2 {
+        d.exec("effects.apply", json!({"clips": [a], "effect": "gaussian_blur"}));
+    }
+    let places: Vec<usize> = d.effects(a).iter().enumerate().filter(|(_, e)| *e == "gaussian_blur").map(|(i, _)| i).collect();
+    let (p, q) = (places[0], places[1]);
+    let time = seq["video"][0]["items"][0]["start"].as_i64().unwrap_or(0);
+    for (effect, value) in [(p, 7.0), (q, 9.0)] {
+        d.exec("effects.addKeyframe", json!({"clip": a, "effect": effect, "param": "blurriness", "time": time}));
+        d.exec("effects.setParam", json!({"clip": a, "effect": effect, "param": "blurriness", "value": value, "time": time}));
+    }
+    d.exec("timeline.select", json!({"clips": [a]}));
+    d.frames(3);
+    // the first blur has its graph open and a closed mask, the second is closed
+    let ui = &mut d.app().ui;
+    ui.expanded_fx.push(format!("graph:{a}:{p}:blurriness"));
+    ui.collapsed_fx.extend([format!("{a}:{q}"), format!("mask:{a}:{p}:0"), "props:other panel".into()]);
+    ui.graph_ranges.insert(format!("graph:{a}:{p}:blurriness:false"), Default::default());
+    d.frames(3);
+    let check = |d: &mut Driver, open: usize, closed: usize, when: &str| {
+        let ui = &d.app().ui;
+        assert!(ui.expanded_fx.contains(&format!("graph:{a}:{open}:blurriness")), "{when}: {:?}", ui.expanded_fx);
+        assert!(!ui.expanded_fx.contains(&format!("graph:{a}:{closed}:blurriness")), "{when}: {:?}", ui.expanded_fx);
+        assert!(ui.collapsed_fx.contains(&format!("{a}:{closed}")), "{when}: {:?}", ui.collapsed_fx);
+        assert!(!ui.collapsed_fx.contains(&format!("{a}:{open}")), "{when}: {:?}", ui.collapsed_fx);
+        assert!(ui.collapsed_fx.contains(&format!("mask:{a}:{open}:0")), "{when}: {:?}", ui.collapsed_fx);
+        assert!(ui.collapsed_fx.contains(&"props:other panel".to_owned()), "{when}");
+        assert!(ui.graph_ranges.contains_key(&format!("graph:{a}:{open}:blurriness:false")), "{when}");
+        assert!(!ui.graph_ranges.contains_key(&format!("graph:{a}:{closed}:blurriness:false")), "{when}");
+    };
+    check(&mut d, p, q, "before");
+    // both blurs' headers carry the same id, and their one move swaps them
+    let r = d.header("gaussian_blur");
+    d.ok("ui.click", json!({"x": r[0] + r[2] / 2.0, "y": r[1] + r[3] / 2.0, "button": "right"}));
+    d.frames(3);
+    let step = if d.has("effectControls.effect.gaussian_blur.moveUp") { "moveUp" } else { "moveDown" };
+    d.click(&format!("effectControls.effect.gaussian_blur.{step}"));
+    d.frames(3);
+    check(&mut d, q, p, "moved");
+    d.ok("ui.key", json!({"key": "Cmd+Z"}));
+    d.frames(3);
+    check(&mut d, p, q, "undone");
+}

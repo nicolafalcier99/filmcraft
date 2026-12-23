@@ -99,8 +99,11 @@ fn target(shown: &[Shown], clip: ClipId, from: usize, y: f32) -> Option<(usize, 
 }
 
 /// Moves effect `from` of `clip` to the place of effect `to` (`effects.reorder`), for the drag and the menu. The
-/// selected keyframes name their effect by its index, so they go with it; an open effect editor is told of the move.
+/// selected keyframes and the rows' kept states (closed, open graphs, graph range) name their effect by its index, so
+/// they go with it; an open effect editor is told of the move.
 pub(super) fn move_effect(app: &mut FilmcraftApp, clip: ClipId, from: usize, to: usize) {
+    // follow what came before, so that this move is all that is left to follow
+    app.key_moves.restore(&app.session, &mut app.ui);
     let before = app.session.active_sequence().and_then(|q| q.find_item(clip)).map(|(_, item)| item.effects.clone()).unwrap_or_default();
     let revision = app.session.revision;
     if let Err(err) = app.session.execute("effects.reorder", json!({"clip": clip.0, "from": from, "to": to})) {
@@ -113,7 +116,10 @@ pub(super) fn move_effect(app: &mut FilmcraftApp, clip: ClipId, from: usize, to:
             key.effect = place;
         }
     }
+    // equal effects leave the list of effects as it was, so the rows are told of the move here
+    super::keys::follow_rows(&mut app.ui, |of, effect| filmcraft_engine::effect_order::new_place(&before, from, to, effect).filter(|_| of == clip.0));
     app.key_moves.record(&app.session, &mut app.ui.keyframe_selection, moved);
+    app.key_moves.seen(&app.session);
     app.key_moves.moved_effect = Some(super::keys::EffectMove { revision, clip, from, to, before });
 }
 

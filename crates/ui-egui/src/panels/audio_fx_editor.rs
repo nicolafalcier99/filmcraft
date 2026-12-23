@@ -13,12 +13,15 @@
 //! solo, bypass…), `fxEditor.<fx>.param.<param>` (sliders), `fxEditor.<fx>.xo.thumb.0…2` (crossover
 //! handles), `fxEditor.<fx>.reset`, `fxEditor.<fx>.close`.
 
+use std::sync::{Arc, Weak};
+
 use filmcraft_engine::effect_order::{moved_places, new_place};
-use filmcraft_project::{ClipId, EffectInstance, ParamKind, ParamValue, TrackId};
+use filmcraft_project::{ClipId, EffectInstance, ParamKind, ParamValue, Project, TrackId};
 use filmcraft_time::Tick;
 use serde_json::{Value, json};
 
 use crate::FilmcraftApp;
+use crate::panels::effect_controls::keys::states_since;
 use crate::value_edit::{Proposed, keep, moment};
 
 /// What an editor window edits.
@@ -60,6 +63,8 @@ pub(crate) struct FxEditorDialog {
     /// Clip targets: the clip's effects and the revision they were last seen at, to follow a change of their order.
     effects: Vec<EffectInstance>,
     seen: u64,
+    /// Clip targets: the project they were last seen in, to follow the history steps made since.
+    project: Weak<Project>,
     view: Option<FxView>,
     edits: Vec<FxEdit>,
 }
@@ -693,17 +698,19 @@ fn follow(app: &FilmcraftApp, dialog: &mut FxEditorDialog) -> bool {
     if dialog.seen != app.session.revision {
         // alike effects are told apart only by their order, so a move is followed before the anchor is looked for.
         // A move made in Effect Controls says where each went, equal ones too; undo, redo and the control channel
-        // are read from the two lists
+        // are read from the history steps
         let moved = app.key_moves.moved_effect.as_ref().filter(|m| m.clip.0 == *clip && m.revision >= dialog.seen && m.before == dialog.effects);
         let to = match moved {
             Some(m) => new_place(&m.before, m.from, m.to, *index),
-            None => moved_places(&dialog.effects, &it.effects).and_then(|places| places.get(*index).copied()),
+            None => follow_steps(app, dialog.project.clone(), ClipId(*clip), *index)
+                .or_else(|| moved_places(&dialog.effects, &it.effects).and_then(|places| places.get(*index).copied())),
         };
         if let Some(to) = to {
             *index = to;
             dialog.anchor = Anchor::of(&it.effects, to);
         }
         dialog.seen = app.session.revision;
+        dialog.project = Arc::downgrade(&app.session.project);
         dialog.effects.clone_from(&it.effects);
     }
     match dialog.anchor.as_ref().and_then(|anchor| anchor.find(&it.effects)) {
@@ -713,6 +720,27 @@ fn follow(app: &FilmcraftApp, dialog: &mut FxEditorDialog) -> bool {
         }
         None => false,
     }
+}
+
+/// Where effect `index` of `clip` in the project `seen` is now, followed one history step at a time (a History panel
+/// jump crosses several): by the new order where a step only changed it, else by the effect's [`Anchor`]. `None` when
+/// `seen` has left the history or a step took the effect away.
+fn follow_steps(app: &FilmcraftApp, seen: Weak<Project>, clip: ClipId, index: usize) -> Option<usize> {
+    let seq = app.session.state.active_sequence?;
+    let states = states_since(&app.session, &seen)?;
+    let effects = |p: &'_ Project| p.sequence(seq).and_then(|q| q.find_item(clip)).map(|(_, it)| it.effects.clone());
+    let mut at = index;
+    for step in states.windows(2) {
+        let [before, after] = step else { continue };
+        let (before, after) = (effects(before)?, effects(after)?);
+        if before != after {
+            at = match moved_places(&before, &after) {
+                Some(places) => *places.get(at)?,
+                None => Anchor::of(&before, at)?.find(&after)?,
+            };
+        }
+    }
+    Some(at)
 }
 
 /// The id the control of `param` of effect `index` on `clip` keeps its proposals under.
@@ -896,6 +924,7 @@ pub fn open(app: &mut FilmcraftApp, ctx: &egui::Context, target: FxTarget) {
         FxTarget::Insert { .. } => None,
     };
     let seen = app.session.revision;
+    let project = Arc::downgrade(&app.session.project);
     let key = match (&target, &anchor) {
         (FxTarget::Clip { clip, .. }, Some(anchor)) => format!("clip-{clip}-{}-{}-{}", anchor.effect, anchor.essential, anchor.nth),
         _ => key(&target),
@@ -919,7 +948,7 @@ pub fn open(app: &mut FilmcraftApp, ctx: &egui::Context, target: FxTarget) {
             }
             key
         });
-        host.open(FxEditorDialog { target, key, anchor, effects, seen, view: None, edits: Vec::new() });
+        host.open(FxEditorDialog { target, key, anchor, effects, seen, project, view: None, edits: Vec::new() });
     });
 }
 
@@ -1017,5 +1046,38 @@ mod tests {
         open(&mut app, &ctx, at(first));
         let shown = windows(&ctx);
         assert!(shown.len() == 2 && shown.contains(&at(first)) && shown.contains(&at(second)), "{shown:?}");
+    }
+
+    /// A History jump can undo a value change and a move between two frames: the window goes back, and forward again,
+    /// to the effect it was opened on, not to the alike one.
+    #[test]
+    fn a_jump_over_a_move_and_a_value_change_keeps_the_window_on_its_effect() {
+        let mut session = filmcraft_engine::Session::default();
+        session.execute("file.openDemoProject", json!({})).unwrap();
+        let clip = session.active_sequence().unwrap().audio_tracks[0].items[0].id;
+        for _ in 0..2 {
+            session.execute("effects.apply", json!({"clips": [clip.0], "effect": "parametric_eq"})).unwrap();
+        }
+        let effects = session.active_sequence().unwrap().find_item(clip).unwrap().1.effects.clone();
+        let places: Vec<usize> = effects.iter().enumerate().filter(|(_, e)| e.effect == "parametric_eq").map(|(i, _)| i).collect();
+        let (first, second) = (places[0], places[1]);
+        session.execute("effects.setParam", json!({"clip": clip.0, "effect": first, "param": "master_gain", "value": -3.0})).unwrap();
+        let ctx = egui::Context::default();
+        let mut app = FilmcraftApp::new(session, &ctx);
+        let at = |index| FxTarget::Clip { clip: clip.0, index };
+        open(&mut app, &ctx, at(first));
+        app.session.execute("effects.reorder", json!({"clip": clip.0, "from": first, "to": second})).unwrap();
+        sync(&mut app, &ctx);
+        app.session.execute("effects.setParam", json!({"clip": clip.0, "effect": second, "param": "master_gain", "value": -5.0})).unwrap();
+        sync(&mut app, &ctx);
+        assert_eq!(windows(&ctx), [at(second)], "premise");
+        app.session.undo().unwrap();
+        app.session.undo().unwrap();
+        sync(&mut app, &ctx);
+        assert_eq!(windows(&ctx), [at(first)], "back with its effect");
+        app.session.redo().unwrap();
+        app.session.redo().unwrap();
+        sync(&mut app, &ctx);
+        assert_eq!(windows(&ctx), [at(second)], "and forward with it");
     }
 }

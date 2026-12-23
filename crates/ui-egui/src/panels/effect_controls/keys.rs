@@ -13,7 +13,10 @@ use filmcraft_project::{ClipId, EffectInstance, Interpolation, ItemId, Param, Pr
 use filmcraft_time::{FrameRate, Tick};
 use serde_json::json;
 
-use crate::{FilmcraftApp, state::KeyframeRef};
+use crate::{
+    FilmcraftApp,
+    state::{KeyframeRef, UiState},
+};
 
 /// Marks and their corresponding project references, in lane order.
 #[derive(Clone, Debug, Default)]
@@ -147,7 +150,14 @@ impl KeyMoves {
         self.steps.retain(|m| m.before.strong_count() > 0 && m.after.strong_count() > 0);
     }
 
-    fn restore(&mut self, session: &filmcraft_engine::Session, selected: &mut Vec<KeyframeRef>) {
+    /// Takes the project as followed: what names an effect by its place is up to date with it.
+    pub(super) fn seen(&mut self, session: &filmcraft_engine::Session) {
+        self.current = Arc::downgrade(&session.project);
+    }
+
+    /// Follows the history steps made since the last call: the selected keys and the rows' kept states go with their
+    /// effects where a step changed their order.
+    pub(super) fn restore(&mut self, session: &filmcraft_engine::Session, ui: &mut UiState) {
         let current = Arc::as_ptr(&session.project);
         if self.current.as_ptr() == current {
             return;
@@ -155,22 +165,19 @@ impl KeyMoves {
         self.discard_expired();
         // followed with no recorded moves too: keys selected after an effect moved still go with it through undo
         let previous = std::mem::replace(&mut self.current, Arc::downgrade(&session.project));
-
-        // A History panel jump can cross several moves between frames. Undo pushes the
-        // snapshots it leaves onto redo in traversal order, and redo does the reverse.
-        // Start at the actual previous snapshot so an unrelated edit can't replay a move.
-        for stack in [&session.history.undo, &session.history.redo] {
-            let Some(index) = stack.iter().rposition(|s| Arc::as_ptr(&s.1) == previous.as_ptr()) else { continue };
-            let mut from = &stack[index].1;
-            for to in stack[index + 1..].iter().map(|s| &s.1).chain([&session.project]) {
-                self.remap(session.state.active_sequence, from, to, selected);
-                from = to;
+        let Some(states) = states_since(session, &previous) else { return };
+        for step in states.windows(2) {
+            if let [from, to] = step {
+                self.remap(session.state.active_sequence, from, to, ui);
             }
-            break;
         }
     }
 
-    fn remap(&self, seq: Option<ItemId>, from: &Arc<Project>, to: &Arc<Project>, selected: &mut Vec<KeyframeRef>) {
+    fn remap(&self, seq: Option<ItemId>, from: &Arc<Project>, to: &Arc<Project>, ui: &mut UiState) {
+        if let Some(seq) = seq {
+            follow_rows(ui, |clip, effect| reorder_between(from, to, seq, ClipId(clip)).and_then(|(_, _, places)| places.get(effect).copied()));
+        }
+        let selected = &mut ui.keyframe_selection;
         let (left, restored) = (Arc::as_ptr(from), Arc::as_ptr(to));
         for m in self.steps.iter().rev() {
             if left == m.after.as_ptr() && restored == m.before.as_ptr() && *selected == m.moved {
@@ -194,9 +201,52 @@ impl KeyMoves {
     }
 }
 
+/// The project states from `seen` to the current one, one history step apart, both ends included; `None` when `seen`
+/// has left the history.
+pub(crate) fn states_since<'a>(session: &'a filmcraft_engine::Session, seen: &Weak<Project>) -> Option<Vec<&'a Arc<Project>>> {
+    // A History panel jump can cross several steps between frames. Undo pushes the snapshots it leaves onto redo in
+    // traversal order, and redo does the reverse. Start at the actual previous snapshot so an unrelated edit can't
+    // replay a move.
+    for stack in [&session.history.undo, &session.history.redo] {
+        let Some(index) = stack.iter().rposition(|s| Arc::as_ptr(&s.1) == seen.as_ptr()) else { continue };
+        return Some(stack.iter().skip(index).map(|s| &s.1).chain([&session.project]).collect());
+    }
+    None
+}
+
+/// The closed effects, closed groups and masks, open graphs and graph ranges of Effect Controls name their effect by
+/// its index in the clip: `place` says where effect `index` of clip `clip` is now. Keys of other panels, which the same
+/// lists hold, are left as they are.
+pub(super) fn follow_rows(ui: &mut UiState, place: impl Fn(u64, usize) -> Option<usize>) {
+    let renamed = |key: &str| -> Option<String> {
+        let (kind, rest) = ["group:", "graph:", "mask:"].into_iter().find_map(|kind| Some((kind, key.strip_prefix(kind)?))).unwrap_or(("", key));
+        let (clip, rest) = rest.split_once(':')?;
+        let (index, tail) = rest.split_once(':').map_or((rest, None), |(index, tail)| (index, Some(tail)));
+        // an effect's own row is `clip:index`; every other key has a kind before and a name after
+        if kind.is_empty() != tail.is_none() {
+            return None;
+        }
+        let (clip, index) = (clip.parse::<u64>().ok()?, index.parse::<usize>().ok()?);
+        let to = place(clip, index).filter(|to| *to != index)?;
+        Some(match tail {
+            Some(tail) => format!("{kind}{clip}:{to}:{tail}"),
+            None => format!("{clip}:{to}"),
+        })
+    };
+    // each key is renamed once, so two effects can change places
+    for key in ui.collapsed_fx.iter_mut().chain(ui.expanded_fx.iter_mut()) {
+        if let Some(new) = renamed(key) {
+            *key = new;
+        }
+    }
+    let moves: Vec<(String, String)> = ui.graph_ranges.keys().filter_map(|key| Some((key.clone(), renamed(key)?))).collect();
+    let ranges: Vec<_> = moves.into_iter().filter_map(|(old, new)| Some((new, ui.graph_ranges.remove(&old)?))).collect();
+    ui.graph_ranges.extend(ranges);
+}
+
 /// Removes keys that no longer exist or cannot be selected on the displayed clips.
 pub(crate) fn prune(app: &mut FilmcraftApp, clips: &[ClipId]) {
-    app.key_moves.restore(&app.session, &mut app.ui.keyframe_selection);
+    app.key_moves.restore(&app.session, &mut app.ui);
     let ph = app.session.playhead();
     let rate = app.session.sequence_rate();
     let Some(seq) = app.session.active_sequence() else {
