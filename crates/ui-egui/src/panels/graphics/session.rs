@@ -49,13 +49,12 @@ fn edited_text<'a>(app: &'a FilmcraftApp, edit: &'a GfxEdit) -> Option<&'a str> 
 /// undo nor redo keeps them. With another edit on top the layer is deleted as a step of its own, and that edit stays.
 pub(crate) fn end(app: &mut FilmcraftApp) {
     let Some(edit) = app.ui.gfx_edit.take() else { return };
-    let Some(made) = edit.created else { return };
+    let Some(made) = edit.created.clone() else { return };
     if edit.epoch != Some(app.session.document_epoch) {
         return;
     }
     let Some((layer, alone)) = empty_text_layer(&app.session, &edit) else { return };
-    let top = app.session.undo_mark();
-    if top == made.made || top == made.after {
+    if made.on_top(&app.session) {
         app.session.revert_to(made.before);
         return;
     }
@@ -157,14 +156,6 @@ fn resolve_layer(session: &Session, ed: &GfxEdit) -> Option<(usize, u64, u64)> {
 /// Follow the edited layer through reorders, deletions and undo, drop the session when its layer or document is gone,
 /// and end it when the playhead has left its clip, whether or not the monitor is drawn.
 pub(crate) fn reconcile(app: &mut FilmcraftApp) {
-    // The session records its own steps as it makes them, so another top step here is an undo or someone else's edit.
-    // The mark after its own last step is then forgotten: undo leaves the project that step was made from, and the next
-    // edit of any kind puts it back under the same mark, which `end` would take for the session's and revert.
-    if let Some(made) = app.ui.gfx_edit.as_mut().and_then(|edit| edit.created.as_mut())
-        && app.session.undo_mark() != made.after
-    {
-        made.after = made.made;
-    }
     let Some(ed) = app.ui.gfx_edit.clone() else { return };
     let epoch = app.session.document_epoch;
     if ed.epoch.is_some_and(|e| e != epoch) {
@@ -465,7 +456,7 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         if same && matches!(kind, "update" | "set") {
             continue;
         }
-        let top = app.session.undo_mark();
+        let mine = edit.created.as_ref().is_some_and(|made| made.on_top(&app.session));
         if let Err(error) = crate::value_edit::run(
             app,
             &event,
@@ -477,9 +468,9 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         }
         // what this run left on top is the session's too, unless another edit was on top before it
         if let Some(made) = &mut edit.created
-            && (top == made.made || top == made.after)
+            && mine
         {
-            made.after = app.session.undo_mark();
+            (made.after, made.produced) = (app.session.undo_mark(), std::sync::Arc::downgrade(&app.session.project));
         }
         if matches!(kind, "begin" | "update" | "set") {
             edit.typed = Some(host.props.text.clone());

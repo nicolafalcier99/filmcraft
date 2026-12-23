@@ -259,6 +259,26 @@ fn a_rectangle_added_after_undoing_the_typing_stays_when_the_edit_ends() {
     assert_eq!(clips_and_steps(&mut d).0, before.0 + 1, "the graphic stays");
 }
 
+/// Undo and Redo of the typing leave the session's own step on top: emptied then, the title still goes with its steps.
+#[test]
+fn an_emptied_title_leaves_no_step_after_undo_and_redo_of_its_typing() {
+    let mut d = Driver::demo();
+    let (_, before) = click_an_empty_title(&mut d);
+    d.ok("ui.type", json!({"text": "ZZ"}));
+    d.frames(3);
+    d.exec("edit.undo", json!({}));
+    d.frames(3);
+    d.exec("edit.redo", json!({}));
+    d.frames(3);
+    d.ok("ui.key", json!({"key": "A", "command": true}));
+    d.ok("ui.key", json!({"key": "Backspace"}));
+    d.frames(3);
+    d.ok("ui.set", json!({"tool": "Selection"}));
+    d.frames(2);
+    assert!(d.app().ui.gfx_edit.is_none());
+    assert_eq!(clips_and_steps(&mut d), before, "no clip and no step left");
+}
+
 /// An empty title goes when the playhead leaves its clip, set there or played there, and leaves no step behind.
 #[test]
 fn an_empty_title_goes_when_the_playhead_leaves_its_clip() {

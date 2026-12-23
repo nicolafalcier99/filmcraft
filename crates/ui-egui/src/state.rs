@@ -869,7 +869,7 @@ pub struct UiState {
 }
 
 /// Where the undo history stood around a layer the Type tool made.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct MadeLayer {
     /// Before the layer was made.
     pub before: filmcraft_engine::UndoMark,
@@ -877,6 +877,22 @@ pub struct MadeLayer {
     pub made: filmcraft_engine::UndoMark,
     /// After the text session's own last step.
     pub after: filmcraft_engine::UndoMark,
+    /// The project that step made. Undo and another edit put `after` back on top; only Redo brings this back with it.
+    pub produced: std::sync::Weak<filmcraft_project::Project>,
+}
+
+impl MadeLayer {
+    /// Whether only the session's own steps are on top of the history.
+    pub(crate) fn on_top(&self, session: &filmcraft_engine::Session) -> bool {
+        let top = session.undo_mark();
+        top == self.made || (top == self.after && std::ptr::eq(self.produced.as_ptr(), std::sync::Arc::as_ptr(&session.project)))
+    }
+}
+
+impl PartialEq for MadeLayer {
+    fn eq(&self, other: &Self) -> bool {
+        (self.before, self.made, self.after) == (other.before, other.made, other.after) && self.produced.ptr_eq(&other.produced)
+    }
 }
 
 /// The text layer being edited on the Program monitor: caret and selection anchor are char
