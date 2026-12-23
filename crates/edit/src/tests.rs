@@ -691,6 +691,36 @@ fn a_between_frames_sound_gap_closes_fully_past_captions_that_end_inside_it() {
     }
 }
 
+/// At a rate with no whole-tick frame, a sound gap of exactly some whole frames closes fully when a caption follows it.
+#[test]
+fn a_sound_gap_of_whole_frames_closes_fully_at_a_rate_with_no_whole_tick_frame() {
+    let rate = FrameRate::new(2983, 100);
+    for delete_the_sound in [true, false] {
+        for (from, to) in [(3, 4), (23, 43)] {
+            let mut fx = Fx::new();
+            fx.seq.settings.frame_rate = rate;
+            let a1 = fx.a(0);
+            let clips = [fx.put(a1, 0, 10, 0), fx.put(a1, 10, 10, 0), fx.put(a1, 40, 10, 0)];
+            for (id, (start, end)) in clips.into_iter().zip([(0, from), (from, to), (to, to + 10)]) {
+                let item = fx.seq.find_item_mut(id).unwrap().1;
+                (item.start, item.duration) = (rate.tick_of(start), rate.tick_of(end) - rate.tick_of(start));
+            }
+            let c1 = fx.add_caption_track("C1", CaptionFormat::Subtitle);
+            fx.add_caption(c1, 100, 10, "later");
+            let caption = &mut fx.seq.caption_track_mut(c1).unwrap().captions[0];
+            (caption.start, caption.duration) = (rate.tick_of(100), rate.tick_of(110) - rate.tick_of(100));
+            if delete_the_sound {
+                ripple_delete_items(&mut fx.seq, &[clips[1]]).unwrap();
+            } else {
+                delete_items(&mut fx.seq, &[clips[1]]);
+                close_gap(&mut fx.seq, a1, rate.tick_of(from)).unwrap();
+            }
+            let case = format!("delete the sound: {delete_the_sound}, frames {from}..{to}");
+            assert_eq!(fx.seq.find_item(clips[2]).unwrap().1.start, rate.tick_of(from), "{case}");
+        }
+    }
+}
+
 /// A cut too close to a caption's edge splits nothing and takes no id, so it leaves no undo step behind.
 #[test]
 fn a_caption_cut_that_splits_nothing_takes_no_id() {

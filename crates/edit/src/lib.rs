@@ -714,7 +714,8 @@ fn ripple_plan(
     };
     let on_frames = tracks.iter().any(|t| t.kind == TrackKind::Video && t.items.iter().any(|i| moving.contains(&i.id)))
         || seq.caption_tracks.iter().filter(|&c| captions(c)).any(|c| c.captions.iter().any(left_off));
-    let by = if on_frames { rate.snap(gap.duration) } else { gap.duration };
+    // counted from the gap's start: at a rate with no whole-tick frame, N frames can be a tick short of N frame lengths
+    let by = if on_frames { whole_frames_from(rate, gap.start, gap.duration) } else { gap.duration };
     let blocked = clips_in_the_way(seq, &tracks, &moving, by);
     if !blocked.is_empty() {
         const NAMED: usize = 6;
