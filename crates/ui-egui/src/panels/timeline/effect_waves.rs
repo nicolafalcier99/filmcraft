@@ -12,7 +12,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use craft::host::queue::Priority;
-use filmcraft_project::{ClipId, MediaRef, TrackItem};
+use filmcraft_project::{ClipId, MediaRef, Project, TrackItem};
+use filmcraft_render::SourceProvider;
 use filmcraft_render::clip_sound::{ClipSound, same_sound, sound_key};
 use filmcraft_time::Tick;
 
@@ -99,6 +100,10 @@ struct Watch {
     since: f64,
     /// The key a job was sent for. It stays when the job fails, so a clip that cannot be read is not tried every pass.
     sent: Option<u64>,
+    /// Whether that job failed, and how often a linked composition had read again when it was sent: a failed one is
+    /// tried once more when that moves.
+    failed: bool,
+    recoveries: u64,
     /// The pass it was last painted in.
     asked: u64,
 }
@@ -110,7 +115,8 @@ pub(super) struct EffectWaves {
     watched: Mutex<HashMap<ClipId, Watch>>,
     pass: u64,
     sent: AtomicU64,
-    lane: Lane<ClipId, Option<Wave>>,
+    /// A job gives the key it was sent for, and the wave unless it failed.
+    lane: Lane<ClipId, (u64, Option<Wave>)>,
 }
 
 impl EffectWaves {
@@ -131,8 +137,15 @@ impl EffectWaves {
         watched.retain(|_, watch| *pass - watch.asked <= GONE);
         queue.reprioritize(|clip, priority| watched.contains_key(clip).then_some(priority));
         while let Some(done) = queue.try_recv() {
-            if let Some(wave) = done.result {
-                shown.insert(done.key, wave);
+            match done.result {
+                (_, Some(wave)) => {
+                    shown.insert(done.key, wave);
+                }
+                (key, None) => {
+                    if let Some(watch) = watched.get_mut(&done.key) {
+                        watch.failed |= watch.sent == Some(key);
+                    }
+                }
             }
         }
         let mut bytes = shown.values().map(|wave| wave.peaks.bytes()).sum::<usize>();
@@ -153,7 +166,7 @@ impl EffectWaves {
         if let Some(queue) = self.lane.existing() {
             queue.reprioritize(|clip, priority| watched.get(clip).is_none_or(|watch| watch.clip.item != item).then_some(priority));
             while let Some(done) = queue.try_recv() {
-                if let Some(wave) = done.result {
+                if let Some(wave) = done.result.1 {
                     self.shown.insert(done.key, wave);
                 }
             }
@@ -212,6 +225,8 @@ impl EffectWaves {
             key,
             since: f64::NEG_INFINITY,
             sent: None,
+            failed: false,
+            recoveries: 0,
             asked: self.pass,
         });
         if known.is_none() {
@@ -219,13 +234,18 @@ impl EffectWaves {
         }
         (watch.revision, watch.asked) = (revision, self.pass);
         if watch.key != key {
-            (watch.key, watch.since) = (key, now);
+            (watch.key, watch.since, watch.failed) = (key, now, false);
             // the job on its way makes a sound the clip no longer has
             if watch.sent.take().is_some() {
                 queue.reprioritize(|clip, priority| (*clip != it.id).then_some(priority));
             }
         }
         let media = project.resolve_media(it.item).map(|(root, m, _)| (root, &m.media));
+        // a nest can play any linked composition
+        let recoveries = if nested { app.session.media.link_recoveries() } else { media.map_or(0, |(root, _)| app.session.media.recoveries_of(root)) };
+        if watch.failed && watch.recoveries != recoveries {
+            (watch.sent, watch.failed) = (None, false);
+        }
         let own = self.shown.get(&it.id).filter(|wave| wave.clip.item == it.item && wave.is_of(media));
         let have = own.or_else(|| self.shown.values().find(|wave| wave.has_sound_of(it) && wave.is_of(media)));
         let shown = have.map(|wave| Shown { wave, current: wave.key == key && wave.clip.id == it.id });
@@ -241,23 +261,30 @@ impl EffectWaves {
         if !nested && app.session.source(it.item).is_none() {
             return shown;
         }
-        watch.sent = Some(key);
+        (watch.sent, watch.failed, watch.recoveries) = (Some(key), false, recoveries);
         self.sent.fetch_add(1, Ordering::Relaxed);
         let (project, clip) = (project.clone(), it.clone());
-        let provider = app.session.media.provider(project.clone(), app.session.services.clone());
+        // a failed read of a linked composition is heard as silence: watched, so that it is not drawn as such
+        let provider = app.session.media.provider(project.clone(), app.session.services.clone()).stop_on_failed_links(Default::default());
         let wake = Repaint::of(ctx);
         // of the clips in sight the short ones first, so a long recording does not keep the others waiting
         let minutes = (it.duration.seconds() / 60.0).clamp(0.0, 90.0) as u32;
         queue.submit(it.id, Priority(Priority::VISIBLE.0 - minutes), move |cancel| {
             let _wake = wake;
-            let mut sound = ClipSound::of(&project, sequence, clip.id, &provider)?;
-            let rate = sound.sample_rate();
-            let media = project.resolve_media(clip.item).map(|(root, m, _)| (root, m.media.clone()));
-            let list = grid_peaks(rate, sound.len(), |start, n| if cancel.is_cancelled() { None } else { sound.read(start, n) })?;
-            Some(Wave { key, clip, media, rate, peaks: Peaks::new(list) })
+            let made = read_wave(&project, sequence, clip, &provider, key, &|| cancel.is_cancelled());
+            (key, made.filter(|_| provider.link_failure().is_none()))
         });
         shown
     }
+}
+
+/// The wave of `clip` of sequence `sequence`, `None` when its sound cannot be read or `cancelled` says so.
+fn read_wave(project: &Project, sequence: ItemId, clip: TrackItem, sources: &dyn SourceProvider, key: u64, cancelled: &dyn Fn() -> bool) -> Option<Wave> {
+    let mut sound = ClipSound::of(project, sequence, clip.id, sources)?;
+    let rate = sound.sample_rate();
+    let media = project.resolve_media(clip.item).map(|(root, m, _)| (root, m.media.clone()));
+    let list = grid_peaks(rate, sound.len(), |start, n| if cancelled() { None } else { sound.read(start, n) })?;
+    Some(Wave { key, clip, media, rate, peaks: Peaks::new(list) })
 }
 
 #[cfg(test)]
@@ -311,6 +338,36 @@ mod tests {
         }
     }
 
+    /// A linked composition whose sound failed while its wave was made has no wave, not a flat one, and is read once
+    /// more when it reads again.
+    #[test]
+    fn a_wave_that_failed_on_a_link_is_made_after_its_recovery() {
+        use super::super::waveforms::flaky_link;
+        let ctx = egui::Context::default();
+        let (mut app, item, clip, link) = flaky_link::demo(&ctx);
+        let sequence = app.session.state.active_sequence.unwrap();
+        let it = app.session.active_sequence().unwrap().find_item(clip).unwrap().1.clone();
+        let ask = |app: &mut FilmcraftApp| {
+            app.tl.peaks.effects.pump(&ctx);
+            app.tl.peaks.effects.request(app, &ctx, (sequence, (48_000, 2)), &it);
+            while !app.tl.peaks.effects.lane.idle() {
+                app.tl.peaks.effects.pump(&ctx);
+                std::thread::yield_now();
+            }
+        };
+        link.fail.store(true, Ordering::Relaxed);
+        ask(&mut app);
+        ask(&mut app);
+        assert!(app.tl.peaks.effects.peaks(clip).is_none(), "silence is not its wave");
+        assert_eq!(app.tl.peaks.effects.sent(), 1, "not tried every pass");
+        link.fail.store(false, Ordering::Relaxed);
+        flaky_link::recover(&app, item, &link);
+        ask(&mut app);
+        assert_eq!(app.tl.peaks.effects.sent(), 2);
+        let wave = app.tl.peaks.effect_peaks(clip).expect("a wave after the recovery");
+        assert!(wave.iter().any(|(_, high)| *high > 0.0));
+    }
+
     /// Over the budget the waves out of sight go; those on show stay, however much they take.
     #[test]
     fn waves_out_of_sight_are_dropped_over_the_budget() {
@@ -324,7 +381,8 @@ mod tests {
             waves.shown.insert(ClipId(id), wave(TrackItem { id: ClipId(id), ..it.clone() }, 1_000));
         }
         let one = waves.shown[&ClipId(0)].peaks.bytes();
-        let watch = Watch { clip: it.clone(), revision: 0, played: (48_000, 2), sound: 0, key: 1, since: 0.0, sent: None, asked: 1 };
+        let watch =
+            Watch { clip: it.clone(), revision: 0, played: (48_000, 2), sound: 0, key: 1, since: 0.0, sent: None, failed: false, recoveries: 0, asked: 1 };
         waves.watched.get_mut().unwrap().insert(ClipId(2), watch);
         waves.pump_to(&ctx, 2 * one);
         assert_eq!(waves.shown.len(), 2);

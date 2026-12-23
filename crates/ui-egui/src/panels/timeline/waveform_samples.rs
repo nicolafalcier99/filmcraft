@@ -146,7 +146,7 @@ impl SampleCache {
             Some(Box::new(move || {
                 let channels = src.audio_stream(stream, start, FRAMES, rate).ok()?.channels;
                 Some(match picked {
-                    Some(picked) => picked.channels().filter_map(|c| channels.get(c).cloned()).collect(),
+                    Some(picked) => picked.of_buffer(&channels).into_iter().map(<[f32]>::to_vec).collect(),
                     None => channels,
                 })
             }))

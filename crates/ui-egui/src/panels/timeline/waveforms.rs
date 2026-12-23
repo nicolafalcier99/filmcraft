@@ -101,6 +101,16 @@ impl Picked {
     pub(super) fn channels(self) -> impl Iterator<Item = usize> {
         self.0.into_iter().filter(|c| *c != u16::MAX).map(usize::from)
     }
+
+    /// The picked channels of a buffer that was read, by the mixer's rule
+    /// ([`filmcraft_render::audio::source_pair`]): one the buffer does not have (a proxy with
+    /// fewer channels than its original) is its channel 0, and each is taken once.
+    pub(super) fn of_buffer(self, buffer: &[Vec<f32>]) -> Vec<&[f32]> {
+        let mut list: Vec<usize> = self.channels().map(|c| if c < buffer.len() { c } else { 0 }).collect();
+        list.sort_unstable();
+        list.dedup();
+        list.into_iter().filter_map(|c| buffer.get(c).map(Vec::as_slice)).collect()
+    }
 }
 
 /// [`Picked::of`] the clip `it`; `None` for a nested sequence too, whose mix is heard as it is.
@@ -161,7 +171,7 @@ struct Made {
 }
 
 /// The effective source a waveform scan reads: the file supplying its audio (from the one lookup that opened the
-/// source, so a proxy that opened late is never paired with the original's samples), the pool's picture key (its
+/// source, so a proxy that opened late is never paired with the original's samples), the pool's content key (its
 /// generation and the clip's content, which move when the pool replaces a source or the item is relinked), and the
 /// item's records of its file and proxy. A relink to another file changes it even at the same duration and size, so
 /// a scan deferred on the old file never resumes into the new one.
@@ -207,7 +217,8 @@ impl ScanIdentity {
 
 /// [`ScanIdentity`] of `item`, whose audio the lookup that opened its source named `audio`.
 fn scan_identity(app: &FilmcraftApp, item: ItemId, audio: String) -> ScanIdentity {
-    let picture = app.session.media.picture_key(&app.session.project, item).unwrap_or(0);
+    // without the recoveries of a linked composition: a picture that reads again leaves its sound as it was
+    let picture = app.session.media.content_key(&app.session.project, item).unwrap_or(0);
     match app.session.project.resolve_media(item) {
         Some((root, m, _)) => ScanIdentity {
             audio,
@@ -251,6 +262,9 @@ pub struct PeakCache {
     /// failed on: settled for that source until `forget` so a permanently failing source is
     /// not rescanned every pass, without settling the item for a source it was relinked to.
     failed: HashMap<ListKey, Option<ScanIdentity>>,
+    /// What each key's last job was sent at, besides the source: a nested sequence's content key (0 for media), and
+    /// how often a linked composition had read again. A failed one is tried again when this moves.
+    tried: Mutex<HashMap<ListKey, (u64, u64)>>,
     /// Media keys whose scan deferred because data is still loading: the source deferred on,
     /// the peaks made so far and the next unread sample, retained privately so the retry
     /// resumes there instead of restarting at sample zero (which, past the reader's cache,
@@ -374,7 +388,9 @@ impl PeakCache {
         if have.is_some_and(|p| p.identity.as_ref() == Some(&identity)) {
             return have;
         }
-        if self.scan_settled(key, &identity) {
+        let at = (0, app.session.media.recoveries_of(identity.root));
+        let moved = self.tried.lock().unwrap_or_else(|e| e.into_inner()).get(&key).is_some_and(|tried| *tried != at);
+        if self.scan_settled(key, &identity) && !moved {
             return None;
         }
         // The same file read again after it changed on disk (or through a proxy): its list is made again, and until it is
@@ -389,6 +405,7 @@ impl PeakCache {
         let resume = retained_resume(&self.partial, key, &identity);
         // the offline slate's silence is not the file's sound
         let request = if src.is_offline_slate() { None } else { app.session.peak_request(item, stream, &src) };
+        self.tried.lock().unwrap_or_else(|e| e.into_inner()).insert(key, at);
         let channels: Vec<u16> = picked.iter().flat_map(|p| p.channels()).filter_map(|c| u16::try_from(c).ok()).collect();
         let request = request.map(|request| peak_cache::Request { channels, ..request });
         let (reuse, services) = (self.reuses(key), app.session.services.clone());
@@ -447,8 +464,18 @@ impl PeakCache {
         if queue.contains(&key) {
             return have;
         }
+        // a mix that failed is made again when the sequence's sound changes or a linked composition reads again
+        let at = (content, app.session.media.link_recoveries());
+        {
+            let mut tried = self.tried.lock().unwrap_or_else(|e| e.into_inner());
+            if self.failed.get(&key) == Some(&None) && tried.get(&key) == Some(&at) {
+                return have;
+            }
+            tried.insert(key, at);
+        }
         let project = app.session.project.clone();
-        let provider = app.session.media.provider(project.clone(), app.session.services.clone());
+        // a failed read of a linked composition is heard as silence: watched, so that it is not drawn as such
+        let provider = app.session.media.provider(project.clone(), app.session.services.clone()).stop_on_failed_links(Default::default());
         let wake = ctx.map(Repaint::of);
         queue.submit(key, Priority::VISIBLE, move |_| {
             let _wake = wake;
@@ -460,8 +487,8 @@ impl PeakCache {
                 (!buf.channels.is_empty()).then_some(buf.channels)
             });
             match list {
-                Some(list) => PeakJobResult::Made(Made { list, from: Some(content), identity: None }),
-                None => PeakJobResult::Failed { identity: None },
+                Some(list) if provider.link_failure().is_none() => PeakJobResult::Made(Made { list, from: Some(content), identity: None }),
+                _ => PeakJobResult::Failed { identity: None },
             }
         });
         have
@@ -977,7 +1004,7 @@ fn first_peaks(
                 let mut spans = Spans::default();
                 let frames = buf.channels.iter().map(Vec::len).max().unwrap_or(0);
                 let played: Vec<&[f32]> = match picked {
-                    Some(picked) => picked.channels().map(|c| buf.channels.get(c).map_or(&[][..], Vec::as_slice)).collect(),
+                    Some(picked) => picked.of_buffer(&buf.channels),
                     None => buf.channels.iter().map(Vec::as_slice).collect(),
                 };
                 for at in (0..frames).step_by(256) {
@@ -1031,6 +1058,76 @@ fn cached_peaks(
 pub(crate) fn request_peaks(app: &mut FilmcraftApp, ctx: &egui::Context, item: ItemId, stream: usize) -> Option<Arc<Vec<(f32, f32)>>> {
     pump_peaks(app, ctx);
     app.tl.peaks.request(app, Some(ctx), item, stream)
+}
+
+/// A linked composition that fails and reads again, for the tests of the waveforms.
+#[cfg(test)]
+pub(super) mod flaky_link {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use filmcraft_media::{FrameRequest, MediaError, MediaInfo, MediaSource};
+    use filmcraft_project::{ClipId, ItemKind, MediaRef};
+
+    use super::{FilmcraftApp, ItemId};
+
+    pub(crate) struct Link {
+        info: MediaInfo,
+        pub(crate) fail: AtomicBool,
+    }
+
+    impl MediaSource for Link {
+        fn info(&self) -> &MediaInfo {
+            &self.info
+        }
+        fn video_frame(&self, _: FrameRequest) -> filmcraft_media::Result<Arc<filmcraft_frame::VideoFrame>> {
+            if self.fail.load(Ordering::Relaxed) {
+                return Err(MediaError::Decode("gone".into()));
+            }
+            Ok(Arc::new(filmcraft_frame::VideoFrame::rgba8(2, 2, vec![0; 16])))
+        }
+        fn audio(&self, _: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+            if self.fail.load(Ordering::Relaxed) {
+                return Err(MediaError::Decode("gone".into()));
+            }
+            Ok(filmcraft_frame::AudioBuffer { sample_rate, channels: vec![vec![0.5; frames]; 2] })
+        }
+        fn audio_stream(&self, _: usize, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+            self.audio(start, frames, sample_rate)
+        }
+    }
+
+    /// The demo project with the media of its first audio clip made a linked composition read by a [`Link`].
+    pub(crate) fn demo(ctx: &egui::Context) -> (FilmcraftApp, ItemId, ClipId, Arc<Link>) {
+        craft::host::Host::builder(craft::host::AppInfo { id: "filmcraft", name: "FilmCraft", version: "0" })
+            .jobs(Arc::new(craft::host::InlineJobs))
+            .install(ctx);
+        let mut session = filmcraft_engine::Session::default();
+        session.execute("file.openDemoProject", serde_json::json!({})).unwrap();
+        let mut app = FilmcraftApp::new(session, ctx);
+        let clip = app.session.active_sequence().unwrap().audio_tracks.iter().flat_map(|t| &t.items).next().unwrap().clone();
+        let item = app.session.project.resolve_media(clip.item).unwrap().0;
+        let info = app.session.source(item).unwrap().info().clone();
+        if let Some(ItemKind::Media(m)) = Arc::make_mut(&mut app.session.project).items.get_mut(&item).map(|i| &mut i.kind) {
+            m.media = MediaRef::File { path: "/nowhere/intro.craftlink".into() };
+        }
+        let link = Arc::new(Link { info, fail: AtomicBool::new(false) });
+        app.session.media.insert(item, link.clone());
+        (app, item, clip.id, link)
+    }
+
+    /// A monitor's frame that fails and then reads: one recovery of `item`.
+    pub(crate) fn recover(app: &FilmcraftApp, item: ItemId, link: &Arc<Link>) {
+        let monitor = app.session.media.monitor_source(&app.session.project, item, link.clone());
+        let request = FrameRequest { time: filmcraft_time::Tick(0), scale: 1.0 };
+        let before = app.session.media.recoveries_of(item);
+        let failing = link.fail.swap(true, Ordering::Relaxed);
+        let _ = monitor.video_frame(request);
+        link.fail.store(false, Ordering::Relaxed);
+        let _ = monitor.video_frame(request);
+        link.fail.store(failing, Ordering::Relaxed);
+        assert!(app.session.media.recoveries_of(item) > before, "a recovery");
+    }
 }
 
 #[cfg(test)]
@@ -1216,6 +1313,57 @@ mod tests {
         }
         fn audio_stream(&self, _stream: usize, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
             self.audio(start, frames, sample_rate)
+        }
+    }
+
+    /// A clip that plays a channel the buffer does not have (channel 3 of a file whose proxy has two) is heard on
+    /// channel 0, and its waveform and samples show that channel.
+    #[test]
+    fn a_picked_channel_the_buffer_does_not_have_is_its_first() {
+        let src = Stereo(TwoStreams(one_second("proxy")), [0.25, 0.75]);
+        let picked = |c: u16| Some(Picked([c, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX]));
+        let peaks = |picked| match first_peaks(&src, 0, picked, Tick(TICKS_PER_SECOND), MAX_PEAKS, None) {
+            ScanResult::Made(list) => list,
+            _ => panic!("the scan reads"),
+        };
+        assert_eq!(peaks(picked(2)), peaks(picked(0)));
+        assert_ne!(peaks(picked(2)), peaks(picked(1)));
+        let buffer = vec![vec![0.25], vec![0.75]];
+        assert_eq!(picked(2).unwrap().of_buffer(&buffer), [&buffer[0][..]]);
+    }
+
+    /// Finishes the peak jobs that were sent.
+    fn finish_peaks(app: &mut FilmcraftApp, ctx: &egui::Context) {
+        while !app.tl.peaks.lane.idle() {
+            pump_peaks(app, ctx);
+            std::thread::yield_now();
+        }
+    }
+
+    /// The sound of a linked composition is read again after a recovery only where it had failed, for the item's own
+    /// peaks and for those of a sequence that plays it.
+    #[test]
+    fn a_recovery_reads_a_failed_sound_again_and_no_finished_one() {
+        for nest in [false, true] {
+            let ctx = egui::Context::default();
+            let (mut app, item, _, link) = flaky_link::demo(&ctx);
+            let of = if nest { app.session.state.active_sequence.unwrap() } else { item };
+            pump_peaks(&mut app, &ctx);
+            let shown = |app: &FilmcraftApp| app.tl.peaks.request(app, Some(&ctx), of, 0).is_some();
+            link.fail.store(true, std::sync::atomic::Ordering::Relaxed);
+            assert!(!shown(&app));
+            finish_peaks(&mut app, &ctx);
+            assert!(!shown(&app), "a failed read is not drawn as silence");
+            assert!(app.tl.peaks.lane.idle(), "nor tried again every pass");
+            link.fail.store(false, std::sync::atomic::Ordering::Relaxed);
+            flaky_link::recover(&app, item, &link);
+            assert!(!shown(&app));
+            assert!(!app.tl.peaks.lane.idle(), "tried again after the recovery");
+            finish_peaks(&mut app, &ctx);
+            assert!(shown(&app), "nest {nest}");
+            flaky_link::recover(&app, item, &link);
+            assert!(shown(&app));
+            assert!(app.tl.peaks.lane.idle(), "nest {nest}: finished peaks are not read again");
         }
     }
 
