@@ -483,6 +483,7 @@ impl FilmcraftApp {
         if let Some(panel) = raise {
             area = area.raise(panel);
         }
+        let held = ctx.memory(|m| m.focused());
         let output = area.show(&mut child);
         let FilmPanels { seq_events, side_presses, .. } = panels;
         // Keys pressed in a floating window that nothing there took are the app's: the dock hands
@@ -540,6 +541,9 @@ impl FilmcraftApp {
         }
         let focused_now = self.ui.focused;
         ctx.data_mut(|d| d.insert_temp(focus_id, focused_now));
+        if key_focus.is_some_and(|panel| panel != focused_now) {
+            self.release_left_keys(&ctx, held, output.pressed.is_some(), app_moved_now);
+        }
         // The fallback delivers a drop once. Keep it until root input drains it, even if
         // another layout pass publishes an empty output before the next root frame.
         self.window_files.extend(output.window_files.into_iter().flat_map(|drop| drop.files));
@@ -599,6 +603,26 @@ impl FilmcraftApp {
                 });
             }
             self.raise_effect_controls();
+        }
+    }
+
+    /// The keys go with the outline: takes them from `held`, a control of another group than the focused panel's. A list
+    /// row holding them keeps them through a press on a part that takes no focus (the Source waveform, a zoom bar), and
+    /// through a focus the app moved (Shift+2).
+    ///
+    /// A press ends typing in a field by itself. A focus the app moved takes the keys only for the panels that play
+    /// (Delete in the Project panel needs them held), and leaves a field alone. A control that took the keys in this pass
+    /// keeps them: the group they were reported in may be the one they just left.
+    fn release_left_keys(&self, ctx: &egui::Context, held: Option<egui::Id>, pressed: bool, app_moved: bool) {
+        let moved_to_transport = app_moved && matches!(self.ui.focused, PanelKind::Source | PanelKind::Program | PanelKind::Timeline);
+        if (pressed || (moved_to_transport && !ctx.text_edit_focused()))
+            && let Some(id) = held
+        {
+            ctx.memory_mut(|memory| {
+                if memory.has_focus(id) {
+                    memory.surrender_focus(id);
+                }
+            });
         }
     }
 
