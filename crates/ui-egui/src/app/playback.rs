@@ -63,7 +63,7 @@ impl FilmcraftApp {
         // (not while a voice-over take starts: it was put exactly where the take must begin, e.g. on empty timeline past the end)
         if speed > 0.0
             && self.session.prefs.timeline.return_to_beginning
-            && !self.session.voiceover.recording()
+            && !self.session.voiceover.capturing()
             && self.session.playhead() >= last_frame(self.session.sequence_rate(), dur)
         {
             self.session.set_playhead(Tick::ZERO);
@@ -348,7 +348,7 @@ impl FilmcraftApp {
         let Some(audio) = self.audio.as_mut().filter(|a| self.playback.audio_clock && a.played_frames().is_some()) else { return };
         let waking = audio.waking();
         // a take does not wait for the output, once the timeline has started to move
-        let take = self.session.voiceover.recording() && !self.playback.audio_first_wake;
+        let take = self.session.voiceover.capturing() && !self.playback.audio_first_wake;
         let (seen, at) = self.playback.audio_seen;
         let paused = take && now - at >= TAKE_PAUSE_S && audio.played_frames().is_some_and(|f| f > 0 && f == seen);
         if self.playback.audio_behind {
@@ -397,7 +397,7 @@ impl FilmcraftApp {
     /// voice-over microphone does not wait while a device opens: at the start of a take the capture
     /// starts over with the first sound, and later in it the timeline moves on by the wait.
     fn count_open_wait(&mut self, frames: u64, sr: u32, now: f64) {
-        if sr == 0 || self.playback.audio_behind || self.playback.audio_first_wake {
+        if sr == 0 || self.playback.audio_behind || self.playback.audio_first_wake || !self.session.voiceover.capturing() {
             return;
         }
         let heard = frames as f64 / f64::from(sr);
@@ -427,7 +427,7 @@ impl FilmcraftApp {
             return now - self.playback.anchor_time;
         }
         let heard = if sr > 0 { frames as f64 / f64::from(sr) } else { 0.0 };
-        let take = self.session.voiceover.recording() && !self.playback.audio_first_wake;
+        let take = self.session.voiceover.capturing() && !self.playback.audio_first_wake;
         if take { heard + (now - self.playback.audio_seen.1) } else { heard }
     }
 
@@ -518,7 +518,7 @@ impl FilmcraftApp {
             // frame, rather than jumping to the old wall-clock anchor after buffered playback.
             // A voice-over take resumes where its microphone is instead.
             let behind = std::mem::take(&mut self.playback.audio_behind);
-            if behind || (self.session.voiceover.recording() && !self.playback.audio_first_wake) {
+            if behind || (self.session.voiceover.capturing() && !self.playback.audio_first_wake) {
                 let played = self.since_anchor(behind, self.playback.audio_seen.0, clock_rate, now);
                 self.playback.anchor_tick += Tick::from_seconds_f64(played * self.playback.speed);
             } else {
@@ -566,7 +566,7 @@ impl FilmcraftApp {
         let dur = seq.map(|q| q.duration()).unwrap_or_default();
         let exporting = self.ui.mode == state::Mode::Export;
         // not while a voice-over take records: a restart would drop what was recorded
-        let looping = self.playback.looping && !exporting && !self.session.voiceover.recording();
+        let looping = self.playback.looping && !exporting && !self.session.voiceover.capturing();
         let (lo, hi) = if exporting {
             panels::export_mode::preview_bounds(self)
                 .map(|(first, last)| (rate.tick_of(first), rate.tick_of(last.saturating_add(1))))
@@ -582,7 +582,7 @@ impl FilmcraftApp {
             self.session.set_playhead(rest.unwrap_or(end));
             self.playback.stop_end = rest.is_none().then_some(end);
             self.stop_by_itself(ctx);
-        } else if t >= hi && self.playback.speed > 0.0 && (exporting || !self.session.voiceover.recording()) {
+        } else if t >= hi && self.playback.speed > 0.0 && (exporting || !self.session.voiceover.capturing()) {
             // a voice-over take keeps playing (and recording) into the empty timeline past the end
             if looping {
                 // the restart is the same play: it keeps the bound of a marked one, for when Loop goes off
@@ -788,6 +788,80 @@ mod voiceover_playback_tests {
         assert!(app.session.playhead() > from, "{:?} <= {from:?}", app.session.playhead());
         app.session.execute("audio.voiceover.stop", json!({"discard": true})).unwrap();
         app.stop();
+    }
+}
+
+#[cfg(test)]
+mod pending_take_tests {
+    use super::*;
+
+    /// A take that was stopped on a locked track: it waits to be placed, and nothing is being captured.
+    fn with_pending_take() -> FilmcraftApp {
+        let mut session = Session::default();
+        session.execute("file.openDemoProject", json!({})).unwrap();
+        session.execute("audio.voiceover.settings", json!({"prerollSeconds": 0.0})).unwrap();
+        session.prefs.timeline.return_to_beginning = true;
+        let mut app = FilmcraftApp::new(session, &egui::Context::default());
+        app.audio = None;
+        app.session.set_playhead(Tick::ZERO);
+        let started = panels::voiceover::toggle(&mut app, None).unwrap();
+        app.end_preroll(0.0);
+        let track = started["track"].as_str().and_then(|name| name.strip_prefix('A')).and_then(|n| n.parse::<usize>().ok()).unwrap();
+        let id = app.session.active_sequence().unwrap().audio_tracks[track - 1].id.0;
+        app.session.execute("timeline.setTrack", json!({"track": id, "locked": true})).unwrap();
+        app.session.set_playhead(app.session.sequence_rate().tick_of(48));
+        app.stop();
+        assert!(app.session.voiceover.recording() && !app.session.voiceover.capturing(), "premise: {}", app.ui.status);
+        app
+    }
+
+    fn advance(app: &mut FilmcraftApp, now: f64) {
+        app.set_now_for_test(now);
+        app.advance_playback(&egui::Context::default());
+    }
+
+    #[test]
+    fn play_at_the_end_starts_over_loops_and_stops_at_the_end() {
+        for looping in [false, true] {
+            let mut app = with_pending_take();
+            let rate = app.session.sequence_rate();
+            let dur = app.session.active_sequence().unwrap().duration();
+            app.playback.looping = looping;
+            app.session.set_playhead(last_frame(rate, dur));
+            app.play(1.0);
+            assert_eq!(app.session.playhead(), Tick::ZERO, "back to the beginning");
+            app.end_preroll(0.0);
+            advance(&mut app, dur.seconds() + 0.5);
+            assert_eq!(app.playback.playing, looping, "looping: {looping}");
+            let at = if looping { Tick::ZERO } else { last_frame(rate, dur) };
+            assert_eq!(app.session.playhead(), at, "looping: {looping}");
+        }
+    }
+
+    #[test]
+    fn the_clock_does_not_count_for_a_microphone() {
+        let mut app = with_pending_take();
+        app.playback.speed = 1.0;
+        app.playback.anchor_time = 0.0;
+        app.playback.anchor_tick = Tick::from_seconds_f64(10.0);
+        app.playback.audio_seen = (48_000, 1.0);
+        app.playback.audio_first_wake = false;
+        assert_eq!(app.since_anchor(false, 48_000, 48_000, 5.0), 1.0, "only what was heard");
+        app.count_open_wait(48_000, 48_000, 5.0);
+        assert_eq!((app.playback.anchor_time, app.playback.anchor_tick), (0.0, Tick::from_seconds_f64(10.0)));
+    }
+
+    #[test]
+    fn no_countdown_beeps_and_no_punch_out() {
+        let mut app = with_pending_take();
+        app.session.prefs.voice_over.countdown_sound_cues = true;
+        assert!(panels::voiceover::cues(&app.session, 48_000).0.is_empty());
+        app.session.voiceover.rec.as_mut().unwrap().punch_out = Some(Tick::ZERO);
+        app.session.prefs.voice_over.postroll_seconds = 0.0;
+        app.play(1.0);
+        app.end_preroll(0.0);
+        panels::voiceover::step(&mut app);
+        assert!(app.playback.playing, "the stopped take's punch-out ends nothing");
     }
 }
 
