@@ -33,6 +33,7 @@ mod effects_presets_ui;
 mod engine_toast_ui;
 mod escape_drag_ui;
 mod essential_sound_ui;
+mod explain_ui;
 mod export_menu_ui;
 mod export_ui;
 mod folder_recovery_ui;

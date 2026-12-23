@@ -287,6 +287,11 @@ pub struct SettingsModel<'a> {
     label_options: Vec<(String, String, Rgba)>,
 }
 
+/// Whether the switch `by` that a field belongs to is on, and every switch above that one.
+fn switched_on(values: &Value, by: Option<&str>) -> bool {
+    by.is_none_or(|key| get(values, key).as_bool().unwrap_or(true) && switched_on(values, settings::field(key).and_then(|switch| switch.enabled_by)))
+}
+
 impl<'a> SettingsModel<'a> {
     fn new(app: &'a mut FilmcraftApp, ctx: egui::Context, mut draft: SettingsDraft) -> Self {
         if draft.devices.is_none() {
@@ -331,7 +336,7 @@ impl<'a> SettingsModel<'a> {
         }
         let values = &self.draft.values;
         let cur = get(values, f.key);
-        let enabled = !f.unavailable && f.enabled_by.is_none_or(|k| get(values, k).as_bool().unwrap_or(true));
+        let enabled = !f.unavailable && switched_on(values, f.enabled_by);
         let label = t(f.label);
         let with_unit = |kind: RowKind<'s>, unit: &'static str| if unit.is_empty() { kind } else { kind.unit_text(t(unit)) };
         let kind = match f.kind {
@@ -490,6 +495,7 @@ impl<'a> SettingsModel<'a> {
         let name = tl!("Label Color Presets");
         let picker = PresetPicker::new(UiLabel::from(name.to_string()), Bind::given(held), &source, Bind::bound(&mut self.draft.presets_state))
             .field(PickerField::Name)
+            .automation_key("settings.labelPresets.list")
             // As wide as its names, so the five buttons after it keep the row's line, as production's.
             .face_sizing(craft::ui::contract::Sizing::Content);
         let export_labels = labels.clone();
@@ -598,7 +604,12 @@ impl<'a> SettingsModel<'a> {
         let view = self.app.theme.view();
         let saved: Vec<String> = serde_json::from_value(get(&self.draft.values, "appearance.favoriteThemes").clone()).unwrap_or_default();
         let favorites: Vec<ThemeId> = saved.iter().map(|name| appearance::theme_for(name).0).collect();
-        let output = AppearancePage::new(&view, Bind::bound(&mut self.draft.selection)).favorites(&favorites).size(false).text_size(false).show(ui);
+        let output = AppearancePage::new(&view, Bind::bound(&mut self.draft.selection))
+            .favorites(&favorites)
+            .size(false)
+            .text_size(false)
+            .keys("settings.appearance")
+            .show(ui);
         let mut changed = output.changed;
         if let Some(id) = output.favorite_toggled {
             let mut saved = saved;
@@ -642,7 +653,9 @@ impl<'a> SettingsModel<'a> {
     fn font_row(&mut self, ui: &mut Ui, f: &Field) -> bool {
         let current = choice_text(get(&self.draft.values, f.key));
         let mut shown = current.clone();
-        FontPicker::new(UiLabel::from(t(f.label).to_string()), Bind::bound(&mut shown), Catalog::global()).show(ui);
+        FontPicker::new(UiLabel::from(t(f.label).to_string()), Bind::bound(&mut shown), Catalog::global())
+            .automation_key(format!("settings.{}", f.key))
+            .show(ui);
         if shown == current {
             return false;
         }

@@ -48,7 +48,7 @@ impl Driver {
     }
 }
 
-fn session() -> filmcraft_engine::Session {
+pub(super) fn session() -> filmcraft_engine::Session {
     let mut session = demo_session();
     let clip = session.active_sequence().unwrap().audio_tracks[0].items[0].clone();
     session

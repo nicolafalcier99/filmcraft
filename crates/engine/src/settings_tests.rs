@@ -366,6 +366,20 @@ fn prefs_set_validates_and_reset_works_per_category() {
     assert_eq!(s.prefs, Preferences::default());
 }
 
+/// A settings file written before the explanations had a delay opens with the defaults.
+#[test]
+fn a_settings_file_without_the_tool_tip_delay_opens_with_the_defaults() {
+    let mut old = serde_json::to_value(Preferences::default()).unwrap();
+    let general = old["general"].as_object_mut().unwrap();
+    general.remove("toolTipWait");
+    general.remove("showRichToolTips");
+    general.insert("showToolTips".into(), json!(false));
+    let opened: Preferences = serde_json::from_value(old).unwrap();
+    assert!(!opened.general.show_tool_tips, "the file's own values stay");
+    assert!(opened.general.show_rich_tool_tips);
+    assert_eq!(opened.general.tool_tip_wait, 5);
+}
+
 #[test]
 fn schema_command_describes_every_category() {
     let mut s = Session::default();

@@ -26,7 +26,10 @@ pub struct GeneralPrefs {
     pub projects_opt_double_click: String,
     pub show_event_indicator: bool,
     pub show_tool_tips: bool,
+    /// Whether a button explains itself after a longer rest.
     pub show_rich_tool_tips: bool,
+    /// The seconds of rest before it does, 1 to 10.
+    pub tool_tip_wait: u32,
     pub show_workspace_reset_warning: bool,
     pub show_project_load_errors: bool,
     pub show_compatibility_issues: bool,
@@ -57,6 +60,7 @@ impl Default for GeneralPrefs {
             show_event_indicator: true,
             show_tool_tips: true,
             show_rich_tool_tips: true,
+            tool_tip_wait: 5,
             show_workspace_reset_warning: true,
             show_project_load_errors: true,
             show_compatibility_issues: true,

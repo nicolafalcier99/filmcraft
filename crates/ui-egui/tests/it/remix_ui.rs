@@ -29,7 +29,7 @@ impl Driver {
 }
 
 /// A session with 32 s of generated 120 BPM music on A1 (selected).
-fn session() -> (Session, u64) {
+pub(super) fn session() -> (Session, u64) {
     let (m, _) = filmcraft_audio_dsp::remix::test_music(SR, 120.0, 16, 5);
     let mut s = Session::default();
     s.execute("file.newSequence", json!({"name": "remix", "audio": 2, "video": 1})).unwrap();
