@@ -37,9 +37,9 @@ fn toolbar(key: &str) -> Option<Explain> {
         "timeline.toggle.centeredWaveforms" => {
             Explain::new(tl!("On: sound shapes sit in the middle of the clip. Off: they stand on the bottom edge and look taller."))
         }
-        "timeline.toggle.audioBetweenFrames" => {
-            Explain::new(tl!("When on, dragging audio clips alone can place them between video frames, for very exact timing."))
-        }
+        "timeline.toggle.audioBetweenFrames" => Explain::new(tl!(
+            "When on, audio clips you drag alone can sit between video frames, and sound transitions can start and end there, for very exact timing."
+        )),
         "timeline.settings.showThumbnails" => Explain::new(tl!("Shows or hides the small pictures on video clips.")),
         "timeline.settings.thumbnails.head" => {
             Explain::new(tl!("Shows one small picture at the start of each video clip.")).needs(tl!("Turn on Show Video Thumbnails first."))
