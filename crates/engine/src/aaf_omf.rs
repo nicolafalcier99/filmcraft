@@ -216,8 +216,14 @@ fn render_clip(s: &Session, seq: ItemId, need: &AudioNeed, sample_rate: u32, bit
     settings.audio.channels = channels;
     settings.audio.bits = bits;
     let project = Arc::new(p);
-    let provider = s.media.full_res_provider(project.clone(), s.services.clone());
-    filmcraft_export::export(&project, rs, &settings, &provider, &Default::default()).map_err(|e| EngineError::Other(e.to_string()))?;
+    // a linked composition that stops answering is mixed as silence: fail instead
+    let progress: Arc<filmcraft_export::Progress> = Arc::default();
+    let provider = s.media.full_res_provider(project.clone(), s.services.clone()).stop_on_failed_links(progress.clone());
+    let exported = filmcraft_export::export(&project, rs, &settings, &provider, &progress);
+    if let Some(why) = provider.link_failure() {
+        return Err(EngineError::Other(why));
+    }
+    exported.map_err(|e| EngineError::Other(e.to_string()))?;
     let wav = std::mem::take(&mut *buf.lock().unwrap_or_else(|e| e.into_inner()));
     let (pcm, ch, _, b) = filmcraft_interchange::wav::parse_wav(&wav).ok_or_else(|| EngineError::Other("audio render produced no WAVE data".into()))?;
     Ok(dequantize(&pcm, ch as usize, b))
@@ -387,8 +393,15 @@ fn mixdown(s: &Session, seq: ItemId, path: &str) -> Result<MixdownVideo> {
         settings.sink = Some(filmcraft_export::OutputSink(Arc::new(move |p: &str, d: Vec<u8>| services.write_file(p, &d))));
     }
     let project = s.project.clone();
-    let provider = s.media.full_res_provider(project.clone(), s.services.clone());
-    filmcraft_export::export(&project, seq, &settings, &provider, &Default::default()).map_err(|e| EngineError::Other(format!("video mixdown: {e}")))?;
+    let progress: Arc<filmcraft_export::Progress> = Arc::default();
+    let provider = s.media.full_res_provider(project.clone(), s.services.clone()).stop_on_failed_links(progress.clone());
+    let exported = filmcraft_export::export(&project, seq, &settings, &provider, &progress);
+    if let Some(why) = provider.link_failure() {
+        // a movie with the composition missing is not left behind
+        let _ = s.services.remove_file(path);
+        return Err(EngineError::Other(why));
+    }
+    exported.map_err(|e| EngineError::Other(format!("video mixdown: {e}")))?;
     Ok(MixdownVideo { path: path.to_string(), start: Tick::ZERO, duration: dur, width: q.settings.width, height: q.settings.height })
 }
 

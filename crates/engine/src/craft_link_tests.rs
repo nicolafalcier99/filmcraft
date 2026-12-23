@@ -540,6 +540,67 @@ fn an_exported_frame_is_not_written_when_the_helper_of_a_linked_composition_dies
     });
 }
 
+/// The same for a render preview: the segment stays unrendered.
+#[cfg(unix)]
+#[test]
+fn a_preview_is_not_kept_when_the_helper_of_a_linked_composition_dies() {
+    with_deadline(DEADLINE_SECS, || {
+        if !with_dying_helper("a_preview_is_not_kept_when_the_helper_of_a_linked_composition_dies", 0) {
+            return;
+        }
+        let _end = EndHelper;
+        let (mut s, root, ecproj) = saved_session("link-preview-dies");
+        placed_fake(&mut s, &ecproj);
+        let dir = root.join("previews");
+        s.previews.set_dir(Some(dir.clone()));
+        s.execute("sequence.renderInToOut", json!({"wait": true})).unwrap();
+        let job = s.jobs.last().unwrap().to_json();
+        assert!(job["result"]["error"].as_str().is_some_and(|e| e.contains("linked composition Fake")), "{job}");
+        assert!(!s.jobs.last().unwrap().progress.cancel.load(std::sync::atomic::Ordering::Relaxed), "{job}");
+        assert_eq!(s.previews.count(), 0);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "no part file");
+    });
+}
+
+/// The same for the video mixdown of an AAF export.
+#[cfg(unix)]
+#[test]
+fn an_aaf_mixdown_fails_when_the_helper_of_a_linked_composition_dies() {
+    with_deadline(DEADLINE_SECS, || {
+        if !with_dying_helper("an_aaf_mixdown_fails_when_the_helper_of_a_linked_composition_dies", 0) {
+            return;
+        }
+        let _end = EndHelper;
+        let (mut s, root, ecproj) = saved_session("link-mixdown-dies");
+        placed_fake(&mut s, &ecproj);
+        let out = root.join("mix.aaf");
+        let e = s.execute("file.exportAaf", json!({"path": out.to_string_lossy(), "mixdownVideo": true, "audio": "linked"})).unwrap_err().to_string();
+        assert!(e.contains("linked composition Fake"), "{e}");
+        assert!(!out.exists());
+        assert!(!root.join("mix Media").join("mix Video Mixdown.mov").exists());
+    });
+}
+
+/// The same for a proxy.
+#[cfg(unix)]
+#[test]
+fn a_proxy_is_not_made_when_the_helper_of_a_linked_composition_dies() {
+    with_deadline(DEADLINE_SECS, || {
+        if !with_dying_helper("a_proxy_is_not_made_when_the_helper_of_a_linked_composition_dies", 0) {
+            return;
+        }
+        let _end = EndHelper;
+        let (mut s, root, ecproj) = saved_session("link-proxy-dies");
+        let item = import_fake(&mut s, &ecproj);
+        let dest = root.join("proxies");
+        s.execute("media.createProxies", json!({"items": [item.0], "destination": dest.to_string_lossy(), "wait": true})).unwrap();
+        let job = s.jobs.last().unwrap().to_json();
+        assert!(job["result"]["error"].as_str().is_some_and(|e| e.contains("linked composition Fake")), "{job}");
+        assert!(!s.jobs.last().unwrap().progress.cancel.load(std::sync::atomic::Ordering::Relaxed), "{job}");
+        assert_eq!(std::fs::read_dir(&dest).unwrap().count(), 0, "no movie left");
+    });
+}
+
 /// The helper may be busy for a long while: the look's worker opens the changed link, and the
 /// interface's thread only takes what it opened.
 #[test]

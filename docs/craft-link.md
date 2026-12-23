@@ -238,8 +238,12 @@ the cause, **Refresh Linked Compositions** opens the items again.
 - **Export.** An export reads the linked item like any media. When a frame or a piece of sound of it
   cannot be read on the way (EffectCraft's helper fails), the export stops and fails, naming the item. An
   item that is offline from the start is exported as the media-offline slate and reported as offline.
-  Nothing stops a save in EffectCraft from landing in the middle of an export; don't save there while
+  The same failure stops render previews (the segment stays unrendered), AAF and OMF audio renders and
+  video mixdowns, proxies and transcodes, Normalize Mix Track (the fader stays) and the frames and sound
+  FilmCraft serves to EffectCraft: none of them is kept with the composition missing. Nothing stops a save in EffectCraft from landing in the middle of an export; don't save there while
   FilmCraft exports.
+- **Monitors.** A linked item that cannot be read shows the unreadable slate at once. After it reads
+  again, its thumbnails, Source monitor pictures and sequence pictures are made anew.
 - **Desktop only.** The web build cannot start another program; there the commands are disabled and say so.
 
 ## Commands

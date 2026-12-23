@@ -290,6 +290,53 @@ fn normalize_mix_track_hits_the_target_peak() {
     assert!(!s.is_enabled("sequence.normalizeMixTrack"));
 }
 
+/// A linked composition's sound that stops reading after `left` reads.
+struct DiesAfter {
+    inner: filmcraft_media::SharedSource,
+    left: std::sync::atomic::AtomicUsize,
+    reads: std::sync::atomic::AtomicUsize,
+}
+
+impl filmcraft_media::MediaSource for DiesAfter {
+    fn info(&self) -> &filmcraft_media::MediaInfo {
+        self.inner.info()
+    }
+    fn video_frame(&self, req: filmcraft_media::FrameRequest) -> filmcraft_media::Result<Arc<filmcraft_frame::VideoFrame>> {
+        self.inner.video_frame(req)
+    }
+    fn audio(&self, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+        use std::sync::atomic::Ordering::SeqCst;
+        self.reads.fetch_add(1, SeqCst);
+        if self.left.try_update(SeqCst, SeqCst, |n| n.checked_sub(1)).is_err() {
+            return Err(filmcraft_media::MediaError::Offline("the application is gone".into()));
+        }
+        self.inner.audio(start, frames, sample_rate)
+    }
+}
+
+#[test]
+fn normalize_mix_track_takes_the_fader_back_when_a_linked_composition_fails() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let mut s = demo();
+    let music = s.project.items.values().find(|i| i.name == "Ambient_Score.wav").unwrap().id;
+    let inner = s.media.full_res_source(&s.project, music, &*s.services).unwrap();
+    let mut p = (*s.project).clone();
+    p.item_mut(music).unwrap().as_media_mut().unwrap().media = filmcraft_project::MediaRef::File { path: "/nowhere/score.craftlink".into() };
+    s.project = Arc::new(p);
+    let source = Arc::new(DiesAfter { inner, left: usize::MAX.into(), reads: 0.into() });
+    s.media.insert(music, source.clone());
+    crate::sequence_extras::mix_peak_db(&s).unwrap();
+    let one_measurement = source.reads.load(SeqCst);
+    assert!(one_measurement > 0);
+    // the first measurement reads all of it, the one after the fader moved does not
+    source.left.store(one_measurement, SeqCst);
+    let (fader, undo) = (s.active_sequence().unwrap().master_volume_db, s.history.undo.len());
+    let e = s.execute("sequence.normalizeMixTrack", json!({"db": -3.0})).unwrap_err().to_string();
+    assert!(e.contains("linked composition Ambient_Score.wav"), "{e}");
+    assert_eq!(s.active_sequence().unwrap().master_volume_db, fader);
+    assert_eq!(s.history.undo.len(), undo);
+}
+
 #[test]
 fn transcribe_sequence_runs_transcript_generate_on_its_audio() {
     let mut s = demo();

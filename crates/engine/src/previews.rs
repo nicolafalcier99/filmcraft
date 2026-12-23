@@ -669,7 +669,8 @@ pub fn render(s: &mut Session, mode: RenderMode, p: &Value) -> Result<Value> {
     let project = s.project.clone();
     // Previews are cached by content and reused with proxies on or off: always full resolution,
     // from their own copies of the files so the monitors keep their decoders.
-    let provider = s.media.full_res_provider(project.clone(), s.services.clone()).own_sources();
+    // a linked composition that stops answering draws nothing: the segment is not kept
+    let provider = s.media.full_res_provider(project.clone(), s.services.clone()).own_sources().stop_on_failed_links(job.progress.clone());
     let (prog, res) = (job.progress.clone(), job.result.clone());
     let nseg = todo.len();
     let run = move || {
@@ -701,7 +702,15 @@ pub fn render(s: &mut Session, mode: RenderMode, p: &Value) -> Result<Value> {
                 sdr: true,
                 ..Default::default()
             };
-            match filmcraft_export::export(&project, seq, &settings, &provider, &prog) {
+            let exported = filmcraft_export::export(&project, seq, &settings, &provider, &prog);
+            if let Some(why) = provider.link_failure() {
+                let _ = std::fs::remove_file(&part);
+                // the provider set the cancel flag to stop the exporter: nobody cancelled the job
+                prog.cancel.store(false, Ordering::Relaxed);
+                outcome = Err(why);
+                break;
+            }
+            match exported {
                 Ok(r) => {
                     bytes += r.bytes;
                     done_frames += r.frames;
@@ -771,7 +780,7 @@ pub fn render_audio(s: &mut Session, p: &Value) -> Result<Value> {
     let job = crate::Job::new(id, "Rendering audio previews".into(), crate::JobKind::AudioPreview);
     job.progress.total.store(total.max(1) as u64, Ordering::Relaxed);
     let project = s.project.clone();
-    let provider = s.media.full_res_provider(project.clone(), s.services.clone()).own_sources();
+    let provider = s.media.full_res_provider(project.clone(), s.services.clone()).own_sources().stop_on_failed_links(job.progress.clone());
     let (prog, res) = (job.progress.clone(), job.result.clone());
     let nseg = todo.len();
     let run = move || {
@@ -817,6 +826,13 @@ pub fn render_audio(s: &mut Session, p: &Value) -> Result<Value> {
                 file.flush()?;
                 Ok(Some(header.len() as u64 + g.samples as u64 * 8))
             })();
+            // also when the loop above stopped as cancelled: the failed read set that flag
+            if let Some(why) = provider.link_failure() {
+                let _ = std::fs::remove_file(&part);
+                prog.cancel.store(false, Ordering::Relaxed);
+                outcome = Err(why);
+                break;
+            }
             let data_len = match written {
                 Ok(Some(len)) => len,
                 Ok(None) => {

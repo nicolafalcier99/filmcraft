@@ -8,8 +8,10 @@
 //! sample 0 and from the end of the sequence on, the answer is silence.
 
 use std::borrow::Cow;
+use std::sync::Arc;
 
 use craft_link::{AudioData, LinkError, Stamp};
+use filmcraft_engine::media_pool::{LinkWatch, PoolProvider};
 use filmcraft_frame::AudioBuffer;
 use filmcraft_project::{Project, Sequence};
 use filmcraft_render::SourceProvider;
@@ -38,7 +40,23 @@ pub fn audio(loaded: &mut Loaded, target: &str, start: i64, frames: u32, sample_
         project.sequence(id).ok_or_else(|| LinkError::Remote(format!("the FilmCraft project has no sequence \"{target}\" (it may have been deleted)")))?;
     // full-resolution media, never proxies: what an export of the sequence reads
     let sources = session.media.full_res_provider(session.project.clone(), session.services.clone());
-    mix_range(project, seq, &sources, loaded.stamp, Span { start, frames, sample_rate })
+    // kept from one request to the next, so the effects of a linked clip go on across them
+    std::thread_local! {
+        static LINKS: Arc<LinkWatch> = Arc::default();
+    }
+    mix_watched(project, seq, sources, LINKS.with(Arc::clone), loaded.stamp, Span { start, frames, sample_rate })
+}
+
+/// [`mix_range`] from the pool, failing when a linked composition could not be read: the mixer
+/// leaves it silent, and the other application would keep that sound as right.
+fn mix_watched(project: &Project, seq: &Sequence, sources: PoolProvider, links: Arc<LinkWatch>, stamp: Stamp, span: Span) -> Result<AudioData, LinkError> {
+    links.restart();
+    let sources = sources.watch_links(links);
+    let mixed = mix_range(project, seq, &sources, stamp, span);
+    match sources.link_failure() {
+        Some(why) => Err(LinkError::Remote(format!("FilmCraft: {why}"))),
+        None => mixed,
+    }
 }
 
 /// The samples a request asks for: `frames` of them from sample `start`, counted at `sample_rate`.
@@ -280,5 +298,41 @@ mod tests {
         assert_eq!(audible(-30, 30, 100), None);
         assert_eq!(audible(i64::MAX - 5, 30, i64::MAX), Some(Audible { lead: 0, first: i64::MAX - 5, count: 5 }));
         assert_eq!(audible(0, 30, 0), None);
+    }
+
+    /// A linked composition that no longer answers.
+    struct Gone(filmcraft_media::MediaInfo);
+
+    impl MediaSource for Gone {
+        fn info(&self) -> &filmcraft_media::MediaInfo {
+            &self.0
+        }
+        fn video_frame(&self, _: filmcraft_media::FrameRequest) -> filmcraft_media::Result<Arc<filmcraft_frame::VideoFrame>> {
+            Err(filmcraft_media::MediaError::Offline("the application is gone".into()))
+        }
+        fn audio(&self, _: i64, _: usize, _: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+            Err(filmcraft_media::MediaError::Offline("the application is gone".into()))
+        }
+    }
+
+    /// `p` with item `id` a linked composition that no longer answers, and the pool's provider.
+    fn gone(mut p: Project, id: ItemId) -> (Arc<Project>, filmcraft_engine::media_pool::PoolProvider) {
+        let media = p.item_mut(id).unwrap().as_media_mut().unwrap();
+        media.media = MediaRef::File { path: "/nowhere/intro.craftlink".into() };
+        let pool = Arc::new(filmcraft_engine::media_pool::MediaPool::default());
+        pool.insert(id, Arc::new(Gone(media.info.clone())));
+        let p = Arc::new(p);
+        let sources = pool.full_res_provider(p.clone(), Arc::new(filmcraft_engine::FsServices));
+        (p, sources)
+    }
+
+    #[test]
+    fn sound_without_its_linked_composition_is_an_error() {
+        let (p, seq, _) = two_seconds_of_tone();
+        let id = p.sequence(seq).unwrap().audio_tracks[0].items[0].item;
+        let (p, sources) = gone(p, id);
+        let span = Span { start: 0, frames: 4_800, sample_rate: 48_000 };
+        let e = mix_watched(&p, p.sequence(seq).unwrap(), sources, Default::default(), Stamp { size: 7, mtime_ns: 9 }, span).unwrap_err();
+        assert!(e.to_string().contains("linked composition bars"), "{e}");
     }
 }

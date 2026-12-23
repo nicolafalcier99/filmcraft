@@ -12,6 +12,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use filmcraft_media::MediaKind;
@@ -323,7 +324,7 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
 struct JobEnv<'a> {
     project_path: &'a str,
     pr: &'a Preset,
-    prog: &'a filmcraft_export::Progress,
+    prog: &'a Arc<filmcraft_export::Progress>,
     services: &'a dyn crate::Services,
     media: &'a crate::MediaPool,
 }

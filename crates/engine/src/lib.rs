@@ -1915,9 +1915,10 @@ impl Session {
 
     /// The revision of what the project renders: it moves with [`Session::revision`] except for a
     /// change of only a sequence's time display format (Timecode, Feet + Frames, Frames), so frames
-    /// cached for a sequence stay valid when the format is changed, undone or redone.
+    /// cached for a sequence stay valid when the format is changed, undone or redone. It also moves
+    /// when a linked composition reads again after a failure ([`MediaPool::link_recoveries`]).
     pub fn render_revision(&self) -> u64 {
-        self.revision.saturating_sub(self.display_only_revisions)
+        self.revision.saturating_sub(self.display_only_revisions).saturating_add(self.media.link_recoveries())
     }
 
     pub fn toast(&mut self, msg: impl Into<String>) {
