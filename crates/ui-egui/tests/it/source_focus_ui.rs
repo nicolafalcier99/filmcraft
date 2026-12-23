@@ -197,3 +197,119 @@ fn a_space_typed_in_the_project_search_stays_text() {
     assert_eq!(space(&mut d), (false, false));
     assert!(d.harness.ctx.text_edit_focused());
 }
+
+fn playheads(d: &mut Driver) -> (i64, i64) {
+    let source = d.app().session.state.source_playhead.0;
+    let sequence = d.app().session.playhead().0;
+    (source, sequence)
+}
+
+/// Presses `key` and says whether the Source playhead and the sequence playhead moved: -1 back, 1 forward.
+fn step(d: &mut Driver, key: &str) -> (i64, i64) {
+    let before = playheads(d);
+    d.ok("ui.key", json!({"key": key}));
+    d.frames(3);
+    let after = playheads(d);
+    ((after.0 - before.0).signum(), (after.1 - before.1).signum())
+}
+
+/// Both playheads away from both ends, so a step either way shows.
+fn mid(d: &mut Driver) {
+    let second = filmcraft_time::TICKS_PER_SECOND;
+    d.exec("source.setPlayhead", json!({"time": 4 * second}));
+    d.exec("playhead.set", json!({"time": 4 * second}));
+    d.frames(3);
+}
+
+/// The arrows, Home and End go with the outline, as Space does: straight after opening, after a press on a part of the
+/// Source monitor that takes no focus, and with a Project bin left behind.
+#[test]
+fn the_arrows_home_and_end_move_the_source_playhead_while_source_has_the_focus() {
+    let mut wrong = Vec::new();
+    for (holder, part) in [("nothing", None), ("nothing", Some("source.waveform")), ("a bin", Some("source.waveform")), ("a bin", Some("source.zoomBar"))] {
+        for (key, way) in [("ArrowRight", 1), ("ArrowLeft", -1), ("Shift+ArrowRight", 1), ("Shift+ArrowLeft", -1), ("End", 1), ("Home", -1)] {
+            let mut d = open();
+            if holder == "a bin" {
+                pick_bin(&mut d);
+            }
+            if let Some(part) = part {
+                act(&mut d, part, Act::Click);
+            }
+            mid(&mut d);
+            let got = step(&mut d, key);
+            if got != (way, 0) {
+                wrong.push(format!("{key} with {holder} held after {part:?}: moved (source, sequence) {got:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// With a video clip in the Source monitor both pictures listen for arrows: the focused panel decides.
+#[test]
+fn the_arrows_step_the_playhead_of_the_focused_panel_with_a_video_clip_in_the_source() {
+    let mut wrong = Vec::new();
+    let (_, items) = demo_footage(Driver::demo().app());
+    for (panel, want) in
+        [("source.scrubBar", (1, 0)), ("source.picture", (1, 0)), ("program.scrubBar", (0, 1)), ("program.picture", (0, 1)), ("timeline.ruler", (0, 1))]
+    {
+        let mut d = Driver::demo();
+        d.exec("source.open", json!({"item": items[0]}));
+        d.frames(4);
+        act(&mut d, panel, Act::Click);
+        mid(&mut d);
+        let got = step(&mut d, "ArrowRight");
+        if got != want {
+            wrong.push(format!("after {panel}: moved (source, sequence) {got:?}, expected {want:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A click on a panel's own tab is a move to it, like a press in it.
+#[test]
+fn a_click_on_a_monitor_or_timeline_tab_takes_the_keys_from_a_project_item() {
+    let mut wrong = Vec::new();
+    for (tab, want) in [("panel.tab.Source", (true, false)), ("panel.tab.Program", (false, true)), ("panel.tab.Timeline", (false, true))] {
+        let mut d = open();
+        pick_bin(&mut d);
+        act(&mut d, tab, Act::Click);
+        let got = space(&mut d);
+        if got != want {
+            wrong.push(format!("{tab}: playing (source, sequence) {got:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A name being typed in the Project panel is kept, and its row does not take the keys back.
+#[test]
+fn leaving_an_inline_rename_for_the_source_commits_the_name_and_gives_source_the_keys() {
+    let mut wrong = Vec::new();
+    for part in ["panel.tab.Source", "panel.Source", "source.waveform", "source.scrubBar"] {
+        let mut d = open();
+        let (bin, items) = demo_footage(d.app());
+        d.ok("ui.menu.invoke", json!({"id": "projectPanel.openBin", "params": {"bin": bin}}));
+        d.frames(3);
+        d.ok("ui.menu.invoke", json!({"id": "projectPanel.rename", "params": {"item": items[0]}}));
+        d.frames(4);
+        assert!(d.harness.ctx.text_edit_focused(), "premise: the name field has the keyboard");
+        d.ok("ui.type", json!({"text": "Renamed"}));
+        d.frames(2);
+        // a point of the panel's body with nothing on it: just inside its left edge
+        if part == "panel.Source" {
+            let p = at(&mut d, part, 0.01, 0.6);
+            d.ok("ui.click", p);
+            d.frames(4);
+        } else {
+            act(&mut d, part, Act::Click);
+        }
+        let name = d.app().session.project.item(filmcraft_project::ItemId(items[0])).map(|i| i.name.clone()).unwrap_or_default();
+        let text = d.harness.ctx.text_edit_focused();
+        let got = space(&mut d);
+        if got != (true, false) || text || !name.contains("Renamed") {
+            wrong.push(format!("{part}: typing {text}, name {name:?}, playing (source, sequence) {got:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}

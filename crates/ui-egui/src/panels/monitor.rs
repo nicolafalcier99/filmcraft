@@ -959,7 +959,14 @@ fn step_on_arrows(app: &mut FilmcraftApp, ui: &egui::Ui, env: &craft::ui::runtim
         (false, true) => "playhead.stepForward5",
         (true, true) => "playhead.stepBack5",
     };
-    let params = json!({"monitor": if which == Which::Source { "source" } else { "program" }});
+    // With nothing on a picture holding the keys, whichever picture is drawn first takes the arrow: the focused panel
+    // says whose playhead it is.
+    let source = match app.ui.focused {
+        crate::dock::PanelKind::Source => true,
+        crate::dock::PanelKind::Program | crate::dock::PanelKind::Timeline => false,
+        _ => which == Which::Source,
+    };
+    let params = json!({"monitor": if source { "source" } else { "program" }});
     if let Err(e) = crate::menus::invoke(app, &ui.ctx().clone(), command, params) {
         app.ui.status = e;
     }
