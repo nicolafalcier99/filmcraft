@@ -1,6 +1,8 @@
 //! The header, Home, workspaces, the Tools panel, the Project panel and bins, the Effects panel, Libraries and every
 //! other browsing panel.
 
+use filmcraft_engine::media_browser::ALL_COLUMNS;
+
 use super::{Explain, like};
 
 /// The explanation of the button keyed or commanded `key`.
@@ -172,8 +174,15 @@ fn browsing(key: &str) -> Option<Explain> {
             Explain::new(tl!("When on, importing one numbered picture from this panel brings in the whole numbered series as one video clip."))
         }
         "mediaBrowser.menu.editColumns" => Explain::new(tl!("Opens a window to choose the columns of this list and their order.")),
-        key if like("mediaBrowser.columns.up.*", key) => Explain::new(tl!("Moves this column one place earlier in the list.")),
-        key if like("mediaBrowser.columns.down.*", key) => Explain::new(tl!("Moves this column one place later in the list.")),
+        key if like("mediaBrowser.columns.up.*", key) => {
+            Explain::new(tl!("Moves this column one place earlier in the list.")).needs(tl!("Only the name is before it, and the name always stays first."))
+        }
+        key if like("mediaBrowser.columns.down.*", key) => {
+            Explain::new(tl!("Moves this column one place later in the list.")).needs(tl!("It is last already."))
+        }
+        key if key.strip_prefix("mediaBrowser.columns.").is_some_and(|name| ALL_COLUMNS.contains(&name)) => {
+            Explain::new(tl!("Shows or hides this column in the Media Browser. Press OK to keep it.")).needs(tl!("The name is always shown."))
+        }
         key if like("mediaBrowser.tree.*.toggle", key) => Explain::new(tl!("Shows or hides the folders inside this folder.")),
         "metadata.label" => Explain::new(tl!("Changes the color tag of this item. You can undo it.")),
         "events.clearAll" => Explain::new(tl!("Empties this list of messages. This cannot be undone. Your project and files do not change.")),

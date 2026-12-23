@@ -120,6 +120,51 @@ fn a_control_that_is_pressed_through_a_part_shows_its_own_explanation() {
     shows(&mut d, "speechModel.license.weights");
 }
 
+/// A switch inside a list row or a star on a theme does something else than the row or the theme: its box says what.
+#[test]
+fn a_star_and_a_check_box_in_a_list_explain_themselves() {
+    let mut d = filled_at(builder().with_step_dt(0.5).with_size(egui::vec2(2200.0, 1400.0)));
+    let says = |d: &mut Driver, id: &str, word: &str| {
+        rest_on(d, id);
+        d.frames(14);
+        let shown = box_text(d);
+        assert!(shown.as_ref().is_some_and(|text| text.contains(word)), "{id}: {shown:?}");
+    };
+    open_edit_columns(&mut d);
+    says(&mut d, "mediaBrowser.columns.Audio Info", "Shows or hides this column");
+    says(&mut d, "mediaBrowser.columns.Name", "always shown");
+    d.click("mediaBrowser.columns.cancel");
+    open_appearance(&mut d);
+    says(&mut d, "settings.appearance.theme.dark.craft.charcoal.favorite", "favorites, or takes it out");
+    d.click("settings.cancel");
+    open_preset_manager(&mut d);
+    says(&mut d, "presetManager.item.Apple ProRes 422 LT.mark", "Favorites group");
+}
+
+/// Edit Columns of the Media Browser.
+fn open_edit_columns(d: &mut Driver) {
+    d.ok("ui.panel.show", json!({"panel": "MediaBrowser"}));
+    d.frames(3);
+    d.click("panel.menu.MediaBrowser");
+    d.click("mediaBrowser.menu.editColumns");
+    d.wait_for("mediaBrowser.columns.Name");
+}
+
+/// Settings > Appearance with a light and a dark theme among the favorites, so both show their star.
+fn open_appearance(d: &mut Driver) {
+    d.exec("prefs.set", json!({"key": "appearance.favoriteThemes", "value": ["charcoal", "light"]}));
+    d.menu("app.settings.appearance");
+}
+
+/// The Preset Manager of the Export page, with one preset in its list.
+fn open_preset_manager(d: &mut Driver) {
+    d.ok("ui.set", json!({"mode": "export"}));
+    d.frames(3);
+    d.click("export.preset.more");
+    d.ok("ui.dialog.set", json!({"dialog": "top", "field": "query", "value": "ProRes 422 LT"}));
+    d.frames(3);
+}
+
 fn dialog_open(d: &mut Driver) -> bool {
     d.frames(2);
     let tree = craft::ui::runtime::windows::WindowHost::of(&d.harness.ctx).access_tree_view(egui::ViewportId::ROOT);
@@ -164,13 +209,15 @@ fn collect(d: &mut Driver, screen: &str, seen: &mut BTreeMap<String, Seen>) {
     }
 }
 
-/// Buttons of the update window and of the offer of unsaved work after a crash, the links of About FilmCraft, the sliders
-/// of the color editor and the Lightness sliders beside the color wheels, by name: craft-libs draws them with no key and
-/// no command, so the app has nothing to look an explanation up with and they show none. The names of the people in the
-/// credits of About FilmCraft are such links too; they change with every build, so [`about`] shows the credits without them.
+/// The cross that empties a search field, buttons of the update window and of the offer of unsaved work after a crash, the
+/// links of About FilmCraft, the sliders of the color editor and the Lightness sliders beside the color wheels, by name:
+/// craft-libs draws them with no key and no command, so the app has nothing to look an explanation up with and they show
+/// none. The names of the people in the credits of About FilmCraft are such links too; they change with every build, so
+/// [`about`] shows the credits without them.
 const NO_KEY_YET: &[&str] = &[
     "(no key) Brightness",
     "(no key) Check Again",
+    "(no key) Clear",
     "(no key) Color model: HSB",
     "(no key) Discard",
     "(no key) FilmCraft on getartcraft.com",
@@ -328,6 +375,7 @@ const DESTRUCTIVE: &[&str] = &[
     "makeOffline.ok",
     "markerProperties.delete",
     "pasteAttributes.ok",
+    "presetManager.ok",
     "removeAttributes.ok",
     "replaceFonts.ok",
     "replaceFromFolder.ok",
@@ -348,8 +396,9 @@ const DESTRUCTIVE: &[&str] = &[
 
 /// Buttons of windows this test does not open, and whether each can be greyed out: importing from EffectCraft starts the
 /// other app, Full Screen on Monitor lists the screens of the computer that runs the test, Transcribe Sequence needs a
-/// build with speech-to-text, and Merge Clips a picture and a sound file. In Keyboard Shortcuts, two links wait for keys
-/// that two commands share. Each needs an explanation, and one that can be greyed out must say what it needs.
+/// build with speech-to-text, the download in Text to Speech one with the natural voices, and Merge Clips a picture and a
+/// sound file. In Keyboard Shortcuts, two links wait for keys that two commands share. Each needs an explanation, and one
+/// that can be greyed out must say what it needs.
 const UNSEEN: &[(&str, bool)] = &[
     ("craftLinkImport.ok", true),
     ("craftLinkImport.retry", false),
@@ -369,6 +418,10 @@ const UNSEEN: &[(&str, bool)] = &[
     ("transcribe.language", false),
     ("transcribe.ok", false),
     ("transcribe.track", false),
+    ("tts.download", false),
+    ("tts.download.cancel", false),
+    ("tts.download.confirm", false),
+    ("tts.download.dismiss", false),
 ];
 
 /// Buttons that wait for something no scene of this test shows: they must say what they need all the same.
@@ -439,12 +492,16 @@ const REACHED: &[&str] = &[
     "markerColor.native",
     "markerProperties.delete",
     "markerProperties.openLink",
+    "mediaBrowser.columns.Audio Info",
     "plugins.filmcraft.fade-in-out.apply",
+    "presetManager.item.Apple ProRes 422 LT.mark",
+    "presetManager.ok",
     "program.transport.markers.markIn",
     "projectDialog.cardSize",
     "projectDialog.grid",
     "projectDialog.showDurations",
     "projectDialog.showNames",
+    "projectDialog.up.Frame Rate",
     "properties.caption.in",
     "properties.caption.out",
     "restoreCopy.ok",
@@ -455,6 +512,8 @@ const REACHED: &[&str] = &[
     "sequenceSettings.hlgSdr",
     "sequenceSettings.tracks.video",
     "sequenceSettings.workingSpace",
+    "settings.appearance.theme.dark.craft.charcoal.favorite",
+    "settings.appearance.theme.light.craft.pro.favorite",
     "settings.general.toolTipWait",
     "settings.labelPresets.ok",
     "shortcuts.assignKey",
@@ -502,8 +561,13 @@ const GREYED_OUT: &[&str] = &[
     "markerProperties.next",
     "markerProperties.openLink",
     "markerProperties.previous",
+    "mediaBrowser.columns.Name",
     "palette.save",
     "plugins.filmcraft.fade-in-out.apply",
+    "presetManager.ok",
+    "projectDialog.down.Name",
+    "projectDialog.field.Name.show",
+    "projectDialog.up.Name",
     "saveArrangement.ok",
     "savePreset.ok",
     "shortcuts.detail.assign",
@@ -929,6 +993,26 @@ fn forms(seen: &mut Buttons) {
     collect(&mut d, "the name of a new label preset", seen);
 }
 
+/// Windows with stars, check boxes and arrows inside a list: Edit Columns, Metadata Display, the themes, and the Preset
+/// Manager with a preset chosen and with none.
+fn lists_with_switches(seen: &mut Buttons) {
+    let mut d = filled();
+    open_edit_columns(&mut d);
+    collect(&mut d, "Edit Columns of the Media Browser", seen);
+    let mut d = filled();
+    d.menu("projectPanel.metadataDisplay");
+    collect(&mut d, "Metadata Display", seen);
+    let mut d = filled();
+    open_appearance(&mut d);
+    collect(&mut d, "Appearance with favorite themes", seen);
+    let mut d = filled();
+    open_preset_manager(&mut d);
+    for preset in [json!("Apple ProRes 422 LT"), Value::Null] {
+        d.ok("ui.dialog.set", json!({"dialog": "top", "field": "selected", "value": preset}));
+        collect(&mut d, &format!("the Preset Manager, selected {preset}"), seen);
+    }
+}
+
 /// About FilmCraft: its first tab, and the credits without the people in them (see [`NO_KEY_YET`]).
 fn about(seen: &mut Buttons) {
     let mut d = filled();
@@ -1127,6 +1211,7 @@ fn every_button_has_an_explanation() {
         presets_and_templates,
         special_clips,
         forms,
+        lists_with_switches,
         about,
         files,
         a_crash,

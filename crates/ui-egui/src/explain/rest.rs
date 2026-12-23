@@ -7,6 +7,7 @@ use super::{Explain, like};
 pub(super) fn explain(key: &str) -> Option<Explain> {
     let found = more_buttons(key).or_else(|| {
         dialogs(key)
+            .or_else(|| metadata_display(key))
             .or_else(|| windows(key))
             .or_else(|| graphics(key))
             .or_else(|| export(key))
@@ -21,6 +22,26 @@ pub(super) fn explain(key: &str) -> Option<Explain> {
         Some(found) if key.starts_with("shortcuts.") => Some(found.or_needs(tl!("Answer the question below first."))),
         found => found,
     }
+}
+
+/// The columns listed in Metadata Display. The name can be neither hidden nor moved, and nothing moves before it.
+fn metadata_display(key: &str) -> Option<Explain> {
+    let (part, column) = key.strip_prefix("projectDialog.")?.split_once('.')?;
+    let is_name = column == "Name";
+    Some(match part {
+        "field" => Explain::new(tl!("Shows or hides this column in the Project panel.")).needs(tl!("The name is always shown.")),
+        "up" => Explain::new(tl!("Moves this column one place earlier in the Project panel.")).needs(if is_name {
+            tl!("The name always stays first.")
+        } else {
+            tl!("Only the name is before it, and the name always stays first.")
+        }),
+        "down" => Explain::new(tl!("Moves this column one place later in the Project panel.")).needs(if is_name {
+            tl!("The name always stays first.")
+        } else {
+            tl!("It is last already.")
+        }),
+        _ => return None,
+    })
 }
 
 /// Dialogs and panels: clips, tracks, media, project and sequence, templates, markers, plug-ins, voice.
@@ -445,12 +466,9 @@ fn dialogs(key: &str) -> Option<Explain> {
         k if like("deleteTracks.*.target", k) => {
             Explain::new(tl!("Chooses which tracks OK deletes: all empty ones, or one track with everything on it.")).needs(tl!("Tick the box above first."))
         }
-        k if like("projectDialog.field.*", k) => Explain::new(tl!("Shows or hides this column in the Project panel.")),
-        k if like("projectDialog.down.*", k) => Explain::new(tl!("Moves this column one place later in the Project panel.")),
         k if like("aafExport.bitDepth.*", k) => Explain::new(tl!("Sets the bits per sound sample. More bits keep quiet sounds cleaner.")),
         k if like("omfExport.bitDepth.*", k) => Explain::new(tl!("Sets the bits per sound sample. More bits keep quiet sounds cleaner.")),
         k if like("editMetadata.clear*", k) => Explain::new(tl!("When you press Apply, empties this information field on all selected items.")),
-        k if like("projectDialog.up.*", k) => Explain::new(tl!("Moves this column one place earlier in the Project panel.")),
         k if like("plugins.*.enabled", k) => Explain::new(tl!("Turns this plug-in (add-on) on or off.")),
         k if like("proxies.preset.*", k) => Explain::new(tl!("Chooses the size and format of the proxies, small copies of your videos for smooth editing.")),
         k if like("palette.remove.*", k) => {
@@ -836,6 +854,10 @@ fn export_button(key: &str) -> Option<Explain> {
         "presetManager.export" => Explain::new(tl!("Saves the selected preset to a file, to share or keep.")).needs(tl!("Select a preset first.")),
         "presetManager.delete" => {
             Explain::new(tl!("Deletes the selected preset of your own. This cannot be undone.")).needs(tl!("Select one of your own presets."))
+        }
+        "presetManager.ok" => Explain::new(tl!("Uses the selected preset. It replaces the export settings you have now.")).needs(tl!("Select a preset first.")),
+        k if like("presetManager.item.*.mark", k) => {
+            Explain::new(tl!("Puts this preset in the Favorites group at the top of the Preset menu, or takes it out. The preset itself does not change."))
         }
         "presetManager.save" => {
             Explain::new(tl!("Saves the current export settings as a preset. Your own preset with the same name is replaced.")).needs(tl!("Type a name first."))
@@ -1320,6 +1342,10 @@ fn more_buttons(key: &str) -> Option<Explain> {
         "settings.appearance.mode" => Explain::new(tl!("Chooses a light look, a dark look, or the same as your computer.")),
         "settings.appearance.contrast" => Explain::new(tl!("Chooses how strongly text and controls stand out, or follows your computer.")),
         "settings.appearance.motion" => Explain::new(tl!("Chooses whether menus and panels move smoothly or change at once, or follows your computer.")),
+        // the star on the chip of a theme, before the chip itself
+        k if like("settings.appearance.theme.*.favorite", k) => {
+            Explain::new(tl!("Adds this theme to your favorites, or takes it out. The colors of the app do not change. Press OK to keep it."))
+        }
         k if like("settings.appearance.theme.light.*", k) => {
             Explain::new(tl!("Uses these colors for the app when it is light. Press OK to keep it. Right-click for favorites."))
         }
@@ -1341,10 +1367,6 @@ fn more_buttons(key: &str) -> Option<Explain> {
         "settings.autoSave.recoveryIntervalSeconds" => {
             Explain::new(tl!("The most seconds your unsaved changes can be missing from the recovery copy used after a crash."))
                 .needs(tl!("Turn on the recovery copy first."))
-        }
-        // the star on the chip of a theme, before the chip itself
-        k if like("settings.appearance.theme.*.favorite", k) => {
-            Explain::new(tl!("Adds this theme to your favorites, or takes it out. The colors of the app do not change. Press OK to keep it."))
         }
         "settings.media.growingRefreshSeconds" => {
             Explain::new(tl!("How often FilmCraft looks at files that are still being recorded, in seconds.")).needs(tl!("Turn on the choice above first."))
