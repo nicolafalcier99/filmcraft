@@ -10,6 +10,7 @@
 //! similarity model (no per-region warping).
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use filmcraft_project::effect::StabilizerAnalysis;
@@ -148,6 +149,18 @@ fn centroid_cache() -> &'static CentroidCache {
     C.get_or_init(Default::default)
 }
 
+/// Times [`clear_centroid_cache`] ran: a position found on a source read before the last one is not kept.
+static CENTROIDS_CLEARED: AtomicU64 = AtomicU64::new(0);
+
+/// Forget where Auto Reframe found its subjects: a source changed (a file or a linked composition saved again, a
+/// relink, another project), and its positions are keyed by the clip alone.
+pub fn clear_centroid_cache() {
+    if let Ok(mut c) = centroid_cache().lock() {
+        CENTROIDS_CLEARED.fetch_add(1, Ordering::Relaxed);
+        c.clear();
+    }
+}
+
 /// Auto Reframe: keeps the subject (a saliency centroid averaged over a time window set by the
 /// Motion Preset) in a window of the target aspect, which Reframe Zoom narrows. On the sequence's
 /// aspect, the layer covers the frame ([`super::reframes_to_sequence`]); one it leaves smaller than
@@ -210,6 +223,7 @@ pub fn auto_reframe(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
                     let id = (t * fps).round() as i64;
                     let cached = centroid_cache().lock().ok().and_then(|c| c.get(&(key, id)).copied());
                     let c = cached.or_else(|| {
+                        let cleared = CENTROIDS_CLEARED.load(Ordering::Relaxed);
                         let marked = filmcraft_media::pending::take_stand_in();
                         let f = env.source_frame(id as f64 / fps - cx.seconds, (160.0 / env.source_size().0.max(1) as f32).min(1.0));
                         let stand_in = filmcraft_media::pending::take_stand_in();
@@ -225,7 +239,10 @@ pub fn auto_reframe(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
                         }
                         let c = saliency_centroid(&f);
                         // nor is that of a source's slate, which a later read replaces
-                        if !stand_in && let Ok(mut m) = centroid_cache().lock() {
+                        if !stand_in
+                            && let Ok(mut m) = centroid_cache().lock()
+                            && cleared == CENTROIDS_CLEARED.load(Ordering::Relaxed)
+                        {
                             if m.len() > 100_000 {
                                 m.clear();
                             }

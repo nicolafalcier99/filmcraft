@@ -8,8 +8,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 
 use filmcraft_media::{DemoScene, SharedSource};
-use filmcraft_project::{ItemId, Project};
+use filmcraft_project::{ItemId, Project, SequenceSettings, TrackKind};
 use filmcraft_render::SourceProvider;
+use filmcraft_time::{Tick, TimeRange};
 use serde_json::json;
 
 use crate::media_test_util::{frame_rgba, make_movie, make_movie_at, psnr, session_with, tmp_dir};
@@ -616,4 +617,50 @@ fn a_change_found_by_a_look_applied_after_its_media_went_offline_is_read_when_an
     assert!(s.undo().is_some(), "Make Offline is taken back");
     assert_eq!(refresh(&mut s), json!({"refreshed": [item.0]}), "the change the look found is read once the media is back: the look left its stamp unspent");
     assert!(s.project.item(item).unwrap().duration() > length, "the clip takes the new file's length");
+}
+
+/// Auto Reframe keeps where it found the subject. A file rendered again may show it elsewhere: the framing is then
+/// that of a session that never saw the old picture.
+#[test]
+fn auto_reframe_looks_again_when_the_file_changes() {
+    // a white square on black, on one side of a 320 x 180 picture
+    let draw = |path: &std::path::Path, x: u32| {
+        let square = |px: u32, py: u32| (x..x + 50).contains(&px) && (65..115).contains(&py);
+        image::RgbaImage::from_fn(320, 180, |px, py| image::Rgba(if square(px, py) { [255; 4] } else { [0, 0, 0, 255] })).save(path).unwrap();
+    };
+    let portrait = |path: &std::path::Path| {
+        let (mut s, items, _) = session_with(&[path]);
+        let mut p = (*s.project).clone();
+        let rate = s.sequence_rate();
+        let seq = p.new_sequence("Portrait", SequenceSettings { width: 180, height: 320, frame_rate: rate, ..Default::default() }, 1, 1, None);
+        let range = TimeRange::new(Tick::ZERO, rate.tick_of(10));
+        let mut vi = p.make_track_item(items[0], TrackKind::Video, Tick::ZERO, range, rate).unwrap();
+        for e in &mut vi.effects {
+            filmcraft_project::resolve_auto_points(e, (180, 320), (320, 180));
+        }
+        let clip = vi.id.0;
+        p.sequence_mut(seq).unwrap().video_tracks[0].items.push(vi);
+        s.project = Arc::new(p);
+        s.state.active_sequence = Some(seq);
+        s.state.open_sequences = vec![seq];
+        s.execute("effects.apply", json!({"clips": [clip], "effect": "auto_reframe"})).unwrap();
+        s
+    };
+    let root = tmp_dir("watch-reframe");
+    let a = root.join("a.png");
+    draw(&a, 10);
+    let mut s = portrait(&a);
+    refresh(&mut s);
+    let before = frame_rgba(&mut s, 3, 1.0).2;
+    assert!(before.as_chunks::<4>().0.iter().filter(|p| p[0] > 200).count() > 1000, "premise: the square is in the frame");
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    draw(&a, 260);
+    assert_eq!(refresh(&mut s)["refreshed"].as_array().unwrap().len(), 1);
+    let after = frame_rgba(&mut s, 3, 1.0).2;
+    let fresh = tmp_dir("watch-reframe-ref").join("a.png");
+    draw(&fresh, 260);
+    let reference = frame_rgba(&mut portrait(&fresh), 3, 1.0).2;
+    let lit = |f: &[u8]| f.as_chunks::<4>().0.iter().filter(|p| p[0] > 200).count();
+    assert!(lit(&reference) > 1000, "premise: a fresh look finds the square: {}", lit(&reference));
+    assert!(psnr(&after, &reference) > 40.0, "framed as the new picture alone would be");
 }

@@ -541,6 +541,7 @@ impl MediaPool {
     /// new generation: while the pool holds it, its frames write the item's offline record
     /// ([`UnsupportedAsSlate::record_unreadable`]).
     fn replace(&self, item: ItemId, entry: Option<CachedSource>, offline: OfflineChange, bind: Option<&AtomicU64>) {
+        filmcraft_render::vfx::clear_centroid_cache();
         let mut sources = self.sources.write().unwrap_or_else(PoisonError::into_inner);
         sources.advance(item);
         if let Some(bound) = bind {
@@ -726,6 +727,7 @@ impl MediaPool {
 
     /// Forget every opened source (files are re-read on next use).
     pub fn clear(&self) {
+        filmcraft_render::vfx::clear_centroid_cache();
         let mut sources = self.sources.write().unwrap_or_else(PoisonError::into_inner);
         // an open begun before (of the project open until now) neither caches nor records anything
         sources.clear();
