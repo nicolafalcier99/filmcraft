@@ -50,6 +50,9 @@ fn dialogs(key: &str) -> Option<Explain> {
         }
         "searchBin.column" => Explain::new(tl!("Chooses which piece of information about your files the search reads.")),
         "searchBin.operator" => Explain::new(tl!("Chooses how your text must match, for example contains or starts with.")),
+        "automate.ok" => Explain::new(tl!(
+            "Puts the clips selected in the Project panel into the sequence. With Overwrite Edit they replace what is there. Undo takes it back."
+        )),
         "automate.ordering.sort" => Explain::new(tl!("Uses the order the clips have in the project's folders (bins), not the order you clicked them.")),
         "automate.ordering.selection" => Explain::new(tl!("Puts the clips into the sequence in the order you clicked them.")),
         "automate.placement.sequentially" => Explain::new(tl!("Places the clips one after another, starting at the current time.")),
@@ -98,6 +101,11 @@ fn dialogs(key: &str) -> Option<Explain> {
         "colorMatte.seconds" => Explain::new(tl!("How long the new single color clip lasts.")),
         "sourceSettings.whiteBalance.asShot" => Explain::new(tl!("Uses the color temperature the camera recorded.")),
         "sourceSettings.whiteBalance.custom" => Explain::new(tl!("Lets you set the color temperature and tint yourself.")),
+        "sourceSettings.temperature" => {
+            Explain::new(tl!("Tells FilmCraft the color of the light in the shot, in kelvin (K). A higher number makes the picture warmer (orange)."))
+        }
+        "sourceSettings.tint" => Explain::new(tl!("Moves the colors of the picture toward green or toward pink.")),
+        "sourceSettings.exposure" => Explain::new(tl!("Makes the raw picture brighter, or darker below 0. One stop more (a whole number) is twice as bright.")),
         "sourceSettings.demosaic.high" => Explain::new(tl!("Turns raw camera data into the picture with the best quality, but slower.")),
         "sourceSettings.demosaic.fast" => Explain::new(tl!("Turns raw camera data into the picture faster, with a little less quality.")),
         "sourceSettings.reset" => Explain::new(tl!("Puts these raw camera settings back to what the camera recorded. It takes effect when you press OK.")),
@@ -256,7 +264,17 @@ fn dialogs(key: &str) -> Option<Explain> {
             Explain::new(tl!("Deletes the selected saved view preset. This cannot be undone.")).needs(tl!("Select a saved preset first."))
         }
         "projectDialog.overwrite" => Explain::new(tl!("Saves the view shown now (columns, sorting, sizes) over the selected preset. This cannot be undone.")),
+        "saveArrangement.ok" => {
+            Explain::new(tl!("Saves the places of the clips in this folder (bin). An arrangement with the same name is replaced. Undo brings it back."))
+                .needs(tl!("Type a name first."))
+        }
         "projectDialog.snap" => Explain::new(tl!("Cards line up on an invisible grid when you move them.")),
+        "projectDialog.grid" => Explain::new(tl!("How far apart the lines of the invisible grid are that cards line up on. A bigger number leaves more room.")),
+        "projectDialog.cardSize" => Explain::new(tl!("How big the cards of the clips are in Freeform view.")),
+        "projectDialog.showNames" => {
+            Explain::new(tl!("Not working yet: FilmCraft saves this choice, but the names always show on the cards in Freeform view."))
+        }
+        "projectDialog.showDurations" => Explain::new(tl!("Shows or hides how long each clip is, on its card in Freeform view.")),
         "projectSettings.videoDisplay" => Explain::new(tl!("Chooses how video times are written, for example as timecode or as a frame count.")),
         "projectSettings.audioDisplay" => Explain::new(tl!("Chooses how sound times are written: sound samples or milliseconds.")),
         "projectSettings.captureFormat" => Explain::new(tl!("Saves a video format name with the project. It changes nothing else yet.")),
@@ -334,8 +352,13 @@ fn dialogs(key: &str) -> Option<Explain> {
         "markers.selectAll" => Explain::new(tl!("Selects all markers that are listed now.")),
         "markers.deleteSelected" => Explain::new(tl!("Deletes the selected markers. Undo brings them back.")).needs(tl!("Select a marker in the list first.")),
         "markers.bulkColor" => Explain::new(tl!("Lets you pick one color for all selected markers.")).needs(tl!("Select a marker in the list first.")),
+        "levelSpeech.ok" => {
+            Explain::new(tl!("Sets the volume of the clips under Change. With the box above ticked, it replaces volume points. Undo takes it back."))
+                .needs(tl!("Still measuring, or no clip would change."))
+        }
         "levelSpeech.strength" => Explain::new(tl!("How much quiet and loud words inside each clip are brought closer together. 0 leaves them.")),
         "levelSpeech.replaceKeyframes" => Explain::new(tl!("Lets OK overwrite volume points over time (keyframes) that these clips already have.")),
+        "plugins.search" => Explain::new(tl!("Type a word here: the list shows only the plug-ins that have it in their name, description or folder.")),
         "plugins.reload" => Explain::new(tl!("Reads the plug-in folder again, so new or changed plug-ins appear.")),
         "plugins.openFolder" => Explain::new(tl!("Opens the folder where plug-ins are kept, on your computer.")).needs(tl!("This needs a plug-in folder.")),
         "tts.new" => Explain::new(tl!("Starts a new spoken text, instead of changing the selected one.")),
@@ -358,7 +381,6 @@ fn dialogs(key: &str) -> Option<Explain> {
         "exportFrame.path.browse" => Explain::new(tl!("Lets you choose the folder for the saved picture.")),
         "exportFrame.import" => Explain::new(tl!("Also adds the saved picture to your project.")),
         "exportFrame.replace.ok" => {
-        "plugins.search" => Explain::new(tl!("Type a word here: the list shows only the plug-ins that have it in their name, description or folder.")),
             Explain::new(tl!("Saves the picture over the file that has the same name. The old file is lost and cannot be brought back."))
         }
         "exportFrame.depth.8" => Explain::new(tl!("Saves 8 bits per color, the normal choice with smaller files.")),
@@ -405,7 +427,13 @@ fn dialogs(key: &str) -> Option<Explain> {
             Explain::new(tl!("When ticked, Paste adds this copied effect to the selected clips, after the effects they already have."))
         }
         k if like("replaceFromFolder.pair.*", k) => Explain::new(tl!("When ticked, OK makes this item use the newer file instead of its old one.")),
+        k if like("audioChannels.clips.*.channel.*", k) => {
+            Explain::new(tl!("When ticked, this one of the sound clips you get from the file plays this sound channel of the file."))
+        }
         k if like("audioChannels.channel.*", k) => Explain::new(tl!("When ticked, the selected sound clips play this sound channel of their file.")),
+        "audioChannels.count" => {
+            Explain::new(tl!("How many sound clips you get when you put this file into a sequence. Below, choose which channels each one plays."))
+        }
         k if like("audioChannels.format.*", k) => {
             Explain::new(tl!("Chooses the kind of sound clips made from the file: mono, stereo, 5.1 surround, or adaptive (any number of channels)."))
         }
@@ -477,6 +505,13 @@ fn windows(key: &str) -> Option<Explain> {
         "binLimits.enabled" => Explain::new(tl!("Lets Preview Backup Cleanup delete old saves that are over the limits below.")),
         "binLimits.max_bin_backups" => Explain::new(tl!("How many old saves of all folders (bins) together a cleanup keeps.")),
         "binLimits.versions_per_bin" => Explain::new(tl!("How many old saves of each folder (bin) a cleanup keeps.")),
+        "about.credits.names.username" => Explain::new(tl!("Lists the people by the name of their account.")),
+        "about.credits.names.displayName" => Explain::new(tl!("Lists the people by the name they chose to show. Who chose none is listed by account name.")),
+        "about.credits.names.realName" => Explain::new(tl!("Lists the people by their real name. Who gave none is listed by account name.")),
+        "about.credits.sort" => Explain::new(tl!("Chooses the order of the people, for example by name, by date or by how much they changed.")),
+        "about.credits.reverse" => Explain::new(tl!("Turns the order of the list around, so the last person comes first.")),
+        "about.credits.grabBag" => Explain::new(tl!("Shows only the names, one after another.")),
+        "about.credits.table" => Explain::new(tl!("Shows a table with a line for each person and the numbers of their work.")),
         "error.save" => Explain::new(tl!("Saves the project. This window stays open.")),
         "failedLink.copy" => Explain::new(tl!("Copies the web address, so you can paste it into your web browser.")),
         "error.dismiss" => Explain::new(tl!("Closes this message and goes on working. Save your project soon.")),
@@ -865,8 +900,10 @@ fn text(key: &str) -> Option<Explain> {
         "text.captions.style.anchor.bottom" => Explain::new(tl!("Shows the captions of this track at the bottom of the picture.")),
         "text.captions.style.outlineColor" => Explain::new(tl!("Chooses the color of the line around the letters.")).needs(tl!("Turn on Outline first.")),
         "speechModel.cancel" => Explain::new(tl!("Closes this without making a transcript. A download that is running stops.")),
-        k if like("text.captions.*.in", k) => Explain::new(tl!("The time this caption appears. Type a new time to change it.")),
-        k if like("text.captions.*.out", k) => Explain::new(tl!("The time this caption goes away. Type a new time to change it.")),
+        k if k == "properties.caption.in" || like("text.captions.*.in", k) => Explain::new(tl!("The time this caption appears. Type a new time to change it.")),
+        k if k == "properties.caption.out" || like("text.captions.*.out", k) => {
+            Explain::new(tl!("The time this caption goes away. Type a new time to change it."))
+        }
         k if like("text.captions.*.goto", k) => Explain::new(tl!("Selects this caption and moves to its time.")),
         k if like("text.graphics.*.goto", k) => Explain::new(tl!("Selects this title and moves to its time.")),
         k if like("text.search.result.*", k) => Explain::new(tl!("Opens the clip where these words are spoken in the Source monitor, at that moment.")),
@@ -1139,6 +1176,9 @@ fn settings(key: &str) -> Option<Explain> {
         }
         "settings.graphics.defaultFont" => Explain::new(tl!("Chooses the font new titles start with. Titles you already have do not change.")),
         "settings.labelPresets.save" => Explain::new(tl!("Saves the current label names and colors as a new preset file right away.")),
+        "settings.labelPresets.ok" => {
+            Explain::new(tl!("Saves the label names and colors as a new preset file right away. A name that another preset has is not accepted."))
+        }
         "settings.labelPresets.import" => Explain::new(tl!(
             "Loads label names and colors into your presets right away. Your own preset with the same name is replaced for good. Press OK to use it."
         )),

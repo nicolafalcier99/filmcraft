@@ -496,7 +496,7 @@ fn color_matte_dialog_picks_and_changes_the_color() {
 }
 
 /// A 24 × 16 RGGB DNG of a flat grey (12-bit, lossless JPEG): camera raw footage.
-fn dng() -> Vec<u8> {
+pub(super) fn dng() -> Vec<u8> {
     use filmcraft_dng::tiff::tags;
     use filmcraft_dng::writer::{Compression, Options, Value, write};
     let o = Options {
