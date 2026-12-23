@@ -201,13 +201,14 @@ pub fn ultra_key(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     let soften = pf("soften", fv(e, "soften", cx)) / 100.0;
     let contrast = pf("contrast", fv(e, "contrast", cx)) / 100.0;
     let mid = pf("mid_point", fv(e, "mid_point", cx)) / 100.0;
-    // Choke and Soften thin the matte along the border of the picture too, where nothing is screen
+    // the blur of Choke and Soften thins the matte along the border of the picture too, where nothing is screen
     let unblurred = (spill > 0.0 && (choke > 0.0 || soften > 0.0)).then(|| alpha.clone());
+    // Choke takes away what is under its level
+    let choked = |a: f32| ((a - choke * 0.5) / (1.0 - choke * 0.5)).clamp(0.0, 1.0);
     if choke > 0.0 {
         let r = (choke * 4.0 * cx.px_scale).max(0.5);
         let b = blur_plane(&alpha, img.w, img.h, r);
-        let c = choke * 0.5;
-        alpha.par_iter_mut().zip(b.par_iter()).for_each(|(a, &bb)| *a = a.min(((bb - c) / (1.0 - c)).clamp(0.0, 1.0)));
+        alpha.par_iter_mut().zip(b.par_iter()).for_each(|(a, &bb)| *a = a.min(choked(bb)));
     }
     if soften > 0.0 {
         alpha = blur_plane(&alpha, img.w, img.h, soften * 10.0 * cx.px_scale);
@@ -224,8 +225,9 @@ pub fn ultra_key(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     let sluma = pf("spill_luma", fv(e, "spill_luma", cx)) / 100.0;
     let (cc_s, cc_h, cc_l) = (fv(e, "cc_saturation", cx) / 100.0, fv(e, "cc_hue", cx) / 360.0, fv(e, "cc_luminance", cx) / 100.0);
     let cc = (cc_s - 1.0).abs() > 1e-4 || cc_h.abs() > 1e-6 || (cc_l - 1.0).abs() > 1e-4;
-    // what is left of a pixel where the key itself removed it, not only the blur of Choke and Soften
-    let left = |i: usize| unblurred.as_ref().map_or(alpha[i], |u| alpha[i].max(contrasted(u[i])));
+    // what is left of a pixel where the matte and the levels of Choke and Contrast removed it, not only the
+    // blur of Choke and Soften
+    let left = |i: usize| unblurred.as_ref().map_or(alpha[i], |u| alpha[i].max(contrasted(choked(u[i]))));
     let near = if spill > 0.0 { NearRemoved::new(img, left, cx) } else { None };
     let w = img.w.max(1);
     img.px.par_chunks_mut(w * 4).zip(alpha.par_chunks(w)).enumerate().for_each(|(y, (row, matte))| {

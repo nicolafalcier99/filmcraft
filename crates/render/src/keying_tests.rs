@@ -796,13 +796,24 @@ fn ultra_key_spill_suppression_lifts_no_colour_above_white() {
 /// Ultra Key at its default setting on a picture of `w`×`h` pixels that shows a `scale` of its clip's:
 /// the source colours, the matte, and the colour each pixel keeps.
 fn keyed_alone(w: usize, h: usize, scale: f32, picture: &(dyn Fn(usize, usize) -> [f32; 3] + Sync)) -> (Image, Image, Image) {
+    keyed_alone_with(w, h, scale, &[], picture)
+}
+
+/// [`keyed_alone`] with `params` changed.
+fn keyed_alone_with(
+    w: usize,
+    h: usize,
+    scale: f32,
+    params: &[(&str, ParamValue)],
+    picture: &(dyn Fn(usize, usize) -> [f32; 3] + Sync),
+) -> (Image, Image, Image) {
     let mut one = Image::new(w, h);
     for (i, p) in one.px.chunks_mut(4).enumerate() {
         let c = picture(i % w, i / w).map(srgb_to_linear);
         p.copy_from_slice(&[c[0], c[1], c[2], 1.0]);
     }
     let run = |output: u32| {
-        let mut e = find_effect("ultra_key").unwrap().instance();
+        let mut e = with_params("ultra_key", params);
         e.params.get_mut("key_color").unwrap().value = colour(SCREEN);
         e.params.get_mut("output").unwrap().value = ParamValue::Choice(output);
         let mut img = one.clone();
@@ -879,6 +890,36 @@ fn ultra_key_suppresses_spill_around_small_holes_in_full() {
             let (is, full) = (green(kept.get(x, y)), green_after_full_suppression([0, 1, 2].map(|k| linear_to_srgb(was[k]))));
             assert!((is - full).abs() < 0.5, "a hole of {hole} px at {at}: {is} steps of green of {}, {full} with full suppression", green(was));
         }
+    }
+}
+
+#[test]
+fn ultra_key_suppresses_spill_beside_dim_screen_that_choke_removes() {
+    // unevenly lit screen that the matte alone leaves in part: the level of Choke takes the rest away
+    let subject = [0.75, 0.55, 0.45];
+    for (screen, choke) in [([0.12, 0.42, 0.18], 50.0), ([0.10, 0.38, 0.15], 50.0), ([0.08, 0.33, 0.12], 100.0)] {
+        let edge = |x: usize, _: usize| {
+            let cover = ((x as f32 + 0.5 - 600.0) / 30.0).clamp(0.0, 1.0);
+            [0, 1, 2].map(|k| screen[k] + (subject[k] - screen[k]) * cover)
+        };
+        let run = |choke: f64| {
+            let params = [("setting", ParamValue::Choice(3)), ("spill", fl(50.0)), ("desaturate", fl(25.0)), ("choke", fl(choke))];
+            keyed_alone_with(1920, 16, 1.0, &params, &edge)
+        };
+        let raw = matte_at(&run(0.0).1, 300, 8);
+        let (_, matte, kept) = run(choke);
+        assert!(raw > 0.125 && matte_at(&matte, 300, 8) < 0.125, "{screen:?}: Choke {choke} removes the screen, not the matte alone: {raw}");
+        let mut fringe = 0;
+        for x in 600..630 {
+            if !(0.1..0.95).contains(&matte_at(&matte, x, 8)) {
+                continue;
+            }
+            let c = edge(x, 8);
+            let (was, is, full) = (green([c[0], c[1], c[2], 1.0].map(srgb_to_linear)), green(kept.get(x, 8)), green_after_full_suppression(c));
+            fringe += usize::from(was - full > 5.0);
+            assert!((is - full).abs() < 0.5, "{screen:?}, Choke {choke}, {x}: {is} steps of green of {was}, {full} with full suppression");
+        }
+        assert!(fringe > 5, "{screen:?}, Choke {choke}: only {fringe} pixels of the edge have a fringe to lose");
     }
 }
 
