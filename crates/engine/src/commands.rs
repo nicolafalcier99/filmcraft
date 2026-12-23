@@ -2499,7 +2499,7 @@ fn edit_at_source(s: &mut Session, insert: bool) -> Result<Value> {
     let label = if insert { "Insert" } else { "Overwrite" };
     // split points: each channel takes its own range, offset by the difference of the In points;
     // without them both are the ordinary range at `at`
-    let (vr, ar) = crate::sequence_tools::split_source_ranges(s, item, range)?;
+    let (vr, mut ar) = crate::sequence_tools::split_source_ranges(s, item, range)?;
     let base = vr.start.min(ar.start);
     // the ranges the edit places: a channel with no stream or no patched destination places nothing,
     // and a sequence that edits in as its clips places the picture's range on both
@@ -2511,7 +2511,8 @@ fn edit_at_source(s: &mut Session, insert: bool) -> Result<Value> {
     // A picture starts on a frame, also when the split Ins stand between frames of the sequence (sound marked in
     // Audio Time Units). The sound keeps its offset from the picture, and neither starts before the sequence, nor,
     // with split Ins, before where the edit goes: an Insert would cut there, inside the frame before. A back-timed
-    // edit is placed from its end: only the sequence start holds it, and its sound does not pass the Out.
+    // edit is placed from its end: only the sequence start holds it, and its sound, cut by a frame where need be, does
+    // not pass the Out.
     if placed[0].is_some() {
         let rate = s.sequence_rate();
         let offset = ar.start - vr.start;
@@ -2522,13 +2523,18 @@ fn edit_at_source(s: &mut Session, insert: bool) -> Result<Value> {
             // the first frame that leaves room for the sound before the picture
             vat = rate.tick_of(rate.frame_at(floor - offset - Tick(1)).saturating_add(1));
         }
-        // back-timed, a sound snapped past the end of the Out frame takes the frame before, where the sequence has one
-        let fd = rate.frame_duration();
-        let past = |end: Tick| vat + offset + rate.snap_nearest(ar.duration).max(fd) > end;
-        if back_timed && placed[1].is_some() && !as_clips && marked_end(mark_out, rate).is_some_and(past) && vat.min(vat + offset) >= fd {
-            vat -= fd;
-        }
         aat = vat + offset;
+        // back-timed, a sound whose length rounds past the end of the Out frame is rounded down: moving the edit
+        // would take the picture off the Out
+        if back_timed
+            && !as_clips
+            && let Some(end) = marked_end(mark_out, rate)
+        {
+            let fd = rate.frame_duration();
+            if aat + rate.snap_nearest(ar.duration).max(fd) > end {
+                ar.duration = ar.duration.min(rate.tick_of(rate.frame_at(end - aat)).max(fd));
+            }
+        }
     }
     let ids =
         place_item(s, ItemPlacement { item, range: vr, at: vat, vdest: tg.video_dest, adest: tg.audio_dest, insert, label, audio_split: Some((ar, aat)) })?;

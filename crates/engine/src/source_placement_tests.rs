@@ -591,8 +591,8 @@ fn a_source_frame_number_lands_in_that_frame_when_counting_samples() {
     assert_eq!(rate.frame_at(s.state.source_playhead), 1);
 }
 
-/// A back-timed edit whose sound In stands between frames ends at or before the end of the Out frame, not part of a
-/// frame after it.
+/// A back-timed edit whose sound In stands between frames ends its picture at the end of the Out frame, with the clip
+/// below going on from there, and its sound at most part of a frame before, not after.
 #[test]
 fn a_back_timed_edit_with_sound_between_frames_does_not_pass_the_out() {
     for command in ["source.insert", "source.overwrite"] {
@@ -600,8 +600,10 @@ fn a_back_timed_edit_with_sound_between_frames_does_not_pass_the_out() {
             let mut s = Session::default();
             s.execute("file.newSequence", json!({"name": "Test"})).unwrap();
             let bars = s.execute("file.newBarsAndTone", json!({"seconds": 20.0})).unwrap()["item"].as_u64().unwrap();
-            s.execute("source.open", json!({"item": bars})).unwrap();
             let r = s.sequence_rate();
+            s.execute("timeline.place", json!({"item": bars, "track": "V1", "audioTrack": "A1", "time": 0, "sourceIn": 0, "duration": r.tick_of(400).0}))
+                .unwrap();
+            s.execute("source.open", json!({"item": bars})).unwrap();
             s.execute("project.setMarks", json!({"item": bars, "in": r.tick_of(48).0, "out": r.tick_of(95).0})).unwrap();
             let audio_in = r.tick_of(46) + Tick(r.frame_duration().0 * thirds / 3);
             s.execute("markers.markSplitAudioIn", json!({"target": "source", "time": audio_in.0})).unwrap();
@@ -610,8 +612,11 @@ fn a_back_timed_edit_with_sound_between_frames_does_not_pass_the_out() {
             let end = marked_end(q.mark_out, q.settings.frame_rate).unwrap();
             s.execute(command, json!({})).unwrap();
             let q = s.active_sequence().unwrap();
-            let (v, a) = (q.video_tracks[0].items.first().unwrap(), q.audio_tracks[0].items.first().unwrap());
-            assert!(a.end() <= end && v.end() <= end, "{command} {thirds}: ends {:?} and {:?}, Out ends {end:?}", a.end(), v.end());
+            let (video, sound) = (&q.video_tracks[0].items, &q.audio_tracks[0].items);
+            let (v, a) = (&video[1], &sound[1]);
+            assert_eq!(v.end(), end, "{command} {thirds}: the picture ends with the Out frame");
+            assert_eq!(video[2].start, end, "{command} {thirds}: and the clip below goes on there");
+            assert!(a.end() <= end, "{command} {thirds}: the sound ends at {:?}, Out ends {end:?}", a.end());
             assert!(end - a.end() < r.frame_duration(), "{command} {thirds}: and no frame early");
         }
     }
