@@ -14,8 +14,8 @@ const LOCK: &str = "timeline.track.V1.locked";
 /// A button with a name box of its own.
 const SNAP: &str = "timeline.toggle.snap";
 
-/// The roles of what a click or a drag acts on.
-const BUTTONS: [Role; 7] = [Role::BUTTON, Role::CHECK_BOX, Role::RADIO_BUTTON, Role::SWITCH, Role::COMBO_BOX, Role::SLIDER, Role::SPIN_BUTTON];
+/// The roles of what a click or a drag acts on. A button in the line of a notice, such as Download, has the role of a link.
+const BUTTONS: [Role; 8] = [Role::BUTTON, Role::CHECK_BOX, Role::RADIO_BUTTON, Role::SWITCH, Role::COMBO_BOX, Role::SLIDER, Role::SPIN_BUTTON, Role::LINK];
 
 /// Names that need no explanation: they only answer or leave a dialog.
 const PLAIN_NAMES: [&str; 3] = ["OK", "Cancel", "Close"];
@@ -27,6 +27,8 @@ const EXEMPT: &[(&str, &str, &str)] = &[
     ("timeline.tab.", ".close", "Close"),
     ("script.tab.", ".close", "Close"),
     ("effectControls.clipBar.clip.", "", "a single clip, on the bar over the Effect Controls lanes"),
+    ("effectControls.transition.timeline.a", "", "the single clip before a transition"),
+    ("effectControls.transition.timeline.b", "", "the single clip after a transition"),
 ];
 
 /// What the box says, when one shows.
@@ -128,9 +130,21 @@ fn collect(d: &mut Driver, screen: &str, seen: &mut BTreeMap<String, Seen>) {
     }
 }
 
-/// Buttons of the update window, by name: craft-libs draws them with no key and no command, so the app has nothing to
-/// look an explanation up with and they show none.
-const NO_KEY_YET: &[&str] = &["(no key) Check Again", "(no key) Restart to Update"];
+/// Buttons of the update window, the sliders of the color editor and the licence links of the speech model, by name:
+/// craft-libs draws them with no key and no command, so the app has nothing to look an explanation up with and they show
+/// none.
+const NO_KEY_YET: &[&str] = &[
+    "(no key) Apache-2.0 (Hugging Face)",
+    "(no key) Brightness",
+    "(no key) Check Again",
+    "(no key) Color model: HSB",
+    "(no key) Hue",
+    "(no key) MIT (OpenAI)",
+    "(no key) Restart to Update",
+    "(no key) Saturation",
+    "(no key) Saturation and brightness X",
+    "(no key) Saturation and brightness Y",
+];
 
 fn exempt(key: &str, name: &str) -> bool {
     if NO_KEY_YET.contains(&key) {
@@ -180,9 +194,9 @@ fn filled() -> Driver {
 }
 
 /// Commands that open no window from the menu over the demo: they ask where to save a file, or need what the demo has
-/// not, such as a transcript, a copied clip or saved guides. [`questions`] opens two of them, `edit.pasteAttributes` and
-/// `view.guideTemplates.save`; the windows of the others are not looked at here. A command that starts to open must
-/// leave this list, and a new one that does not open must be looked at.
+/// not, such as a transcript, a copied clip or saved guides. The scenes of this test open the windows of most of them
+/// another way; [`UNSEEN`] holds the keys of those it does not open. A command that starts to open must leave this list,
+/// and a new one that does not open must be looked at.
 const NOT_OPENED: &[&str] = &[
     "captions.export",
     "clip.editOffline",
@@ -216,6 +230,7 @@ const DESTRUCTIVE: &[&str] = &[
     "clipMismatch.ok",
     "deleteTracks.ok",
     "editMetadata.ok",
+    "exportTemplate.ok",
     "effects.deletePreset.ok",
     "exportFrame.replace.ok",
     "graphics.deleteLayer",
@@ -223,15 +238,30 @@ const DESTRUCTIVE: &[&str] = &[
     "guides.manage.delete",
     "guides.save.ok",
     "history.deleteRedoable.ok",
+    "linkMedia.scriptMarks.ok",
     "makeOffline.ok",
+    "markerProperties.delete",
     "pasteAttributes.ok",
     "removeAttributes.ok",
+    "replaceFonts.ok",
     "replaceFromFolder.ok",
+    "savePreset.ok",
     "saveTemplate.ok",
     "script.rebind.confirm",
+    "text.captions.style.preset.ok",
     "voiceover.discard",
     "workspaces.save.ok",
 ];
+
+/// Buttons of windows this test does not open, and whether each can be greyed out: importing from EffectCraft starts the
+/// other app, and Full Screen on Monitor lists the screens of the computer that runs the test. Each needs an explanation, and
+/// one that can be greyed out must say what it needs.
+const UNSEEN: &[(&str, bool)] =
+    &[("craftLinkImport.ok", true), ("craftLinkImport.retry", false), ("monitorFullScreen.display.0", false), ("monitorFullScreen.ok", false)];
+
+/// Buttons that wait for something no scene of this test shows: they must say what they need all the same.
+const NEEDS: &[&str] =
+    &["labelColor.apply", "linkMedia.link", "markerColor.add", "markerProperties.openLink", "text.transcribing.cancel", "tts.preview", "tts.save"];
 
 /// A button of each area. Without them the test would pass on screens it never reached.
 const REACHED: &[&str] = &[
@@ -241,6 +271,8 @@ const REACHED: &[&str] = &[
     "clipMismatch.ok",
     "editCameras.enabled.0",
     "effectControls.motion.scale",
+    "effectControls.transition.param.angle",
+    "effectControls.transition.param.motion_blur",
     "effectControls.volume.level",
     "essentialSound.repair.noise.amount",
     "essentialSound.volume.levelDb",
@@ -256,12 +288,22 @@ const REACHED: &[&str] = &[
     "guides.save.ok",
     "history.deleteRedoable.ok",
     "home.link.discord",
+    "linkMedia.link",
+    "linkMedia.scriptMarks.ok",
     "lumetri.param.exposure",
     "pasteAttributes.ok",
+    "markerColor.add",
+    "markerProperties.delete",
+    "markerProperties.openLink",
+    "plugins.filmcraft.fade-in-out.apply",
     "program.transport.markers.markIn",
+    "restoreCopy.ok",
+    "savePreset.ok",
     "script.new",
     "script.rebind.confirm",
     "settings.general.toolTipWait",
+    "speechModel.download",
+    "text.captions.style.preset.ok",
     "text.captions.style.size",
     "text.transcript.generate",
     "timeline.track.V1.locked",
@@ -269,6 +311,22 @@ const REACHED: &[&str] = &[
     "tts.save",
     "voiceover.countdown",
     "voiceover.discard",
+];
+
+/// Buttons that a scene of this test shows greyed out. Without them the check of what a greyed-out button needs would pass
+/// on states it never reached.
+const GREYED_OUT: &[&str] = &[
+    "aafExport.renderAudioEffects",
+    "effectControls.transition.param.angle",
+    "effectControls.transition.param.motion_blur",
+    "export.video.aspect",
+    "export.video.fieldOrder",
+    "linkMedia.link",
+    "markerProperties.next",
+    "markerProperties.openLink",
+    "markerProperties.previous",
+    "palette.save",
+    "plugins.filmcraft.fade-in-out.apply",
 ];
 
 /// Buttons that are always greyed out: their explanation itself says why, so none tells what they need.
@@ -416,6 +474,240 @@ fn questions(seen: &mut Buttons) {
     collect(&mut d, "the clip mismatch warning", seen);
 }
 
+/// Edit Marker on the first and on the last marker, as a web link too, and the color editor it opens.
+fn a_marker(seen: &mut Buttons) {
+    use filmcraft_ui_egui::panels::marker_properties::{Owner, open_owned};
+    let mut d = filled();
+    d.exec("markers.clearAll", json!({}));
+    for frame in [30, 90] {
+        d.exec("markers.add", json!({"frame": frame}));
+    }
+    d.exec("colors.addCustom", json!({"color": "#12ABCD"}));
+    let owner = Owner::current(d.app(), false).expect("an open sequence");
+    let markers = owner.details(d.app()).expect("its markers").3;
+    for marker in &markers {
+        let ctx = d.harness.ctx.clone();
+        open_owned(d.app(), &ctx, marker, owner);
+        d.frames(3);
+        collect(&mut d, "Edit Marker", seen);
+        // the address and its button show for a web link only
+        d.click("markerProperties.kind.webLink");
+        collect(&mut d, "Edit Marker, a web link", seen);
+        d.click("markerProperties.addColor");
+        collect(&mut d, "Add Custom Color for a marker", seen);
+        d.click("markerColor.cancel");
+        d.click("markerProperties.cancel");
+    }
+}
+
+/// Project Colors with its editor, and the color editor of the label menu.
+fn colors(seen: &mut Buttons) {
+    let mut d = filled();
+    d.exec("colors.addCustom", json!({"color": "#12ABCD"}));
+    d.ok("ui.panel.show", json!({"panel": "Markers"}));
+    d.frames(3);
+    d.click("markers.manageColors");
+    collect(&mut d, "Project Colors", seen);
+    d.click("palette.add");
+    collect(&mut d, "Project Colors, a new color", seen);
+    // half a color code: Save waits
+    d.click("paletteColor.hex");
+    d.ok("ui.key", json!({"key": "Cmd+A"}));
+    d.ok("ui.type", json!({"text": "123"}));
+    collect(&mut d, "Project Colors, half a color code", seen);
+
+    let mut d = filled();
+    let clip = d.exec("sequence.inspect", json!({}))["video"][0]["items"][0]["clip"].as_u64().expect("a clip");
+    d.ok("ui.click", json!({"id": format!("timeline.clip.{clip}"), "button": "right"}));
+    d.frames(3);
+    d.click("timeline.clipMenu.edit.label");
+    d.click("timeline.clipMenu.label.addColor");
+    collect(&mut d, "Add Custom Color for a label", seen);
+}
+
+/// The windows about the saves of a project folder.
+fn saved_versions(seen: &mut Buttons) {
+    use filmcraft_format::project_folder::{self as storage, ROOT};
+    let tmp = tempfile::tempdir().unwrap();
+    let (path, folder) = (tmp.path().join("Feature.fcproj"), tmp.path().join("Feature"));
+    let mut project = filmcraft_project::Project::new("Feature");
+    let bin = project.add_bin("Cuts", None);
+    let id = project.new_sequence("Main", Default::default(), 1, 1, Some(bin));
+    std::fs::write(&path, filmcraft_format::encode(&project, false)).unwrap();
+    storage::pack(&path, &folder, filmcraft_format::atomic_write_new).unwrap();
+    let mut session = filmcraft_engine::Session::local_folder_editor();
+    session.execute("file.open", json!({"path": folder.join(ROOT)})).unwrap();
+    for start in 1..=3 {
+        session
+            .edit("Change timecode", |project, _| {
+                project.sequence_mut(id).unwrap().start_timecode = start;
+                Ok(())
+            })
+            .unwrap();
+        session.execute("file.save", json!({})).unwrap();
+    }
+    let mut d = Driver::open(session, builder());
+    d.menu("project.recoveryVersions");
+    collect(&mut d, "Sequence Recovery", seen);
+    d.click("sequenceRecovery.ok");
+    collect(&mut d, "Recover Sequence", seen);
+    d.click("restoreCopy.cancel");
+    d.menu("project.recoveryRetention");
+    collect(&mut d, "Bin Backup Limits", seen);
+    d.click("binLimits.cancel");
+    // more saves than the limits allow: there is something to clean up
+    storage::set_retention_policy(&folder, storage::RetentionPolicy { enabled: true, max_bin_backups: 1, versions_per_bin: 1 }).unwrap();
+    d.menu("project.previewCleanup");
+    d.wait_for("backupCleanup.confirm");
+    collect(&mut d, "Preview Backup Cleanup", seen);
+}
+
+/// The windows that save a preset or a template and those that swap or export one.
+fn presets_and_templates(seen: &mut Buttons) {
+    let mut d = filled();
+    d.ok("ui.panel.show", json!({"panel": "EffectControls"}));
+    d.frames(3);
+    d.ok("ui.click", json!({"id": "effectControls.effect.crop", "button": "right"}));
+    d.frames(3);
+    d.click("effectControls.effect.crop.savePreset");
+    collect(&mut d, "Save Preset", seen);
+
+    let mut d = filled();
+    d.exec("captions.newTrack", json!({}));
+    d.exec("captions.add", json!({"text": "Hello", "seconds": 1.0}));
+    d.ok("ui.panel.show", json!({"panel": "Text"}));
+    d.click("text.tab.Captions");
+    d.click("text.captions.style.menu");
+    d.click("text.captions.style.preset.openSave");
+    collect(&mut d, "Save Caption Style Preset", seen);
+    d.ok("ui.key", json!({"key": "Escape"}));
+    d.ok("ui.menu.invoke", json!({"id": "captions.export", "params": {"format": "mcc"}}));
+    collect(&mut d, "Caption Export Settings", seen);
+
+    let mut d = filled();
+    let clip = d.exec("graphics.newText", json!({"text": "Title"}))["clip"].as_u64().expect("a title clip");
+    d.exec("timeline.select", json!({"clips": [clip]}));
+    d.menu("graphics.template.export");
+    collect(&mut d, "Export As Motion Graphics Template", seen);
+    d.ok("ui.key", json!({"key": "Escape"}));
+    d.menu("file.replaceFonts");
+    collect(&mut d, "Replace Fonts", seen);
+}
+
+/// Windows about a clip that need a clip of their own kind.
+fn special_clips(seen: &mut Buttons) {
+    let (session, _) = super::remix_ui::session();
+    let mut d = Driver::open(session, builder());
+    d.menu("clip.remix.enable");
+    d.menu("clip.remix.properties");
+    collect(&mut d, "Remix Properties", seen);
+
+    let (session, _, subclip) = crate::support::bars_and_subclip((640, 360), (10, 40), true);
+    let mut d = Driver::open(session, builder());
+    d.exec("project.select", json!({"items": [subclip.0]}));
+    d.menu("clip.editSubclip");
+    collect(&mut d, "Edit Subclip", seen);
+
+    let mut d = Driver::open(super::transcript_export_ui::session(), builder());
+    d.menu("transcript.export");
+    collect(&mut d, "Transcript Export Settings", seen);
+}
+
+/// Windows about the file behind a clip: Link Media with its question about Script marks, and those that replace a
+/// file or let it go.
+fn files(seen: &mut Buttons) {
+    let root = super::media_ui::tmp_dir("explain-files");
+    let path = super::media_ui::moved_project(&root);
+    let mut session = filmcraft_engine::Session::default();
+    session.execute("file.open", json!({"path": path})).unwrap();
+    let item = session.project.items.values().find(|item| item.name == "Harbour.mov").expect("Harbour.mov").id;
+    let script = session.execute("script.importText", json!({"name": "Script", "text": "a line"})).unwrap()["item"].as_u64().unwrap();
+    let line = session.project.item(filmcraft_project::ItemId(script)).unwrap().as_script().unwrap().lines[0].id.0;
+    let take = session.execute("script.addTake", json!({"item": script, "source": item.0, "startLine": line, "endLine": line})).unwrap()["take"].clone();
+    session.execute("script.addMark", json!({"item": script, "take": take, "line": line, "sourceTime": 0})).unwrap();
+    let replacement = root.join("Other.mov");
+    super::media_ui::make_movie(&replacement, filmcraft_media::DemoScene::Dunes, 640, 360, 24);
+    let replacement = replacement.to_string_lossy().into_owned();
+    let mut d = Driver::open(session, builder());
+    d.frames(6);
+    collect(&mut d, "Link Media", seen);
+    let ctx = d.harness.ctx.clone();
+    let params = json!({"item": item.0, "force": true, "relinkOthers": false});
+    filmcraft_ui_egui::panels::media_dialogs::locate_answered(&ctx, params, replacement.clone()).unwrap();
+    d.frames(4);
+    collect(&mut d, "the question about Script marks", seen);
+
+    let mut session = filmcraft_engine::Session::default();
+    let item = session.execute("file.import", json!({"paths": [replacement]})).unwrap()["items"][0].clone();
+    let mut d = Driver::open(session, builder());
+    for command in ["media.makeOffline", "media.createProxies", "media.replaceFromFolder", "clip.updateMetadata"] {
+        d.exec("project.select", json!({"items": [item]}));
+        d.menu(command);
+        collect(&mut d, command, seen);
+        d.ok("ui.key", json!({"key": "Escape"}));
+        d.frames(3);
+    }
+    drop(d);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// What a state of the app shows by itself: the speech model's download, a caught error, the fallback graphics.
+fn notices(seen: &mut Buttons) {
+    let mut d = filled();
+    let model = filmcraft_engine::transcript::find_model("whisper-base").expect("a speech model");
+    d.app().ui.speech_download = Some(filmcraft_ui_egui::state::SpeechDownload {
+        model: model.id.into(),
+        then_command: "transcript.generate".into(),
+        then_params: json!({}),
+        ..Default::default()
+    });
+    d.ok("ui.panel.show", json!({"panel": "Text"}));
+    d.frames(3);
+    d.click("text.tab.Transcript");
+    collect(&mut d, "the speech model's download", seen);
+    d.ok("ui.set", json!({"graphicsNotice": {}}));
+    collect(&mut d, "the graphics notice", seen);
+    d.app().ui_error = Some("a panel failed".into());
+    collect(&mut d, "the error window", seen);
+}
+
+/// Controls that something else on the screen switches off: a transition's settings, a plug-in, the sound choices of an
+/// AAF export, and the export settings while an export runs.
+fn switched_off(seen: &mut Buttons) {
+    use filmcraft_project::{EffectKind, vtransition::find_transition};
+    for (effect, params) in [("plateau_wipe", json!({"style": 1, "blur_enabled": false})), ("radial_wipe", json!({"style": 1, "roundness": 100}))] {
+        let mut session = demo_session();
+        let sequence = std::sync::Arc::make_mut(&mut session.project).sequence_mut(session.state.active_sequence.unwrap()).unwrap();
+        let mut transitions = sequence.video_tracks.iter_mut().flat_map(|track| &mut track.transitions);
+        let transition = transitions.find(|t| t.from.is_some() && t.to.is_some()).expect("a transition in the demo");
+        transition.effect = find_transition(effect, EffectKind::VideoTransition).unwrap().instance();
+        let id = transition.id.0;
+        let mut d = Driver::open(session, builder().with_size(egui::vec2(2200.0, 1400.0)));
+        d.exec("sequence.setTransition", json!({"transition": id, "params": params}));
+        d.click(&format!("timeline.transition.{id}"));
+        collect(&mut d, &format!("the settings of {effect}"), seen);
+    }
+
+    let data = tempfile::tempdir().unwrap();
+    filmcraft_engine::plugins::Plugins::seed(data.path());
+    let mut session = demo_session();
+    session.plugins.set_dir(data.path());
+    let mut d = Driver::open(session, builder());
+    d.menu("window.panel.Plugins");
+    d.exec("plugins.setEnabled", json!({"plugin": "filmcraft.fade-in-out", "enabled": false}));
+    collect(&mut d, "a plug-in that is switched off", seen);
+
+    let mut d = filled();
+    d.menu("file.exportAaf");
+    d.click("aafExport.audio.linked");
+    collect(&mut d, "an AAF export with linked sound", seen);
+
+    let mut d = filled();
+    d.ok("ui.set", json!({"mode": "export"}));
+    d.ok("ui.debug.job", json!({"id": 9001, "kind": "export"}));
+    collect(&mut d, "the Export page while an export runs", seen);
+}
+
 /// The window that tells what an update check found, without asking the network.
 fn updates(seen: &mut Buttons) {
     for status in ["upToDate", "ready"] {
@@ -488,7 +780,11 @@ fn screens(seen: &mut Buttons) -> BTreeSet<String> {
 fn every_button_has_an_explanation() {
     let mut seen = Buttons::new();
     let not_opened = screens(&mut seen);
-    for scene in [a_title, a_sound_clip, captions, a_voice_over, cameras, questions, updates] {
+    for scene in [a_title, a_sound_clip, captions, a_voice_over, cameras, questions, updates, a_marker] {
+        scene(&mut seen);
+    }
+    // the windows that open from a panel, a right-click or a state of the app, not from the menu
+    for scene in [colors, saved_versions, presets_and_templates, special_clips, files, notices, switched_off] {
         scene(&mut seen);
     }
 
@@ -507,11 +803,19 @@ fn every_button_has_an_explanation() {
     assert!(greyed_out.is_empty(), "greyed out, and they do not say what they need: {greyed_out:?}");
     let silent: Vec<_> = DESTRUCTIVE.iter().filter(|key| explain::text(Some(key), None, true).is_none()).collect();
     assert!(silent.is_empty(), "these remove or replace something and do not say so: {silent:?}");
+    let unseen: Vec<_> = UNSEEN.iter().filter(|(key, _)| explain::text(Some(key), None, true).is_none()).collect();
+    assert!(unseen.is_empty(), "in windows this test does not open, and without an explanation: {unseen:?}");
+    let waiting = || UNSEEN.iter().filter(|(_, waits)| *waits).map(|(key, _)| *key).chain(NEEDS.iter().copied());
+    let vague: Vec<_> = waiting().filter(|key| explain::text(Some(key), None, false) == explain::text(Some(key), None, true)).collect();
+    assert!(vague.is_empty(), "these can be greyed out and do not say what they need: {vague:?}");
     let unreached: Vec<_> = REACHED.iter().filter(|key| !seen.contains_key(**key)).collect();
     assert!(unreached.is_empty(), "never on a screen of this test: {unreached:?}");
+    let usable: Vec<_> = GREYED_OUT.iter().filter(|key| seen.get(**key).is_none_or(|button| button.enabled)).collect();
+    assert!(usable.is_empty(), "never greyed out on a screen of this test: {usable:?}");
     let expected: BTreeSet<String> = NOT_OPENED.iter().map(|command| (*command).to_owned()).collect();
     assert_eq!(not_opened, expected, "the windows this test does not open");
-    for key in seen.keys() {
+    let listed = DESTRUCTIVE.iter().copied().chain(UNSEEN.iter().map(|(key, _)| *key)).chain(NEEDS.iter().copied());
+    for key in seen.keys().map(String::as_str).chain(listed) {
         for enabled in [true, false] {
             let chars = explain::text(Some(key), None, enabled).map_or(0, |text| text.chars().count());
             assert!(chars <= explain::MAX_CHARS, "{key}: {chars} characters");

@@ -7,6 +7,7 @@ use super::{Explain, like};
 pub(super) fn explain(key: &str) -> Option<Explain> {
     more_buttons(key).or_else(|| {
         dialogs(key)
+            .or_else(|| windows(key))
             .or_else(|| graphics(key))
             .or_else(|| export(key))
             .or_else(|| text(key))
@@ -210,6 +211,7 @@ fn dialogs(key: &str) -> Option<Explain> {
         "linkMedia.search" => Explain::new(tl!("Searches the chosen folder for the missing file.")),
         "linkMedia.link" => {
             Explain::new(tl!("Uses the picked file for this clip in the project. If the box for the other files is ticked, it links those too."))
+                .needs(tl!("Search a folder and pick a file first."))
         }
         "linkMedia.locate" => Explain::new(tl!("Lets you pick the missing file yourself on your computer.")),
         "linkMedia.offline" => {
@@ -219,6 +221,10 @@ fn dialogs(key: &str) -> Option<Explain> {
             Explain::new(tl!("Closes this window and leaves all these files missing. It is saved with the project, so you are not asked again."))
         }
         "linkMedia.reload" => Explain::new(tl!("Looks again for the files in the places where they were.")),
+        "linkMedia.scriptMarks.ok" => {
+            Explain::new(tl!("Links the clip to this file and keeps your script marks. If it is other footage, the marks point to the wrong moments."))
+        }
+        "linkMedia.scriptMarks.cancel" => Explain::new(tl!("Does not use this file. The clip and your script marks stay as they are.")),
         "makeOffline.deleteFiles.keep" => Explain::new(tl!("Only cuts the link to the files. They stay on your disk.")),
         "makeOffline.deleteFiles.delete" => Explain::new(tl!("When you press OK, also deletes the media files from your disk. This cannot be undone.")),
         "makeOffline.ok" => {
@@ -327,9 +333,9 @@ fn dialogs(key: &str) -> Option<Explain> {
             Explain::new(tl!("Plays a short sample of the chosen voice.")).needs(tl!("Wait until the voice is ready, or download the natural voices."))
         }
         "tts.preview" => Explain::new(tl!("Reads your text aloud so you can check it. Nothing is added to the timeline."))
-            .needs(tl!("It needs text that is not too long, and a ready, downloaded voice.")),
+            .needs(tl!("Wait until the speech is made, or check the text and the voice.")),
         "tts.save" => Explain::new(tl!("Makes a sound clip of your text in the timeline, or updates the one you edit."))
-            .needs(tl!("It needs a sequence, text that is not too long, and a ready voice.")),
+            .needs(tl!("Wait until the speech is made, or check the sequence, the text and the voice.")),
         "tts.download" => Explain::new(tl!("Asks first, then downloads the natural voices once from the internet.")),
         "tts.download.confirm" => Explain::new(tl!("Starts downloading the natural voices to this computer.")),
         "systemInfo.copy" => Explain::new(tl!("Copies the text about your computer, so you can paste it in a message.")),
@@ -354,7 +360,9 @@ fn dialogs(key: &str) -> Option<Explain> {
         "aafExport.handles" => {
             Explain::new(tl!("Extra frames kept before and after each used part, so it can be adjusted later.")).needs(tl!("Turn on Trim audio files first."))
         }
-        "aafExport.renderAudioEffects" => Explain::new(tl!("Bakes the sound effects of clips into the exported sound.")),
+        "aafExport.renderAudioEffects" => {
+            Explain::new(tl!("Bakes the sound effects of clips into the exported sound.")).needs(tl!("Choose embedded or separate audio first."))
+        }
         "aafExport.breakoutToMono" => Explain::new(tl!("Splits stereo and surround sound into separate one-channel sounds.")),
         "aafExport.mixdownVideo" => Explain::new(tl!("Also renders the whole picture of the sequence into one video file.")),
         "omfExport.audio.embedded" => Explain::new(tl!("Puts the sound inside the one exchange file.")),
@@ -367,7 +375,9 @@ fn dialogs(key: &str) -> Option<Explain> {
         "omfExport.handles" => {
             Explain::new(tl!("Extra frames kept before and after each used part, so it can be adjusted later.")).needs(tl!("Turn on Trim audio files first."))
         }
-        "omfExport.renderAudioEffects" => Explain::new(tl!("Bakes the sound effects of clips into the exported sound.")),
+        "omfExport.renderAudioEffects" => {
+            Explain::new(tl!("Bakes the sound effects of clips into the exported sound.")).needs(tl!("Choose embedded or separate audio first."))
+        }
         "omfExport.breakoutToMono" => Explain::new(tl!("Splits stereo and surround sound into separate one-channel sounds.")),
         k if like("projectSettings.scratch.*.browse", k) => Explain::new(tl!("Lets you choose the folder where FilmCraft keeps these working files.")),
         k if like("projectSettings.scratch.*.same", k) => Explain::new(tl!("Keeps these working files in the same place as the project file.")),
@@ -402,9 +412,107 @@ fn dialogs(key: &str) -> Option<Explain> {
         k if like("plugins.*.reset", k) => {
             Explain::new(tl!("Puts the settings of this plug-in back to their first values.")).needs(tl!("Turn this plug-in on first."))
         }
+        k if like("plugins.broken.*", k) => Explain::new(tl!("Shows or hides why this plug-in (add-on) cannot be loaded.")),
+        // the heading of a plug-in and its own controls: the ids of both may hold dots, so no key tells them apart
+        k if like("plugins.*.*", k) => {
+            Explain::new(tl!("Belongs to this plug-in (add-on). Click its name to show or hide its controls; its own text says what it does."))
+                .needs(tl!("Turn this plug-in on first."))
+        }
         k if like("palette.edit.*", k) => {
             Explain::new(tl!("Lets you change this saved color and its name. Clips and markers that already use it keep their color."))
         }
+        _ => return None,
+    })
+}
+
+/// Edit Marker and the color editors, and the windows that save a preset or a template, bring back an old save, show an
+/// error, import from EffectCraft or export text.
+fn windows(key: &str) -> Option<Explain> {
+    Some(match key {
+        "exportTemplate.ok" => Explain::new(tl!(
+            "Saves this title as a template in your templates folder. A template file with the same name is replaced for good, without asking."
+        )),
+        k if like("exportTemplate.control.*.on", k) => {
+            Explain::new(tl!("When ticked, this setting can be changed later in each title made from the template."))
+        }
+        "replaceFonts.ok" => Explain::new(tl!("Changes the font on the left to the one on the right everywhere in this project. Undo takes it back.")),
+        "savePreset.ok" => {
+            Explain::new(tl!("Saves this effect and its settings as a preset. Your own preset with the same name is replaced for good, without asking."))
+        }
+        "savePreset.keyframes.scale" => {
+            Explain::new(tl!("Spreads the keyframes (points that change a setting over time) to fit the length of the clip that gets the preset."))
+        }
+        "savePreset.keyframes.anchorIn" => {
+            Explain::new(tl!("Keeps the keyframes (points that change a setting over time) at the same distance from the start of the clip."))
+        }
+        "savePreset.keyframes.anchorOut" => {
+            Explain::new(tl!("Keeps the keyframes (points that change a setting over time) at the same distance from the end of the clip."))
+        }
+        "savePreset.keyframes.none" => Explain::new(tl!("Saves the settings as they are now, without keyframes (points that change a setting over time).")),
+        "sequenceRecovery.save" => Explain::new(tl!("Chooses which earlier save of the project to look into. The newest is first.")),
+        "sequenceRecovery.ok" => Explain::new(tl!("Shows the sequences inside the chosen save, so you can pick one. Nothing changes yet.")),
+        "restoreCopy.sequence" => Explain::new(tl!("Chooses which sequence of that save to bring back.")),
+        "restoreCopy.ok" => {
+            Explain::new(tl!("Adds a copy of the chosen old sequence to the project. Your other sequences stay as they are. Save the project to keep it."))
+        }
+        "binLimits.ok" => Explain::new(tl!("Saves these limits. No backup is deleted until you run Preview Backup Cleanup.")),
+        "binLimits.enabled" => Explain::new(tl!("Lets Preview Backup Cleanup delete old saves that are over the limits below.")),
+        "binLimits.max_bin_backups" => Explain::new(tl!("How many old saves of all folders (bins) together a cleanup keeps.")),
+        "binLimits.versions_per_bin" => Explain::new(tl!("How many old saves of each folder (bin) a cleanup keeps.")),
+        "error.save" => Explain::new(tl!("Saves the project. This window stays open.")),
+        "error.dismiss" => Explain::new(tl!("Closes this message and goes on working. Save your project soon.")),
+        "graphics.notice.reset" => Explain::new(tl!("Makes FilmCraft use the normal graphics mode again, from the next start of the app.")),
+        "craftLinkImport.retry" => Explain::new(tl!("Reads the EffectCraft project again, so new or changed compositions show in the list.")),
+        "craftLinkImport.ok" => Explain::new(tl!("Adds the ticked compositions to your project as clips linked to EffectCraft."))
+            .needs(tl!("Wait until the project is read, then tick a composition.")),
+        "monitorFullScreen.ok" => Explain::new(tl!("Moves this monitor into a window of its own that fills the chosen screen.")),
+        k if like("monitorFullScreen.display.*", k) => Explain::new(tl!("Uses this screen for the full screen picture.")),
+        "remixProperties.duration" => Explain::new(tl!("How long the music should be. FilmCraft cuts it to come close to this length.")),
+        "remixProperties.segments" | "remixProperties.segments.field" => Explain::new(tl!("A higher number allows more cuts in the music, a lower one fewer.")),
+        "remixProperties.variations" | "remixProperties.variations.field" => {
+            Explain::new(tl!("How far a cut may move to find a place that sounds better. A higher number gives more freedom."))
+        }
+        "captionExport.format" => Explain::new(tl!("Chooses the kind of caption file to save.")),
+        "captionExport.track" => Explain::new(tl!("Chooses which caption track is saved.")),
+        "captionExport.everyFrame" => {
+            Explain::new(tl!("Writes caption data for every frame, also where no caption shows. Some TV systems need it. For 29.97 frames per second only."))
+        }
+        "transcriptExport.format" => Explain::new(tl!("Chooses the kind of text document to save.")),
+        "transcriptExport.timecodes" => Explain::new(tl!("Writes the time of each part next to its text.")),
+        "transcriptExport.speakers" => Explain::new(tl!("Writes the name of the speaker before what is said.")),
+        "speechModel.download" => Explain::new(tl!("Downloads the speech model from the internet to this computer, then writes out the speech.")),
+        "markerProperties.apply" => Explain::new(tl!("Saves your changes to this marker and closes the window.")),
+        "markerProperties.delete" => Explain::new(tl!("Removes this marker and closes the window. Undo brings it back.")),
+        "markerProperties.previous" => {
+            Explain::new(tl!("Saves your changes, then opens the marker before this one.")).needs(tl!("There is no marker before it."))
+        }
+        "markerProperties.next" => Explain::new(tl!("Saves your changes, then opens the marker after this one.")).needs(tl!("There is no marker after it.")),
+        "markerProperties.time" => Explain::new(tl!("The place of this marker, as a time. Type a new time to move the marker.")),
+        "markerProperties.range" => Explain::new(tl!("When ticked, the marker covers a stretch of time, not only one moment.")),
+        "markerProperties.duration" => {
+            Explain::new(tl!("How long the stretch of time is that this marker covers.")).needs(tl!("Tick the box for a duration first."))
+        }
+        "markerProperties.kind.comment" => Explain::new(tl!("Makes this a normal marker with a note.")),
+        "markerProperties.kind.chapter" => Explain::new(tl!("Marks the place where a chapter of the video starts.")),
+        "markerProperties.kind.segmentation" => Explain::new(tl!("Marks the place where a new part of a program starts, for example after a break.")),
+        "markerProperties.kind.webLink" => Explain::new(tl!("Gives this marker a web address, which you can type and open here.")),
+        k if like("markerProperties.kind.*", k) => Explain::new(tl!("Chooses what kind of marker this is.")),
+        k if like("markerProperties.preset.*", k) => Explain::new(tl!("Gives this marker this color.")),
+        k if like("markerProperties.custom.*", k) => Explain::new(tl!("Gives this marker this color, one of the project's own colors.")),
+        "markerProperties.addColor" => Explain::new(tl!("Opens a window to make a new color of your own for this marker.")),
+        "markerProperties.openLink" => {
+            Explain::new(tl!("Opens this web address in your web browser.")).needs(tl!("Type a full web address first, with https:// in front."))
+        }
+        "markerColor.add" => {
+            Explain::new(tl!("Saves this color in the project's colors and picks it for the marker. Done in the marker window then keeps it."))
+                .needs(tl!("Type a full color code first."))
+        }
+        "labelColor.apply" => {
+            Explain::new(tl!("Saves this color in the project's colors and gives it to the selected clips.")).needs(tl!("Type a full color code first."))
+        }
+        "palette.add" => Explain::new(tl!("Opens a color editor to add a new color to this list.")),
+        "palette.save" => Explain::new(tl!("Saves this color and its name in the project's colors.")).needs(tl!("Type a full color code first.")),
+        "palette.close" => Explain::new(tl!("Closes this window. The colors in the list are saved already.")),
         _ => return None,
     })
 }
@@ -442,7 +550,10 @@ fn graphics(key: &str) -> Option<Explain> {
         }
         "graphics.textProperties" => Explain::new(tl!("Opens a window to choose how the text breaks into lines and how letter pairs are drawn.")),
         "graphics.textProperties.type.point" => Explain::new(tl!("The text starts a new line only where you press Enter.")),
-        k if k == "graphics.textProperties.type.paragraph" || k == "graphics.textProperties.type" => {
+        "graphics.textProperties.type" => {
+            Explain::new(tl!("Chooses how lines break: only where you press Enter (point), or also by themselves at the edge of the box (paragraph)."))
+        }
+        "graphics.textProperties.type.paragraph" => {
             Explain::new(tl!("Paragraph text goes on to a new line by itself at the edge of its box.")).needs(tl!("Not for vertical text."))
         }
         "graphics.textProperties.ligatures" => Explain::new(tl!("Joins some letter pairs, such as f and i, into one shape.")),
@@ -581,6 +692,8 @@ fn export_button(key: &str) -> Option<Explain> {
             Explain::new(tl!("The number added to the file name. It is the next free one until you type another; empty the field to go back."))
         }
         "export.multiplexer" => Explain::new(tl!("Chooses the kind of file that holds the picture and sound, for example MP4 or QuickTime.")),
+        "export.video.aspect" => Explain::new(tl!("Chooses the shape of each pixel (picture dot) in the exported file. Square is usual.")),
+        "export.video.fieldOrder" => Explain::new(tl!("How each frame is drawn in the file. Only Progressive, the whole picture at once, can be chosen now.")),
         "export.video.width" => Explain::new(tl!("How wide the exported picture is, in pixels (picture dots).")),
         "export.video.height" => Explain::new(tl!("How high the exported picture is, in pixels (picture dots).")),
         "export.video.fps" => Explain::new(tl!("How many frames per second the exported file has.")),
@@ -642,7 +755,7 @@ fn export_button(key: &str) -> Option<Explain> {
         "export.preview.scrub" => Explain::new(tl!("Drag to move through the part you are exporting.")),
         "export.range" => Explain::new(tl!("Chooses which part is exported: the whole sequence, the marked part or your own range.")),
         "export.scaling" => Explain::new(tl!("Chooses what happens when the picture shape differs: fit with bars, fill or stretch.")),
-        "export.sendToQueue" => Explain::new(tl!("Adds this export to the waiting list. It starts when you start the list."))
+        "export.sendToQueue" => Explain::new(tl!("Adds this export to the waiting list. If the list is already running, it starts by itself."))
             .needs(tl!("Wait until the export is done, or correct the range.")),
         "export.button" => Explain::new(tl!("Saves the file now and replaces one with the same name without asking. While it runs, click again to cancel."))
             .needs(tl!("Wait for the list to finish, or correct the range.")),
@@ -677,7 +790,9 @@ fn export_button(key: &str) -> Option<Explain> {
         k if like("export.effects.*.size", k) => Explain::new(tl!("How big this is drawn, in percent of the picture.")),
         k if like("export.effects.*.opacity", k) => Explain::new(tl!("How solid this is drawn. At 0% you cannot see it.")),
         k if like("export.effects.*.position", k) => Explain::new(tl!("Chooses the place in the picture where this is drawn.")),
-        k if like("export.queue.item.*.retry", k) => Explain::new(tl!("Starts this export again now. It works for failed, cancelled and finished exports.")),
+        k if like("export.queue.item.*.retry", k) => {
+            Explain::new(tl!("Puts this export back in the list and starts the list, so other waiting exports run too. A finished file may be replaced."))
+        }
         k if like("quickExport.preset.*", k) => Explain::new(tl!("Chooses this ready set of settings for the export.")),
         k if like("export.section.*", k) => Explain::new(tl!("Shows or hides this group of export settings.")),
         _ => return None,
@@ -689,7 +804,7 @@ fn text(key: &str) -> Option<Explain> {
     Some(match key {
         "text.transcript.generate" => Explain::new(tl!("Listens to the sequence and writes out the spoken words with their times."))
             .needs(tl!("This version of the app cannot turn speech into text.")),
-        "text.transcribing.cancel" => Explain::new(tl!("Stops writing out the speech.")),
+        "text.transcribing.cancel" => Explain::new(tl!("Stops writing out the speech.")).needs(tl!("It is stopping already.")),
         "text.transcript.extract" => Explain::new(tl!("Cuts the selected words out of the sequence and closes the gap.")).needs(tl!("Select words first.")),
         "text.transcript.lift" => Explain::new(tl!("Removes the selected words from the sequence and leaves an empty gap.")).needs(tl!("Select words first.")),
         "text.transcript.removeFillers" => Explain::new(tl!("Cuts filler words such as um and uh out of the sequence and closes the gaps.")),
@@ -709,6 +824,9 @@ fn text(key: &str) -> Option<Explain> {
         "text.captions.delete" => Explain::new(tl!("Deletes the selected captions. Undo brings them back.")).needs(tl!("Select a caption first.")),
         "text.captions.export" => Explain::new(tl!("Saves the captions of this track to a file.")).needs(tl!("The track needs a caption.")),
         "text.captions.style.menu" => Explain::new(tl!("Opens ways to copy, paste, save and reuse the look of the captions.")),
+        "text.captions.style.preset.ok" => {
+            Explain::new(tl!("Saves this look as a caption preset. Your own preset with the same name is replaced for good, without asking."))
+        }
         "text.captions.style.background" => Explain::new(tl!("Draws a colored box behind the caption text.")),
         "text.captions.style.outline" => Explain::new(tl!("Draws a line around each letter of the captions.")),
         "text.captions.style.color" => Explain::new(tl!("Chooses the text color of all captions on this track.")),
@@ -723,7 +841,7 @@ fn text(key: &str) -> Option<Explain> {
         "text.captions.style.anchor.middle" => Explain::new(tl!("Shows the captions of this track halfway down the picture.")),
         "text.captions.style.anchor.bottom" => Explain::new(tl!("Shows the captions of this track at the bottom of the picture.")),
         "text.captions.style.outlineColor" => Explain::new(tl!("Chooses the color of the line around the letters.")).needs(tl!("Turn on Outline first.")),
-        "speechModel.cancel" => Explain::new(tl!("Stops downloading the speech model.")),
+        "speechModel.cancel" => Explain::new(tl!("Closes this without making a transcript. A download that is running stops.")),
         k if like("text.captions.*.in", k) => Explain::new(tl!("The time this caption appears. Type a new time to change it.")),
         k if like("text.captions.*.out", k) => Explain::new(tl!("The time this caption goes away. Type a new time to change it.")),
         k if like("text.captions.*.goto", k) => Explain::new(tl!("Selects this caption and moves to its time.")),
@@ -917,11 +1035,8 @@ fn settings(key: &str) -> Option<Explain> {
         }
         "settings.general.toolTipWait" => Explain::new(tl!("How many seconds the pointer must rest before a longer explanation appears."))
             .needs(tl!("Turn on Show Tool Tips and Show Rich Tool Tips first.")),
-        "settings.appearance.appearanceMode" => Explain::new(tl!("Chooses light, dark, or the same as your computer.")),
-        "settings.appearance.accessibleContrast" => Explain::new(tl!("Makes text and controls stand out more from the background.")),
         "settings.appearance.highlightColor" => Explain::new(tl!("Chooses the color of selections and highlights.")),
         "settings.appearance.uiScale" => Explain::new(tl!("Makes all text and buttons of the app bigger or smaller.")),
-        "settings.appearance.animations" => Explain::new(tl!("Zooming, scrolling and menus move smoothly instead of jumping.")),
         "settings.audio.automatchTime" => Explain::new(tl!("How long a mixer slider takes to return to the earlier level after you let it go.")),
         "settings.audio.mixdownType" => Explain::new(tl!("Chooses which speakers of 5.1 surround sound are kept when it plays in stereo.")),
         "settings.audio.largeVolumeAdjustment" => Explain::new(tl!("How many dB the volume changes with the large volume step.")),
@@ -1048,13 +1163,15 @@ fn more_buttons(key: &str) -> Option<Explain> {
         }
         "colorMatte.width" => Explain::new(tl!("How wide the new single color picture is, in pixels (picture dots).")),
         "colorMatte.height" => Explain::new(tl!("How high the new single color picture is, in pixels (picture dots).")),
-        "export.video.aspect" => Explain::new(tl!("Chooses the shape of each pixel (picture dot) in the exported file. Square is usual.")),
-        "export.video.fieldOrder" => Explain::new(tl!("How each frame is drawn in the file. Only Progressive, the whole picture at once, can be chosen now.")),
         "levelSpeech.preset" => Explain::new(tl!("Chooses saved Level Speech settings and fills them in below.")),
         "levelSpeech.presets.save" => Explain::new(tl!("Asks for a name, then saves the settings below as a new preset to use again.")),
         "levelSpeech.target" => Explain::new(tl!("The loudness speech is brought to, in LUFS (a unit of how loud it seems). A higher number is louder.")),
-        "makeSubclip.startFrame" => Explain::new(tl!("Where the part kept in the new subclip (a shorter piece of the clip) starts, counted in frames.")),
-        "makeSubclip.endFrame" => Explain::new(tl!("Where the part kept in the new subclip (a shorter piece of the clip) ends, counted in frames.")),
+        "makeSubclip.startFrame" | "editSubclip.startFrame" => {
+            Explain::new(tl!("Where the part kept in the subclip (a shorter piece of the clip) starts, counted in frames."))
+        }
+        "makeSubclip.endFrame" | "editSubclip.endFrame" => {
+            Explain::new(tl!("Where the part kept in the subclip (a shorter piece of the clip) ends, counted in frames."))
+        }
         "normalizeMix.db" => Explain::new(tl!("The level in dB that the loudest moment of the whole mix should reach. Above 0 the sound can distort.")),
         "offlineFile.fps" => Explain::new(tl!("Frames per second of the placeholder for the missing file.")).needs(tl!("Tick the picture (video) box first.")),
         "offlineFile.seconds" => Explain::new(tl!("How long the placeholder for the missing file is, in seconds.")),
@@ -1120,7 +1237,9 @@ fn more_buttons(key: &str) -> Option<Explain> {
             "When the cache (temporary files) is bigger than this, the oldest are deleted. Used only when Policy above is set to delete by size."
         )),
         "settings.memory.frameCacheMb" => Explain::new(tl!("How much memory, in MB, keeps pictures ready for the monitors and thumbnails.")),
-        "settings.memory.ramReservedGb" => Explain::new(tl!("Not working yet: FilmCraft saves this number, but it changes nothing.")),
+        "settings.memory.ramReservedGb" => {
+            Explain::new(tl!("Memory, in GB, left free for other programs. When little is left, long recordings are turned into text in parts."))
+        }
         "settings.playback.prerollSeconds" => Explain::new(tl!("How many seconds play before the spot you check, for example with Play Around.")),
         "settings.playback.postrollSeconds" => Explain::new(tl!("How many seconds play after the spot you check, for example with Play Around.")),
         "settings.playback.startWaitSeconds" => Explain::new(tl!("The longest time playback waits for pictures to be ready before it starts.")),

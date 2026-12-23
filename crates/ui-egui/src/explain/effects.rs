@@ -43,6 +43,12 @@ fn transition(key: &str) -> Option<Explain> {
         "resetCount" => Explain::new(tl!("Sets the number of tiles of this transition back to 8.")),
         "randomizeColors" => Explain::new(tl!("Picks new random colors for the tile tint and outline this transition uses, replacing the colors set now.")),
         "timeline.ruler" => Explain::new(tl!("Click or drag here to move the playhead through the transition.")),
+        "timeline.span" => Explain::new(tl!("Drag to move the whole transition over the cut. Its length stays the same.")),
+        "timeline.span.in" => Explain::new(tl!("Drag to make the transition start earlier or later.")),
+        "timeline.span.out" => Explain::new(tl!("Drag to make the transition end earlier or later.")),
+        "timeline.cut" | "timeline.cut.a" | "timeline.cut.b" => {
+            Explain::new(tl!("Drag to move the cut: one clip gets longer and the other shorter, and the transition moves with it."))
+        }
         part if like("param.*.swatch", part) => Explain::new(tl!("Opens a color picker for this setting of the transition.")),
         part if like("param.*.reset", part) => Explain::new(tl!("Puts only this setting of the transition back to its start value.")),
         _ => return None,
@@ -151,12 +157,12 @@ fn masks(key: &str) -> Option<Explain> {
         k if like("effectControls.*.track.back", k) => {
             Explain::new(tl!("Makes the mask follow the picture back to the clip start, replacing mask path keyframes. Click again to stop."))
         }
-        k if like("effectControls.*.track.backFrame", k) => {
-            Explain::new(tl!("Makes the mask follow the picture one frame back, replacing the mask path keyframe there."))
-        }
-        k if like("effectControls.*.track.fwdFrame", k) => {
-            Explain::new(tl!("Makes the mask follow the picture one frame forward, replacing the mask path keyframe there."))
-        }
+        k if like("effectControls.*.track.backFrame", k) => Explain::new(tl!(
+            "Makes the mask follow the picture one frame back, replacing the mask path keyframe there. While tracking runs, a click stops it."
+        )),
+        k if like("effectControls.*.track.fwdFrame", k) => Explain::new(tl!(
+            "Makes the mask follow the picture one frame forward, replacing the mask path keyframe there. While tracking runs, a click stops it."
+        )),
         k if like("effectControls.*.track.fwd", k) => {
             Explain::new(tl!("Makes the mask follow the picture to the clip end, replacing mask path keyframes. Click again to stop."))
         }
@@ -492,8 +498,14 @@ fn fx_value(effect: &str, id: &str) -> Explain {
 /// The settings that have no text of their own above: a value of an effect, of a mask or of a transition.
 fn setting(key: &str) -> Option<Explain> {
     if let Some(param) = transition_part(key).and_then(|part| part.strip_prefix("param.")) {
-        return (!param.is_empty())
-            .then(|| Explain::new(tl!("Changes this one setting of the transition. Play over the cut to see the result; Undo takes it back.")));
+        let changes = Explain::new(tl!("Changes this one setting of the transition. Play over the cut to see the result; Undo takes it back."));
+        // two settings wait for another one
+        return match param.split_once('.').map_or(param, |(id, _)| id) {
+            "" => None,
+            "motion_blur" => Some(changes.needs(tl!("Turn on Motion Blur first."))),
+            "angle" => Some(changes.needs(tl!("Set Roundness below 100 first."))),
+            _ => Some(changes),
+        };
     }
     let (effect, param) = key.strip_prefix("effectControls.")?.split_once('.')?;
     // the settings of a title's layer, the same as in the Properties panel

@@ -64,7 +64,7 @@ pub(super) fn make_movie(path: &Path, scene: DemoScene, w: u32, h: u32, frames: 
 
 /// `<root>/p.fcproj` with a sequence of `<root>/Media/{Harbour,Night}.mov`; the media folder is
 /// then moved to `<root>/Moved/Media`.
-fn moved_project(root: &Path) -> String {
+pub(super) fn moved_project(root: &Path) -> String {
     let media = root.join("Media");
     std::fs::create_dir_all(&media).unwrap();
     let files = [media.join("Harbour.mov"), media.join("Night.mov")];
