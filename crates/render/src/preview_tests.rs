@@ -714,6 +714,74 @@ fn previews_of_video_the_cpu_decodes_are_not_reused_since_it_filters_chroma() {
 }
 
 #[test]
+fn previews_of_frames_the_cpu_renders_whole_are_not_reused_since_it_filters_chroma() {
+    // a clip as it is on V1 (a video file's, or generated footage), and what lies above it or around it
+    let scene = |file: bool, hdr: bool, above: &str| {
+        let (mut p, matte, ocean, seq) = setup();
+        let r = FrameRate::FPS_24;
+        if file {
+            p.item_mut(ocean).and_then(|i| i.as_media_mut()).unwrap().media = MediaRef::File { path: "/p/clip.mov".into() };
+        }
+        if hdr {
+            p.sequence_mut(seq).unwrap().settings.color.working = filmcraft_color::WorkingSpace::Rec2100Pq;
+        }
+        place(&mut p, seq, 0, ocean, 0, 48);
+        match above {
+            "nothing" => {}
+            "a nested sequence around it" => {
+                let settings = p.sequence(seq).unwrap().settings.clone();
+                let outer = p.new_sequence("outer", settings, 1, 0, None);
+                place(&mut p, outer, 0, seq, 0, 48);
+                return by_frame(&video_segments(&p, outer), 10);
+            }
+            "an adjustment layer" => {
+                let adj = p.add_item(
+                    "adj",
+                    Label::Iris,
+                    ItemKind::AdjustmentLayer { width: 1920, height: 1080, rate: r, duration: Tick(4 * TICKS_PER_SECOND) },
+                    None,
+                );
+                place(&mut p, seq, 1, adj, 0, 48);
+            }
+            transition => {
+                let to = Some(place(&mut p, seq, 1, matte, 0, 48));
+                p.sequence_mut(seq).unwrap().video_tracks[1].transitions.push(filmcraft_project::Transition {
+                    id: Default::default(),
+                    effect: find_effect(transition).unwrap().instance(),
+                    start: Tick::ZERO,
+                    duration: r.tick_of(48),
+                    from: None,
+                    to,
+                    align: Default::default(),
+                    reverse: false,
+                });
+            }
+        }
+        by_frame(&video_segments(&p, seq), 10)
+    };
+    // the hash before the change, and whether the picture can be another one now
+    let cases: [(bool, bool, &str, &str, bool); 9] = [
+        (true, false, "nothing", "a9eb7ad265fb3b3045ed079bb3117015", false),
+        (true, false, "cross_dissolve", "dc4c9e8e72549ea666732ababb6cea06", false),
+        (true, false, "push", "4b0090b542270ddc591251450051a047", false),
+        (true, false, "linear_wipe", "a67abe807f1c3cbe70c871512c011a74", true),
+        (true, false, "an adjustment layer", "5f18e6241beb716404dae5dc6781d691", true),
+        (true, false, "a nested sequence around it", "48d7d9e56e9a9b92c66f8136737c9ff0", true),
+        (false, false, "linear_wipe", "458e45727d0a9e3f300e0591045c8918", false),
+        (false, false, "a nested sequence around it", "e25a8a6edd294c1848e1f71e820f9b7c", false),
+        (true, true, "linear_wipe", "184468494e2ee1adc6192da0fd651958", false),
+    ];
+    let mut wrong = Vec::new();
+    for (file, hdr, above, before, changes) in cases {
+        let now = scene(file, hdr, above);
+        if (now != before) != changes {
+            wrong.push(format!("file {file}, HDR {hdr}, {above}: {now}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
 fn a_fast_blurred_move_is_marked_for_rendering() {
     let cost = |blur: f64, pixels: f64| {
         let (mut p, seq) = with_blurred_fx("move", blur);

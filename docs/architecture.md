@@ -343,17 +343,21 @@ file ──► codecs (MP4/MOV, MKV, audio)        demux + decode, GOP-aware see
   turns a frame into GPU layers, each with its opacity and blend mode. All 27 blend modes run on the
   GPU (`filmcraft-gpu`): Normal and Dissolve with fixed-function "over" blending, the others by
   copying the accumulator under the layer into a backdrop texture and compositing in the fragment
-  shader with the CPU reference's formulas. The keys (Color Key, Luma Key, Ultra Key) run on the
-  CPU and scale the pixels they thin, so what stays keeps its value. Over an unmoved, opaque copy of
-  its own clip, Color Key, Luma Key and Ultra Key with Spill at 0 show that clip. Ultra Key's spill
+  shader with the CPU reference's formulas. The keys (Color Key, Luma Key, Ultra Key) run on the CPU
+  and scale the pixels they thin, so what stays keeps its value. Over an unmoved, opaque copy of its
+  own clip, Color Key, Luma Key and Ultra Key with Spill at 0 show that clip. Ultra Key's spill
   suppression changes colours, but only of pixels the matte takes a part of (also those that its
   Contrast then makes opaque again), within a twelfth of the picture's longer side of something it
-  removed (in full to half of that): there the soft edge
-  differs from the clip below. Every media clip and subclip the CPU draws into a plan reads its
-  subsampled chroma bilinearly, as the shader does (`RenderOptions::smooth_chroma`), so one copy
-  of a clip that a key shows through another has the same colours whichever of the two draws it. A
-  nested sequence drawn on the CPU, and a frame the CPU renders whole, take the nearest chroma
-  sample: a key on a nested sequence can differ from that sequence below it at colour edges. The common standard effects run on the GPU too
+  removed (in full to half of that): there the soft edge differs from the clip below. Every media
+  clip and subclip the CPU draws into a plan, also inside a nested sequence, reads its subsampled
+  chroma bilinearly, as the shader does (`RenderOptions::smooth_chroma`), so one copy of a clip that
+  a key shows through another has the same colours whichever of the two draws it. A frame the CPU
+  renders whole between planned ones, such as one under a wipe, reads it the same way
+  (`plan::render_whole_frame`), in the Program monitor and in an export that has a GPU renderer, so
+  a clip does not change where the wipe starts or ends. The nearest chroma sample is still taken
+  where no frame is planned (an HDR or wide-gamut sequence, a monitor or an export without a GPU
+  renderer, the scopes and everything else that calls `render_sequence` itself), and for a track
+  read as a matte or a map. The common standard effects run on the GPU too
   (`render::gpufx`, `gpu::fx`): Brightness & Contrast, ProcAmp, Tint, Black & White, Color
   Balance, Leave Color, Change to Color, Color Pass, Color Replace, Channel Mix, ASC CDL, Gamma
   Correction, Levels, Extract, Invert, Posterize, Alpha Adjust, Gaussian Blur and Directional Blur

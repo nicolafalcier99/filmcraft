@@ -218,6 +218,64 @@ fn a_held_or_echoed_picture_of_a_keyed_clip_is_the_picture_of_its_own_frame() {
     }
 }
 
+/// `s` with an unseen clip on V1, which a Linear Wipe brings in from frame 12 to 24.
+fn with_unseen_wipe(mut s: Stack, media: ItemId) -> Stack {
+    let rate = FrameRate::FPS_24;
+    let mut clip = s.p.make_track_item(media, TrackKind::Video, rate.tick_of(12), TimeRange::new(Tick::ZERO, rate.tick_of(24)), rate).unwrap();
+    clip.effect_mut("opacity").unwrap().params.get_mut("opacity").unwrap().value = fl(0.0);
+    let to = Some(clip.id);
+    let track = &mut s.p.sequence_mut(s.seq).unwrap().video_tracks[0];
+    assert!(track.items.is_empty());
+    track.items.push(clip);
+    track.transitions.push(filmcraft_project::Transition {
+        id: Default::default(),
+        effect: find_effect("linear_wipe").unwrap().instance(),
+        start: rate.tick_of(12),
+        duration: rate.tick_of(12),
+        from: None,
+        to,
+        align: Default::default(),
+        reverse: false,
+    });
+    s
+}
+
+#[test]
+fn a_wipe_on_another_track_does_not_change_a_clip_the_cpu_draws() {
+    // while the wipe shows, the CPU renders the whole frame
+    let [key, ..] = plain_keys();
+    let nest = |inner: Stack, on_nest: Option<filmcraft_project::EffectInstance>| {
+        let Stack { mut p, seq, map } = inner;
+        let settings = p.sequence(seq).unwrap().settings.clone();
+        let outer = p.new_sequence("outer", settings, 2, 0, None);
+        let rate = FrameRate::FPS_24;
+        let mut item = p.make_track_item(seq, TrackKind::Video, Tick::ZERO, TimeRange::new(Tick::ZERO, rate.tick_of(48)), rate).unwrap();
+        item.effects.extend(on_nest);
+        p.sequence_mut(outer).unwrap().video_tracks[1].items.push(item);
+        Stack { p, seq: outer, map }
+    };
+    let keyed = || stack(video(), 1..2, None, &|_, item| item.effects.push(key.clone()));
+    let plain = || stack(video(), 1..2, None, &|_, _| {});
+    for (what, s) in [
+        ("a keyed clip", keyed()),
+        ("a keyed clip in a nested sequence", nest(keyed(), None)),
+        ("a key on a nested sequence", nest(plain(), Some(key.clone()))),
+    ] {
+        let media = *s.map.0.keys().next().unwrap();
+        let s = with_unseen_wipe(s, media);
+        let shot = |frame: i64| {
+            let plan = plan::plan_frame(&s.p, s.seq, FrameRate::FPS_24.tick_of(frame), RenderOptions::default(), plan::DeviceCaps::ALL, &s.map);
+            assert_eq!(matches!(plan, plan::FramePlan::Image(_)), (12..24).contains(&frame), "{what}, frame {frame}");
+            plan::execute_cpu(&plan)
+        };
+        let before = shot(11);
+        for frame in [12, 18, 23] {
+            let d = worst(&before, &shot(frame), |_, _| true);
+            assert!(d <= 0.01, "{what}: {d} steps between the frame before the wipe and frame {frame}");
+        }
+    }
+}
+
 /// The largest difference of two pictures at a pixel, in 8-bit steps of the display (values above
 /// white counted too).
 fn steps(a: &Image, b: &Image, x: usize, y: usize) -> f32 {

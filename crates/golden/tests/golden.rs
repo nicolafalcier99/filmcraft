@@ -1160,3 +1160,63 @@ fn gpu_keyed_copy_of_video_matches_the_single_clip() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// While a wipe shows, the CPU renders the whole frame: a clip on another track must look the same on
+/// the frames before it, which the GPU compositor draws, whoever reads its video there.
+#[test]
+fn gpu_wipe_on_another_track_leaves_the_clips_as_they_were() {
+    let Some((dev, q)) = device("gpu wipe elsewhere", false) else {
+        return;
+    };
+    let mut c = filmcraft_gpu::GpuCompositor::new(&dev, &q);
+    let green = || vec![("color", ParamValue::Color([0.3, 0.5, 0.2, 1.0])), ("tolerance", fl(60.0))];
+    // removes nothing: its copy covers what is below
+    let idle = || vec![("color", ParamValue::Color([1.0, 0.0, 1.0, 1.0])), ("tolerance", fl(0.0)), ("feather", fl(0.0))];
+    let mut failures = Vec::new();
+    for ten_bit_422 in [false, true] {
+        let mut shot = |frame: i64, key_in_nest: bool, nested: bool, on_nest: Option<Vec<(&str, ParamValue)>>| {
+            let mut b = Builder::new(2);
+            let item = b.demo(DemoScene::Forest);
+            let inner = b.map.0.remove(&item).unwrap();
+            b.map.0.insert(item, Arc::new(Subsampled { inner, ten_bit_422 }) as SharedSource);
+            // a still picture, so that two frames can be compared
+            let clip = b.place(1, item, 0, 48);
+            b.clip(clip).frame_hold = Some(Tick::ZERO);
+            if key_in_nest {
+                b.effect(clip, "color_key", &green());
+            }
+            if nested {
+                let settings = b.p.sequence(b.seq).unwrap().settings.clone();
+                let inner = std::mem::replace(&mut b.seq, b.p.new_sequence("outer", settings, 2, 0, None));
+                let nest = b.place(1, inner, 0, 48);
+                if let Some(params) = on_nest {
+                    b.effect(nest, "color_key", &params);
+                }
+            }
+            let (from, to) = (b.place(0, item, 0, 24), b.place(0, item, 24, 24));
+            for id in [from, to] {
+                b.fixed(id, "opacity", &[("opacity", fl(0.0))]);
+            }
+            b.transition(0, "linear_wipe", from, to, 24, 12);
+            let s = b.at(frame);
+            let plan = filmcraft_render::plan::plan_frame(&s.project, s.seq, RATE.tick_of(s.frame), RenderOptions::default(), c.caps(), &s.sources);
+            assert_eq!(matches!(plan, filmcraft_render::plan::FramePlan::Image(_)), frame >= 18, "frame {frame}");
+            c.composite(&plan);
+            c.read_output().expect("GPU readback").2
+        };
+        let mut check = |what: &str, a: &[u8], b: &[u8]| {
+            let d = a.iter().zip(b).map(|(a, b)| a.abs_diff(*b)).max().unwrap_or(0);
+            if d > 1 {
+                failures.push(format!("4:2:2 {ten_bit_422}, {what}: {d} steps"));
+            }
+        };
+        check("a clip as it is", &shot(17, false, false, None), &shot(18, false, false, None));
+        check("a keyed clip", &shot(17, true, false, None), &shot(18, true, false, None));
+        check("a clip in a nested sequence", &shot(17, false, true, None), &shot(18, false, true, None));
+        check("a keyed clip in a nested sequence", &shot(17, true, true, None), &shot(18, true, true, None));
+        check("a keyed nested sequence", &shot(17, false, true, Some(green())), &shot(18, false, true, Some(green())));
+        // the CPU draws a nested sequence with an effect, the shader the clips of one without
+        check("a key that removes nothing on a nested sequence", &shot(17, false, true, None), &shot(17, false, true, Some(idle())));
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}

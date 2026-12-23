@@ -59,9 +59,10 @@ const SHUTTER_VERSION: u32 = 7;
 /// 2: Ultra Key suppresses spill at its soft edge only, and the keys keep values above white.
 const KEYER_VERSION: u32 = 2;
 
-/// Bump when the pictures of video that the CPU decodes for the GPU compositor change. It goes only
-/// into the hash of a segment that may show such video ([`cpu_may_decode`]). 2: its chroma is filtered
-/// as the GPU's shader does ([`crate::RenderOptions::smooth_chroma`]).
+/// Bump when the pictures of video that the CPU decodes for the GPU compositor, or in a frame it
+/// renders whole between those the compositor draws, change. It goes only into the hash of a segment
+/// that may show such video ([`cpu_may_decode`], [`cpu_may_render_whole`]). 2: its chroma is filtered as
+/// the GPU's shader does ([`crate::RenderOptions::smooth_chroma`]).
 const CPU_VIDEO_VERSION: u32 = 2;
 
 /// Multiple of the frame duration a frame may take before a segment is marked red. Playback
@@ -123,6 +124,17 @@ fn frame_ceil(rate: FrameRate, t: Tick) -> i64 {
 enum Layer<'a> {
     Item(usize, &'a TrackItem),
     Transition(usize, &'a Transition, Option<&'a TrackItem>, Option<&'a TrackItem>),
+}
+
+impl<'a> Layer<'a> {
+    /// The clips it shows.
+    fn items(&self) -> impl Iterator<Item = &'a TrackItem> + use<'a> {
+        let (one, two) = match self {
+            Layer::Item(_, it) => (Some(*it), None),
+            Layer::Transition(_, _, a, b) => (*a, *b),
+        };
+        one.into_iter().chain(two)
+    }
 }
 
 fn layers_at<'a>(seq: &'a Sequence, t: Tick) -> Vec<Layer<'a>> {
@@ -212,6 +224,9 @@ pub fn video_segments(project: &Project, seq_id: ItemId) -> Vec<Segment> {
         }
         if absolute {
             h.json(&("absolute", fa));
+        }
+        if cpu_may_render_whole(project, seq, &layers) && layers.iter().flat_map(Layer::items).any(|it| is_file(project, it)) {
+            h.json(&("cpu frame", CPU_VIDEO_VERSION));
         }
         let cost_ms = estimate_cost(project, seq, &layers, fa..fb, &loads);
         let budget = rate.frame_duration().seconds() * 1000.0 * REALTIME_BUDGET;
@@ -383,14 +398,29 @@ fn hash_item(h: &mut Fnv128, project: &Project, it: &TrackItem, origin: Tick, ki
     if kind == TrackKind::Video && it.effects.iter().any(crate::is_keyer) {
         h.json(&("keyer", KEYER_VERSION));
     }
-    if kind == TrackKind::Video && cpu_may_decode(project, it) {
+    // the CPU draws every clip of a nested sequence when something is done to the nest: all of them count
+    if kind == TrackKind::Video && (depth > 0 && is_file(project, it) || cpu_may_decode(project, it)) {
         h.json(&("cpu video", CPU_VIDEO_VERSION));
     }
     hash_source(h, project, it.item, kind, depth);
 }
 
-/// Whether the GPU compositor may get `it`'s picture from the CPU ([`crate::plan`]) and it is a file's, whose chroma
-/// can be subsampled: with a standard effect or an opacity mask, between two source frames, under Motion's shutter, or
+/// Whether `it` shows a media file, whose chroma can be subsampled.
+fn is_file(project: &Project, it: &TrackItem) -> bool {
+    project.resolve_media(it.item).is_some_and(|(_, media, _)| matches!(media.media, filmcraft_project::MediaRef::File { .. }))
+}
+
+/// Whether the CPU may render the frames that show `layers` whole ([`crate::plan::render_whole_frame`]): under a
+/// transition the compositor does not draw, or with an adjustment layer. Which of those the GPU runs after all depends
+/// on the device and on the effects' values, so every one counts. An HDR / wide-gamut sequence has no other frames.
+fn cpu_may_render_whole(project: &Project, seq: &Sequence, layers: &[Layer]) -> bool {
+    let on_gpu = |id: &str| crate::plan::simple_transition(id) || crate::plan::gpu_transition(id);
+    seq.settings.color.is_plain()
+        && layers.iter().any(|l| matches!(l, Layer::Transition(_, x, ..) if !on_gpu(&x.effect.effect)) || l.items().any(|it| crate::is_adjustment(project, it)))
+}
+
+/// Whether the GPU compositor may get the picture of `it`, a clip of the sequence itself, from the CPU ([`crate::plan`])
+/// and it is a file's: with a standard effect or an opacity mask, between two source frames, under Motion's shutter, or
 /// of log footage. Some of these the GPU draws after all, depending on the effect's values: those count too.
 fn cpu_may_decode(project: &Project, it: &TrackItem) -> bool {
     let Some((_, media, _)) = project.resolve_media(it.item) else { return false };
