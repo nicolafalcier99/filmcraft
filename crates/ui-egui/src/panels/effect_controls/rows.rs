@@ -136,7 +136,7 @@ pub(super) fn param_label(pd: &filmcraft_project::ParamDef) -> String {
 /// Adds the row of parameter `at` to `b`.
 pub(crate) fn param_row(app: &mut FilmcraftApp, b: &mut RowsBuild, at: ParamAt<'_>, mt: Tick) {
     let ParamAt { clip, it, idx, e, mask, pd } = at;
-    // As far as the engine moves a keyframe: the clip's first and last frames, not its end a frame later.
+    // As far as `effects.moveKeyframes` moves a keyframe: the clip's first and last frames, not its end a frame later.
     let (first, last) = it.frame_span(app.session.sequence_rate());
     let Some((_, param)) = super::shown_param(e, mask, pd.id) else { return };
     let param = param.as_ref();
