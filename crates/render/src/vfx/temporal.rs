@@ -211,6 +211,11 @@ pub fn auto_reframe(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
                     let cached = centroid_cache().lock().ok().and_then(|c| c.get(&(key, id)).copied());
                     let c = cached.or_else(|| {
                         let f = env.source_frame(id as f64 / fps - cx.seconds, (160.0 / env.source_size().0.max(1) as f32).min(1.0))?;
+                        // a stopped job (and media still loading) leaves a nested sequence's picture empty or half
+                        // drawn: its centroid is not the subject's, and the cache would hand it to the export
+                        if filmcraft_media::cancel::cancelled() || filmcraft_media::pending::is_set() {
+                            return None;
+                        }
                         let c = saliency_centroid(&f);
                         if let Ok(mut m) = centroid_cache().lock() {
                             if m.len() > 100_000 {
