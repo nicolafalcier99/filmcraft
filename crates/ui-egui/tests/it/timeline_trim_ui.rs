@@ -828,6 +828,15 @@ fn a_click_on_empty_space_releases_the_edit_points() {
     assert!(!d.has("trimMonitor.outgoing"), "the Program Monitor is back");
     assert_eq!(d.undo_steps(), undo);
     assert_eq!(d.app().session.project, project);
+    // the monitor-only tools press as the Selection tool in the Timeline
+    for tool in ["Type", "VerticalType", "Rectangle", "Ellipse"] {
+        d.pick_edit_points();
+        d.ok("ui.set", json!({"tool": tool}));
+        d.ok("ui.click", json!({"x": at.x, "y": at.y}));
+        d.frames(3);
+        assert_eq!(d.app().session.state.edit_points, [], "{tool}");
+    }
+    d.ok("ui.set", json!({"tool": "Selection"}));
     // with no edit point selected the same click reports nothing
     let city = d.v1_clip(CITY);
     d.exec("timeline.select", json!({"clips": [city]}));
@@ -838,8 +847,8 @@ fn a_click_on_empty_space_releases_the_edit_points() {
     assert_eq!(d.app().ui.status, status);
 }
 
-/// Only that click releases them: one with Shift or Cmd/Ctrl, one with another tool and a selection box that takes
-/// nothing, finished or cancelled, leave the edit points selected.
+/// Only that click releases them: one with Shift or Cmd/Ctrl, one with another Timeline tool and a selection box that
+/// takes nothing, finished or cancelled, leave the edit points selected.
 #[test]
 fn other_presses_on_empty_space_keep_the_edit_points() {
     let mut d = Driver::demo_snap_off();

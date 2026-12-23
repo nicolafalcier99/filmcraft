@@ -35,8 +35,9 @@ pub(crate) fn apply(app: &mut FilmcraftApp, ctx: &egui::Context, edits: Vec<Time
         // Shift changed a running Rate Stretch between the block and the clip alone: drawn again as it now stands
         ctx.request_discard("the rate stretch preview follows Shift");
     }
-    // A plain click of the Selection tool on empty space is the only pass that carries both the gap picked there and a
-    // Clear: with Shift or Cmd/Ctrl the gap comes alone, and a box, Esc and the other tools send the Clear alone.
+    // A plain click on empty space with the Selection tool, or a monitor-only tool that presses as it (see
+    // `timeline_tool`), is the only pass that carries both the gap picked there and a Clear: with Shift or Cmd/Ctrl the
+    // gap comes alone, and a box, Esc and the other Timeline tools send the Clear alone.
     let empty_click = edits.iter().any(|edit| matches!(edit, TimelineEdit::Gap { .. }))
         && edits.iter().any(|edit| matches!(edit, TimelineEdit::Select { change: SelectionChange::Clear, .. }));
     for edit in &edits {
