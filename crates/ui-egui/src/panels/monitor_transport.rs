@@ -168,16 +168,17 @@ fn source_nav(app: &mut FilmcraftApp, command: &str) -> Result<serde_json::Value
     let Some(view) = filmcraft_engine::clip_ops::source_view(&app.session, item) else { return Ok(serde_json::Value::Null) };
     let rate = view.rate;
     let current = app.session.state.source_playhead;
+    let place = |frame| filmcraft_engine::clip_ops::source_frame_place(&app.session, item, frame);
     let time = match command {
         "src.goIn" => view.mark_in.unwrap_or(view.start),
         "src.goOut" => {
             // in Audio Time Units, Out is the line the range ends on
             let to_line = filmcraft_engine::clip_ops::source_sample_grid(&app.session, item).map_or(Tick::ZERO, |_| rate.frame_duration());
-            view.mark_out.map_or(view.end - rate.frame_duration(), |out| out + to_line)
+            view.mark_out.map_or_else(|| place(view.end - rate.frame_duration()), |out| out + to_line)
         }
         _ if rate.frame_duration() == Tick::ZERO => current,
-        "src.stepBack" => rate.tick_of(rate.frame_at(current).saturating_sub(1)),
-        _ => rate.tick_of(rate.frame_at(current).saturating_add(1)),
+        "src.stepBack" => place(rate.tick_of(rate.frame_at(current).saturating_sub(1))),
+        _ => place(rate.tick_of(rate.frame_at(current).saturating_add(1))),
     };
     app.session.execute("source.setPlayhead", json!({"time":time.0}))
 }

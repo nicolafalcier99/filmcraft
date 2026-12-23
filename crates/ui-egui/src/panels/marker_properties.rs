@@ -163,10 +163,11 @@ fn open_with(app: &mut FilmcraftApp, ctx: &egui::Context, marker: &Marker, owner
         Some(Held { owner, marker: marker.id.0, original: marker.clone(), project: app.session.project_instance.clone(), dialog: id, format: (rate, drop) });
 }
 
-/// Add Marker on the frame of a marker opens that marker's Edit Marker dialog instead of stacking a
-/// second marker on it; returns the id of the marker it opened. `params` are Add Marker's, with
-/// `target` already set for the Source monitor. A time in them always adds. Add Marker reads a null
-/// or wrongly typed time as no time, so one of those opens the playhead's marker too.
+/// Add Marker on the frame of a marker (in a Source that counts in audio samples, on its sample)
+/// opens that marker's Edit Marker dialog instead of stacking a second marker on it; returns the id
+/// of the marker it opened. `params` are Add Marker's, with `target` already set for the Source
+/// monitor. A time in them always adds. Add Marker reads a null or wrongly typed time as no time, so
+/// one of those opens the playhead's marker too.
 pub fn open_at_playhead(app: &mut FilmcraftApp, ctx: &egui::Context, params: &serde_json::Value) -> Option<u64> {
     let has = |k: &str, is: fn(&serde_json::Value) -> bool| params.get(k).is_some_and(is);
     if has("time", serde_json::Value::is_i64)
@@ -180,8 +181,13 @@ pub fn open_at_playhead(app: &mut FilmcraftApp, ctx: &egui::Context, params: &se
     let owner = Owner::current(app, source)?;
     let (_, rate, _, markers) = owner.details(app)?;
     let playhead = if source { app.session.state.source_playhead } else { app.session.playhead() };
+    // a Source that counts in audio samples has its markers and playhead on samples, not frames
+    let grid = match owner {
+        Owner::Source(id) => filmcraft_engine::clip_ops::source_sample_grid(&app.session, filmcraft_project::ItemId(id)).unwrap_or(rate),
+        Owner::Sequence(_) => rate,
+    };
     // of markers already stacked there, the one drawn on top
-    let marker = markers.iter().rev().find(|m| rate.frame_at(m.start) == rate.frame_at(playhead)).cloned()?;
+    let marker = markers.iter().rev().find(|m| grid.frame_at(m.start) == grid.frame_at(playhead)).cloned()?;
     open_owned(app, ctx, &marker, owner);
     Some(marker.id.0)
 }

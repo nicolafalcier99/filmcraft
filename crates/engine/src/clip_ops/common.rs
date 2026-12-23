@@ -74,6 +74,15 @@ pub fn source_sample_grid(s: &Session, item: ItemId) -> Option<FrameRate> {
     (rate > 0).then(|| FrameRate::new(i64::from(rate), 1))
 }
 
+/// Where the Source playhead of `item` stands for the source frame that starts at `frame`. In samples
+/// ([`source_sample_grid`]) a frame can start between two of them, and the one before still belongs to the frame
+/// before, so it is the first sample at or after the frame's start. Else `frame` itself.
+pub fn source_frame_place(s: &Session, item: ItemId, frame: Tick) -> Tick {
+    let Some(grid) = source_sample_grid(s, item) else { return frame };
+    let before = grid.snap(frame);
+    if before < frame { grid.tick_of(grid.frame_at(frame).saturating_add(1)) } else { before }
+}
+
 /// The Source monitor view of `item` (see [`SourceView`]).
 pub fn source_view(s: &Session, item: ItemId) -> Option<SourceView> {
     let pi = s.project.item(item)?;

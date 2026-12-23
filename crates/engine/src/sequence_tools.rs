@@ -1072,20 +1072,45 @@ fn source_out_back(s: &Session, item: ItemId) -> Tick {
     crate::clip_ops::source_view(s, item).map_or(Tick::ZERO, |v| v.rate.frame_duration())
 }
 
+/// The frame of the Source a picture split point asked for at `t` stands on: the nearest one, kept to the frames the
+/// Source monitor shows (`view`) when `t` is among them, as the source can start or end between two frames. An Out is
+/// marked `back` past the frame it is stored on ([`source_out_back`]). A `t` outside the view is left for the edit
+/// to refuse.
+fn source_picture_point(side: Side, t: Tick, view: &crate::clip_ops::SourceView, back: Tick) -> Tick {
+    let rate = view.rate;
+    let near = rate.snap_nearest(t);
+    if !view.contains(t) {
+        return near;
+    }
+    // the frame on the other side of `t`
+    let other = if near <= t { rate.tick_of(rate.frame_at(t).saturating_add(1)) } else { rate.snap(t) };
+    if !side.is_out() {
+        return [near, other].into_iter().find(|f| view.contains(*f)).unwrap_or(view.start);
+    }
+    // not past the last frame that begins inside the view
+    let last = rate.snap(Tick(view.end.0.saturating_sub(1))) + back;
+    let point = near.min(last);
+    if point >= view.start {
+        point
+    } else if other >= view.start && other <= last {
+        other
+    } else {
+        view.start
+    }
+}
+
 fn mark_split(s: &mut Session, p: &Value, side: Side) -> Result<Value> {
     let label = format!("Mark Split {}", side.label());
     if str_p(p, "target") == Some("source") {
         let item = s.state.source_item.ok_or_else(|| EngineError::Other("no clip in the Source monitor".into()))?;
         let mut t = source_mark_time(s, p, item);
+        let back = source_out_back(s, item);
         // a picture split point lands on a frame of the source
         if matches!(side, Side::VideoIn | Side::VideoOut)
             && let Some(view) = crate::clip_ops::source_view(s, item)
         {
-            let near = view.rate.snap_nearest(t);
-            // an In nearest the end of the source stays on its last frame
-            t = if side == Side::VideoIn && !view.contains(near) && view.contains(t) { view.rate.snap(t) } else { near };
+            t = source_picture_point(side, t, &view, back);
         }
-        let back = source_out_back(s, item);
         let split = s.edit(&label, |pr, _| {
             let it = pr.item_mut(item).ok_or_else(|| EngineError::Other("no such item".into()))?;
             side.set(&mut it.split, t, back);
@@ -1136,10 +1161,14 @@ pub(crate) fn split_source_ranges(s: &Session, item: ItemId, full: TimeRange) ->
     // points were set: past what the Source monitor shows there is no frame of the item to place.
     // A subclip that doesn't restrict trims shows its movie, so the bound is the Source ruler, not
     // the ordinary In/Out.
+    // where a range that a split Out ends is cut off
+    let mut cut = None;
     if let Some(view) = crate::clip_ops::source_view(s, item) {
-        // an Out stored one frame before its marked place is shown when the range it ends is
+        // an Out stored one frame before its marked place is shown when the range it ends is. Its last frame may
+        // begin in the view and run past it, where the source ends between two frames.
         let back = source_out_back(s, item);
-        let out_shown = |o: Tick| if back == Tick::ZERO { view.contains(o) } else { o + back > view.start && o + back <= view.end };
+        cut = (back != Tick::ZERO).then_some(view.end);
+        let out_shown = |o: Tick| if back == Tick::ZERO { view.contains(o) } else { o + back > view.start && o < view.end };
         let ins = [sp.video_in, sp.audio_in].into_iter().flatten().all(|t| view.contains(t));
         if !(ins && [sp.video_out, sp.audio_out].into_iter().flatten().all(out_shown)) {
             return Err(EngineError::Other("a split point is outside the Source clip".into()));
@@ -1151,6 +1180,10 @@ pub(crate) fn split_source_ranges(s: &Session, item: ItemId, full: TimeRange) ->
     let range = |i: Option<Tick>, o: Option<Tick>| {
         let a = i.unwrap_or(full.start);
         let b = marked_end(o, rate).unwrap_or(full.end());
+        let b = match (o, cut) {
+            (Some(_), Some(end)) => b.min(end),
+            _ => b,
+        };
         TimeRange::from_bounds(a, b.max(a + fd))
     };
     Ok((range(sp.video_in, sp.video_out), range(sp.audio_in, sp.audio_out)))

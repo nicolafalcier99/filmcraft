@@ -1189,7 +1189,7 @@ fn route_command(
                 app.session.state.source_playhead
             } else {
                 let frame = view.rate.frame_at(app.session.state.source_playhead).saturating_add(count.saturating_mul(direction));
-                view.rate.tick_of(frame)
+                filmcraft_engine::clip_ops::source_frame_place(&app.session, item, view.rate.tick_of(frame))
             };
             return app.session.execute("source.setPlayhead", json!({"time": time.0})).map_err(|e| e.to_string());
         }

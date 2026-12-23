@@ -688,8 +688,8 @@ its color: it adds at the playhead of the active sequence, or to the Source clip
 `time`, `name`, `comment`, `author` and `durationFrames`, and is one Undo step. A `color`
 other than `null` is an error (`null` is the same as leaving it out); use `markers.add` to
 choose any color. Through `engine.execute` they always add a marker. From a key, a button or
-the menu, on a frame that already has a marker, they open that marker's Edit Marker dialog
-instead, as Add Marker does. The menu items, `shortcuts.list`,
+the menu, on a frame (in a Source that counts in audio samples, on a sample) that already has a
+marker, they open that marker's Edit Marker dialog instead, as Add Marker does. The menu items, `shortcuts.list`,
 `shortcuts.get` and the Edit ▸ Keyboard Shortcuts dialog name the marker colors by these names;
 Settings ▸ Labels names clip labels, not marker colors.
 `markers.add` keeps its own key and its Green default.

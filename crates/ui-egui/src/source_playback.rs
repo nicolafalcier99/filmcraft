@@ -3,7 +3,7 @@
 use std::sync::{Arc, Mutex};
 
 use filmcraft_engine::Session;
-use filmcraft_engine::clip_ops::source_view;
+use filmcraft_engine::clip_ops::{source_frame_place, source_view};
 use filmcraft_project::{ItemId, ItemKind, MediaClip};
 use filmcraft_render::SourceProvider;
 use filmcraft_time::Tick;
@@ -157,7 +157,8 @@ impl FilmcraftApp {
         self.release_scrub_output();
         let mut time = start.unwrap_or(self.session.state.source_playhead);
         // forward from the end (or before a looped range) starts over; backward runs from where it is
-        if start.is_none() && speed > 0.0 && (time < first || time >= view.rate.snap(Tick(end.0.saturating_sub(view.rate.frame_duration().0))).max(first)) {
+        let last = view.rate.snap(Tick(end.0.saturating_sub(view.rate.frame_duration().0)));
+        if start.is_none() && speed > 0.0 && (time < first || time >= source_frame_place(&self.session, item, last).max(first)) {
             time = first;
         }
         self.session.execute("source.setPlayhead", json!({"time": time.0})).map_err(|e| e.to_string())?;
@@ -401,7 +402,8 @@ impl FilmcraftApp {
             ctx.request_repaint();
             return;
         }
-        let next = if ended { Tick(end.0.saturating_sub(view.rate.frame_duration().0)).max(view.start) } else { next.max(view.start) };
+        let rest = || source_frame_place(&self.session, view.item, Tick(end.0.saturating_sub(view.rate.frame_duration().0)));
+        let next = if ended { rest().max(view.start) } else { next.max(view.start) };
         match self.session.execute("source.setPlayhead", json!({"time": next.0})) {
             Ok(_) => self.source_playback.shown = self.session.state.source_playhead,
             Err(e) => {

@@ -94,6 +94,31 @@ fn a_bound_color_key_marks_the_source_clip_when_source_has_focus() {
     assert_eq!(d.app().session.active_sequence().unwrap(), &sequence, "the sequence does not");
 }
 
+/// A sound-only Source counts in samples: two samples of one frame are two places for a marker.
+#[test]
+fn a_marker_key_in_a_sound_only_source_opens_a_marker_only_on_its_own_sample() {
+    let mut d = Driver::new();
+    d.bind("markers.add.teal", "Shift+F9");
+    d.exec("source.open", json!({"item": 11}));
+    d.focus("Source");
+    let view = filmcraft_engine::clip_ops::source_view(&d.app().session, ItemId(11)).unwrap();
+    let grid = filmcraft_engine::clip_ops::source_sample_grid(&d.app().session, ItemId(11)).expect("counts in samples");
+    let first = grid.snap(view.rate.tick_of(24) + view.rate.frame_duration() / 4);
+    let second = grid.snap(view.rate.tick_of(24) + view.rate.frame_duration() / 2);
+    assert_eq!(view.rate.frame_at(first), view.rate.frame_at(second), "setup: one frame");
+    let count = |d: &Driver| filmcraft_engine::clip_ops::source_view(&d.app().session, ItemId(11)).unwrap().markers.len();
+    let before = count(&d);
+    for (at, markers) in [(first, before + 1), (second, before + 2)] {
+        d.exec("source.setPlayhead", json!({"time": at.0}));
+        d.key("Shift+F9");
+        assert_eq!(count(&d), markers, "a marker is added at {at:?}");
+        assert!(d.app().ui.marker_properties.is_none(), "no dialog");
+    }
+    d.key("Shift+F9");
+    assert_eq!(count(&d), before + 2, "no second marker on one sample");
+    assert!(d.app().ui.marker_properties.is_some(), "the marker's dialog opens");
+}
+
 /// Every swatch and title of `nodes`, nested ones included.
 fn swatches(nodes: &[craft::menu::Node], out: &mut Vec<(String, Option<craft::theme::Srgba>)>) {
     for node in nodes {
