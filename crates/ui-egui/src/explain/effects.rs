@@ -260,8 +260,44 @@ fn color(key: &str) -> Option<Explain> {
         "lumetri.match.apply" => Explain::new(tl!(
             "Makes the frame at the playhead look like the reference frame. Replaces the clip's color wheels and Saturation, also their keyframes."
         )),
+        k if k.starts_with("lumetri.wheel.") => return color_wheel(k),
+        k if k.starts_with("lumetri.curve.") => return color_curve(k),
         k => return color_slider(slider(k.strip_prefix("lumetri.param.")?)),
     })
+}
+
+fn color_wheel(key: &str) -> Option<Explain> {
+    Some(Explain::new(match key.strip_prefix("lumetri.wheel.")? {
+        "wheel_shadows" => tl!("Drag inside to push the dark parts toward a color. The slider beside it makes them brighter or darker. Double-click resets."),
+        "wheel_midtones" => {
+            tl!("Drag inside to push the middle tones toward a color. The slider beside it makes them brighter or darker. Double-click resets.")
+        }
+        "wheel_highlights" => {
+            tl!("Drag inside to push the bright parts toward a color. The slider beside it makes them brighter or darker. Double-click resets.")
+        }
+        _ => return None,
+    }))
+}
+
+fn color_curve(key: &str) -> Option<Explain> {
+    Some(Explain::new(match key.strip_prefix("lumetri.curve.")? {
+        "curve_luma" => {
+            tl!("Drag up to make the picture brighter, down for darker. Left is the dark parts, right the bright ones. Right-click a point to remove it.")
+        }
+        "curve_red" => tl!("Drag up for more red, down for less. Left is the dark parts, right the bright ones. Right-click a point to remove it."),
+        "curve_green" => tl!("Drag up for more green, down for less. Left is the dark parts, right the bright ones. Right-click a point to remove it."),
+        "curve_blue" => tl!("Drag up for more blue, down for less. Left is the dark parts, right the bright ones. Right-click a point to remove it."),
+        "hue_vs_sat" => tl!("Drag up at a color to make that color stronger, down to make it weaker. Right-click a point to remove it."),
+        "hue_vs_hue" => tl!("Drag up or down at a color to turn that color into another one. Right-click a point to remove it."),
+        "hue_vs_luma" => tl!("Drag up at a color to make that color brighter, down to make it darker. Right-click a point to remove it."),
+        "luma_vs_sat" => {
+            tl!("Drag up for stronger colors, down for weaker. Left is the dark parts, right the bright ones. Right-click a point to remove it.")
+        }
+        "sat_vs_sat" => {
+            tl!("Drag up for stronger colors, down for weaker. Left is the weak colors, right the strong ones. Right-click a point to remove it.")
+        }
+        _ => return None,
+    }))
 }
 
 fn color_slider(param: &str) -> Option<Explain> {
@@ -277,6 +313,8 @@ fn color_slider(param: &str) -> Option<Explain> {
         "blacks" => tl!("Makes the very darkest parts of the picture brighter or darker."),
         "hdr_white" => tl!("Sets the brightness that the sliders of this part treat as white, for HDR (very bright) pictures."),
         "hdr_specular" => tl!("Makes only the light above HDR White, such as reflections, brighter or darker."),
+        "look" => tl!("Gives the picture a ready style, such as warm film or black and white. A Look LUT, if one is chosen, is used instead."),
+        "hsl_show_mask" => tl!("Shows which parts of the picture this section changes. Set it back to Off when you are done: exports show it too."),
         "look_intensity" => tl!("Sets how strongly the chosen look is applied."),
         "faded_film" => tl!("Makes the picture look like old faded film."),
         "sharpen" => tl!("Makes edges and details sharper, or softer below 0."),

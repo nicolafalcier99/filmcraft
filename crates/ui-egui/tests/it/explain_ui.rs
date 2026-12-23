@@ -1,11 +1,12 @@
-//! Buttons explain themselves after a longer rest (`explain/`): every button of the app has a text, and the Settings
-//! switch and delay work. Time passes on the harness's clock only.
+//! Buttons explain themselves after a longer rest (`explain/`): every button on the screens this test opens has a text,
+//! except those in [`NO_KEY_YET`], and the Settings switch and delay work. Time passes on the harness's clock only.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::support::{Drive, Launch, allow_host_error_text, builder, demo_session, driver, in_browser_dir};
 use craft::ui::runtime::access::Role;
-use filmcraft_ui_egui::explain;
+use egui_kittest::HarnessBuilder;
+use filmcraft_ui_egui::{FilmcraftApp, explain};
 use serde_json::{Value, json};
 
 driver!(Driver; const CLICK_SETTLE: usize = 3;);
@@ -26,6 +27,7 @@ const EXEMPT: &[(&str, &str, &str)] = &[
     ("timeline.caption.", "", "a single caption on the Timeline"),
     ("timeline.tab.", ".close", "Close"),
     ("script.tab.", ".close", "Close"),
+    ("(no key) Dismiss", "", "closes a message, as Close does"),
     ("effectControls.clipBar.clip.", "", "a single clip, on the bar over the Effect Controls lanes"),
     ("effectControls.transition.timeline.a", "", "the single clip before a transition"),
     ("effectControls.transition.timeline.b", "", "the single clip after a transition"),
@@ -97,6 +99,27 @@ fn the_settings_turn_off_the_explanations_or_the_whole_box() {
     assert_eq!(box_with(false, true), None, "no tool tips, no box");
 }
 
+/// A wheel, a curve and a link in a sentence take the pointer with a part that has no key: the box shows the text of the
+/// whole control.
+#[test]
+fn a_control_that_is_pressed_through_a_part_shows_its_own_explanation() {
+    let mut d = filled_at(builder().with_step_dt(0.5).with_size(egui::vec2(2200.0, 1400.0)));
+    let shows = |d: &mut Driver, id: &str| {
+        let what = explain::text(Some(id), None, true).unwrap_or_else(|| panic!("{id} has no text"));
+        rest_on(d, id);
+        d.frames(14);
+        let shown = box_text(d);
+        assert!(shown.as_ref().is_some_and(|text| text.contains(&what)), "{id}: {shown:?}");
+    };
+    d.ok("ui.panel.show", json!({"panel": "LumetriColor"}));
+    open_grade_section(&mut d, "Color Wheels & Match");
+    shows(&mut d, "lumetri.wheel.wheel_shadows");
+    open_grade_section(&mut d, "Curves");
+    shows(&mut d, "lumetri.curve.curve_luma");
+    offer_speech_model(&mut d);
+    shows(&mut d, "speechModel.license.weights");
+}
+
 fn dialog_open(d: &mut Driver) -> bool {
     d.frames(2);
     let tree = craft::ui::runtime::windows::WindowHost::of(&d.harness.ctx).access_tree_view(egui::ViewportId::ROOT);
@@ -123,7 +146,13 @@ fn collect(d: &mut Driver, screen: &str, seen: &mut BTreeMap<String, Seen>) {
         let name = tree.name_of(node).unwrap_or_default().to_owned();
         // the arrow of a drop-down is the drop-down itself: the box over it says what the drop-down's key explains
         let owner = tree.parent_of_key(node).filter(|up| tree.role_of(*up) == Some(Role::COMBO_BOX));
-        let key = tree.key_of(node).or_else(|| owner.and_then(|up| tree.key_of(up))).map(str::to_owned);
+        // a link in a sentence is a part of that paragraph, on one of its lines: the box over it says what the
+        // paragraph's key explains
+        let sentence = || {
+            let line = tree.parent_of_key(node).filter(|up| tree.role_of(node) == Some(Role::LINK) && tree.role_of(*up) == Some(Role::TEXT_RUN))?;
+            tree.parent_of_key(line).filter(|up| tree.role_of(*up) == Some(Role::PARAGRAPH))
+        };
+        let key = tree.key_of(node).or_else(|| owner.or_else(sentence).and_then(|up| tree.key_of(up))).map(str::to_owned);
         let id = key.clone().unwrap_or_else(|| format!("(no key) {name}"));
         let enabled = !tree.is_disabled_key(node);
         seen.entry(id).and_modify(|button| button.enabled &= enabled).or_insert_with(|| Seen { screen: screen.to_owned(), name, enabled });
@@ -131,16 +160,15 @@ fn collect(d: &mut Driver, screen: &str, seen: &mut BTreeMap<String, Seen>) {
 }
 
 /// Buttons of the update window and of the offer of unsaved work after a crash, the sliders of the color editor and the
-/// licence links of the speech model, by name: craft-libs draws them with no key and no command, so the app has nothing to look an explanation up with and they show
-/// none.
+/// Lightness sliders beside the color wheels, by name: craft-libs draws them with no key and no command, so the app has
+/// nothing to look an explanation up with and they show none.
 const NO_KEY_YET: &[&str] = &[
-    "(no key) Apache-2.0 (Hugging Face)",
     "(no key) Brightness",
     "(no key) Check Again",
     "(no key) Color model: HSB",
     "(no key) Discard",
     "(no key) Hue",
-    "(no key) MIT (OpenAI)",
+    "(no key) Lightness",
     "(no key) Not Now",
     "(no key) Recover",
     "(no key) Restart to Update",
@@ -179,10 +207,14 @@ fn dialog_commands(menu: &Value, out: &mut BTreeSet<String>) {
 /// The demo with a clip that has effects selected, so the panels about a clip have something to show. The Media
 /// Browser starts in an empty folder of the test's own.
 fn filled() -> Driver {
+    filled_at(builder().with_size(egui::vec2(2200.0, 1400.0)))
+}
+
+fn filled_at(window: HarnessBuilder<FilmcraftApp>) -> Driver {
     let folder = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("explain-browser");
     std::fs::create_dir_all(&folder).unwrap();
     let session = in_browser_dir(demo_session(), &folder);
-    let mut d = Driver::open(session, builder().with_size(egui::vec2(2200.0, 1400.0)));
+    let mut d = Driver::open(session, window);
     // the language list names each language in its own script
     allow_host_error_text(&d.harness.ctx);
     d.frames(3);
@@ -194,6 +226,43 @@ fn filled() -> Driver {
         d.exec("timeline.select", json!({"clips": [clip]}));
     }
     d
+}
+
+/// Opens `name` in the Color Grading panel and closes its other sections, so what it holds is on the screen.
+fn open_grade_section(d: &mut Driver, name: &str) {
+    let key = |name: &str| format!("lumetri2:{name}");
+    let ui = &mut d.app().ui;
+    ui.expanded_fx.retain(|open| !open.starts_with("lumetri2:"));
+    ui.expanded_fx.push(key(name));
+    ui.collapsed_fx.retain(|closed| *closed != key(name));
+    if name != "Basic Correction" {
+        ui.collapsed_fx.push(key("Basic Correction"));
+    }
+    d.frames(3);
+}
+
+/// The Transcript tab offers to download the speech model.
+fn offer_speech_model(d: &mut Driver) {
+    let model = filmcraft_engine::transcript::find_model("whisper-base").expect("a speech model");
+    d.app().ui.speech_download = Some(filmcraft_ui_egui::state::SpeechDownload {
+        model: model.id.into(),
+        then_command: "transcript.generate".into(),
+        then_params: json!({}),
+        ..Default::default()
+    });
+    d.ok("ui.panel.show", json!({"panel": "Text"}));
+    d.frames(3);
+    d.click("text.tab.Transcript");
+}
+
+/// Puts `text` in the place of what the field `id` holds.
+fn type_over(d: &mut Driver, id: &str, text: &str) {
+    d.click(id);
+    d.ok("ui.key", json!({"key": "Cmd+A"}));
+    d.ok("ui.key", json!({"key": "Backspace"}));
+    if !text.is_empty() {
+        d.ok("ui.type", json!({"text": text}));
+    }
 }
 
 /// Commands that open no window from the menu over the demo: they ask where to save a file, or need what the demo has
@@ -251,6 +320,11 @@ const DESTRUCTIVE: &[&str] = &[
     "savePreset.ok",
     "saveTemplate.ok",
     "script.rebind.confirm",
+    "shortcuts.detail.clear",
+    "shortcuts.detail.remove.0",
+    "shortcuts.prompt.delete",
+    "shortcuts.prompt.dontSave",
+    "shortcuts.prompt.resetAll",
     "text.captions.style.preset.ok",
     "voiceover.discard",
     "workspaces.save.ok",
@@ -258,16 +332,23 @@ const DESTRUCTIVE: &[&str] = &[
 
 /// Buttons of windows this test does not open, and whether each can be greyed out: importing from EffectCraft starts the
 /// other app, Full Screen on Monitor lists the screens of the computer that runs the test, Transcribe Sequence needs a
-/// build with speech-to-text, and Merge Clips a picture and a sound file. Each needs an explanation, and one that can be
-/// greyed out must say what it needs.
+/// build with speech-to-text, and Merge Clips a picture and a sound file. In Keyboard Shortcuts, two links wait for keys
+/// that two commands share. Each needs an explanation, and one that can be greyed out must say what it needs.
 const UNSEEN: &[(&str, bool)] = &[
     ("craftLinkImport.ok", true),
     ("craftLinkImport.retry", false),
+    ("merge.ignoreHours", true),
     ("merge.method.audio", false),
+    ("merge.method.in", false),
+    ("merge.method.marker", false),
+    ("merge.method.out", false),
+    ("merge.method.timecode", false),
     ("merge.offset", false),
     ("merge.removeVideoAudio", false),
     ("monitorFullScreen.display.0", false),
     ("monitorFullScreen.ok", false),
+    ("shortcuts.clashes", false),
+    ("shortcuts.detail.shadow.0", false),
     ("transcribe.diarize", false),
     ("transcribe.language", false),
     ("transcribe.ok", false),
@@ -275,8 +356,16 @@ const UNSEEN: &[(&str, bool)] = &[
 ];
 
 /// Buttons that wait for something no scene of this test shows: they must say what they need all the same.
-const NEEDS: &[&str] =
-    &["labelColor.apply", "linkMedia.link", "markerColor.add", "markerProperties.openLink", "text.transcribing.cancel", "tts.preview", "tts.save"];
+const NEEDS: &[&str] = &[
+    "labelColor.apply",
+    "linkMedia.link",
+    "markerColor.add",
+    "markerProperties.openLink",
+    "shortcuts.assignKey",
+    "text.transcribing.cancel",
+    "tts.preview",
+    "tts.save",
+];
 
 /// A button of each area. Without them the test would pass on screens it never reached.
 const REACHED: &[&str] = &[
@@ -306,8 +395,12 @@ const REACHED: &[&str] = &[
     "linkMedia.link",
     "linkMedia.scriptMarks.ok",
     "lumetri.param.exposure",
+    "lumetri.param.hsl_show_mask",
+    "lumetri.param.look",
+    "(no key) Lightness",
     "pasteAttributes.ok",
     "markerColor.add",
+    "markerColor.native",
     "markerProperties.delete",
     "markerProperties.openLink",
     "plugins.filmcraft.fade-in-out.apply",
@@ -316,8 +409,26 @@ const REACHED: &[&str] = &[
     "savePreset.ok",
     "script.new",
     "script.rebind.confirm",
+    "sequenceSettings.hlgSdr",
+    "sequenceSettings.tracks.video",
+    "sequenceSettings.workingSpace",
     "settings.general.toolTipWait",
+    "shortcuts.assignKey",
+    "shortcuts.detail.context",
+    "shortcuts.detail.holder.0",
+    "shortcuts.detail.new",
+    "shortcuts.detail.remove.0",
+    "shortcuts.detail.replace.0",
+    "shortcuts.detail.typeMore",
+    "shortcuts.keyHolder.0",
+    "shortcuts.message.goToConflict",
+    "shortcuts.prompt.delete",
+    "shortcuts.prompt.dontSave",
+    "shortcuts.prompt.resetAll",
+    "shortcuts.prompt.save",
+    "shortcuts.setForm.basedOn",
     "speechModel.download",
+    "speechModel.license.weights",
     "text.captions.style.preset.ok",
     "text.captions.style.size",
     "text.transcript.generate",
@@ -337,11 +448,17 @@ const GREYED_OUT: &[&str] = &[
     "export.video.aspect",
     "export.video.fieldOrder",
     "linkMedia.link",
+    "markerProperties.apply",
     "markerProperties.next",
     "markerProperties.openLink",
     "markerProperties.previous",
     "palette.save",
     "plugins.filmcraft.fade-in-out.apply",
+    "savePreset.ok",
+    "shortcuts.detail.assign",
+    "shortcuts.detail.clear",
+    "shortcuts.detail.useDefault",
+    "shortcuts.setForm.ok",
 ];
 
 /// Buttons that are always greyed out: their explanation itself says why, so none tells what they need.
@@ -358,6 +475,58 @@ const NEVER_USABLE: &[&str] = &[
 ];
 
 type Buttons = BTreeMap<String, Seen>;
+
+/// Keyboard Shortcuts with a command selected, a key taken from another command, its questions and its New Set form.
+fn keyboard_shortcuts(seen: &mut Buttons) {
+    let mut d = filled();
+    d.menu("help.shortcuts");
+    d.click("shortcuts.key.M");
+    collect(&mut d, "Keyboard Shortcuts, a command with a key", seen);
+    d.click("shortcuts.detail.new");
+    d.click("shortcuts.key.N");
+    d.wait_for("shortcuts.message.goToConflict");
+    collect(&mut d, "Keyboard Shortcuts, a key taken from another command", seen);
+    d.click("shortcuts.detail.typeMore");
+    d.ok("ui.type", json!({"text": "J"}));
+    d.ok("ui.key", json!({"key": "Enter"}));
+    collect(&mut d, "Keyboard Shortcuts, typed keys that another command has", seen);
+    d.click("shortcuts.detail.clear");
+    collect(&mut d, "Keyboard Shortcuts, a command without a key", seen);
+    d.click("shortcuts.resetAll");
+    collect(&mut d, "the question of Reset All", seen);
+    d.click("shortcuts.prompt.cancel");
+    d.click("shortcuts.import");
+    collect(&mut d, "the question about unsaved shortcuts", seen);
+    d.click("shortcuts.prompt.cancel");
+    d.click("shortcuts.new");
+    collect(&mut d, "New Set", seen);
+    type_over(&mut d, "shortcuts.setForm.name", "");
+    collect(&mut d, "New Set without a name", seen);
+    type_over(&mut d, "shortcuts.setForm.name", "Mine");
+    d.click("shortcuts.setForm.ok");
+    d.click("shortcuts.delete");
+    collect(&mut d, "the question of Delete Set", seen);
+}
+
+/// Every section of the Color Grading panel.
+fn color_grading(seen: &mut Buttons) {
+    let mut d = filled();
+    d.ok("ui.panel.show", json!({"panel": "LumetriColor"}));
+    for name in ["Basic Correction", "Creative", "Curves", "Color Wheels & Match", "HSL Secondary", "Vignette"] {
+        open_grade_section(&mut d, name);
+        collect(&mut d, &format!("Color Grading, {name}"), seen);
+    }
+}
+
+/// The tabs of Sequence Settings and New Sequence that do not show first.
+fn sequence_tabs(seen: &mut Buttons) {
+    for (command, tab) in [("sequence.settings", "color"), ("sequence.settings", "vr"), ("file.newSequence", "tracks")] {
+        let mut d = filled();
+        d.menu(command);
+        d.click(&format!("sequenceSettings.tab.{tab}"));
+        collect(&mut d, &format!("{command}, {tab}"), seen);
+    }
+}
 
 /// A title of two layers, with each of them selected and with none.
 fn a_title(seen: &mut Buttons) {
@@ -511,8 +680,17 @@ fn a_marker(seen: &mut Buttons) {
         d.click("markerProperties.addColor");
         collect(&mut d, "Add Custom Color for a marker", seen);
         d.click("markerColor.cancel");
+        type_over(&mut d, "markerProperties.time", "abc");
+        collect(&mut d, "Edit Marker, a time that is none", seen);
         d.click("markerProperties.cancel");
     }
+    // the editor where the computer has a color window of its own, as on macOS
+    d.ok("ui.set", json!({"colorPanel": "offered"}));
+    let ctx = d.harness.ctx.clone();
+    open_owned(d.app(), &ctx, &markers[0], owner);
+    d.frames(3);
+    d.click("markerProperties.addColor");
+    collect(&mut d, "Add Custom Color with the color window of the computer", seen);
 }
 
 /// Project Colors with its editor, and the color editor of the label menu.
@@ -526,9 +704,7 @@ fn colors(seen: &mut Buttons) {
     d.click("palette.add");
     collect(&mut d, "Project Colors, a new color", seen);
     // half a color code: Save waits
-    d.click("paletteColor.hex");
-    d.ok("ui.key", json!({"key": "Cmd+A"}));
-    d.ok("ui.type", json!({"text": "123"}));
+    type_over(&mut d, "paletteColor.hex", "123");
     collect(&mut d, "Project Colors, half a color code", seen);
 
     let mut d = filled();
@@ -586,6 +762,8 @@ fn presets_and_templates(seen: &mut Buttons) {
     d.frames(3);
     d.click("effectControls.effect.crop.savePreset");
     collect(&mut d, "Save Preset", seen);
+    type_over(&mut d, "savePreset.name", "");
+    collect(&mut d, "Save Preset without a name", seen);
 
     let mut d = filled();
     d.exec("captions.newTrack", json!({}));
@@ -677,16 +855,7 @@ fn a_crash(seen: &mut Buttons) {
 /// What a state of the app shows by itself: the speech model's download, a caught error, the fallback graphics.
 fn notices(seen: &mut Buttons) {
     let mut d = filled();
-    let model = filmcraft_engine::transcript::find_model("whisper-base").expect("a speech model");
-    d.app().ui.speech_download = Some(filmcraft_ui_egui::state::SpeechDownload {
-        model: model.id.into(),
-        then_command: "transcript.generate".into(),
-        then_params: json!({}),
-        ..Default::default()
-    });
-    d.ok("ui.panel.show", json!({"panel": "Text"}));
-    d.frames(3);
-    d.click("text.tab.Transcript");
+    offer_speech_model(&mut d);
     collect(&mut d, "the speech model's download", seen);
     d.ok("ui.set", json!({"graphicsNotice": {}}));
     collect(&mut d, "the graphics notice", seen);
@@ -816,7 +985,9 @@ fn every_button_has_an_explanation() {
         scene(&mut seen);
     }
     // the windows that open from a panel, a right-click or a state of the app, not from the menu
-    for scene in [colors, saved_versions, presets_and_templates, special_clips, files, a_crash, notices, switched_off] {
+    for scene in
+        [keyboard_shortcuts, color_grading, sequence_tabs, colors, saved_versions, presets_and_templates, special_clips, files, a_crash, notices, switched_off]
+    {
         scene(&mut seen);
     }
 
@@ -828,7 +999,8 @@ fn every_button_has_an_explanation() {
     assert!(missing.is_empty(), "{} of {} buttons have no explanation (key | name | where):\n{}", missing.len(), seen.len(), missing.join("\n"));
     let greyed_out: Vec<&String> = seen
         .iter()
-        .filter(|(key, button)| !button.enabled && !exempt(key, &button.name) && !NEVER_USABLE.contains(&key.as_str()))
+        .filter(|(key, button)| !button.enabled && (DESTRUCTIVE.contains(&key.as_str()) || !exempt(key, &button.name)))
+        .filter(|(key, _)| !NEVER_USABLE.contains(&key.as_str()))
         .filter(|(key, _)| explain::text(Some(key), None, false) == explain::text(Some(key), None, true))
         .map(|(key, _)| key)
         .collect();

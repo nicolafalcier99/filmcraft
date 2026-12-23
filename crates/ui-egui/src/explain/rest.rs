@@ -5,7 +5,7 @@ use super::{Explain, like};
 
 /// The explanation of the button keyed or commanded `key`.
 pub(super) fn explain(key: &str) -> Option<Explain> {
-    more_buttons(key).or_else(|| {
+    let found = more_buttons(key).or_else(|| {
         dialogs(key)
             .or_else(|| windows(key))
             .or_else(|| graphics(key))
@@ -14,7 +14,12 @@ pub(super) fn explain(key: &str) -> Option<Explain> {
             .or_else(|| script(key))
             .or_else(|| shortcuts(key))
             .or_else(|| settings(key))
-    })
+    });
+    match found {
+        // the shortcuts window waits for the answer to the question it asks under its list, such as that of Reset All
+        Some(found) if key.starts_with("shortcuts.") => Some(found.or_needs(tl!("Answer the question below first."))),
+        found => found,
+    }
 }
 
 /// Dialogs and panels: clips, tracks, media, project and sequence, templates, markers, plug-ins, voice.
@@ -284,6 +289,14 @@ fn dialogs(key: &str) -> Option<Explain> {
         }
         "sequenceSettings.configurePreview" => Explain::new(tl!("Would set options of the preview file format. It is not available yet.")),
         "sequenceSettings.resetPreviewSize" => Explain::new(tl!("Would reset the preview picture size. A separate preview size is not available yet.")),
+        "sequenceSettings.workingSpace" => {
+            Explain::new(tl!("The color standard the whole sequence works in. Rec. 709 is normal video; the two Rec. 2100 ones are HDR (very bright)."))
+        }
+        "sequenceSettings.hlgSdr" => {
+            Explain::new(tl!("Chooses how HLG (a kind of very bright HDR video) is turned into normal video: the way phones do it, or the way TV stations do."))
+        }
+        "sequenceSettings.tracks.video" => Explain::new(tl!("How many picture (video) tracks the new sequence starts with.")),
+        "sequenceSettings.tracks.audio" => Explain::new(tl!("How many sound (audio) tracks the new sequence starts with.")),
         "sequenceSettings.wideGamut" => Explain::new(tl!("Works with a wider range of colors inside the sequence.")),
         "sequenceSettings.autoToneMap" => Explain::new(tl!("Fits very bright HDR and camera log footage into normal video colors automatically.")),
         "gfxTemplates.category" => Explain::new(tl!("Shows only the templates of one group.")),
@@ -420,6 +433,8 @@ fn dialogs(key: &str) -> Option<Explain> {
             Explain::new(tl!("Belongs to this plug-in (add-on). Click its name to show or hide its controls; its own text says what it does."))
                 .needs(tl!("Turn this plug-in on first."))
         }
+        // an id does not need a dot
+        k if like("plugins.*", k) => Explain::new(tl!("Shows or hides the controls of this plug-in (add-on).")),
         k if like("palette.edit.*", k) => {
             Explain::new(tl!("Lets you change this saved color and its name. Clips and markers that already use it keep their color."))
         }
@@ -438,9 +453,8 @@ fn windows(key: &str) -> Option<Explain> {
             Explain::new(tl!("When ticked, this setting can be changed later in each title made from the template."))
         }
         "replaceFonts.ok" => Explain::new(tl!("Changes the font on the left to the one on the right everywhere in this project. Undo takes it back.")),
-        "savePreset.ok" => {
-            Explain::new(tl!("Saves this effect and its settings as a preset. Your own preset with the same name is replaced for good, without asking."))
-        }
+        "savePreset.ok" => Explain::new(tl!("Saves this effect and its settings as a preset. Your preset with the same name is replaced for good."))
+            .needs(tl!("Type a name first.")),
         "savePreset.keyframes.scale" => {
             Explain::new(tl!("Spreads the keyframes (points that change a setting over time) to fit the length of the clip that gets the preset."))
         }
@@ -483,8 +497,9 @@ fn windows(key: &str) -> Option<Explain> {
         "transcriptExport.format" => Explain::new(tl!("Chooses the kind of text document to save.")),
         "transcriptExport.timecodes" => Explain::new(tl!("Writes the time of each part next to its text.")),
         "transcriptExport.speakers" => Explain::new(tl!("Writes the name of the speaker before what is said.")),
+        k if like("speechModel.license.*", k) => Explain::new(tl!("Opens the page with these license terms in your web browser.")),
         "speechModel.download" => Explain::new(tl!("Downloads the speech model from the internet to this computer, then writes out the speech.")),
-        "markerProperties.apply" => Explain::new(tl!("Saves your changes to this marker and closes the window.")),
+        "markerProperties.apply" => Explain::new(tl!("Saves your changes to this marker and closes the window.")).needs(tl!("Type a valid time first.")),
         "markerProperties.delete" => Explain::new(tl!("Removes this marker and closes the window. Undo brings it back.")),
         "markerProperties.previous" => {
             Explain::new(tl!("Saves your changes, then opens the marker before this one.")).needs(tl!("There is no marker before it."))
@@ -509,6 +524,9 @@ fn windows(key: &str) -> Option<Explain> {
         "markerColor.add" => {
             Explain::new(tl!("Saves this color in the project's colors and picks it for the marker. Done in the marker window then keeps it."))
                 .needs(tl!("Type a full color code first."))
+        }
+        "markerColor.native" | "labelColor.native" | "paletteColor.native" | "formColor.native" => {
+            Explain::new(tl!("Opens the color window of your computer, so you can pick a color there."))
         }
         "labelColor.apply" => {
             Explain::new(tl!("Saves this color in the project's colors and gives it to the selected clips.")).needs(tl!("Type a full color code first."))
@@ -929,6 +947,25 @@ fn shortcuts(key: &str) -> Option<Explain> {
         "shortcuts.context" => {
             Explain::new(tl!("FilmCraft lists every command under each of these choices. Where a new key works is chosen under Context, not here."))
         }
+        "shortcuts.clashes" => Explain::new(tl!("Lists only the commands that share their keys with another command, so you can change one of them.")),
+        "shortcuts.assignKey" => {
+            Explain::new(tl!("Gives the key picked on the drawn keyboard to the selected command. A command that used it in the same place loses it."))
+                .needs(tl!("Select a command first."))
+        }
+        k if like("shortcuts.keyHolder.*", k) => Explain::new(tl!("Goes to this command in the list. No shortcut is changed.")),
+        "shortcuts.message.goToConflict" => Explain::new(tl!("Goes to the command that lost these keys, so you can give it other ones.")),
+        "shortcuts.prompt.resetAll" => Explain::new(tl!("Puts every keyboard shortcut back to how it came. Undo in this window takes it back.")),
+        "shortcuts.prompt.delete" => {
+            Explain::new(tl!("Deletes this set of shortcuts. Undo does not bring it back; only Cancel at the bottom of this window does."))
+        }
+        "shortcuts.prompt.save" => Explain::new(tl!("Saves your changes, then goes on. Changes to a built-in set are saved as a new set.")),
+        "shortcuts.prompt.dontSave" => {
+            Explain::new(tl!("Throws away the changes to this set that are not saved yet, then goes on. Undo does not bring them back."))
+        }
+        "shortcuts.setForm.basedOn" => Explain::new(tl!("Chooses which shortcuts the new set starts with: the ones shown now, or those of a saved set.")),
+        "shortcuts.setForm.ok" => Explain::new(tl!("Makes the new set, or gives the current set its new name. A name that another set has is not accepted."))
+            .needs(tl!("Type a name first.")),
+        k if k.starts_with("shortcuts.detail.") => return shortcut_detail(k),
         "shortcuts.mouse.assign.back" => {
             Explain::new(tl!("Makes the Back side button of the mouse run the selected command.")).needs(tl!("Select a command first."))
         }
@@ -946,6 +983,32 @@ fn shortcuts(key: &str) -> Option<Explain> {
         }
         k if like("shortcuts.cell.*", k) => Explain::new(tl!("Click, then press new keys for this command. Keys already in use move to this command.")),
         k if like("shortcuts.mod.*", k) => Explain::new(tl!("Shows the shortcuts as if you hold this key. Click again to let it go.")),
+        _ => return None,
+    })
+}
+
+/// The selected command's own shortcuts, beside the list of the shortcuts window.
+fn shortcut_detail(key: &str) -> Option<Explain> {
+    Some(match key.strip_prefix("shortcuts.detail.")? {
+        "new" => Explain::new(tl!("Click, then press keys to add them to this command. Another command that used them in the same place loses them.")),
+        "typeMore" => Explain::new(tl!("Lets you type the keys as text, for example Cmd+Shift+K. Press Enter, then click Assign.")),
+        "context" => {
+            Explain::new(tl!("Chooses in which panel the next key you add to this command works. Default is the place where the command normally works."))
+        }
+        "assign" => Explain::new(tl!("Gives the typed keys to this command. Another command that used them in the same place loses them."))
+            .needs(tl!("Click Type… and enter keys first.")),
+        "useDefault" => {
+            Explain::new(tl!("Gives this command back the keys it came with. Undo in this window takes it back.")).needs(tl!("Change its keys first."))
+        }
+        "clear" => Explain::new(tl!("Removes all keys of this command. Undo in this window brings them back.")).needs(tl!("This command has no keys yet.")),
+        k if like("replace.*", k) => {
+            Explain::new(tl!("Click, then press new keys to use instead of these. Another command that used them in the same place loses them."))
+        }
+        k if like("remove.*", k) => Explain::new(tl!("Takes these keys away from the command. Undo in this window brings them back.")),
+        k if like("holder.*", k) => Explain::new(tl!("Goes to the command that has these keys now. No shortcut is changed.")),
+        k if like("shadow.*", k) => {
+            Explain::new(tl!("Goes to another command with the same keys. It works in another place, so both keep them. No shortcut is changed."))
+        }
         _ => return None,
     })
 }
@@ -1201,10 +1264,10 @@ fn more_buttons(key: &str) -> Option<Explain> {
             .needs(tl!("Change a shortcut first.")),
         "shortcuts.keyboard" => Explain::new(tl!("Shows or hides the drawing of the keyboard, which shows what each key does.")),
         "shortcuts.searchKey" => Explain::new(tl!("Click, then press keys: the list shows only the commands that use those keys.")),
-        k if like("shortcuts.row.*.add", k) => {
+        k if like("shortcuts.add.*", k) => {
             Explain::new(tl!("Click, then press the keys you want for this command. Keys another command uses move to this one."))
         }
-        k if like("shortcuts.row.*.restore", k) => {
+        k if like("shortcuts.restore.*", k) => {
             Explain::new(tl!("Gives this command back the keys it came with. Undo in this window takes it back.")).needs(tl!("Change its keys first."))
         }
         "settings.appearance.mode" => Explain::new(tl!("Chooses a light look, a dark look, or the same as your computer.")),

@@ -47,6 +47,12 @@ impl Explain {
         self
     }
 
+    /// `needs` for a button that has no need of its own.
+    pub(crate) fn or_needs(mut self, needs: &'static str) -> Self {
+        self.needs.get_or_insert(needs);
+        self
+    }
+
     fn text(self, enabled: bool) -> String {
         match self.needs.filter(|_| !enabled) {
             Some(needs) => format!("{} {needs}", self.what),
@@ -113,6 +119,27 @@ mod tests {
         let found = text(None, Some("edit.find"), true);
         assert!(found.is_some(), "the premise: the command has a text");
         assert_eq!(text(Some("no.such.button"), Some("edit.find"), true), found);
+    }
+
+    #[test]
+    fn the_heading_of_a_plug_in_has_a_text_with_or_without_a_dot_in_its_id() {
+        for key in ["plugins.violet", "plugins.filmcraft.fade-in-out"] {
+            assert!(text(Some(key), None, true).is_some(), "{key}");
+        }
+    }
+
+    #[test]
+    fn a_button_of_the_shortcuts_window_says_its_own_need_before_that_of_an_open_question() {
+        let needs = |key: &str| {
+            let on = text(Some(key), None, true).expect("the premise: the button has a text");
+            text(Some(key), None, false).expect("and one while it is greyed out")[on.len()..].to_owned()
+        };
+        // greyed out only while the window asks something
+        let question = needs("shortcuts.export");
+        assert!(!question.is_empty());
+        for key in ["shortcuts.assignKey", "shortcuts.detail.assign", "shortcuts.detail.useDefault", "shortcuts.detail.clear", "shortcuts.setForm.ok"] {
+            assert!(!needs(key).is_empty() && needs(key) != question, "{key}: {}", needs(key));
+        }
     }
 
     #[test]
