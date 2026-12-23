@@ -196,7 +196,8 @@ pub fn apply_effect(img: &mut Image, e: &EffectInstance, cx: &crate::effects::Fx
         return;
     };
     let original = img.clone();
-    crate::effects::apply(img, e, cx);
+    let reach = crate::effects::Reach { masks: Some(&cov), ..cx.reach };
+    crate::effects::apply(img, e, &crate::effects::FxCtx { reach, ..*cx });
     mix(img, &original, &cov);
 }
 
@@ -340,6 +341,8 @@ mod tests {
             frame_rate: 24.0,
             speed: 1.0,
             working: filmcraft_color::WorkingSpace::Rec709,
+            after_key: false,
+            reach: Default::default(),
         };
         let mut img = Image::filled(8, 8, [1.0, 1.0, 1.0, 1.0]);
         apply_effect(&mut img, &e, &cx);

@@ -343,7 +343,46 @@ file ──► codecs (MP4/MOV, MKV, audio)        demux + decode, GOP-aware see
   turns a frame into GPU layers, each with its opacity and blend mode. All 27 blend modes run on the
   GPU (`filmcraft-gpu`): Normal and Dissolve with fixed-function "over" blending, the others by
   copying the accumulator under the layer into a backdrop texture and compositing in the fragment
-  shader with the CPU reference's formulas. The common standard effects run on the GPU too
+  shader with the CPU reference's formulas. The keys (Color Key, Luma Key, Ultra Key) run on the CPU
+  and scale the pixels they thin, so what stays keeps its value. Over an unmoved, opaque copy of its
+  own clip, Color Key, Luma Key, and Ultra Key with Spill at 0 and its Color Correction at the
+  defaults show that clip. Two parts of Ultra Key change the colours it keeps. Color Correction, with
+  Saturation, Hue or Luminance off its default, works on every pixel that stays and limits it to
+  white. Spill suppression changes only pixels the matte takes a part of (also those that its
+  Contrast then makes opaque again), near something it removed: there the soft edge differs from the
+  clip below. How far depends on the size of the removed part and not on where it lies: about as far
+  from its rim as the largest square that fits into it is wide, up to one and a half times as far
+  beside a long narrow gap, in full to half of that, and never more than about a twelfth of the
+  picture's longer side (160 pixels at 1920). The picture's border does not end a square, and some
+  grain that stays in the screen does not either. A part of up to two cells of the grid the key looks
+  for it on (8 pixels in a picture 1920 wide), down to a speck of a few pixels, reaches about two
+  cells, so a few removed leaves do not dull the green around them. What the level of Choke removes counts
+  too, but not what only the blur of Choke and Soften thins, such as the picture's own border.
+  Screen under a mask of the effect, or under the frame or an opacity mask of its adjustment layer,
+  counts to the share the mask or frame covers, so not at all outside it, where it stays in the
+  picture. What was transparent before Ultra Key counts as removed only when a key that is on (or on
+  a clip a Track Matte Key with a matte) can have removed it: one before Ultra Key on the same clip
+  or adjustment layer, one at work at that time in the nested sequence the clip shows, or for an
+  adjustment layer one at work on the tracks below it. All that is transparent counts then, the
+  clip's own transparency included. Every media clip and subclip the CPU draws into
+  a plan, also inside a nested sequence, reads its subsampled chroma bilinearly, as the shader does
+  (`RenderOptions::smooth_chroma`), so one copy of a clip that a key shows through another has the
+  same colours whichever of the two draws it, as long as the copies are not resized, not rotated and
+  not moved by a part of a pixel, or are reduced to exactly half on the pixel grid. In every other
+  placement the CPU interpolates in linear light and the shader interpolates the video's code
+  values, so edges in brightness differ between the two. A frame the CPU renders whole
+  between planned ones, such as one under a wipe, reads it the same way
+  (`plan::render_whole_frame`), in the Program monitor and in an export that has a GPU renderer, so
+  a clip does not change where the wipe starts or ends. Render previews are rendered on the CPU the
+  same way (`ExportSettings::beside_planned_frames`), so a clip does not change at the ends of a
+  rendered part either. Export Frame of a sequence and the pictures a Craft Link carries read it the
+  same way too. The nearest chroma sample is still taken where no frame is planned (an HDR or
+  wide-gamut sequence and its previews, a monitor or an export without a GPU renderer, the scopes
+  and everything else that calls `render_sequence` itself), and for a track read as a matte or a
+  map. In a view the CPU draws, a rendered part can therefore differ a little at colour edges from
+  the live frames beside it: the Program monitor without a GPU renderer, and on every machine the
+  Reference Monitor, the Export page's preview and the reference picture of the Comparison view.
+  The common standard effects run on the GPU too
   (`render::gpufx`, `gpu::fx`): Brightness & Contrast, ProcAmp, Tint, Black & White, Color
   Balance, Leave Color, Change to Color, Color Pass, Color Replace, Channel Mix, ASC CDL, Gamma
   Correction, Levels, Extract, Invert, Posterize, Alpha Adjust, Gaussian Blur and Directional Blur

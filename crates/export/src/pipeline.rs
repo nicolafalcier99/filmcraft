@@ -170,6 +170,8 @@ pub(crate) struct Pipeline {
     /// with nothing to fit, no overlay): the renderers hand over the final 8-bit frame
     /// ([`FrameRenderer::render_rgba8`]).
     rgba8_direct: bool,
+    /// [`ExportSettings::beside_planned_frames`].
+    beside_planned_frames: bool,
 }
 
 impl Drop for Pipeline {
@@ -290,6 +292,7 @@ impl Pipeline {
             effects,
             overlay,
             rgba8_direct,
+            beside_planned_frames: settings.beside_planned_frames,
         })
     }
 
@@ -382,7 +385,7 @@ impl Pipeline {
             }
             // a frame the renderer did not draw (a transition, an error): the CPU reference renders it
             note_gpu_fallback();
-            return self.finish(filmcraft_render::render_sequence(&self.project, self.seq, t, self.opts, sources), t);
+            return self.finish(self.cpu_image(t, sources), t);
         }
         let gpu = match pool {
             Some(pool) => {
@@ -404,10 +407,20 @@ impl Pipeline {
                 if self.renderer.is_some() {
                     note_gpu_fallback();
                 }
-                filmcraft_render::render_sequence(&self.project, self.seq, t, self.opts, sources)
+                self.cpu_image(t, sources)
             }
         };
         self.finish(img, t)
+    }
+
+    /// The picture at `t` rendered on the CPU: read as the frames the renderers draw when this export
+    /// has any or its frames are shown beside such, so that a clip does not change between the two.
+    fn cpu_image(&self, t: Tick, sources: &dyn SourceProvider) -> Image {
+        if self.renderer.is_some() || self.beside_planned_frames {
+            filmcraft_render::plan::render_whole_frame(&self.project, self.seq, t, self.opts, sources)
+        } else {
+            filmcraft_render::render_sequence(&self.project, self.seq, t, self.opts, sources)
+        }
     }
 
     /// The 8-bit picture a renderer returned for an export that does nothing else to it, if it has

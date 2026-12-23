@@ -1,11 +1,13 @@
 //! One picture of a sequence, for a link: the program picture as Export Frame renders it.
 //!
 //! [`frame`] answers `Op::Frame`. The picture is the one `file.exportFrame` writes for the Program
-//! monitor and the exporter writes for each frame: [`filmcraft_engine::render::render_sequence`]
-//! (the CPU reference compositor, every effect on, captions drawn) read from full-resolution
-//! media, never proxies. A smaller picture is rendered at a smaller scale, as an export to a
-//! smaller frame is (`RenderOptions::scale`); it is never enlarged. A picture with a side over
-//! [`MAX_LINK_SIDE`] is refused before it is rendered.
+//! monitor, as [`filmcraft_engine::render::plan::render_whole_frame`] draws it: the CPU reference
+//! compositor, every effect on, captions drawn, the chroma of video read as the GPU compositor's
+//! shader reads it (in an HDR or wide-gamut sequence, the nearest sample), from full-resolution
+//! media, never proxies. An export without a GPU renderer takes the nearest chroma sample, so it
+//! can differ a little from this picture at colour edges. A smaller picture is rendered at a
+//! smaller scale, as an export to a smaller frame is (`RenderOptions::scale`); it is never
+//! enlarged. A picture with a side over [`MAX_LINK_SIDE`] is refused before it is rendered.
 //!
 //! The compositor's picture is premultiplied linear light. A link carries sRGB, 8 bits a channel:
 //! - `transparent`: [`filmcraft_engine::render::Image::to_rgba8`], colour NOT multiplied by alpha
@@ -67,7 +69,8 @@ pub fn render_frame(project: &Project, id: ItemId, sources: &dyn SourceProvider,
     let scale = render_scale(seq, ask.max_side)?;
     // the frame is brought into the sequence before it becomes a time
     let time = seq.settings.frame_rate.tick_of(frame_in_range(ask.frame, crate::targets::frame_count(seq)));
-    let opts = RenderOptions { scale, captions: CAPTIONS, ..Default::default() };
+    // the video read as `plan::render_whole_frame`, which draws Export Frame's picture, reads it
+    let opts = RenderOptions { scale, captions: CAPTIONS, smooth_chroma: seq.settings.color.is_plain(), ..Default::default() };
     if ask.transparent {
         let image = guarded(|| filmcraft_engine::render::render_sequence(project, id, time, opts, sources))?;
         let rgba = image.to_rgba8();
@@ -268,6 +271,54 @@ mod tests {
             assert!(small.width.max(small.height) <= max_side, "{}x{} for {max_side}", small.width, small.height);
             assert!(small.width >= 1 && small.height >= 1);
             assert_eq!(small.rgba.len(), (small.width * small.height * 4) as usize);
+        }
+    }
+
+    /// One picture of 4:2:0 video, with an edge between strong colours at every third chroma sample.
+    struct StillVideo(filmcraft_media::MediaInfo);
+
+    impl MediaSource for StillVideo {
+        fn info(&self) -> &filmcraft_media::MediaInfo {
+            &self.0
+        }
+        fn video_frame(&self, _: filmcraft_media::FrameRequest) -> filmcraft_media::Result<Arc<filmcraft_frame::VideoFrame>> {
+            use filmcraft_frame::{Chroma, PixelData, VideoFrame};
+            let (cw, ch) = (W as usize / 2, H as usize / 2);
+            let edges = |a: u8, b: u8| Arc::new((0..cw * ch).map(|i| if ((i % cw) / 3) % 2 == 0 { a } else { b }).collect::<Vec<u8>>());
+            let luma = Arc::new(vec![120; (W * H) as usize]);
+            Ok(Arc::new(VideoFrame {
+                data: PixelData::Yuv8 { planes: [luma, edges(100, 150), edges(98, 158)], chroma: Chroma::C420, alpha: None },
+                ..VideoFrame::transparent_f32(W, H)
+            }))
+        }
+        fn audio(&self, _: i64, frames: usize, rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+            Ok(filmcraft_frame::AudioBuffer::silence(rate, 2, frames))
+        }
+    }
+
+    #[test]
+    fn a_keyed_video_clip_looks_as_the_monitors_planned_frame_does() {
+        use filmcraft_engine::project::{ParamValue, find_effect};
+        use filmcraft_engine::render::plan::{DeviceCaps, FramePlan, execute_cpu, plan_frame};
+        let (mut p, seq, mut map) = a_gap_then_red();
+        let id = p.sequence(seq).unwrap().video_tracks[0].items[0].item;
+        let info = map.0.get(&id).unwrap().info().clone();
+        map.0.insert(id, Arc::new(StillVideo(info)));
+        let mut key = find_effect("color_key").unwrap().instance();
+        for (name, value) in [("color", ParamValue::Color([0.5, 0.4, 0.3, 1.0])), ("tolerance", ParamValue::Float(30.0)), ("feather", ParamValue::Float(50.0))]
+        {
+            key.param_mut(name).unwrap().value = value;
+        }
+        p.sequence_mut(seq).unwrap().video_tracks[0].items[0].effects.push(key);
+        let opts = RenderOptions { captions: CAPTIONS, ..Default::default() };
+        let plan = plan_frame(&p, seq, FrameRate::FPS_24.tick_of(30), opts, DeviceCaps::ALL, &map);
+        assert!(matches!(plan, FramePlan::Layers { .. }), "planned as one image");
+        let shown = execute_cpu(&plan);
+        for transparent in [true, false] {
+            let want = if transparent { shown.to_rgba8() } else { shown.over_black_rgba8() };
+            let got = ask(&p, seq, &map, 30, 0, transparent);
+            let d = want.iter().zip(&got.rgba).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+            assert!(d <= 1, "transparent {transparent}: {d} steps from the monitor's picture");
         }
     }
 

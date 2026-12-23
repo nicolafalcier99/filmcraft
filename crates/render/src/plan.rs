@@ -296,12 +296,12 @@ pub fn plan_frame(project: &Project, seq_id: ItemId, t: Tick, opts: RenderOption
     let Some(seq) = project.sequence(seq_id) else { return FramePlan::Image(crate::Image::new(1, 1)) };
     let (w, h) = output_size(seq, opts.scale);
     if whole_frame_on_cpu(project, seq, t, opts.scale, caps) {
-        return FramePlan::Image(crate::render_sequence(project, seq_id, t, opts, sources));
+        return FramePlan::Image(render_whole_frame(project, seq_id, t, opts, sources));
     }
     let mut layers = PlanStack::default();
     push_tracks(Scene { project, seq, t, opts, caps, sources, nest: 0 }, &mut layers);
     if layers.exhausted || layers.cpu_only {
-        return FramePlan::Image(crate::render_sequence(project, seq_id, t, opts, sources));
+        return FramePlan::Image(render_whole_frame(project, seq_id, t, opts, sources));
     }
     if opts.captions {
         for o in crate::caption_overlays(seq, t, w, h) {
@@ -314,9 +314,18 @@ pub fn plan_frame(project: &Project, seq_id: ItemId, t: Tick, opts: RenderOption
         }
     }
     if layers.exhausted {
-        return FramePlan::Image(crate::render_sequence(project, seq_id, t, opts, sources));
+        return FramePlan::Image(render_whole_frame(project, seq_id, t, opts, sources));
     }
     layers.finish(w, h)
+}
+
+/// The frame at `t` rendered whole on the CPU, for a sequence whose other frames a GPU compositor
+/// draws, those of a render preview and the still of Export Frame too: it reads the video as they do
+/// ([`RenderOptions::smooth_chroma`]), so that a clip keeps its colours from one to the next. An HDR / wide-gamut sequence has no planned frames
+/// ([`is_cpu_frame`]) and is rendered as `opts` says.
+pub fn render_whole_frame(project: &Project, seq_id: ItemId, t: Tick, opts: RenderOptions, sources: &dyn SourceProvider) -> crate::Image {
+    let planned = project.sequence(seq_id).is_some_and(|seq| seq.settings.color.is_plain());
+    crate::render_sequence(project, seq_id, t, RenderOptions { smooth_chroma: planned || opts.smooth_chroma, ..opts }, sources)
 }
 
 /// Whether [`plan_frame`] hands the frame at `t` back as one CPU image ([`FramePlan::Image`]) for
@@ -367,6 +376,8 @@ fn adjustment_ops(project: &Project, seq: &Sequence, it: &TrackItem, t: Tick, sc
         frame_rate: seq.settings.frame_rate.as_f64(),
         speed: it.effect_speed(),
         working: seq.settings.color.working,
+        after_key: false,
+        reach: Default::default(),
     };
     it.effects
         .iter()
@@ -661,6 +672,8 @@ fn push_item(sc: Scene, item: &TrackItem, extra_opacity: f32, blend: Option<Blen
                 frame_rate: seq.settings.frame_rate.as_f64(),
                 speed: item.effect_speed(),
                 working: seq.settings.color.working,
+                after_key: false,
+                reach: Default::default(),
             };
             let ops: Option<Vec<FxOp>> = chain.iter().map(|e| FxOp::eval(e, &cx, lw, lh).filter(FxOp::gpu_ok)).collect();
             if let Some(ops) = ops {
@@ -694,8 +707,12 @@ fn push_item(sc: Scene, item: &TrackItem, extra_opacity: f32, blend: Option<Blen
 }
 
 /// Push `item` as a CPU-rendered layer (standard effects, motion blur): drawn by the GPU as a pre-rendered canvas image.
+/// The chroma of its video is read as the shader reads it in the layers it draws itself
+/// ([`RenderOptions::smooth_chroma`]): where a key lets one copy of a clip show through another, the two must have the
+/// same colours whichever of them the shader draws.
 fn push_cpu_layer(sc: Scene, item: &TrackItem, extra_opacity: f32, bl: Blend, out: &mut PlanStack) -> bool {
-    let Scene { project, seq, t, opts, sources, .. } = sc;
+    let Scene { project, seq, t, sources, .. } = sc;
+    let opts = RenderOptions { smooth_chroma: true, ..sc.opts };
     let tc = filmcraft_time::format_time(t, seq.settings.frame_rate, seq.settings.drop_frame, filmcraft_time::TimeDisplay::Timecode, 48_000);
     if let Some((img, op2, _)) = crate::item_layer(project, seq, item, t, opts, sources, &tc) {
         out.push(PlanLayer::new(cpu_frame(img), Affine::IDENTITY, op2 * extra_opacity, bl));

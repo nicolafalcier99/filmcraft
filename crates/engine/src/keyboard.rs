@@ -697,7 +697,8 @@ fn export_frame(s: &mut Session, p: &Value) -> Result<Value> {
         filmcraft_render::render_item(&s.project, target.item, target.time, 1.0, &provider)
     } else {
         let opts = filmcraft_render::RenderOptions { scale: 1.0, captions: true, ..Default::default() };
-        Some(filmcraft_render::render_sequence(&s.project, target.item, target.time, opts, &provider))
+        // the video read as in the frames the monitor plans for its GPU
+        Some(filmcraft_render::plan::render_whole_frame(&s.project, target.item, target.time, opts, &provider))
     };
     if let Some(why) = pool.link_failure() {
         return Err(EngineError::Other(why));
