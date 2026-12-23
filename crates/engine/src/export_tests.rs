@@ -3162,3 +3162,24 @@ fn a_name_the_queue_picks_goes_past_a_cancelled_bin_export() {
     let take = s.execute("export.queue.add", json!({"path": dir.path("Take.wav"), "format": "wav", "versionNumber": true})).unwrap();
     assert_eq!(last(&take), "Take_r2.wav");
 }
+
+/// A name freed by taking its item off the queue, and given out again, was taken since for an item queued before.
+#[test]
+fn a_retry_does_not_take_back_a_name_freed_and_given_out_again() {
+    let mut s = demo();
+    let dir = Scratch::new("version-retry-freed");
+    let add = |s: &mut Session, number: serde_json::Value| {
+        s.execute("export.queue.add", wav(dir.path("clip.wav"), json!({"versionNumber": number}))).unwrap();
+        queue(s).pop().unwrap()["id"].as_u64().unwrap()
+    };
+    let automatic = add(&mut s, json!(true));
+    s.execute("export.queue.cancel", json!({"id": automatic})).unwrap();
+    let typed = add(&mut s, json!(1));
+    s.execute("export.queue.cancel", json!({"id": typed})).unwrap();
+    s.execute("export.queue.remove", json!({"id": automatic})).unwrap();
+    let out = s.execute("file.exportMedia", wav(dir.path("clip.wav"), json!({"versionNumber": true, "wait": true}))).unwrap();
+    let finished = std::fs::read(out["path"].as_str().unwrap()).unwrap();
+    let e = s.execute("export.queue.retry", json!({"id": typed, "start": true, "wait": true})).unwrap_err().to_string();
+    assert!(e.contains("clip_r1.wav is taken since"), "{e}");
+    assert_eq!(std::fs::read(out["path"].as_str().unwrap()).unwrap(), finished);
+}

@@ -1186,7 +1186,12 @@ fn single_files(project: &Project, seq: ItemId, settings: &ExportSettings) -> Ve
 /// free again. A name an export that is not queued holds stays held.
 fn release_version_names(s: &mut Session, removed: &[QueueItem]) {
     let ids: Vec<u64> = removed.iter().map(|item| item.id).collect();
+    let freed: Vec<String> = s.export_queue.given.iter().filter(|(_, item)| item.is_some_and(|item| ids.contains(&item))).map(|(key, _)| key.clone()).collect();
     s.export_queue.given.retain(|(_, item)| item.is_none_or(|item| !ids.contains(&item)));
+    // whoever is given a freed name from now on takes it since, also for an item queued while it was held
+    for item in &mut s.export_queue.items {
+        item.given_before.retain(|key| !freed.contains(key));
+    }
 }
 
 /// A command's `warnings` with the one of its version number.
@@ -1240,7 +1245,7 @@ pub struct QueueItem {
     #[serde(skip)]
     pub started: bool,
     /// The names of the item's files the session had given out already when it was queued ([`ExportQueue::given`]): no
-    /// export takes such a name again, so it was not taken since.
+    /// export takes such a name again while it is held, so it was not taken since. Cleared when the name is freed.
     #[serde(skip)]
     pub(crate) given_before: Vec<String>,
     /// The item's last export made its files only where none was ([`ExportSettings::exclusive_output`]), so the
