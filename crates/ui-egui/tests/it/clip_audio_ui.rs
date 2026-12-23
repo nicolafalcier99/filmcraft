@@ -835,3 +835,37 @@ fn a_shift_drag_leaves_a_selected_clip_on_a_locked_track_alone() {
     assert!(by < -1.0 && (after[2] - before[2] - by).abs() < 1e-6, "the unlocked clips move together: {before:?} to {after:?}");
     assert_eq!(after[1], before[1], "the locked track's clip stays");
 }
+
+/// A volume drag whose lane goes away under the pointer ends with no event. Shift pressed afterwards takes nothing back:
+/// the edits made since, and their undo steps, are still there.
+#[test]
+fn shift_after_a_volume_drag_that_lost_its_lane_keeps_the_later_edits() {
+    let (mut d, clips) = Driver::three_clips();
+    let active = |d: &Driver| d.harness.state().session.state.active_sequence.expect("a sequence").0;
+    let first = active(&d);
+    d.exec("file.newSequence", json!({"name": "Other"}));
+    let other = active(&d);
+    d.exec("sequence.open", json!({"item": first}));
+    d.exec("timeline.select", json!({"clips": clips}));
+    d.ok("ui.set", json!({"tool": "Selection", "timeline": {"pps": 60.0, "scroll": 0.0}}));
+    d.frames(3);
+
+    let (body, line) = (d.rect(&format!("timeline.clip.{}", clips[0])), d.rect(&format!("timeline.clip.{}.volume", clips[0])));
+    let (x, y) = (body[0] + body[2] * 0.75, centre(line).1);
+    d.ok("ui.drag", json!({"from": {"x": x, "y": y}, "to": {"x": x, "y": y + 10.0}, "steps": 6, "hold": true}));
+    d.frames(3);
+    d.exec("sequence.open", json!({"item": other}));
+    d.frames(3);
+    d.ok("ui.release", json!({}));
+    d.frames(3);
+    d.exec("sequence.open", json!({"item": first}));
+    d.exec("effects.setParam", json!({"clip": clips[1], "effect": "volume", "param": "level", "value": -9.0}));
+    d.frames(3);
+    let levels = |d: &Driver| clips.map(|c| d.level(c).0);
+    let (before, undo) = (levels(&d), d.harness.state().session.history.undo.len());
+
+    d.harness.input_mut().events.push(egui::Event::ModifiersChanged(egui::Modifiers::SHIFT));
+    d.frames(3);
+    assert_eq!(levels(&d), before, "the edit made after the drag is still there");
+    assert_eq!(d.harness.state().session.history.undo.len(), undo, "and so is the history");
+}

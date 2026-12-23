@@ -177,3 +177,95 @@ fn track_select_forward_skips_a_locked_music_track_and_still_moves_the_rest() {
     }
     assert_moved_from(&before, &after, from);
 }
+
+impl Driver {
+    /// The demo's sequence emptied, then 4 s of its first clip laid on each of these tracks at these seconds (picture on
+    /// a video track, sound on an audio one), all on whole frames, with the Timeline showing 60 points a second from
+    /// `scroll` seconds on: the clip ids in the order given.
+    fn lay(&mut self, clips: &[(&str, f64)], scroll: f64) -> Vec<u64> {
+        let item = self.exec("sequence.inspect", json!({}))["video"][0]["items"][0]["item"].clone();
+        self.exec("edit.selectAll", json!({}));
+        self.exec("edit.clear", json!({}));
+        let ids = clips
+            .iter()
+            .map(|&(track, seconds)| {
+                let had: Vec<u64> = self.spans().into_keys().collect();
+                let video = track.starts_with('V');
+                let (at, duration) = (self.frame(seconds).0, self.frame(4.0).0);
+                self.exec(
+                    "timeline.place",
+                    json!({"item": item, "track": track, "time": at, "sourceIn": 0, "duration": duration, "video": video, "audio": !video}),
+                );
+                self.spans().into_keys().find(|id| !had.contains(id)).expect("a placed clip")
+            })
+            .collect();
+        self.exec("playhead.set", json!({"seconds": 60.0}));
+        self.ok("ui.set", json!({"tool": "Selection", "timeline": {"pps": 60.0, "scroll": scroll}}));
+        self.frames(3);
+        ids
+    }
+    /// The frame nearest `seconds`.
+    fn frame(&self, seconds: f64) -> Tick {
+        self.harness.state().session.active_sequence().unwrap().settings.frame_rate.snap_nearest(Tick::from_seconds_f64(seconds))
+    }
+    /// Drags `clip` from its middle `seconds` to the left, with these keys held.
+    fn drag_left(&mut self, clip: u64, seconds: f64, modifiers: serde_json::Value) {
+        let r = self.rect(&format!("timeline.clip.{clip}"));
+        let (x, y) = (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
+        self.ok("ui.drag", json!({"from": {"x": x, "y": y}, "to": {"x": x - seconds * 60.0, "y": y}, "steps": 12, "modifiers": modifiers}));
+        self.frames(3);
+    }
+}
+
+/// A selected pair whose sound starts the sequence cannot go left: the picture does not move without it, and a copy drag
+/// does not lay copies over the two.
+#[test]
+fn a_selection_that_starts_the_sequence_does_not_move_left_in_part() {
+    let mut d = Driver::demo();
+    let ids = d.lay(&[("A1", 0.0), ("V1", 6.0)], 0.0);
+    d.exec("timeline.select", json!({"clips": ids, "linked": false}));
+    d.frames(2);
+    let before = d.spans();
+    d.drag_left(ids[1], 1.0, json!({}));
+    assert_eq!(d.spans(), before, "the picture stays with the sound");
+    d.drag_left(ids[1], 1.0, json!({"alt": true}));
+    assert_eq!(d.spans(), before, "no copy");
+}
+
+/// The first clip of the selection, scrolled out of view, still stops the move at the start of the sequence.
+#[test]
+fn a_selection_stops_where_its_first_clip_out_of_view_reaches_the_start() {
+    let mut d = Driver::demo();
+    let ids = d.lay(&[("V1", 1.0), ("V1", 40.0)], 35.0);
+    d.exec("timeline.select", json!({"clips": ids, "linked": false}));
+    d.frames(2);
+    let (first, second) = (d.frame(1.0), d.frame(40.0));
+    d.drag_left(ids[1], 5.0, json!({}));
+    let after = d.spans();
+    assert_eq!((after[&ids[0]].0, after[&ids[1]].0), (Tick::ZERO, second - first), "both by the room the first one had");
+}
+
+/// A Track Select drag pulled past the start stops where the first clip or caption it takes reaches it, and everything
+/// keeps its distance.
+#[test]
+fn a_track_select_drag_past_the_start_keeps_the_distances() {
+    let mut d = Driver::demo();
+    let ids = d.lay(&[("A1", 1.0), ("V1", 2.0)], 0.0);
+    let (sound, picture) = (d.frame(1.0), d.frame(2.0));
+    d.ok("ui.set", json!({"tool": "TrackSelectForward"}));
+    d.drag_left(ids[1], 3.0, json!({}));
+    let after = d.spans();
+    assert_eq!((after[&ids[0]].0, after[&ids[1]].0), (Tick::ZERO, picture - sound));
+
+    d.exec("edit.undo", json!({}));
+    // long enough to reach past the pointer, so Forward picks it
+    d.exec("captions.add", json!({"seconds": 0.5, "durationSeconds": 4.0, "text": "first"}));
+    d.frames(3);
+    let captions = d.caption_starts();
+    let rate = d.harness.state().session.active_sequence().unwrap().settings.frame_rate;
+    d.drag_left(ids[1], 3.0, json!({}));
+    let (after, moved) = (d.spans(), d.caption_starts());
+    let by = moved[0].1 - captions[0].1;
+    assert!(moved[0].1 >= Tick::ZERO && moved[0].1 < rate.tick_of(1), "the caption stops at the start: {moved:?}");
+    assert_eq!((after[&ids[0]].0, after[&ids[1]].0), (sound + by, picture + by), "the clips go as far as the caption");
+}

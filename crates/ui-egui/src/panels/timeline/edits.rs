@@ -51,6 +51,14 @@ fn take_over(app: &mut FilmcraftApp, drag: &VolumesDrag) {
 /// Shift pressed or let go in a drag of a Volume line with the pointer standing still brings no update: the levels of
 /// the other selected clips follow the key at once, from where the pointer last was.
 fn volumes_follow_shift(app: &mut FilmcraftApp, ctx: &egui::Context) {
+    // A drag whose lane went away under the pointer closes with no event. It is over once the button is up, or in
+    // another sequence or project: it is forgotten with its undo mark, so Shift does not take back the edits made since.
+    let down = ctx.input(|i| i.pointer.primary_down());
+    let here = (app.session.document_epoch, app.session.state.active_sequence);
+    if let Some(id) = app.volumes_drag.as_ref().filter(|drag| !down || (drag.document, drag.sequence) != here).map(|drag| drag.id) {
+        app.volumes_drag = None;
+        app.edit_marks.remove(&id);
+    }
     let shift = ctx.input(|i| i.modifiers.shift);
     let Some(drag) = app.volumes_drag.as_mut().filter(|drag| drag.together != shift && (drag.taken || shift)) else { return };
     let first = !drag.taken;
@@ -269,8 +277,8 @@ fn clip(app: &mut FilmcraftApp, event: &EditEvent<ClipEdit>) {
                     .collect();
                 (moves, caption_ids, delta, changes_track)
             };
-            // held by a partner at the start, or at the outer track: nothing moves
-            if delta == Tick::ZERO && !*new_track && !copy && !changes_track {
+            // held at the start of the sequence, or at the outer track: nothing moves, and nothing is copied onto itself
+            if delta == Tick::ZERO && !*new_track && !changes_track {
                 return;
             }
             let copying = copy;

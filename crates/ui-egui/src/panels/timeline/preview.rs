@@ -16,6 +16,7 @@ use crate::panels::mixer::{FADER_RANGE, FADER_SCALE, FLOOR_LABEL};
 use crate::panels::timeline::model::media_span;
 use crate::panels::timeline_volume::VolumesDrag;
 use crate::panels::{slip_monitor, timeline_automation};
+use crate::state::Tool;
 
 /// The previewed clips, transitions and lines of the gesture that runs.
 #[derive(Clone, Default)]
@@ -162,9 +163,10 @@ fn overlap(mut spans: Vec<(u64, Tick, Tick)>) -> bool {
 ///
 /// A drag selects the clip it starts on, so the widget names the whole selection; with Shift held it
 /// selects nothing, and the clip it names still takes its group and linked partners, as selecting it
-/// would have. A copy (Alt) takes only what is named. The widget limits the move by the clips it
-/// names, so the partners' own limits are applied here: none goes before zero, which would shift it
-/// against the others, and the clips of a kind go no further than the one nearest the outer track.
+/// would have. A copy (Alt) takes only what is named. No clip or caption that goes along goes before
+/// zero, which would shift it against the others: the widget stops the move only at the clips its own
+/// lane knows, and a Track Select drag not at all, so that limit is applied here. So is the partners'
+/// limit on tracks: the clips of a kind go no further than the one nearest the outer track.
 pub(super) fn carried_move(app: &FilmcraftApp, seq: &Sequence, named: &[ClipId], delta: Tick, track_delta: i32, copy: bool) -> CarriedMove {
     let land = |c: ClipId, rows: i32| seq.find_item(c).and_then(|(tid, _)| shift_track(seq, tid, rows));
     let partners: Vec<ClipId> = if copy || named.iter().any(|c| app.session.state.selection.contains(c)) {
@@ -174,7 +176,7 @@ pub(super) fn carried_move(app: &FilmcraftApp, seq: &Sequence, named: &[ClipId],
     };
     if partners.is_empty() {
         let clips: Vec<(ClipId, Option<TrackId>)> = named.iter().map(|&c| (c, land(c, track_delta))).collect();
-        let delta = on_frames(seq, &clips, delta);
+        let delta = on_frames(seq, &clips, delta, least_delta(app, seq, &clips, copy));
         return CarriedMove { clips, delta, partners: false };
     }
     // (clip, whether it is on a video track, its row, the rows there are)
@@ -194,15 +196,27 @@ pub(super) fn carried_move(app: &FilmcraftApp, seq: &Sequence, named: &[ClipId],
     let (video_rows, audio_rows) = (rows(true), rows(false));
     let clips: Vec<(ClipId, Option<TrackId>)> =
         places.iter().map(|&(c, at)| (c, land(c, if at.is_some_and(|(video, ..)| video) { video_rows } else { audio_rows }))).collect();
-    let first = clips.iter().filter(|(_, to)| to.is_some()).filter_map(|(c, _)| seq.find_item(*c)).map(|(_, it)| it.start).min().unwrap_or(Tick::ZERO);
-    let delta = on_frames(seq, &clips, delta.max(-first));
+    let delta = on_frames(seq, &clips, delta, least_delta(app, seq, &clips, copy));
     CarriedMove { clips, delta, partners: true }
 }
 
-/// `delta`, changed so the first picture clip of the move lands on the nearest frame, as
-/// `timeline.move` puts it: the preview then shows where the drop lands. A move that only changes
-/// track keeps every time.
-fn on_frames(seq: &Sequence, clips: &[(ClipId, Option<TrackId>)], delta: Tick) -> Tick {
+/// The furthest left a move of `clips` goes: to where the earliest of what goes along is at zero. That is
+/// the clips with a landing track and the captions the commit moves with them: those named, and with a
+/// Track Select drag the selected ones. A copy of clips takes no captions.
+fn least_delta(app: &FilmcraftApp, seq: &Sequence, clips: &[(ClipId, Option<TrackId>)], copy: bool) -> Tick {
+    let first_clip = clips.iter().filter(|(_, to)| to.is_some()).filter_map(|(c, _)| seq.find_item(*c)).map(|(_, it)| it.start).min();
+    let track_select = !copy && matches!(app.ui.tool, Tool::TrackSelectForward | Tool::TrackSelectBackward);
+    let selected = app.session.state.caption_selection.iter().copied().filter(|_| track_select);
+    let named = clips.iter().filter(|(_, to)| to.is_none()).map(|(c, _)| *c);
+    let captions = named.chain(selected).filter(|_| !copy || first_clip.is_none()).filter_map(|c| seq.find_caption(c)).map(|(_, c)| c.start);
+    -first_clip.into_iter().chain(captions).min().unwrap_or(Tick::ZERO)
+}
+
+/// `delta`, no less than `least`, changed so the first picture clip of the move lands on the nearest
+/// frame, as `timeline.move` puts it: the preview then shows where the drop lands. A move that only
+/// changes track keeps every time.
+fn on_frames(seq: &Sequence, clips: &[(ClipId, Option<TrackId>)], delta: Tick, least: Tick) -> Tick {
+    let delta = delta.max(least);
     if delta == Tick::ZERO {
         return delta;
     }
@@ -211,7 +225,10 @@ fn on_frames(seq: &Sequence, clips: &[(ClipId, Option<TrackId>)], delta: Tick) -
         return delta;
     };
     let rate = seq.settings.frame_rate;
-    (rate.snap_nearest(start + delta) - start).max(-start)
+    let at = rate.snap_nearest(start + delta);
+    // where something starts between frames, the nearest frame can take it past zero: one frame later then
+    let at = if at - start < least { rate.snap_nearest(at + rate.tick_of(1)) } else { at };
+    at - start
 }
 
 /// The app's id of a framework clip id: both wrap the same number.
