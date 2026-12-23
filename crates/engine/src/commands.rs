@@ -3691,7 +3691,7 @@ fn build() -> Vec<CommandSpec> {
             "Apply Audio Transition",
             ["Sequence"],
             Some("Cmd+Shift+D"),
-            r#"{"clip":id?,"effect":"constant_power|Constant Power|…"?,"frames":i64?,"edge":"in"|"out"?,"align":"center"|"start"|"end"?,"params":{param:value}?,"reverse":bool?}"#,
+            r#"{"clip":id?,"effect":"constant_power|Constant Power|…"?,"frames":i64?,"edge":"in"|"out"?,"align":"center"|"start"|"end"?,"params":{param:value}?,"reverse":bool?,"duration":ticks?,"betweenFrames":bool?}"#,
             has_seq,
             |s, p| apply_transition(s, p, TrackKind::Audio)
         ),
@@ -3700,7 +3700,7 @@ fn build() -> Vec<CommandSpec> {
             "Edit Transition Settings",
             [],
             None,
-            r#"{"transition":id,"effect":"transition id or name"?,"params":{param:value}?,"reverse":bool?,"reset":bool?,"duration":ticks?|"frames":n?,"align":"center"|"start"|"end"?|"start":ticks?,"merge":bool?,"begin":bool?}"#,
+            r#"{"transition":id,"effect":"transition id or name"?,"params":{param:value}?,"reverse":bool?,"reset":bool?,"duration":ticks?|"frames":n?,"align":"center"|"start"|"end"?|"start":ticks?,"betweenFrames":bool?,"merge":bool?,"begin":bool?}"#,
             has_seq,
             set_transition
         ),
@@ -6627,6 +6627,8 @@ fn set_transition(s: &mut Session, p: &Value) -> Result<Value> {
     let found = q.all_tracks().find_map(|tr| tr.transitions.iter().find(|x| x.id == tid).map(|x| (tr, x)));
     let (track, cur) = found.ok_or_else(|| bad(CMD, format!("no transition {id}")))?;
     let mut cur = cur.clone();
+    let grid = transition_grid(s, p, q, track.kind);
+    let least = grid.map_or(frame, |g| g.frame_duration());
     if let Some(name) = str_p(p, "effect") {
         if track.locked {
             return Err(edit::EditError::Locked.into());
@@ -6645,7 +6647,8 @@ fn set_transition(s: &mut Session, p: &Value) -> Result<Value> {
     let duration = match (p.get("frames").and_then(Value::as_i64), p.get("duration").and_then(Value::as_i64)) {
         (Some(_), Some(_)) => return Err(bad(CMD, "give `duration` or `frames`, not both")),
         (Some(f), None) if (1..=10_000_000).contains(&f) && rate.tick_of(f) <= room => Some(rate.tick_of(f)),
-        (None, Some(d)) if d > 0 && d <= room.0 => Some(rate.snap_nearest(Tick(d)).max(frame)),
+        // sound between frames keeps the time it was given
+        (None, Some(d)) if d > 0 && d <= room.0 => Some(if grid.is_some() { Tick(d) } else { rate.snap_nearest(Tick(d)) }.max(least)),
         (Some(_), None) | (None, Some(_)) => return Err(bad(CMD, "a transition lasts at least one frame and can't extend past the clips it joins")),
         (None, None) => None,
     };
@@ -6671,10 +6674,11 @@ fn set_transition(s: &mut Session, p: &Value) -> Result<Value> {
                 let st = (cur.end() - d).max(lo);
                 (st, cur.end() - st)
             }
-            Some(st) => (rate.snap_nearest(st), d),
+            Some(st) => (if grid.is_some() { st } else { rate.snap_nearest(st) }, d),
             None => {
                 let al = align.unwrap_or_else(|| edit::transitions::alignment(&cur, cut, frame));
-                let st = edit::transitions::start_for(q, tid, d, al, frame, |t| rate.snap(t)).ok_or_else(|| bad(CMD, format!("no transition {id}")))?;
+                let on = grid.unwrap_or(rate);
+                let st = edit::transitions::start_for(q, tid, d, al, frame, |t| on.snap(t)).ok_or_else(|| bad(CMD, format!("no transition {id}")))?;
                 (st, d)
             }
         })
@@ -6699,7 +6703,7 @@ fn set_transition(s: &mut Session, p: &Value) -> Result<Value> {
     let merge = merge_key_p(p, || format!("setTransition:{id}"));
     let after = s.edit_sequence_as(&format!("Edit {name}"), merge.as_deref(), |q, _, _| {
         if let Some((st, d)) = span {
-            edit::transitions::set_span(q, tid, st, d, frame, frame)?;
+            edit::transitions::set_span(q, tid, st, d, least, frame)?;
         }
         let mut after = None;
         for tr in q.video_tracks.iter_mut().chain(q.audio_tracks.iter_mut()) {
@@ -6716,6 +6720,13 @@ fn set_transition(s: &mut Session, p: &Value) -> Result<Value> {
     let (st, d) = stored.as_ref().map(|(_, x)| (x.start, x.duration)).or(after).unwrap_or((cur.start, cur.duration));
     let al = stored.and_then(|(tr, x)| edit::transitions::cut(tr, &x).map(|cut| edit::transitions::alignment(&x, cut, frame).id()));
     Ok(json!({"transition": id, "effect": cur.effect.effect, "reverse": cur.reverse, "start": st.0, "duration": d.0, "align": al}))
+}
+
+/// The grid a transition on a track of `kind` is timed on when that is not the frames of the sequence: its audio
+/// samples for sound while audio is edited between frames. `betweenFrames` in the request says so without the window.
+pub(crate) fn transition_grid(s: &Session, p: &Value, q: &filmcraft_project::Sequence, kind: TrackKind) -> Option<FrameRate> {
+    let between = bool_p(p, "betweenFrames").unwrap_or(s.audio_between_frames);
+    (between && kind == TrackKind::Audio).then(|| q.sample_grid()).flatten()
 }
 
 fn apply_transition(s: &mut Session, p: &Value, kind: TrackKind) -> Result<Value> {
@@ -6746,10 +6757,18 @@ pub fn preview_transition(s: &Session, p: &Value, kind: TrackKind) -> Result<(Tr
     let reverse = p.get("reverse").and_then(Value::as_bool).unwrap_or(false);
     let rate = s.sequence_rate();
     // Settings ▸ Timeline ▸ Video / Audio Transition Default Duration
-    let dur = match p.get("frames").and_then(Value::as_i64) {
-        Some(frames) => rate.tick_of(frames),
+    let grid = transition_grid(s, p, s.active_sequence().ok_or(EngineError::NoSequence)?, kind);
+    let least = grid.map_or_else(|| rate.tick_of(1), |g| g.frame_duration());
+    // a length asked for: whole frames, or (sound between frames) a time
+    let time = p.get("duration").and_then(Value::as_i64).filter(|d| grid.is_some() && *d > 0).map(Tick);
+    let asked = p.get("frames").and_then(Value::as_i64).map(|frames| rate.tick_of(frames)).or(time);
+    let dur = match asked {
+        Some(d) => d,
         None if kind == TrackKind::Video => s.prefs.timeline.video_transition_duration(rate),
-        None => s.prefs.timeline.audio_transition_duration(rate),
+        None => match grid {
+            Some(samples) => s.prefs.timeline.audio_transition_duration_between(rate, samples),
+            None => s.prefs.timeline.audio_transition_duration(rate),
+        },
     };
     let t = s.playhead();
     let clip = clip_p(p, "clip");
@@ -6789,7 +6808,7 @@ pub fn preview_transition(s: &Session, p: &Value, kind: TrackKind) -> Result<(Tr
     }
     // dropped over a transition on this cut: the new one keeps that one's length unless a length is asked for
     let dur = match q.track(track).and_then(|tr| tr.transitions.iter().find(|old| old.from == from && old.to == to)) {
-        Some(old) if p.get("frames").and_then(Value::as_i64).is_none() => old.duration,
+        Some(old) if asked.is_none() => old.duration,
         _ => dur,
     };
     // A transition has to fit the clips around its cut: `edit::transitions::set_span` keeps that
@@ -6816,7 +6835,7 @@ pub fn preview_transition(s: &Session, p: &Value, kind: TrackKind) -> Result<(Tr
         cut - lo
     };
     let dur = dur.min(room);
-    if dur < rate.tick_of(1) {
+    if dur < least {
         return Err(bad("transition", "no room for a transition at this cut: the clip(s) around it are shorter than a frame"));
     }
     // Where the transition sits on the cut: Center at Cut (default), Start at Cut (its start on
@@ -6834,8 +6853,9 @@ pub fn preview_transition(s: &Session, p: &Value, kind: TrackKind) -> Result<(Tr
             edit::transitions::Alignment::End => (cut - dur, TransitionAlign::EndAtCut),
             _ => {
                 let half = dur.mul_ratio(1, 2);
-                let frames = rate.frame_at(half);
-                let before = if rate.tick_of(frames) < half { rate.tick_of(frames + 1) } else { rate.tick_of(frames) };
+                let on = grid.unwrap_or(rate);
+                let frames = on.frame_at(half);
+                let before = if on.tick_of(frames) < half { on.tick_of(frames + 1) } else { on.tick_of(frames) };
                 ((cut - before).max(lo), TransitionAlign::CenterAtCut)
             }
         }
@@ -6845,7 +6865,7 @@ pub fn preview_transition(s: &Session, p: &Value, kind: TrackKind) -> Result<(Tr
         (cut - dur, TransitionAlign::EndAtCut)
     };
     let tr = Transition { id: TransitionId(0), effect: instance, start, duration: dur, from, to, align, reverse };
-    let tr = q.track(track).map_or(tr.clone(), |on| edit::transitions::fit(on, &tr, rate.sane().frame_duration()));
+    let tr = q.track(track).map_or(tr.clone(), |on| edit::transitions::fit(on, &tr, least));
     Ok((track, tr))
 }
 

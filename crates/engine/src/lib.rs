@@ -749,6 +749,8 @@ pub struct Session {
     pub export_offline: std::collections::HashMap<u64, Arc<std::sync::Mutex<Vec<media_pool::OfflineMedia>>>>,
     /// User preferences (`prefs.*` commands) and where they persist (None = not persisted).
     pub prefs: autosave::Preferences,
+    /// Edit Audio Between Frames, the window's switch (not project data): audio transitions are timed in samples.
+    pub audio_between_frames: bool,
     pub prefs_path: Option<std::path::PathBuf>,
     /// Auto-save ring + crash-recovery journal (native frontends start it; None = off).
     pub persistence: Option<autosave::Persistence>,
@@ -963,6 +965,7 @@ impl Session {
             jobs: Vec::new(),
             export_offline: Default::default(),
             prefs: Default::default(),
+            audio_between_frames: false,
             prefs_path: None,
             persistence: None,
             snapshot_dirs: Vec::new(),
@@ -1434,6 +1437,7 @@ impl Session {
                 continue;
             }
             let frame = q.settings.frame_rate.sane().frame_duration();
+            let sample = self.audio_between_frames.then(|| q.sample_grid()).flatten().map(|grid| grid.frame_duration());
             let old = match self.project.items.get(id).map(|o| &o.kind) {
                 Some(filmcraft_project::ItemKind::Sequence(o)) => Some(Arc::clone(o)),
                 _ => None,
@@ -1441,6 +1445,8 @@ impl Session {
             for t in Arc::make_mut(q).all_tracks_mut() {
                 filmcraft_edit::remove_orphan_transitions(t);
                 if !t.locked {
+                    // sound timed between frames shares a clip to the sample
+                    let frame = sample.filter(|_| t.kind == filmcraft_project::TrackKind::Audio).unwrap_or(frame);
                     let before = old.as_ref().map(|o| o.track(t.id));
                     // a track the sequence did not have before is new work: all of it is looked at
                     match before {
@@ -2279,6 +2285,8 @@ mod track_params_tests;
 mod transcript_cache_tests;
 #[cfg(test)]
 mod transcript_tests;
+#[cfg(test)]
+mod transition_audio_units_tests;
 #[cfg(test)]
 mod trim_tests;
 #[cfg(test)]

@@ -17,7 +17,7 @@ use crate::state::Tool;
 
 /// The grid the clips of `track` are dragged on, when that is not the frames of the sequence: its audio samples for an
 /// audio track while the switch is on.
-pub(super) fn grid(app: &FilmcraftApp, seq: &Sequence, track: TrackId) -> Option<FrameRate> {
+pub(crate) fn grid(app: &FilmcraftApp, seq: &Sequence, track: TrackId) -> Option<FrameRate> {
     let audio = seq.track(track).is_some_and(|track| track.kind == TrackKind::Audio);
     (app.ui.extras.audio_between_frames && audio && seq.settings.sample_rate > 0).then(|| FrameRate::new(i64::from(seq.settings.sample_rate), 1))
 }

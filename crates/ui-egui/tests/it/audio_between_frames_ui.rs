@@ -389,3 +389,56 @@ fn a_linked_trim_previews_the_frame_it_lands_on() {
     assert_eq!(after[0], after[1], "the picture and its sound end together");
     assert_eq!(shown, Some(after[1] - before[1]), "what was shown is what the release did");
 }
+
+/// An audio transition follows the switch as the clips do: made, dragged and typed on the audio samples, and its
+/// duration shown in them.
+#[test]
+fn an_audio_transition_is_made_dragged_and_typed_in_samples_while_the_switch_is_on() {
+    let mut d = Driver::demo();
+    let (music, ..) = d.clips();
+    d.ok("ui.panel.show", json!({"panel": "EffectControls"}));
+    d.exec(COMMAND, json!({"on": true}));
+    d.frames(2);
+    let applied = d.exec("sequence.applyAudioTransition", json!({"clip": music, "edge": "out"}));
+    let id = applied["transition"].as_u64().expect("transition");
+    let span = |d: &Driver| {
+        let seq = d.harness.state().session.active_sequence().expect("sequence");
+        let x = seq.audio_tracks.iter().flat_map(|t| &t.transitions).find(|x| x.id.0 == id).expect("the fade");
+        (x.start, x.duration)
+    };
+    assert!(!d.on_grids(span(&d).1).0, "a second of sound, not whole frames: {:?}", span(&d));
+
+    let (_, end) = d.span(music);
+    d.ok("ui.set", json!({"timeline": {"pps": PPS, "scroll": (end - Tick::from_seconds_f64(2.0)).seconds()}}));
+    d.frames(3);
+    let r = d.element_rect(&format!("timeline.transition.{id}")).expect("the fade on the Timeline");
+    let from = pos2(r[0] as f32 + 2.0, (r[1] + r[3] * 0.5) as f32);
+    let to = from + egui::vec2(d.frame_points(2.4), 0.0);
+    let before = span(&d);
+    pointer_drag(&mut d, from, to, 12);
+    d.frames(2);
+    let after = span(&d);
+    assert!(after.0 > before.0, "the drag shortened the fade: {before:?} → {after:?}");
+    assert_eq!(after.0 + after.1, end, "its clip-edge end stayed");
+    assert!(!d.on_grids(after.0 - before.0).0, "the drag went where the pointer did, not by whole frames: {before:?} → {after:?}");
+    assert!(!d.on_grids(after.1).0 && d.on_grids(after.1).1, "by samples: {after:?}");
+
+    d.exec("timeline.select", json!({"transitions": [id]}));
+    d.frames(3);
+    let shown = |d: &mut Driver| d.find_element("effectControls.transition.duration").expect("the Duration field")["value"].as_str().unwrap_or("").to_owned();
+    let text = shown(&mut d);
+    assert_eq!(text.rsplit(':').next().map(str::len), Some(5), "shown in audio samples: {text}");
+    let sample = FrameRate::new(48_000, 1).tick_of(1);
+    d.click("effectControls.transition.duration");
+    d.ok("ui.key", json!({"key": "ArrowUp"}));
+    d.frames(3);
+    assert_eq!(span(&d).1, after.1 + sample, "an arrow key steps one sample");
+    d.ok("ui.key", json!({"key": "Escape"}));
+    d.frames(2);
+    // a drag on the number goes faster than a sample a point, or it could not be used
+    let held = span(&d).1;
+    let field = d.centre_of("effectControls.transition.duration");
+    pointer_drag(&mut d, field, field + egui::vec2(40.0, 0.0), 12);
+    d.frames(3);
+    assert!(span(&d).1 - held > FrameRate::new(48_000, 1).tick_of(100), "a drag of 40 points: {held:?} → {:?}", span(&d).1);
+}
