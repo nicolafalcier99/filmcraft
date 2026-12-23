@@ -220,7 +220,7 @@ pub fn ultra_key(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     let sluma = pf("spill_luma", fv(e, "spill_luma", cx)) / 100.0;
     let (cc_s, cc_h, cc_l) = (fv(e, "cc_saturation", cx) / 100.0, fv(e, "cc_hue", cx) / 360.0, fv(e, "cc_luminance", cx) / 100.0);
     let cc = (cc_s - 1.0).abs() > 1e-4 || cc_h.abs() > 1e-6 || (cc_l - 1.0).abs() > 1e-4;
-    let near = if spill > 0.0 { NearRemoved::new(img, &alpha, cx.px_scale) } else { None };
+    let near = if spill > 0.0 { NearRemoved::new(img, &alpha) } else { None };
     let w = img.w.max(1);
     img.px.par_chunks_mut(w * 4).zip(alpha.par_chunks(w)).enumerate().for_each(|(y, (row, matte))| {
         for (x, (p, &a)) in row.as_chunks_mut::<4>().0.iter_mut().zip(matte).enumerate() {
@@ -278,46 +278,57 @@ pub fn ultra_key(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     });
 }
 
-/// How close each pixel is to a part the key removed, on a coarse grid (the blur that spreads it
-/// is then cheap at any picture size).
+/// How close each pixel is to a part the key removed, on a coarse grid over the picture: the same
+/// cells, and so the same reach, at every resolution of a shot.
 struct NearRemoved {
-    share: Vec<f32>,
+    /// 1 where something is removed, falling evenly to 0 at [`Self::REACH`] from it.
+    near: Vec<f32>,
     w: usize,
     h: usize,
     cell: usize,
 }
 
 impl NearRemoved {
-    /// From the matte of `img`; `None` when the key removed nothing. A pixel counts as removed from
-    /// three quarters gone on; the source's own transparency does not count.
-    fn new(img: &Image, matte: &[f32], px_scale: f32) -> Option<Self> {
-        let cell = ((4.0 * px_scale).round() as usize).max(1);
+    /// Cells along the picture's longer side: 4 pixels wide at 1920.
+    const CELLS: usize = 480;
+    /// How far from a removed part `near` reaches 0, as a share of the longer side: 160 pixels at
+    /// 1920. The suppression works in full to half of it, past the middle of an edge that motion or
+    /// defocus spreads over 200 pixels.
+    const REACH: f32 = 1.0 / 12.0;
+
+    /// From the matte of `img`; `None` when the key removed nothing. A pixel counts as removed
+    /// when less than an eighth of it stays; the source's own transparency does not count.
+    fn new(img: &Image, matte: &[f32]) -> Option<Self> {
+        let long = img.w.max(img.h);
+        let cell = (long as f32 / Self::CELLS as f32).round().max(1.0) as usize;
         let (w, h) = (img.w.div_ceil(cell), img.h.div_ceil(cell));
-        let mut share = vec![0.0f32; w * h];
-        share.par_chunks_mut(w.max(1)).enumerate().for_each(|(gy, row)| {
+        let mut near = vec![0.0f32; w * h];
+        near.par_chunks_mut(w.max(1)).enumerate().for_each(|(gy, row)| {
             for (gx, out) in row.iter_mut().enumerate() {
                 let (mut sum, mut n) = (0.0f32, 0u32);
                 for y in gy * cell..((gy + 1) * cell).min(img.h) {
                     for x in gx * cell..((gx + 1) * cell).min(img.w) {
                         let i = y * img.w + x;
                         if img.px[i * 4 + 3] > 1e-6 {
-                            sum += (1.0 - 4.0 * matte[i]).max(0.0);
+                            sum += (1.0 - 8.0 * matte[i]).max(0.0);
                         }
                         n += 1;
                     }
                 }
-                *out = sum / n.max(1) as f32;
+                // a quarter of a cell is as good as all of it: a hole of a few pixels has a fringe
+                // like any other, while one noisy pixel does not set off the whole neighbourhood
+                *out = (sum * 4.0 / n.max(1) as f32).min(1.0);
             }
         });
-        if share.iter().all(|v| *v <= 0.0) {
+        if near.iter().all(|v| *v <= 0.0) {
             return None;
         }
-        // about 16 full-resolution pixels: a soft or motion-blurred edge is within reach
-        let share = blur_plane(&share, w, h, 16.0 * px_scale / cell as f32);
-        Some(Self { share, w, h, cell })
+        spread(&mut near, w, h, cell as f32 / (Self::REACH * long as f32));
+        Some(Self { near, w, h, cell })
     }
 
-    /// 0 far from anything removed, 1 beside it (an eighth of the neighbourhood removed is enough).
+    /// The share of the suppression at a pixel: 1 up to half the reach from anything removed, 0 from
+    /// the reach on.
     #[inline]
     fn at(&self, x: usize, y: usize) -> f32 {
         let fx = ((x as f32 + 0.5) / self.cell as f32 - 0.5).clamp(0.0, (self.w - 1) as f32);
@@ -325,11 +336,42 @@ impl NearRemoved {
         let (x0, y0) = (fx as usize, fy as usize);
         let (x1, y1) = ((x0 + 1).min(self.w - 1), (y0 + 1).min(self.h - 1));
         let (tx, ty) = (fx - x0 as f32, fy - y0 as f32);
-        let s = |x: usize, y: usize| self.share[y * self.w + x];
+        let s = |x: usize, y: usize| self.near[y * self.w + x];
         let top = s(x0, y0) + (s(x1, y0) - s(x0, y0)) * tx;
         let bottom = s(x0, y1) + (s(x1, y1) - s(x0, y1)) * tx;
-        ((top + (bottom - top) * ty) * 8.0).min(1.0)
+        ((top + (bottom - top) * ty) * 2.0).min(1.0)
     }
+}
+
+/// Every value of the `w`×`h` plane spread over its neighbourhood: each cell gets the largest of what
+/// the others hold less `step` for every cell of distance (straight and diagonal steps, in two passes).
+fn spread(plane: &mut [f32], w: usize, h: usize, step: f32) {
+    let diagonal = step * std::f32::consts::SQRT_2;
+    let mut pass = |order: &mut dyn Iterator<Item = usize>, back: bool| {
+        for i in order {
+            let (x, y) = (i % w, i / w);
+            // the neighbours this pass has been to: the row before (after, on the way back) and the
+            // cell beside
+            let beside = if back { (x + 1 < w).then(|| i + 1) } else { (x > 0).then(|| i - 1) };
+            let row = if back { (y + 1 < h).then(|| i + w) } else { (y > 0).then(|| i - w) };
+            let mut best = plane[i];
+            if let Some(j) = beside {
+                best = best.max(plane[j] - step);
+            }
+            if let Some(j) = row {
+                best = best.max(plane[j] - step);
+                if x > 0 {
+                    best = best.max(plane[j - 1] - diagonal);
+                }
+                if x + 1 < w {
+                    best = best.max(plane[j + 1] - diagonal);
+                }
+            }
+            plane[i] = best;
+        }
+    };
+    pass(&mut (0..w * h), false);
+    pass(&mut (0..w * h).rev(), true);
 }
 
 /// Track Matte Key: multiplies the layer by another video track's alpha or luma (sampled where

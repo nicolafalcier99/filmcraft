@@ -344,9 +344,15 @@ file ──► codecs (MP4/MOV, MKV, audio)        demux + decode, GOP-aware see
   GPU (`filmcraft-gpu`): Normal and Dissolve with fixed-function "over" blending, the others by
   copying the accumulator under the layer into a backdrop texture and compositing in the fragment
   shader with the CPU reference's formulas. The keys (Color Key, Luma Key, Ultra Key) run on the
-  CPU: what they leave in place keeps its value (Ultra Key suppresses spill only in the soft edge
-  beside what it removed), and a keyed layer reads video chroma as the GPU does, so a key over a
-  copy of its own clip shows that clip. The common standard effects run on the GPU too
+  CPU and scale the pixels they thin, so what stays keeps its value. Over an unmoved, opaque copy of
+  its own clip, Color Key, Luma Key and Ultra Key with Spill at 0 show that clip. Ultra Key's spill
+  suppression changes colours, but only of pixels the matte takes a part of, within a twelfth of the
+  picture's longer side of something it removed (in full to half of that): there the soft edge
+  differs from the clip below. Every media clip and subclip the CPU draws into a plan reads its
+  subsampled chroma bilinearly, as the shader does (`RenderOptions::smooth_chroma`), so one copy
+  of a clip that a key shows through another has the same colours whichever of the two draws it. A
+  nested sequence drawn on the CPU, and a frame the CPU renders whole, take the nearest chroma
+  sample: a key on a nested sequence can differ from that sequence below it at colour edges. The common standard effects run on the GPU too
   (`render::gpufx`, `gpu::fx`): Brightness & Contrast, ProcAmp, Tint, Black & White, Color
   Balance, Leave Color, Change to Color, Color Pass, Color Replace, Channel Mix, ASC CDL, Gamma
   Correction, Levels, Extract, Invert, Posterize, Alpha Adjust, Gaussian Blur and Directional Blur

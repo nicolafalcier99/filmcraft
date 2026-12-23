@@ -1,5 +1,5 @@
 //! The keyers over the clip they key: the same picture on two tracks, a key on the top one,
-//! compared with the one clip alone.
+//! compared with the one clip alone; and what the keys may and may not do to the colour of what they keep.
 
 use super::*;
 use filmcraft_color::{linear_to_srgb, srgb_to_linear};
@@ -12,10 +12,10 @@ const W: usize = 320;
 const H: usize = 180;
 const SCREEN: [f32; 3] = [0.1, 0.75, 0.2];
 
-/// A still picture given as linear RGBA.
+/// A still picture.
 struct Picture {
     info: MediaInfo,
-    px: Vec<f32>,
+    frame: Arc<VideoFrame>,
 }
 
 impl MediaSource for Picture {
@@ -23,7 +23,7 @@ impl MediaSource for Picture {
         &self.info
     }
     fn video_frame(&self, _req: FrameRequest) -> filmcraft_media::Result<Arc<VideoFrame>> {
-        Ok(Arc::new(VideoFrame::rgba_f32(W as u32, H as u32, self.px.clone())))
+        Ok(self.frame.clone())
     }
     fn audio(&self, _start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<AudioBuffer> {
         Ok(AudioBuffer::silence(sample_rate, 2, frames))
@@ -33,19 +33,55 @@ impl MediaSource for Picture {
 /// `picture` (display-encoded colour per pixel, opaque) rendered alone, or with a second copy above it
 /// that carries `effect`.
 fn render(picture: &dyn Fn(usize, usize) -> [f32; 3], effect: Option<(&str, &[(&str, ParamValue)])>) -> Image {
+    render_with_alpha(&|x, y| (picture(x, y), 1.0), effect)
+}
+
+/// [`render`] of a picture with a coverage of its own (the colour is straight).
+fn render_with_alpha(picture: &dyn Fn(usize, usize) -> ([f32; 3], f32), effect: Option<(&str, &[(&str, ParamValue)])>) -> Image {
+    render_tracks(picture, effect, 0..if effect.is_some() { 2 } else { 1 })
+}
+
+/// The copy that carries `effect` alone, over nothing.
+fn render_top(picture: &dyn Fn(usize, usize) -> ([f32; 3], f32), effect: (&str, &[(&str, ParamValue)])) -> Image {
+    render_tracks(picture, Some(effect), 1..2)
+}
+
+fn render_tracks(picture: &dyn Fn(usize, usize) -> ([f32; 3], f32), effect: Option<(&str, &[(&str, ParamValue)])>, tracks: std::ops::Range<usize>) -> Image {
     let px = (0..W * H)
         .flat_map(|i| {
-            let c = picture(i % W, i / W).map(srgb_to_linear);
-            [c[0], c[1], c[2], 1.0]
+            let (c, a) = picture(i % W, i / W);
+            let c = c.map(|v| srgb_to_linear(v) * a);
+            [c[0], c[1], c[2], a]
         })
         .collect();
-    let shape = filmcraft_media::generators::GeneratorSource::new(
-        filmcraft_media::Generator::BlackVideo,
-        W as u32,
-        H as u32,
-        FrameRate::FPS_24,
-        Tick(10 * TICKS_PER_SECOND),
-    );
+    let s = stack(VideoFrame::rgba_f32(W as u32, H as u32, px), tracks, None, &|track, item| {
+        if let (1, Some((id, params))) = (track, effect) {
+            item.effects.push(with_params(id, params));
+        }
+    });
+    render_sequence(&s.p, s.seq, Tick::ZERO, RenderOptions::default(), &s.map)
+}
+
+fn with_params(id: &str, params: &[(&str, ParamValue)]) -> filmcraft_project::EffectInstance {
+    let mut e = find_effect(id).unwrap().instance();
+    for (name, value) in params {
+        e.params.get_mut(*name).unwrap_or_else(|| panic!("{id}: no param {name}")).value = value.clone();
+    }
+    e
+}
+
+struct Stack {
+    p: Project,
+    seq: ItemId,
+    map: SourceMap,
+}
+
+/// Two seconds of a still `frame` on each of `tracks` at 24 fps, every copy changed by `edit`, read in
+/// the colour space `space` when there is one.
+fn stack(frame: VideoFrame, tracks: std::ops::Range<usize>, space: Option<filmcraft_color::ColorSpace>, edit: &dyn Fn(usize, &mut TrackItem)) -> Stack {
+    let rate = FrameRate::FPS_24;
+    let shape =
+        filmcraft_media::generators::GeneratorSource::new(filmcraft_media::Generator::BlackVideo, W as u32, H as u32, rate, Tick(10 * TICKS_PER_SECOND));
     let info = shape.info().clone();
     let mut p = Project::new("k");
     let item = p.add_item(
@@ -54,7 +90,7 @@ fn render(picture: &dyn Fn(usize, usize) -> [f32; 3], effect: Option<(&str, &[(&
         ItemKind::Media(Box::new(MediaClip {
             media: MediaRef::Generator(shape.generator.clone()),
             info: info.clone(),
-            interpret: Default::default(),
+            interpret: filmcraft_project::Interpretation { color_space: space, ..Default::default() },
             mark_in: None,
             mark_out: None,
             markers: vec![],
@@ -67,21 +103,119 @@ fn render(picture: &dyn Fn(usize, usize) -> [f32; 3], effect: Option<(&str, &[(&
         None,
     );
     let mut map = SourceMap::default();
-    map.0.insert(item, Arc::new(Picture { info, px }) as SharedSource);
-    let rate = FrameRate::FPS_24;
+    map.0.insert(item, Arc::new(Picture { info, frame: Arc::new(frame) }) as SharedSource);
     let seq = p.new_sequence("s", SequenceSettings { width: W as u32, height: H as u32, frame_rate: rate, ..Default::default() }, 2, 0, None);
-    for track in 0..if effect.is_some() { 2 } else { 1 } {
+    for track in tracks {
         let mut ti = p.make_track_item(item, TrackKind::Video, Tick::ZERO, TimeRange::new(Tick::ZERO, rate.tick_of(48)), rate).unwrap();
-        if let (1, Some((id, params))) = (track, effect) {
-            let mut e = find_effect(id).unwrap().instance();
-            for (name, value) in params {
-                e.params.get_mut(*name).unwrap().value = value.clone();
-            }
-            ti.effects.push(e);
-        }
+        edit(track, &mut ti);
         p.sequence_mut(seq).unwrap().video_tracks[track].items.push(ti);
     }
-    render_sequence(&p, seq, Tick::ZERO, RenderOptions::default(), &map)
+    Stack { p, seq, map }
+}
+
+impl Stack {
+    /// The plan for the GPU compositor at `frame`, run by the CPU's executor. Every layer of it must
+    /// have been drawn by the CPU: the executor does not stand in for the shader's reading of video.
+    fn planned(&self, frame: i64) -> Image {
+        let t = FrameRate::FPS_24.tick_of(frame);
+        let plan = plan::plan_frame(&self.p, self.seq, t, RenderOptions::default(), plan::DeviceCaps::ALL, &self.map);
+        let plan::FramePlan::Layers { layers, .. } = &plan else { panic!("planned as one image") };
+        assert!(layers.iter().all(|l| matches!(l.frame.data, PixelData::RgbaF32(_))), "a layer is left to the shader");
+        plan::execute_cpu(&plan)
+    }
+}
+
+/// A 4:2:0 video picture with an edge between strong colours at every third chroma sample.
+fn video() -> VideoFrame {
+    let (cw, ch) = (W / 2, H / 2);
+    let luma = (0..W * H).map(|i| (90 + (i % W) * 60 / W) as u8).collect();
+    let edges = |a: u8, b: u8, at: usize| (0..cw * ch).map(|i| if ((i % cw) / 3 + (i / cw) / 3 + at).is_multiple_of(2) { a } else { b }).collect();
+    VideoFrame {
+        data: PixelData::Yuv8 {
+            planes: [Arc::new(luma), Arc::new(edges(110, 140, 0)), Arc::new(edges(108, 148, 1))],
+            chroma: filmcraft_frame::Chroma::C420,
+            alpha: None,
+        },
+        color: filmcraft_color::ColorInfo::REC709,
+        ..VideoFrame::transparent_f32(W as u32, H as u32)
+    }
+}
+
+/// The three keys at settings that take [`video`] away in part, and leave no other mark on it.
+fn plain_keys() -> [filmcraft_project::EffectInstance; 3] {
+    let teal = || ("key_color", colour([0.3, 0.45, 0.4]));
+    [
+        with_params("color_key", &[("color", colour([0.3, 0.45, 0.4])), ("tolerance", fl(20.0)), ("feather", fl(50.0))]),
+        with_params("luma_key", &[("threshold", fl(60.0)), ("cutoff", fl(20.0))]),
+        with_params("ultra_key", &[teal(), ("setting", ParamValue::Choice(3)), ("spill", fl(0.0))]),
+    ]
+}
+
+/// A key on a colour [`video`] does not have: it removes nothing, and its copy covers the one below.
+fn idle_key() -> filmcraft_project::EffectInstance {
+    with_params("color_key", &[("color", colour([1.0, 1.0, 1.0])), ("tolerance", fl(0.0)), ("feather", fl(0.0))])
+}
+
+#[test]
+fn a_key_on_layers_drawn_on_the_cpu_gives_the_one_clip() {
+    use filmcraft_project::{Keyframe, Mask, MaskPath, Param, TimeInterpolation};
+    let plain: &dyn Fn(&mut TrackItem) = &|_| {};
+    let half_speed: &dyn Fn(&mut TrackItem) = &|item| {
+        item.speed = 0.5;
+        item.time_interpolation = TimeInterpolation::FrameBlending;
+    };
+    let shutter: &dyn Fn(&mut TrackItem) = &|item| {
+        let motion = item.effect_mut("motion").unwrap();
+        motion.params.insert("motion_blur".into(), Param::new(ParamValue::Bool(true)));
+        let mut position = Param::new(ParamValue::Vec2(filmcraft_geom::Vec2::new(60.0, 90.0)));
+        position.keyframes =
+            [(0, 60.0), (48, 260.0)].map(|(f, x)| Keyframe::new(FrameRate::FPS_24.tick_of(f), ParamValue::Vec2(filmcraft_geom::Vec2::new(x, 90.0)))).to_vec();
+        motion.params.insert("position".into(), position);
+    };
+    let mask: &dyn Fn(&mut TrackItem) = &|item| {
+        let window = MaskPath::rect(40.0, 20.0, 240.0, 140.0);
+        item.effect_mut("opacity").unwrap().masks.push(Mask::new("m", window));
+    };
+    let emboss: &dyn Fn(&mut TrackItem) = &|item| item.effects.push(with_params("emboss", &[]));
+    for (what, space, change) in [
+        ("log footage", Some(filmcraft_color::ColorSpace::SLog3SGamut3Cine), plain),
+        ("Frame Blending at half speed", None, half_speed),
+        ("Motion's shutter", None, shutter),
+        ("an opacity mask", None, mask),
+        ("an effect only the CPU draws", None, emboss),
+    ] {
+        let one = stack(video(), 0..1, space, &|_, item| change(item)).planned(13);
+        // the shutter mixes a moving matte and a moving picture each for itself, so what a key thins
+        // under it is not the one clip's blur, however alike the copies are read
+        let keys = if what == "Motion's shutter" { Vec::new() } else { plain_keys().to_vec() };
+        for key in keys.into_iter().chain([idle_key()]) {
+            let pair = stack(video(), 0..2, space, &|track, item| {
+                change(item);
+                if track == 1 {
+                    item.effects.push(key.clone());
+                }
+            });
+            // where the clip covers the frame in part, two copies cover more of it than one
+            let d = worst(&one, &pair.planned(13), |x, y| one.get(x, y)[3] > 0.999);
+            assert!(d <= 1.0, "{what}, {}: {d} steps from the one clip", key.effect);
+        }
+    }
+}
+
+#[test]
+fn a_held_or_echoed_picture_of_a_keyed_clip_is_the_picture_of_its_own_frame() {
+    // the source is one still picture: whichever frame an effect shows, it must look the same
+    let [key, ..] = plain_keys();
+    let now = stack(video(), 0..1, None, &|_, item| item.effects.push(key.clone())).planned(24);
+    let held = with_params("posterize_time", &[("rate", fl(12.0))]);
+    let echoed = with_params("echo", &[("time", fl(-0.125)), ("count", fl(2.0)), ("decay", fl(1.0)), ("operator", ParamValue::Choice(1))]);
+    for (what, effect) in [("Posterize Time", held), ("Echo", echoed)] {
+        let s = stack(video(), 0..1, None, &|_, item| item.effects.extend([effect.clone(), key.clone()]));
+        for frame in [24, 25] {
+            let d = worst(&now, &s.planned(frame), |_, _| true);
+            assert!(d <= 0.01, "{what}, frame {frame}: {d} steps from the clip without it");
+        }
+    }
 }
 
 /// The largest difference of two pictures at a pixel, in 8-bit steps of the display (values above
@@ -129,43 +263,204 @@ fn ultra_key_leaves_colours_it_does_not_remove() {
     }
 }
 
-/// A screen on the left, a soft edge into a pale subject, and a subject that reflects the screen.
-fn green_screen(x: usize, _y: usize) -> [f32; 3] {
-    let subject = [0.78, 0.70, 0.62];
+/// A screen on the left, a soft edge of 12 pixels that moves by one pixel from the first row to the
+/// last, a pale subject, and far from the screen a surface that reflects it.
+fn green_screen(x: usize, y: usize) -> [f32; 3] {
     let tinted = [0.55, 0.68, 0.50];
     if x >= 220 {
         return tinted;
     }
-    let cover = ((x as f32 - 90.0) / 30.0).clamp(0.0, 1.0);
-    [0, 1, 2].map(|k| SCREEN[k] + (subject[k] - SCREEN[k]) * cover)
+    screen_to_subject((x as f32 + y as f32 / H as f32 - 90.0) / 12.0)
+}
+
+/// The screen covered by a pale subject to the share `cover`, mixed as the display shows it.
+fn screen_to_subject(cover: f32) -> [f32; 3] {
+    let cover = cover.clamp(0.0, 1.0);
+    [0, 1, 2].map(|k| SCREEN[k] + (SUBJECT[k] - SCREEN[k]) * cover)
+}
+
+const SUBJECT: [f32; 3] = [0.78, 0.70, 0.62];
+
+/// How much greener than its red and blue a pixel is, in 8-bit steps of the display.
+fn green(p: [f32; 4]) -> f32 {
+    (linear_to_srgb(p[1]) - (linear_to_srgb(p[0]) + linear_to_srgb(p[2])) / 2.0) * 255.0
+}
+
+/// What spill suppression at 50, with the presets' Range 50 and Desaturate 25, leaves of [`green`] in a
+/// colour (display values) where it works in full.
+fn green_after_full_suppression(c: [f32; 3]) -> f32 {
+    let others = (c[0] + c[2]) / 2.0;
+    let excess = (c[1] - (c[0].max(c[2]) + others) / 2.0).max(0.0);
+    (c[1] - 0.5 * excess - others) * (1.0 - 0.25 * (excess * 4.0).min(1.0)) * 255.0
+}
+
+/// The matte of a picture drawn with the Alpha Channel output.
+fn matte_at(img: &Image, x: usize, y: usize) -> f32 {
+    linear_to_srgb(img.get(x, y)[0])
 }
 
 #[test]
 fn ultra_key_suppresses_spill_at_the_soft_edge_only() {
     let one = render(&green_screen, None);
-    let key = |spill: f64| {
-        let params = [("key_color", colour(SCREEN)), ("setting", ParamValue::Choice(3)), ("spill", fl(spill)), ("desaturate", fl(25.0))];
+    let key = |spill: f64, output: u32| {
+        let params = [
+            ("key_color", colour(SCREEN)),
+            ("setting", ParamValue::Choice(3)),
+            ("spill", fl(spill)),
+            ("desaturate", fl(25.0)),
+            ("output", ParamValue::Choice(output)),
+        ];
         render(&green_screen, Some(("ultra_key", &params)))
     };
-    let (kept, suppressed) = (key(0.0), key(50.0));
-    // the screen is removed and shows the clip below, the subject is untouched: opaque, spill and all
-    assert!(worst(&one, &suppressed, |x, _| x < 90) <= 1.0, "screen");
-    assert!(worst(&one, &suppressed, |x, _| x >= 160) <= 1.0, "opaque subject changed by {}", worst(&one, &suppressed, |x, _| x >= 160));
+    let (kept, suppressed) = (key(0.0, 0), key(50.0, 0));
+    // the screen is removed and shows the clip below; the subject, and the surface far from the
+    // screen that the key only thins, are as they were
+    assert!(worst(&one, &suppressed, |x, _| x < 88) <= 1.0, "screen");
+    assert!(worst(&one, &suppressed, |x, _| x >= 104) <= 1.0, "subject changed by {}", worst(&one, &suppressed, |x, _| x >= 104));
     // without spill suppression the pair is the one clip everywhere
     assert!(worst(&one, &kept, |_, _| true) <= 1.0, "spill 0: {}", worst(&one, &kept, |_, _| true));
-    // with it, every clearly green pixel of the fringe loses a good part of its green, the barely
-    // keyed ones beside the subject too (read in Color Channel, which shows the colour alone)
-    let colour_of = |spill: f64| {
-        let params = [("key_color", colour(SCREEN)), ("setting", ParamValue::Choice(3)), ("spill", fl(spill)), ("output", ParamValue::Choice(2))];
-        render(&green_screen, Some(("ultra_key", &params)))
+    // with it, the whole fringe is suppressed in full, up to where the key takes 2 % of a pixel
+    // (read in Color Channel, which shows the colour alone)
+    let (matte, suppressed) = (key(50.0, 1), key(50.0, 2));
+    let mut barely = 0;
+    for (x, y) in (88..104).flat_map(|x| (0..H).map(move |y| (x, y))) {
+        let a = matte_at(&matte, x, y);
+        if !(0.3..0.975).contains(&a) {
+            continue;
+        }
+        barely += usize::from(a > 0.85);
+        let (is, want) = (green(suppressed.get(x, y)), green_after_full_suppression(green_screen(x, y)));
+        assert!((is - want).abs() < 0.5, "{x}, {y}, matte {a}: {is} steps of green, {want} with full suppression");
+    }
+    assert!(barely > 50, "only {barely} pixels with a matte between 0.85 and 0.975");
+}
+
+/// A pure green screen with a cyan subject right beside it, opaque to the key although green is one of
+/// its two strong channels.
+fn cyan_beside_green(x: usize, _y: usize) -> [f32; 3] {
+    if x < 160 { [0.0, 0.75, 0.0] } else { [0.0, 0.75, 0.75] }
+}
+
+#[test]
+fn ultra_key_leaves_an_opaque_colour_beside_the_screen() {
+    let key = |output: u32| {
+        let params = [("key_color", colour([0.0, 0.75, 0.0])), ("setting", ParamValue::Choice(0)), ("output", ParamValue::Choice(output))];
+        render(&cyan_beside_green, Some(("ultra_key", &params)))
     };
-    let (kept, suppressed) = (colour_of(0.0), colour_of(50.0));
-    let green = |img: &Image, x: usize| {
-        let p = img.get(x, 90);
-        (linear_to_srgb(p[1]) - (linear_to_srgb(p[0]) + linear_to_srgb(p[2])) / 2.0) * 255.0
+    let matte = key(1);
+    assert!((0..W).all(|x| (matte_at(&matte, x, 90) - if x < 160 { 0.0 } else { 1.0 }).abs() < 1e-3), "the screen goes, the subject is opaque");
+    let one = render(&cyan_beside_green, None);
+    for (output, what) in [(0, "Composite"), (2, "Color Channel")] {
+        let d = worst(&one, &key(output), |x, _| x >= 160);
+        assert!(d <= 1.0, "{what}: an opaque pixel changed by {d} steps");
+    }
+}
+
+/// A disc of one colour, which the key thins but does not remove, on nothing.
+fn disc(x: usize, y: usize) -> ([f32; 3], f32) {
+    let inside = (x as f32 - 160.0).hypot(y as f32 - 90.0) < 60.0;
+    ([0.35, 0.50, 0.28], if inside { 1.0 } else { 0.0 })
+}
+
+#[test]
+fn ultra_key_does_not_take_a_clips_own_transparency_for_removed_screen() {
+    let key = |output: u32| {
+        let params = [("key_color", colour(SCREEN)), ("setting", ParamValue::Choice(0)), ("output", ParamValue::Choice(output))];
+        // over an empty track: the keyed copy alone
+        render_top(&disc, ("ultra_key", &params))
     };
-    for x in (90..120).filter(|&x| green(&kept, x) > 24.0) {
-        assert!(green(&suppressed, x) < 0.65 * green(&kept, x), "x {x}: {} of {} steps of green left", green(&suppressed, x), green(&kept, x));
+    let (matte, shown) = (key(1), key(2));
+    let a = matte_at(&matte, 160, 90);
+    assert!((0.3..0.9).contains(&a), "the disc is thinned, not removed and not opaque: {a}");
+    let one = render_with_alpha(&disc, None);
+    let d = worst(&one, &shown, |_, _| true);
+    assert!(d <= 1.0, "nothing was removed, yet the disc changed by {d} steps");
+}
+
+/// Ultra Key at its default setting on a picture of `w`×`h` pixels that shows a `scale` of its clip's:
+/// the source colours, the matte, and the colour each pixel keeps.
+fn keyed_alone(w: usize, h: usize, scale: f32, picture: &(dyn Fn(usize, usize) -> [f32; 3] + Sync)) -> (Image, Image, Image) {
+    let mut one = Image::new(w, h);
+    for (i, p) in one.px.chunks_mut(4).enumerate() {
+        let c = picture(i % w, i / w).map(srgb_to_linear);
+        p.copy_from_slice(&[c[0], c[1], c[2], 1.0]);
+    }
+    let run = |output: u32| {
+        let mut e = find_effect("ultra_key").unwrap().instance();
+        e.params.get_mut("key_color").unwrap().value = colour(SCREEN);
+        e.params.get_mut("output").unwrap().value = ParamValue::Choice(output);
+        let mut img = one.clone();
+        let cx = effects::FxCtx {
+            t: Tick::ZERO,
+            px_scale: scale,
+            mask_scale: scale,
+            seconds: 0.0,
+            timecode: "",
+            clip_name: "",
+            project: None,
+            env: None,
+            frame_rate: 24.0,
+            speed: 1.0,
+            working: filmcraft_color::WorkingSpace::Rec709,
+        };
+        effects::apply(&mut img, &e, &cx);
+        img
+    };
+    let (matte, kept) = (run(1), run(2));
+    (one, matte, kept)
+}
+
+#[test]
+fn ultra_key_suppresses_spill_in_wide_soft_edges() {
+    // edges as wide as motion blur and defocus make them, given for a clip 1920 pixels wide: in
+    // linear light, as a lens or a shutter mixes them; the same shot at every size
+    for edge in [30.0f32, 100.0, 200.0] {
+        for (w, scale) in [(1920usize, 1.0f32), (960, 0.5), (3840, 1.0)] {
+            let size = w as f32 / 1920.0;
+            let mixed = |x: usize, _: usize| {
+                let cover = ((x as f32 / size - 600.0) / edge).clamp(0.0, 1.0);
+                [0, 1, 2].map(|k| {
+                    let (s, f) = (srgb_to_linear(SCREEN[k]), srgb_to_linear(SUBJECT[k]));
+                    linear_to_srgb(s + (f - s) * cover)
+                })
+            };
+            let (one, matte, kept) = keyed_alone(w, 16, scale, &mixed);
+            for cover in [0.4f32, 0.5, 0.6] {
+                let x = ((600.0 + edge * cover) * size) as usize;
+                let (was, is) = (one.get(x, 8), kept.get(x, 8));
+                let a = matte_at(&matte, x, 8);
+                assert!((0.3..0.95).contains(&a), "matte {a}");
+                let full = green_after_full_suppression([0, 1, 2].map(|k| linear_to_srgb(was[k])));
+                let share = (green(was) - green(is)) / (green(was) - full);
+                assert!(share > 0.7, "{w} wide, a {edge} px edge, {cover} covered, matte {a}: {share} of the suppression");
+            }
+        }
+    }
+}
+
+#[test]
+fn ultra_key_suppresses_spill_around_small_holes_in_full() {
+    // screen seen through a gap of a few pixels, its rim half covered by the subject
+    for hole in [4usize, 8, 16] {
+        // at every place on the grid the search for removed parts works on
+        for shift in 0..4 {
+            let at = 200 + shift;
+            let gap = |x: usize, y: usize| {
+                let inside = |v: usize, rim: usize| v + rim >= at && v < at + hole + rim;
+                match (inside(x, 0) && inside(y, 0), inside(x, 2) && inside(y, 2)) {
+                    (true, _) => SCREEN,
+                    (_, true) => screen_to_subject(0.6),
+                    _ => SUBJECT,
+                }
+            };
+            let (one, matte, kept) = keyed_alone(1920, 420, 1.0, &gap);
+            let (x, y) = (at - 1, at + hole / 2);
+            let a = matte_at(&matte, x, y);
+            assert!((0.3..0.95).contains(&a), "matte {a}");
+            let was = one.get(x, y);
+            let (is, full) = (green(kept.get(x, y)), green_after_full_suppression([0, 1, 2].map(|k| linear_to_srgb(was[k]))));
+            assert!((is - full).abs() < 0.5, "a hole of {hole} px at {at}: {is} steps of green of {}, {full} with full suppression", green(was));
+        }
     }
 }
 
@@ -177,14 +472,17 @@ fn bright(x: usize, y: usize) -> [f32; 3] {
 }
 
 #[test]
-fn colour_and_luma_keys_leave_values_above_white() {
+fn keys_leave_values_above_white() {
     let one = render(&bright, None);
     for (effect, params) in [
         ("color_key", vec![("color", colour([0.5, 0.3, 0.2])), ("tolerance", fl(40.0)), ("feather", fl(30.0))]),
         ("luma_key", vec![("threshold", fl(80.0)), ("cutoff", fl(20.0))]),
+        // the green key thins part of the ramp and removes none of it: no spill to suppress either
+        ("ultra_key", vec![("key_color", colour(SCREEN))]),
+        ("ultra_key", vec![("key_color", colour(SCREEN)), ("setting", ParamValue::Choice(3)), ("spill", fl(0.0))]),
     ] {
         let pair = render(&bright, Some((effect, &params)));
         let d = worst(&one, &pair, |_, _| true);
-        assert!(d <= 1.0, "{effect}: {d} steps");
+        assert!(d <= 1.0, "{effect} {params:?}: {d} steps");
     }
 }
