@@ -258,6 +258,8 @@ pub(super) struct LinkRetry {
     tick: u64,
     due: Option<f64>,
     wait: f64,
+    /// When `tick` last moved.
+    moved: f64,
     /// The pool's changes and recoveries, as last seen: one starts the wait over.
     seen: u64,
 }
@@ -277,9 +279,13 @@ impl LinkRetry {
         }
         let now = ctx.input(|i| i.time);
         if self.due.is_some_and(|due| now >= due) {
-            (self.tick, self.due) = (self.tick + 1, None);
+            (self.tick, self.due, self.moved) = (self.tick + 1, None, now);
         }
         if self.wanted.swap(false, Ordering::Relaxed) && self.due.is_none() {
+            // a retry that nothing asked to repeat for a minute healed: the next failure starts over
+            if now - self.moved > 60.0 {
+                self.wait = 0.0;
+            }
             // up to minutes: a nest is mixed whole to try one link again
             self.wait = (self.wait * 2.0).clamp(2.0, 300.0);
             self.due = Some(now + self.wait);
@@ -1475,6 +1481,33 @@ mod tests {
             finish_peaks(&mut app, &ctx);
             assert!(shown(&app), "nest {nest}, read anew {read_anew}");
         }
+    }
+
+    /// The wait grown over a long failure is not the wait for the next one.
+    #[test]
+    fn a_failure_long_after_a_healed_link_is_tried_again_soon() {
+        let ctx = egui::Context::default();
+        let mut retry = super::LinkRetry::default();
+        let pump = |retry: &mut super::LinkRetry, time: f64| {
+            let mut out = ctx.run_ui(egui::RawInput { time: Some(time), ..Default::default() }, |_| {});
+            out.textures_delta.clear();
+            retry.pump(&ctx, 0);
+        };
+        let mut time = 1.0;
+        // failing for long: each retry asks for the next
+        for _ in 0..12 {
+            retry.want();
+            pump(&mut retry, time);
+            time += 301.0;
+            pump(&mut retry, time);
+        }
+        // healed, and one short failure an hour later
+        time += 3600.0;
+        let before = retry.tick();
+        retry.want();
+        pump(&mut retry, time);
+        pump(&mut retry, time + 3.0);
+        assert!(retry.tick() > before, "tried again after seconds");
     }
 
     /// A link that goes on failing costs one read a job, and from the second try on the rest of the nest's sound shows.
