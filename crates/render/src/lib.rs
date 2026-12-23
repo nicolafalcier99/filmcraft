@@ -93,11 +93,17 @@ pub struct RenderOptions {
     /// Return the image in the sequence's working space (HDR exports, scopes) instead of
     /// converting it for an SDR monitor. Only matters for HDR / wide-gamut sequences.
     pub working_output: bool,
+    /// Read the subsampled chroma of video clips as the GPU compositor's shader does, bilinearly
+    /// ([`VideoFrame::with_full_chroma`]), instead of taking the nearest sample. For what the CPU
+    /// draws among pictures the shader reads: a layer of a GPU plan ([`plan`]) and a whole frame
+    /// between planned ones, those of render previews, Export Frame and Craft Link too
+    /// ([`plan::render_whole_frame`]), nested sequences included. A track read as a matte or a map takes the nearest sample in either.
+    pub smooth_chroma: bool,
 }
 
 impl Default for RenderOptions {
     fn default() -> Self {
-        Self { scale: 1.0, effects: true, depth: 0, captions: false, working_output: false }
+        Self { scale: 1.0, effects: true, depth: 0, captions: false, working_output: false, smooth_chroma: false }
     }
 }
 
@@ -385,9 +391,23 @@ fn adjustment_layer(project: &Project, seq: &Sequence, item: &TrackItem, t: Tick
         frame_rate: seq.settings.frame_rate.as_f64(),
         speed: item.effect_speed(),
         working: seq.settings.color.working,
+        after_key: false,
+        reach: Default::default(),
     };
+    // Where the layer shows: inside its opacity masks (in sequence pixels) and its frame, which Motion moves and
+    // scales. Elsewhere the original stays.
+    let mut shown = Image::filled(w, h, [1.0; 4]);
+    mask::apply_opacity_masks(&mut shown, item, mt, opts.scale);
+    if let Some(region) = adjustment_region(seq, item, project, t, opts, w, h) {
+        let cov: Vec<f32> = region.px.as_chunks::<4>().0.iter().map(|p| p[3]).collect();
+        mask::scale_by(&mut shown, &cov);
+    }
+    let mut cov: Vec<f32> = shown.px.as_chunks::<4>().0.iter().map(|p| p[3]).collect();
+    drop(shown);
     let ss = &seq.settings;
     for e in item.effects.iter().filter(|e| e.def().is_some_and(|d| !d.intrinsic)) {
+        let reach = effects::Reach { layer: Some((&cov, below)), masks: None };
+        let cx = effects::FxCtx { after_key: after_key(project, seq, item, e, t, opts.depth), reach, ..cx };
         // no `env` here: a burn-in's Feet + Frames / Frames format comes as the sequence time in
         // the `timecode` string
         match vfx::film_time_format(e) {
@@ -399,15 +419,8 @@ fn adjustment_layer(project: &Project, seq: &Sequence, item: &TrackItem, t: Tick
         }
     }
     let (op, bl) = opacity_blend(item, mt);
-    // Adjustment layer opacity (and opacity masks, in sequence pixels) weigh adjusted against original.
-    let mut weight = Image::filled(w, h, [op; 4]);
-    mask::apply_opacity_masks(&mut weight, item, mt, opts.scale);
-    // Motion moves / scales the adjustment layer's frame: it only applies inside it.
-    if let Some(region) = adjustment_region(seq, item, project, t, opts, w, h) {
-        let cov: Vec<f32> = region.px.as_chunks::<4>().0.iter().map(|p| p[3]).collect();
-        mask::scale_by(&mut weight, &cov);
-    }
-    let cov: Vec<f32> = weight.px.as_chunks::<4>().0.iter().map(|p| p[3]).collect();
+    // The layer's opacity weighs adjusted against original too.
+    cov.iter_mut().for_each(|c| *c *= op);
     if bl == Blend::Normal {
         // The adjusted picture replaces the original instead of being drawn over it: what
         // Transform or Basic 3D leave empty shows nothing of the untransformed picture (#1524).
@@ -605,6 +618,62 @@ pub(crate) fn standard_effects(item: &TrackItem) -> impl Iterator<Item = &filmcr
     item.effects.iter().filter(|e| e.def().is_some_and(|d| !d.intrinsic) && !filmcraft_project::graphic::is_layer(e))
 }
 
+/// Whether `e` is a key that is on: it removes part of a picture and leaves the rest as it was, except
+/// where Ultra Key suppresses spill or its Color Correction is off the defaults.
+pub(crate) fn is_keyer(e: &filmcraft_project::EffectInstance) -> bool {
+    e.enabled && matches!(e.effect.as_str(), "color_key" | "luma_key" | "ultra_key")
+}
+
+/// Whether a key can have removed part of what `e`, an effect of `item` in `seq`, gets at `t`
+/// ([`effects::FxCtx::after_key`]): one before it on the item, one in the nested sequence the item shows, or for an
+/// adjustment layer one on the tracks below. Track Matte Key counts as a key here. Answered for Ultra Key only, as
+/// nothing else asks.
+pub(crate) fn after_key(project: &Project, seq: &Sequence, item: &TrackItem, e: &filmcraft_project::EffectInstance, t: Tick, depth: u32) -> bool {
+    if e.effect != "ultra_key" {
+        return false;
+    }
+    let adjusts = is_adjustment(project, item);
+    standard_effects(item).take_while(|other| !std::ptr::eq(*other, e)).any(|other| removes(seq, other, adjusts))
+        || nest_removes(project, item, t, depth)
+        || adjusts && {
+            let below = seq.video_tracks.iter().take_while(|tr| !tr.items.iter().any(|i| std::ptr::eq(i, item)));
+            below.filter(|tr| tr.enabled).any(|tr| track_removes(project, seq, tr, t, depth))
+        }
+}
+
+/// Whether `e`, on a clip of `seq` or on an adjustment layer (`adjusts`), is on and removes part of the picture: a key,
+/// or a Track Matte Key with a matte, which an adjustment layer does not read.
+fn removes(seq: &Sequence, e: &filmcraft_project::EffectInstance, adjusts: bool) -> bool {
+    let has_matte = || (1..=seq.video_tracks.len()).contains(&(vfx::chv(e, "matte") as usize));
+    is_keyer(e) || !adjusts && e.enabled && e.effect == "track_matte" && has_matte()
+}
+
+/// Whether something that is visible on track `tr` of `seq` at `t` had part of its picture removed ([`removes`]).
+fn track_removes(project: &Project, seq: &Sequence, tr: &filmcraft_project::Track, t: Tick, depth: u32) -> bool {
+    let item_removes = |i: &TrackItem| {
+        let adjusts = is_adjustment(project, i);
+        i.enabled
+            && opacity_blend(i, i.effect_time_at(t)).0 > 0.0
+            && (standard_effects(i).any(|e| removes(seq, e, adjusts)) || nest_removes(project, i, t, depth))
+    };
+    match tr.transitions.iter().find(|x| x.range().contains(t)) {
+        Some(x) => [x.from, x.to].into_iter().flatten().filter_map(|id| tr.item(id)).any(item_removes),
+        None => tr.item_at(t).is_some_and(item_removes),
+    }
+}
+
+/// Whether `item` shows a nested sequence in which a key is at work at `t`, a time of the sequence `item` is in, `depth`
+/// sequences deep: on the tracks [`base_layer`] draws.
+fn nest_removes(project: &Project, item: &TrackItem, t: Tick, depth: u32) -> bool {
+    let Some(nested) = project.sequence(item.item).filter(|_| depth < MAX_NEST_DEPTH) else { return false };
+    let t = item.source_time_at(t);
+    let removes = |tr: &filmcraft_project::Track| track_removes(project, nested, tr, t, depth + 1);
+    match item.multicam_angle(nested) {
+        Some(angle) => nested.angle_video_track_index(angle).and_then(|i| nested.video_tracks.get(i)).is_some_and(removes),
+        None => nested.video_tracks.iter().filter(|tr| tr.enabled).any(removes),
+    }
+}
+
 /// Whether a placement matrix leaves the layer exactly where it is.
 fn identity_placement(m: &Affine) -> bool {
     (m.a - 1.0).abs() < 1e-9 && (m.d - 1.0).abs() < 1e-9 && m.b == 0.0 && m.c == 0.0 && m.e.abs() < 1e-9 && m.f.abs() < 1e-9
@@ -685,6 +754,12 @@ pub(crate) fn item_layer_ex(
             let cs = colorman::source_space(project, item.item, &frame);
             if !colorman::needs_management(&seq.settings.color, cs, &frame) {
                 let (op, bl) = opacity_blend(item, mt);
+                if let Some(full) = opts.smooth_chroma.then(|| frame.with_full_chroma()).flatten() {
+                    let full = Arc::new(full);
+                    let layer = plain_layer(&full, n, op, bl);
+                    pool::recycle(full);
+                    return Some(layer);
+                }
                 return Some(plain_layer(&frame, n, op, bl));
             }
         }
@@ -692,7 +767,7 @@ pub(crate) fn item_layer_ex(
         fetched = Some((src, frame, n));
     }
     let mut layer = match fetched {
-        Some((src, frame, n)) => media_image(project, seq, item, t, MediaFrame { src: &src, frame: &frame, n }, want),
+        Some((src, frame, n)) => media_image(project, seq, item, t, MediaFrame { src: &src, frame: &frame, n, want }, opts),
         None => base_layer(project, seq, item, t, opts, sources, want)?,
     };
     let px_scale = layer.w as f32 / src_size.0.max(1) as f32;
@@ -717,6 +792,8 @@ pub(crate) fn item_layer_ex(
             frame_rate: seq.settings.frame_rate.as_f64(),
             speed: item.effect_speed(),
             working: seq.settings.color.working,
+            after_key: after_key(project, seq, item, e, t, opts.depth),
+            reach: Default::default(),
         };
         mask::apply_effect(img, e, &cx);
     };
@@ -805,23 +882,33 @@ pub(crate) fn video_source_time(item: &TrackItem, t: Tick, media_rate: filmcraft
     media_rate.tick_of(media_rate.frame_at(ft)).clamp(item.source_in.min(ft), ft)
 }
 
-/// A decoded media frame with the source it came from and its decode index.
+/// A decoded media frame with the source it came from, its decode index and the share of the source's
+/// size it was asked for at.
 #[derive(Clone, Copy)]
 struct MediaFrame<'a> {
     src: &'a SharedSource,
     frame: &'a VideoFrame,
     n: usize,
+    want: f32,
 }
 
 /// The linear image of a media clip's `frame`, colour managed, and blended (or, with Optical Flow,
 /// motion interpolated) with the next frame when the clip's speed asks for it.
-fn media_image(project: &Project, seq: &Sequence, item: &TrackItem, t: Tick, mf: MediaFrame<'_>, want: f32) -> Image {
-    let MediaFrame { src, frame, n } = mf;
-    let img = colorman::decode(project, item.item, frame, n, &seq.settings.color);
+fn media_image(project: &Project, seq: &Sequence, item: &TrackItem, t: Tick, mf: MediaFrame<'_>, opts: RenderOptions) -> Image {
+    let MediaFrame { src, frame, n, want } = mf;
+    let decode = |f: &VideoFrame| {
+        let Some(full) = opts.smooth_chroma.then(|| f.with_full_chroma()).flatten() else {
+            return colorman::decode(project, item.item, f, n, &seq.settings.color);
+        };
+        let img = colorman::decode(project, item.item, &full, n, &seq.settings.color);
+        pool::recycle(Arc::new(full));
+        img
+    };
+    let img = decode(frame);
     match media_interpolation(item, t, src, seq.settings.frame_rate) {
         Some((next_time, wgt)) => match src.video_frame(FrameRequest { time: next_time, scale: want }) {
             Ok(f2) if f2.width == frame.width && f2.height == frame.height => {
-                let b = colorman::decode(project, item.item, &f2, n, &seq.settings.color);
+                let b = decode(&f2);
                 if item.time_interpolation == filmcraft_project::TimeInterpolation::OpticalFlow { flow::interpolate(&img, &b, wgt) } else { img.lerp(&b, wgt) }
             }
             _ => img,
@@ -849,10 +936,17 @@ pub(crate) fn base_layer(
     Some(match &pi.kind {
         ItemKind::Media(_) | ItemKind::Subclip { .. } => {
             let (src, frame, n) = media_frame(item, t, sources, want, src_size)?;
-            media_image(project, seq, item, t, MediaFrame { src: &src, frame: &frame, n }, want)
+            media_image(project, seq, item, t, MediaFrame { src: &src, frame: &frame, n, want }, opts)
         }
         ItemKind::Sequence(nested) => {
-            let sub = RenderOptions { scale: want, effects: opts.effects, depth: opts.depth + 1, captions: false, working_output: true };
+            let sub = RenderOptions {
+                scale: want,
+                effects: opts.effects,
+                depth: opts.depth + 1,
+                captions: false,
+                working_output: true,
+                smooth_chroma: opts.smooth_chroma,
+            };
             match item.multicam_angle(nested) {
                 // a multi-camera clip shows its angle's track only (nothing for an audio-only angle)
                 Some(angle) => match nested.angle_video_track_index(angle) {
@@ -1001,6 +1095,8 @@ mod clip_sound_tests;
 #[path = "mixer_tests.rs"]
 mod mixer_tests;
 
+#[cfg(test)]
+mod keying_tests;
 #[cfg(test)]
 mod nest_tests;
 

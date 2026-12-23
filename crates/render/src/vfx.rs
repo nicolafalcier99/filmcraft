@@ -144,13 +144,15 @@ impl FxEnv for ItemEnv<'_> {
             frame_rate: self.seq.settings.frame_rate.as_f64(),
             speed: self.item.effect_speed(),
             working: self.seq.settings.color.working,
+            after_key: false,
+            reach: Default::default(),
         };
         for e in &self.item.effects {
             if std::ptr::eq(e, upto) {
                 break;
             }
             if e.def().is_some_and(|d| !d.intrinsic) && !filmcraft_project::graphic::is_layer(e) && !is_temporal(&e.effect) {
-                crate::mask::apply_effect(&mut img, e, &cx);
+                crate::mask::apply_effect(&mut img, e, &FxCtx { after_key: crate::after_key(self.project, self.seq, self.item, e, t2, self.opts.depth), ..cx });
             }
         }
         Some(img)
@@ -163,7 +165,7 @@ impl FxEnv for ItemEnv<'_> {
         if index >= self.seq.video_tracks.len() {
             return None;
         }
-        let o = RenderOptions { captions: false, working_output: true, depth: self.opts.depth + 1, ..self.opts };
+        let o = RenderOptions { captions: false, working_output: true, depth: self.opts.depth + 1, smooth_chroma: false, ..self.opts };
         Some(crate::render_seq_tracks(self.project, self.seq, self.t, o, self.sources, Some(index)))
     }
     fn layer_to_output(&self) -> Affine {

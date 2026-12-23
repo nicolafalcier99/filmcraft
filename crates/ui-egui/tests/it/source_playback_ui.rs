@@ -240,7 +240,7 @@ fn j_and_l_shuttle_the_source_both_ways_and_double_the_speed() {
     h.step();
     h.step();
     assert!(h.state().session.state.source_playhead < at, "J plays the Source backward");
-    assert!(!h.state().source_playback.clock.audio_clock, "shuttle speeds play without sound");
+    assert!(!h.state().source_playback.clock.audio_clock, "with no audio output the wall clock drives");
     assert_eq!(menus::invoke(h.state_mut(), &ctx, "playback.reverse", json!({})).unwrap()["speed"], -2.0);
     for _ in 0..8 {
         h.step();
@@ -408,4 +408,88 @@ fn the_source_volume_turns_down_every_source_clip_and_nothing_else() {
     });
     assert!(heard, "the Program monitor keeps its own level");
     assert_eq!(h.state().session.project.to_json(), before);
+}
+
+/// A 4 s stereo sound that rises steadily from silence, so what is heard tells where in the file it comes from, which way
+/// the file is read and how fast.
+fn ramp_session() -> (Session, ItemId) {
+    let mut session = Session::default();
+    session.execute("file.newSequence", json!({"width":16,"height":16})).unwrap();
+    let frames: Vec<f32> = (0..192_000).flat_map(|i| [0.8 * i as f32 / 192_000.0; 2]).collect();
+    let bytes: Arc<[u8]> = filmcraft_engine::previews::write_wav_f32(&frames, 48_000).into();
+    let item = filmcraft_engine::commands::import_bytes(&mut session, "/ramp.wav", bytes, None).unwrap();
+    (session, item)
+}
+
+/// Twenty blocks of what the output is given, the left channel only, at the pace a device takes them.
+fn take(fill: &Arc<Mutex<Option<Fill>>>) -> Vec<f32> {
+    let mut heard = Vec::new();
+    for _ in 0..20 {
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        let mut block = vec![0.0; 2048];
+        (fill.lock().unwrap().as_mut().expect("the output is open"))(&mut block, 2);
+        heard.extend(block.iter().step_by(2));
+    }
+    heard
+}
+
+/// J and L in the Source monitor sound as they do in the Program monitor: both ways from 0.5x to 4x, and nothing at the
+/// speeds the Program monitor is silent at. A speed change while playing changes the sound.
+fn hear_every_speed(mut session: Session, item: ItemId) {
+    session.execute("source.open", json!({"item":item.0})).unwrap();
+    let fill: Arc<Mutex<Option<Fill>>> = Arc::new(Mutex::new(None));
+    let mut app = FilmcraftApp::new(session, &egui::Context::default());
+    app.audio = Some(Box::new(Out { frames: Arc::new(AtomicU64::new(0)), fill: fill.clone(), stalled: false }));
+    // the ramp's rise over the frames taken at normal speed
+    let normal = 0.8 * 20_480.0 / 192_000.0;
+    for speed in [1.0, 2.0, 4.0, 0.5, -1.0, -2.0, -4.0, -0.5_f64] {
+        app.session.execute("source.setPlayhead", json!({"seconds":2})).unwrap();
+        app.shuttle_source(speed).unwrap();
+        assert!(app.source_playback.clock.audio_clock, "{speed}x: the sound drives the clock");
+        let heard = take(&fill);
+        assert!((heard[0] - 0.4).abs() < 0.03, "{speed}x starts at the playhead: {}", heard[0]);
+        let rise = f64::from(heard[heard.len() - 1] - heard[0]) / normal;
+        assert!((rise / speed - 1.0).abs() < 0.3, "{speed}x: heard moving at {rise}x");
+    }
+    for speed in [0.25, -0.25, 8.0, -8.0] {
+        app.shuttle_source(speed).unwrap();
+        assert!(app.source_playback.clock.playing);
+        assert!(!app.source_playback.clock.audio_clock, "{speed}x is silent, as in the Program monitor");
+        assert!(fill.lock().unwrap().is_none(), "{speed}x: the sound of the last speed is gone");
+    }
+    app.stop_source();
+}
+
+#[test]
+fn a_source_clip_is_heard_at_shuttle_speeds_and_backward() {
+    let (session, item) = ramp_session();
+    hear_every_speed(session, item);
+}
+
+#[test]
+fn a_sequence_in_the_source_monitor_is_heard_at_shuttle_speeds_and_backward() {
+    let (mut session, item) = ramp_session();
+    session.execute("timeline.place", json!({"item":item.0,"audioTrack":"A1","seconds":0.0})).unwrap();
+    let sequence = session.state.active_sequence.unwrap();
+    hear_every_speed(session, sequence);
+}
+
+/// Backward through a subclip ends in silence at its first frame: the parent's sound before it is not part of it.
+#[test]
+fn a_subclip_played_backward_is_silent_before_its_start() {
+    let (mut session, item) = ramp_session();
+    let second = filmcraft_time::TICKS_PER_SECOND;
+    let sub = session.execute("clip.makeSubclip", json!({"item":item.0,"start":2 * second,"end":3 * second})).unwrap()["item"].as_u64().unwrap();
+    session.execute("source.open", json!({"item":sub})).unwrap();
+    let fill: Arc<Mutex<Option<Fill>>> = Arc::new(Mutex::new(None));
+    let mut app = FilmcraftApp::new(session, &egui::Context::default());
+    app.audio = Some(Box::new(Out { frames: Arc::new(AtomicU64::new(0)), fill: fill.clone(), stalled: false }));
+    let view = source_view(&app.session, ItemId(sub)).unwrap();
+    // 0.2 s after the start: the first 9600 frames are the subclip's, the rest lies before it
+    app.session.execute("source.setPlayhead", json!({"time": view.start.0 + second / 5})).unwrap();
+    app.shuttle_source(-1.0).unwrap();
+    let heard = take(&fill);
+    assert!(heard[0] > 0.3, "the subclip is heard: {}", heard[0]);
+    assert!(heard[12_000..].iter().all(|x| *x == 0.0), "nothing from before the subclip");
+    app.stop_source();
 }

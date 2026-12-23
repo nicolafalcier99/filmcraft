@@ -21,7 +21,7 @@ use crate::state::Tool;
 
 mod audio_units;
 mod mouse_keys;
-pub(crate) use audio_units::key_grid;
+pub(crate) use audio_units::{grid as audio_grid, key_grid};
 mod clips;
 mod drops;
 mod edits;

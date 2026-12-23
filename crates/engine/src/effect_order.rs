@@ -125,42 +125,81 @@ pub fn moved_places(from: &[EffectInstance], to: &[EffectInstance]) -> Option<Ve
         .collect()
 }
 
+/// Where each effect of `from` is in `to`, when `to` holds them in another order ([`moved_places`]), or has effects
+/// added or taken away at one place; an effect taken away has none. `None` for any other change.
+pub fn places_between(from: &[EffectInstance], to: &[EffectInstance]) -> Option<Vec<Option<usize>>> {
+    if from.len() == to.len() {
+        return Some(moved_places(from, to)?.into_iter().map(Some).collect());
+    }
+    let (short, long) = if from.len() < to.len() { (from, to) } else { (to, from) };
+    let n = long.len() - short.len();
+    // a preset also sets the fixed effects, which stay the clip's own
+    let same = |a: &EffectInstance, b: &EffectInstance| a == b || a.effect == b.effect && a.def().is_some_and(|d| d.intrinsic);
+    let at = short.iter().zip(long).take_while(|(a, b)| same(a, b)).count();
+    if !short.iter().zip(long.iter().skip(n)).skip(at).all(|(a, b)| same(a, b)) {
+        return None;
+    }
+    let place = |i: usize| match i {
+        _ if i < at => Some(i),
+        _ if from.len() < to.len() => Some(i + n),
+        _ => i.checked_sub(n).filter(|to| *to >= at),
+    };
+    Some((0..from.len()).map(place).collect())
+}
+
 /// The effects of `clip` of sequence `seq` in `before` and in `after`, and where each of the first went
-/// ([`moved_places`]); `None` unless only their order differs.
-pub fn reorder_between<'a, 'b>(
+/// ([`places_between`]); `None` when they are the same or that does not tell.
+pub fn effects_between<'a, 'b>(
     before: &'a Project,
     after: &'b Project,
     seq: ItemId,
     clip: ClipId,
-) -> Option<(&'a [EffectInstance], &'b [EffectInstance], Vec<usize>)> {
+) -> Option<(&'a [EffectInstance], &'b [EffectInstance], Vec<Option<usize>>)> {
     let from = &before.sequence(seq)?.find_item(clip)?.1.effects;
     let to = &after.sequence(seq)?.find_item(clip)?.1.effects;
-    Some((from, to, moved_places(from, to)?))
+    Some((from, to, places_between(from, to)?))
 }
 
-/// After a history step left `before`: the selected effect, the selected mask and the running mask tracks name their
-/// effect by its place, so they go with it where the step only changed the order of a clip's effects.
+/// The `before` of a command that adds effects to `clips`: the standard effect they go in front of, by its index in the
+/// clip's effects. `None` where it is not given: they go to the end.
+pub(crate) fn before_param(s: &Session, p: &Value, cmd: &str, clips: &[ClipId]) -> Result<Option<usize>> {
+    if p.get("before").is_none_or(Value::is_null) {
+        return Ok(None);
+    }
+    let before = u64_p(p, "before").and_then(|i| usize::try_from(i).ok()).ok_or_else(|| bad(cmd, "`before` is the index of an effect"))?;
+    let [clip] = clips else { return Err(bad(cmd, "`before` names an effect of one clip: give one clip")) };
+    let effects = &s.active_sequence().ok_or(EngineError::NoSequence)?.find_item(*clip).ok_or_else(|| bad(cmd, "no such clip"))?.1.effects;
+    match effects.get(before) {
+        Some(e) if movable(e) => Ok(Some(before)),
+        Some(_) => Err(bad(cmd, "fixed effects and graphic layers keep their places; name one of the clip's other effects")),
+        None => Err(bad(cmd, format!("clip {} has no effect at index {before} (it has {})", clip.0, effects.len()))),
+    }
+}
+
+/// After a history step, or effects added between others, left `before`: the selected effect, the selected mask and the
+/// running mask tracks name their effect by its place, so they go with it where that place changed
+/// ([`places_between`]), and the selections go where their effect did.
 pub(crate) fn follow_history(s: &mut Session, before: &Project) {
     for job in &mut s.mask_jobs {
         if job.epoch == s.document_epoch
-            && let Some((_, _, places)) = reorder_between(before, &s.project, job.seq, job.target.clip)
-            && let Some(place) = places.get(job.target.effect)
+            && let Some((_, _, places)) = effects_between(before, &s.project, job.seq, job.target.clip)
+            && let Some(Some(place)) = places.get(job.target.effect)
         {
             job.target.effect = *place;
         }
     }
     let Some(seq) = s.state.active_sequence else { return };
-    if let Some(mask) = &mut s.state.selected_mask
-        && let Some((_, _, places)) = reorder_between(before, &s.project, seq, mask.clip)
+    if let Some(mask) = s.state.selected_mask
+        && let Some((_, _, places)) = effects_between(before, &s.project, seq, mask.clip)
         && let Some(place) = places.get(mask.effect)
     {
-        mask.effect = *place;
+        s.state.selected_mask = place.map(|effect| crate::masks::MaskSel { effect, ..mask });
     }
     let selected = s.state.selected_effect.as_ref().and_then(|sel| {
-        let (from, to, places) = reorder_between(before, &s.project, seq, sel.clip)?;
-        EffectSel::of(sel.clip, to, *places.get(sel.index(from)?)?)
+        let (from, to, places) = effects_between(before, &s.project, seq, sel.clip)?;
+        Some(places.get(sel.index(from)?)?.and_then(|place| EffectSel::of(sel.clip, to, place)))
     });
-    if selected.is_some() {
+    if let Some(selected) = selected {
         s.state.selected_effect = selected;
     }
 }

@@ -480,6 +480,14 @@ impl TimelinePrefs {
     pub fn audio_transition_duration(&self, rate: FrameRate) -> Tick {
         duration_in(self.audio_transition_duration, &self.audio_transition_unit, rate)
     }
+    /// [`Self::audio_transition_duration`] for sound timed between frames: a length in seconds is taken to the sample
+    /// of `samples`, one in frames stays whole frames of `rate`.
+    pub fn audio_transition_duration_between(&self, rate: FrameRate, samples: FrameRate) -> Tick {
+        if self.audio_transition_unit == "frames" {
+            return self.audio_transition_duration(rate);
+        }
+        samples.snap_nearest(Tick::from_seconds_f64(self.audio_transition_duration.max(0.0))).max(samples.frame_duration())
+    }
 }
 
 /// Settings ▸ Plugins.

@@ -40,6 +40,40 @@ pub struct FxCtx<'a> {
     /// The sequence's working colour space: Color Grading grades HDR (PQ / HLG) working spaces in their
     /// own signal, normalised to HDR White ([`filmcraft_color::GradeSpace`]).
     pub working: filmcraft_color::WorkingSpace,
+    /// A key can have removed part of the picture the effect gets, so that what is transparent there may be
+    /// screen. Only worked out for Ultra Key.
+    pub after_key: bool,
+    /// Where the picture takes what the effect makes, and where it keeps what was there before.
+    pub reach: Reach<'a>,
+}
+
+/// The share of an effect's result that the picture takes at each pixel: all of it by default.
+#[derive(Clone, Copy, Default)]
+pub struct Reach<'a> {
+    /// Coverage of the effect's own masks.
+    pub masks: Option<&'a [f32]>,
+    /// Coverage of the adjustment layer that carries the effect (its frame and its opacity masks), and the picture
+    /// below the layer.
+    pub layer: Option<(&'a [f32], &'a Image)>,
+}
+
+impl Reach<'_> {
+    /// The share at pixel `i` of the working image.
+    #[inline]
+    pub(crate) fn at(&self, i: usize) -> f32 {
+        let of = |plane: Option<&[f32]>| plane.and_then(|p| p.get(i)).map_or(1.0, |v| *v);
+        of(self.masks) * of(self.layer.map(|l| l.0))
+    }
+
+    /// How far pixel `i`, which the effect gets transparent, is so in the picture too: all of it, but what an
+    /// effect before it on the adjustment layer took away comes back where the layer does not cover.
+    #[inline]
+    pub(crate) fn transparent(&self, i: usize) -> f32 {
+        match self.layer {
+            Some((cov, below)) if below.px.get(i * 4 + 3).is_some_and(|a| *a > 1e-6) => cov.get(i).map_or(1.0, |v| *v),
+            _ => 1.0,
+        }
+    }
 }
 
 pub(crate) fn f(e: &EffectInstance, id: &str, cx: &FxCtx) -> f32 {
@@ -358,7 +392,7 @@ pub fn apply(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
                 }
             });
         }
-        "ultra_key" | "color_key" => key(img, e, cx),
+        "color_key" => color_key(img, e, cx),
         "luma_key" => {
             let th = f(e, "threshold", cx) / 100.0;
             let cut = f(e, "cutoff", cx) / 100.0;
@@ -639,23 +673,12 @@ pub(crate) fn crop_px(img: &mut Image, x0: f32, x1: f32, y0: f32, y1: f32, fe: f
     });
 }
 
-pub(crate) fn key(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
-    let ultra = e.effect == "ultra_key";
-    let kc = if ultra { color(e, "key_color", cx) } else { color(e, "color", cx) };
+/// Color Key: scales each premultiplied pixel by how far its colour is from the key, so what
+/// stays keeps its value, values above white included.
+fn color_key(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
+    let kc = color(e, "color", cx);
     let kycc = filmcraft_color::rgb_to_ycbcr(kc[0], kc[1], kc[2], filmcraft_color::Matrix::Bt709);
-    let (tol, soft, spill, output) = if ultra {
-        let tol = 0.05 + f(e, "tolerance", cx) / 100.0 * 0.25 + f(e, "transparency", cx) / 100.0 * 0.05;
-        (tol, 0.05 + f(e, "soften", cx) / 100.0 * 0.2 + f(e, "pedestal", cx) / 100.0 * 0.05, f(e, "spill", cx) / 100.0, choice(e, "output"))
-    } else {
-        (f(e, "tolerance", cx) / 255.0 * 0.6 + 0.01, f(e, "feather", cx) / 50.0 * 0.2 + 0.01, 0.0, 0)
-    };
-    let dom = if kc[1] >= kc[0] && kc[1] >= kc[2] {
-        1
-    } else if kc[2] >= kc[0] {
-        2
-    } else {
-        0
-    };
+    let (tol, soft) = (f(e, "tolerance", cx) / 255.0 * 0.6 + 0.01, f(e, "feather", cx) / 50.0 * 0.2 + 0.01);
     img.px.par_chunks_mut(4).for_each(|p| {
         if p[3] <= 0.0 {
             return;
@@ -664,25 +687,8 @@ pub(crate) fn key(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
         let ycc = filmcraft_color::rgb_to_ycbcr(c[0], c[1], c[2], filmcraft_color::Matrix::Bt709);
         let d = ((ycc[1] - kycc[1]).powi(2) + (ycc[2] - kycc[2]).powi(2)).sqrt() + (ycc[0] - kycc[0]).abs() * 0.15;
         let alpha = ((d - tol) / soft).clamp(0.0, 1.0);
-        let mut o = c;
-        if spill > 0.0 {
-            let others = (o[(dom + 1) % 3] + o[(dom + 2) % 3]) / 2.0;
-            if o[dom] > others {
-                o[dom] -= (o[dom] - others) * spill;
-            }
-        }
-        let a = p[3] * alpha;
-        let lo = dec(o);
-        match output {
-            1 => {
-                p.copy_from_slice(&[alpha * p[3], alpha * p[3], alpha * p[3], p[3]]);
-            }
-            _ => {
-                p[0] = lo[0] * a;
-                p[1] = lo[1] * a;
-                p[2] = lo[2] * a;
-                p[3] = a;
-            }
+        for v in p.iter_mut() {
+            *v *= alpha;
         }
     });
 }
@@ -1050,6 +1056,8 @@ mod tests {
             frame_rate: 24.0,
             speed: 1.0,
             working: filmcraft_color::WorkingSpace::Rec709,
+            after_key: false,
+            reach: Default::default(),
         }
     }
 
@@ -1920,6 +1928,8 @@ mod lumetri_cpu_parity_tests {
             frame_rate: 24.0,
             speed: 1.0,
             working: filmcraft_color::WorkingSpace::Rec709,
+            after_key: false,
+            reach: Default::default(),
         };
 
         for (name, params) in cases {
@@ -1962,6 +1972,8 @@ mod lumetri_cpu_parity_tests {
             frame_rate: 24.0,
             speed: 1.0,
             working: filmcraft_color::WorkingSpace::Rec709,
+            after_key: false,
+            reach: Default::default(),
         };
         let render = |roundness: f64| {
             let e = effect(&[

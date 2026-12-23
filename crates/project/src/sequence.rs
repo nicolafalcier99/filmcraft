@@ -216,6 +216,10 @@ impl SplitMarks {
 }
 
 impl Sequence {
+    /// The grid of the sequence's audio samples, on which sound can be edited between frames.
+    pub fn sample_grid(&self) -> Option<FrameRate> {
+        (self.settings.sample_rate > 0).then(|| FrameRate::new(i64::from(self.settings.sample_rate), 1))
+    }
     pub fn duration(&self) -> Tick {
         let media = self.video_tracks.iter().chain(&self.audio_tracks).map(Track::end).max().unwrap_or(Tick::ZERO);
         media.max(self.caption_tracks.iter().map(CaptionTrack::end).max().unwrap_or(Tick::ZERO))

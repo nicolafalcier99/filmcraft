@@ -176,8 +176,8 @@ fn has_clip_or_caption_selection(s: &Session) -> std::result::Result<(), String>
         gap_closable(s)
     }
 }
-/// When only a gap is selected (Clear and Ripple Delete then close it), why it won't close: a
-/// sync-locked track with a clip in the way greys the commands out instead of failing silently (#2960).
+/// When only a gap is selected (Clear and Ripple Delete then close it), why it won't close:
+/// clips that would land on each other grey the commands out instead of failing silently (#2960).
 fn gap_closable(s: &Session) -> std::result::Result<(), String> {
     let (Some(g), true, true) = (s.state.gap_selection, s.state.selection.is_empty(), s.state.caption_selection.is_empty()) else {
         return Ok(());
@@ -3705,7 +3705,7 @@ fn build() -> Vec<CommandSpec> {
             "Apply Audio Transition",
             ["Sequence"],
             Some("Cmd+Shift+D"),
-            r#"{"clip":id?,"effect":"constant_power|Constant Power|…"?,"frames":i64?,"edge":"in"|"out"?,"align":"center"|"start"|"end"?,"params":{param:value}?,"reverse":bool?}"#,
+            r#"{"clip":id?,"effect":"constant_power|Constant Power|…"?,"frames":i64?,"edge":"in"|"out"?,"align":"center"|"start"|"end"?,"params":{param:value}?,"reverse":bool?,"duration":ticks?,"betweenFrames":bool?}"#,
             has_seq,
             |s, p| apply_transition(s, p, TrackKind::Audio)
         ),
@@ -3714,7 +3714,7 @@ fn build() -> Vec<CommandSpec> {
             "Edit Transition Settings",
             [],
             None,
-            r#"{"transition":id,"effect":"transition id or name"?,"params":{param:value}?,"reverse":bool?,"reset":bool?,"duration":ticks?|"frames":n?,"align":"center"|"start"|"end"?|"start":ticks?,"merge":bool?,"begin":bool?}"#,
+            r#"{"transition":id,"effect":"transition id or name"?,"params":{param:value}?,"reverse":bool?,"reset":bool?,"duration":ticks?|"frames":n?,"align":"center"|"start"|"end"?|"start":ticks?,"betweenFrames":bool?,"merge":bool?,"begin":bool?}"#,
             has_seq,
             set_transition
         ),
@@ -4236,12 +4236,12 @@ fn build() -> Vec<CommandSpec> {
             if matches!(source.kind, ItemKind::Script(_)) {
                 return Err(bad("source.open", "Scripts open in the Lined Script panel"));
             }
-            if p.get("ifDifferent").and_then(Value::as_bool) == Some(true) && s.state.source_item == Some(id) {
-                return Ok(Value::Null);
+            // the clip shown already keeps its playhead; it is opened all the same, so the Source monitor gets the keys
+            if p.get("ifDifferent").and_then(Value::as_bool) != Some(true) || s.state.source_item != Some(id) {
+                s.state.source_item = Some(id);
+                // a subclip opens at its In point
+                s.state.source_playhead = crate::clip_ops::source_view(s, id).map(|v| v.start).unwrap_or_default();
             }
-            s.state.source_item = Some(id);
-            // a subclip opens at its In point
-            s.state.source_playhead = crate::clip_ops::source_view(s, id).map(|v| v.start).unwrap_or_default();
             let event = if p.get("focus").and_then(Value::as_bool) == Some(false) { crate::Event::CueSource(id) } else { crate::Event::OpenSource(id) };
             s.events.push(event);
             Ok(Value::Null)
@@ -4606,7 +4606,12 @@ fn build() -> Vec<CommandSpec> {
                 let tracks: Vec<TrackId> = tr.into_iter().collect();
                 s.edit_sequence("Razor", |q, ctx, _| {
                     let t = razor_time(q, &tracks, t);
-                    Ok(edit::razor(q, &tracks, t, ctx))
+                    let mut cuts = edit::razor(q, &tracks, t, ctx);
+                    // a cut through every track takes the captions too, in the same step
+                    if tracks.is_empty() {
+                        cuts.extend(edit::captions::split_captions_at(q, &[], q.settings.frame_rate.snap_nearest(t), ctx));
+                    }
+                    Ok(cuts)
                 })?
             };
             Ok(json!({"cuts": n.len()}))
@@ -4687,7 +4692,7 @@ fn build() -> Vec<CommandSpec> {
             Ok(Value::Null)
         }),
         // ================= Effects =================
-        cmd!("effects.apply", "Apply Effect", [], None, r#"{"clips":[id]?,"effect":"gaussian_blur|Gaussian Blur|…"}"#, has_seq, |s, p| {
+        cmd!("effects.apply", "Apply Effect", [], None, r#"{"clips":[id]?,"effect":"gaussian_blur|Gaussian Blur|…","before":index?}"#, has_seq, |s, p| {
             let name = str_p(p, "effect").ok_or_else(|| bad("effects.apply", "need `effect`"))?;
             let (def, by_clips) = resolve_effect_name(s, p, name).ok_or_else(|| bad("effects.apply", format!("unknown effect `{name}`")))?;
             if filmcraft_project::graphic::is_layer_id(def.id) {
@@ -4718,6 +4723,7 @@ fn build() -> Vec<CommandSpec> {
                 return Err(bad("effects.apply", "audio effects need an audio clip (or a video clip with linked audio)"));
             }
             let clips = unlocked_effect_targets(s, &clips)?;
+            let before = crate::effect_order::before_param(s, p, "effects.apply", &clips)?;
             let (fw, fh) = s.active_sequence().map(|q| (q.settings.width, q.settings.height)).unwrap_or((1920, 1080));
             let label = format!("Apply {}", def.name);
             // standard effects run on the clip's source picture, so "auto" points (the centre) are
@@ -4729,6 +4735,7 @@ fn build() -> Vec<CommandSpec> {
             // Answer `{"applied":[{"clip","index","effect"}]}`: where each instance landed, so an
             // agent can address it (`effects.setParam`, `effects.remove`) without a `sequence_inspect`
             // round trip, as `timeline.place` answers with its clips (#1545).
+            let old = s.project.clone();
             let applied = s.edit_sequence(&label, |q, _, _| {
                 let mut applied = Vec::new();
                 for t in q.all_tracks_mut() {
@@ -4744,8 +4751,8 @@ fn build() -> Vec<CommandSpec> {
                         // at the end of the stack, as in Premiere, so the indices already
                         // handed out (graphics.list effectIndex…) stay valid (#1879); the
                         // renderer applies the intrinsic ones after the standard ones anyway
-                        i.effects.push(inst);
-                        let pos = i.effects.len() - 1;
+                        let pos = before.unwrap_or(i.effects.len());
+                        i.effects.insert(pos, inst);
                         applied.push(json!({"clip": i.id.0, "index": pos, "effect": def.id}));
                     }
                 }
@@ -4755,6 +4762,9 @@ fn build() -> Vec<CommandSpec> {
                 }
                 Ok(applied)
             })?;
+            if before.is_some() {
+                crate::effect_order::follow_history(s, &old);
+            }
             Ok(json!({"applied": applied}))
         }),
         cmd!("effects.remove", "Remove Effect", [], None, r#"{"clip":id,"index":n}"#, has_seq, |s, p| {
@@ -6688,6 +6698,9 @@ fn set_transition(s: &mut Session, p: &Value) -> Result<Value> {
     let found = q.all_tracks().find_map(|tr| tr.transitions.iter().find(|x| x.id == tid).map(|x| (tr, x)));
     let (track, cur) = found.ok_or_else(|| bad(CMD, format!("no transition {id}")))?;
     let mut cur = cur.clone();
+    let grid = transition_grid(s, p, q, track.kind);
+    let sample = grid.map(|g| g.frame_duration());
+    let least = sample.unwrap_or(frame);
     if let Some(name) = str_p(p, "effect") {
         if track.locked {
             return Err(edit::EditError::Locked.into());
@@ -6706,8 +6719,12 @@ fn set_transition(s: &mut Session, p: &Value) -> Result<Value> {
     let duration = match (p.get("frames").and_then(Value::as_i64), p.get("duration").and_then(Value::as_i64)) {
         (Some(_), Some(_)) => return Err(bad(CMD, "give `duration` or `frames`, not both")),
         (Some(f), None) if (1..=10_000_000).contains(&f) && rate.tick_of(f) <= room => Some(rate.tick_of(f)),
-        (None, Some(d)) if d > 0 && d <= room.0 => Some(rate.snap_nearest(Tick(d)).max(frame)),
-        (Some(_), None) | (None, Some(_)) => return Err(bad(CMD, "a transition lasts at least one frame and can't extend past the clips it joins")),
+        // sound between frames keeps the time it was given
+        (None, Some(d)) if d > 0 && d <= room.0 => Some(if grid.is_some() { Tick(d) } else { rate.snap_nearest(Tick(d)) }.max(least)),
+        (Some(_), None) | (None, Some(_)) => {
+            let shortest = if grid.is_some() { "audio sample" } else { "frame" };
+            return Err(bad(CMD, format!("a transition lasts at least one {shortest} and can't extend past the clips it joins")));
+        }
         (None, None) => None,
     };
     let align = match str_p(p, "align") {
@@ -6732,10 +6749,11 @@ fn set_transition(s: &mut Session, p: &Value) -> Result<Value> {
                 let st = (cur.end() - d).max(lo);
                 (st, cur.end() - st)
             }
-            Some(st) => (rate.snap_nearest(st), d),
+            Some(st) => (if grid.is_some() { st } else { rate.snap_nearest(st) }, d),
             None => {
-                let al = align.unwrap_or_else(|| edit::transitions::alignment(&cur, cut, frame));
-                let st = edit::transitions::start_for(q, tid, d, al, frame, |t| rate.snap(t)).ok_or_else(|| bad(CMD, format!("no transition {id}")))?;
+                let al = align.unwrap_or_else(|| edit::transitions::alignment_between(&cur, cut, frame, sample));
+                let on = grid.unwrap_or(rate);
+                let st = edit::transitions::start_for(q, tid, d, al, frame, |t| on.snap(t)).ok_or_else(|| bad(CMD, format!("no transition {id}")))?;
                 (st, d)
             }
         })
@@ -6760,7 +6778,7 @@ fn set_transition(s: &mut Session, p: &Value) -> Result<Value> {
     let merge = merge_key_p(p, || format!("setTransition:{id}"));
     let after = s.edit_sequence_as(&format!("Edit {name}"), merge.as_deref(), |q, _, _| {
         if let Some((st, d)) = span {
-            edit::transitions::set_span(q, tid, st, d, frame, frame)?;
+            edit::transitions::set_span(q, tid, st, d, least, frame)?;
         }
         let mut after = None;
         for tr in q.video_tracks.iter_mut().chain(q.audio_tracks.iter_mut()) {
@@ -6775,8 +6793,24 @@ fn set_transition(s: &mut Session, p: &Value) -> Result<Value> {
     // The span and alignment as the sequence stores them: the edit's tidy can change the span after the closure ran.
     let stored = s.active_sequence().and_then(|q| q.all_tracks().find_map(|tr| tr.transitions.iter().find(|x| x.id == tid).map(|x| (tr, x.clone()))));
     let (st, d) = stored.as_ref().map(|(_, x)| (x.start, x.duration)).or(after).unwrap_or((cur.start, cur.duration));
-    let al = stored.and_then(|(tr, x)| edit::transitions::cut(tr, &x).map(|cut| edit::transitions::alignment(&x, cut, frame).id()));
+    let al = stored.and_then(|(tr, x)| edit::transitions::cut(tr, &x).map(|cut| edit::transitions::alignment_between(&x, cut, frame, sample).id()));
     Ok(json!({"transition": id, "effect": cur.effect.effect, "reverse": cur.reverse, "start": st.0, "duration": d.0, "align": al}))
+}
+
+/// Why a cut takes no transition: its clips are shorter than the shortest one, a frame or (between frames) a sample.
+pub(crate) fn no_room(between_frames: bool) -> &'static str {
+    if between_frames {
+        "no room for a transition at this cut: the clip(s) around it are shorter than an audio sample"
+    } else {
+        "no room for a transition at this cut: the clip(s) around it are shorter than a frame"
+    }
+}
+
+/// The grid a transition on a track of `kind` is timed on when that is not the frames of the sequence: its audio
+/// samples for sound while audio is edited between frames. `betweenFrames` in the request says so without the window.
+pub(crate) fn transition_grid(s: &Session, p: &Value, q: &filmcraft_project::Sequence, kind: TrackKind) -> Option<FrameRate> {
+    let between = bool_p(p, "betweenFrames").unwrap_or(s.audio_between_frames);
+    (between && kind == TrackKind::Audio).then(|| q.sample_grid()).flatten()
 }
 
 fn apply_transition(s: &mut Session, p: &Value, kind: TrackKind) -> Result<Value> {
@@ -6812,10 +6846,18 @@ pub fn preview_transition(s: &Session, p: &Value, kind: TrackKind) -> Result<(Tr
     let reverse = p.get("reverse").and_then(Value::as_bool).unwrap_or(false);
     let rate = s.sequence_rate();
     // Settings ▸ Timeline ▸ Video / Audio Transition Default Duration
-    let dur = match p.get("frames").and_then(Value::as_i64) {
-        Some(frames) => rate.tick_of(frames),
+    let grid = transition_grid(s, p, s.active_sequence().ok_or(EngineError::NoSequence)?, kind);
+    let least = grid.map_or_else(|| rate.tick_of(1), |g| g.frame_duration());
+    // a length asked for: whole frames, or (sound between frames) a time
+    let time = p.get("duration").and_then(Value::as_i64).filter(|d| grid.is_some() && *d > 0).map(Tick);
+    let asked = p.get("frames").and_then(Value::as_i64).map(|frames| rate.tick_of(frames)).or(time);
+    let dur = match asked {
+        Some(d) => d,
         None if kind == TrackKind::Video => s.prefs.timeline.video_transition_duration(rate),
-        None => s.prefs.timeline.audio_transition_duration(rate),
+        None => match grid {
+            Some(samples) => s.prefs.timeline.audio_transition_duration_between(rate, samples),
+            None => s.prefs.timeline.audio_transition_duration(rate),
+        },
     };
     let t = s.playhead();
     let clip = clip_p(p, "clip");
@@ -6855,7 +6897,7 @@ pub fn preview_transition(s: &Session, p: &Value, kind: TrackKind) -> Result<(Tr
     }
     // dropped over a transition on this cut: the new one keeps that one's length unless a length is asked for
     let dur = match q.track(track).and_then(|tr| tr.transitions.iter().find(|old| old.from == from && old.to == to)) {
-        Some(old) if p.get("frames").and_then(Value::as_i64).is_none() => old.duration,
+        Some(old) if asked.is_none() => old.duration,
         _ => dur,
     };
     // A transition has to fit the clips around its cut: `edit::transitions::set_span` keeps that
@@ -6882,8 +6924,8 @@ pub fn preview_transition(s: &Session, p: &Value, kind: TrackKind) -> Result<(Tr
         cut - lo
     };
     let dur = dur.min(room);
-    if dur < rate.tick_of(1) {
-        return Err(bad("transition", "no room for a transition at this cut: the clip(s) around it are shorter than a frame"));
+    if dur < least {
+        return Err(bad("transition", no_room(grid.is_some())));
     }
     // Where the transition sits on the cut: Center at Cut (default), Start at Cut (its start on
     // the cut) or End at Cut (its end on the cut). A one-sided fade keeps its clip edge.
@@ -6900,8 +6942,9 @@ pub fn preview_transition(s: &Session, p: &Value, kind: TrackKind) -> Result<(Tr
             edit::transitions::Alignment::End => (cut - dur, TransitionAlign::EndAtCut),
             _ => {
                 let half = dur.mul_ratio(1, 2);
-                let frames = rate.frame_at(half);
-                let before = if rate.tick_of(frames) < half { rate.tick_of(frames + 1) } else { rate.tick_of(frames) };
+                let on = grid.unwrap_or(rate);
+                let frames = on.frame_at(half);
+                let before = if on.tick_of(frames) < half { on.tick_of(frames + 1) } else { on.tick_of(frames) };
                 ((cut - before).max(lo), TransitionAlign::CenterAtCut)
             }
         }
@@ -6911,7 +6954,7 @@ pub fn preview_transition(s: &Session, p: &Value, kind: TrackKind) -> Result<(Tr
         (cut - dur, TransitionAlign::EndAtCut)
     };
     let tr = Transition { id: TransitionId(0), effect: instance, start, duration: dur, from, to, align, reverse };
-    let tr = q.track(track).map_or(tr.clone(), |on| edit::transitions::fit(on, &tr, rate.sane().frame_duration()));
+    let tr = q.track(track).map_or(tr.clone(), |on| edit::transitions::fit(on, &tr, least));
     Ok((track, tr))
 }
 
@@ -6977,7 +7020,7 @@ pub fn inspect_sequence(s: &Session, id: ItemId, q: &filmcraft_project::Sequence
                 "enabled": i.enabled, "link": i.link, "label": i.label.name(), "customLabelColor": i.custom_label_color,
                 "effects": i.effects.iter().map(|e| json!({"effect": e.effect, "enabled": e.enabled, "masks": e.masks.len(), "params": e.params.iter().map(|(k, p)| (k.clone(), json!({"value": format!("{:?}", p.value), "keyframes": p.key_times().len(), "separated": p.is_separated()}))).collect::<serde_json::Map<_, _>>()})).collect::<Vec<_>>(),
             })).collect::<Vec<_>>(),
-            "transitions": t.transitions.iter().filter(|x| in_window(window, x.start, x.duration)).map(|x| json!({"id": x.id.0, "effect": x.effect.effect, "start": x.start.0, "duration": x.duration.0, "from": x.from.map(|c| c.0), "to": x.to.map(|c| c.0), "reverse": x.reverse, "align": filmcraft_edit::transitions::cut(t, x).map(|cut| filmcraft_edit::transitions::alignment(x, cut, rate.frame_duration()).id()), "params": x.effect.params.iter().map(|(k, v)| (k.clone(), serde_json::to_value(&v.value).unwrap_or_default())).collect::<serde_json::Map<_, _>>()})).collect::<Vec<_>>(),
+            "transitions": t.transitions.iter().filter(|x| in_window(window, x.start, x.duration)).map(|x| json!({"id": x.id.0, "effect": x.effect.effect, "start": x.start.0, "duration": x.duration.0, "from": x.from.map(|c| c.0), "to": x.to.map(|c| c.0), "reverse": x.reverse, "align": filmcraft_edit::transitions::cut(t, x).map(|cut| filmcraft_edit::transitions::alignment_between(x, cut, rate.frame_duration(), transition_grid(s, &Value::Null, q, t.kind).map(|g| g.frame_duration())).id()), "params": x.effect.params.iter().map(|(k, v)| (k.clone(), serde_json::to_value(&v.value).unwrap_or_default())).collect::<serde_json::Map<_, _>>()})).collect::<Vec<_>>(),
         })
     };
     // the frames export renders, a partial last frame included

@@ -242,6 +242,8 @@ fn effect_costs() {
             frame_rate: 24.0,
             speed: 1.0,
             working: filmcraft_color::WorkingSpace::Rec709,
+            after_key: false,
+            reach: Default::default(),
         };
         apply(&mut img, &e, &cx);
         let t0 = std::time::Instant::now();
@@ -616,6 +618,186 @@ fn previews_drawn_with_the_copies_of_four_more_blurs_are_not_reused() {
     assert_eq!(hash(with_transition("block_motion", Some(0.0)), 45), BLOCK_MOTION_AT_0, "a Block Motion without blur draws as before");
     assert_eq!(hash(with_blurred_fx("move", 0.0), 10), MOVE_AT_0, "a Move without blur draws as before");
     assert_eq!(hash(with_blurred_fx("camera_shake", 0.0), 10), CAMERA_SHAKE_AT_0, "a Camera Shake without blur draws as before");
+}
+
+/// One clip with `effect`, switched on or off; with `nested`, inside a sequence that lies on the timeline.
+fn with_key(effect: Option<&str>, on: bool, nested: bool) -> (Project, ItemId) {
+    let (mut p, _, ocean, seq) = setup();
+    let a = place(&mut p, seq, 0, ocean, 0, 48);
+    if let Some(id) = effect {
+        add_fx(&mut p, seq, a, id);
+        p.sequence_mut(seq).unwrap().find_item_mut(a).unwrap().1.effect_mut(id).unwrap().enabled = on;
+    }
+    if !nested {
+        return (p, seq);
+    }
+    let settings = p.sequence(seq).unwrap().settings.clone();
+    let outer = p.new_sequence("outer", settings, 1, 0, None);
+    place(&mut p, outer, 0, seq, 0, 48);
+    (p, outer)
+}
+
+#[test]
+fn previews_drawn_with_the_old_keys_are_not_reused() {
+    // The hashes these segments had before Ultra Key left opaque colours alone and the keys kept values above
+    // white: a preview file with one of these names holds the old picture.
+    const OLD: [(&str, &str, &str); 3] = [
+        ("color_key", "05febe0e7c14ac2a52898deaf0d2b73b", "ae754b8740433c4f49938d00c178ac6a"),
+        ("luma_key", "1bd7744c57168d0276516b4ed062d562", "ca9bf2afae11c32df39a45e5ca97b12f"),
+        ("ultra_key", "12b3d91d6c283381c783c4c9a8d02a9f", "373d2c48d9d2e6e57dd9bd58dcf1645e"),
+    ];
+    const SWITCHED_OFF: &str = "a45e1c4f1de13f240f02fb803f92189c";
+    const NO_KEY: &str = "bc4aba1258ae38ce56c70669323e4a31";
+    const NO_KEY_NESTED: &str = "e25a8a6edd294c1848e1f71e820f9b7c";
+    let hash = |(p, seq): (Project, ItemId)| by_frame(&video_segments(&p, seq), 10);
+    for (key, alone, nested) in OLD {
+        assert_ne!(hash(with_key(Some(key), true, false)), alone, "{key}");
+        assert_ne!(hash(with_key(Some(key), true, true)), nested, "{key} in a nested sequence");
+    }
+    assert_eq!(hash(with_key(Some("ultra_key"), false, false)), SWITCHED_OFF, "a key that is switched off draws nothing");
+    assert_eq!(hash(with_key(None, true, false)), NO_KEY, "a clip without a key draws as before");
+    assert_eq!(hash(with_key(None, true, true)), NO_KEY_NESTED, "a nested clip without a key draws as before");
+}
+
+#[test]
+fn previews_of_file_video_are_not_reused_since_they_filter_chroma() {
+    use filmcraft_project::{Mask, MaskPath, TimeInterpolation, TrackItem};
+    type Change = fn(&mut MediaClip, &mut TrackItem);
+    fn fx(item: &mut TrackItem, id: &str, on: bool) {
+        let mut e = find_effect(id).unwrap().instance();
+        filmcraft_project::resolve_auto_points(&mut e, (1920, 1080), (1920, 1080));
+        e.enabled = on;
+        item.effects.push(e);
+    }
+    // the hash before the change, whether the picture can be another one now, and what is done to a video file's clip
+    let cases: [(&str, &str, bool, Change); 8] = [
+        ("a clip as it is", "a9eb7ad265fb3b3045ed079bb3117015", true, |_, _| {}),
+        ("an effect that is off", "d79302302422f395dc87efa487d8720d", true, |_, it| fx(it, "emboss", false)),
+        ("generated footage with an effect", "7cf5278f6d7bb508d209acec95a235ca", false, |m, it| {
+            m.media = MediaRef::Generator(Generator::Demo(DemoScene::OceanSunset));
+            fx(it, "emboss", true);
+        }),
+        ("an effect", "04314d341874b75c7800d9f1e04f4522", true, |_, it| fx(it, "emboss", true)),
+        ("an opacity mask", "e9dcb92083ec048f6369d9b30ddb4b8c", true, |_, it| {
+            it.effect_mut("opacity").unwrap().masks.push(Mask::new("m", MaskPath::rect(0.0, 0.0, 900.0, 900.0)));
+        }),
+        ("Frame Blending", "8019e41c8705c20dc16a52abc9aa3f91", true, |_, it| {
+            it.speed = 0.5;
+            it.time_interpolation = TimeInterpolation::FrameBlending;
+        }),
+        ("log footage by its own setting", "3c9c7cd236ffeacbcb36f76b5e12f8de", true, |m, _| {
+            m.interpret.color_space = Some(filmcraft_color::ColorSpace::SLog3SGamut3Cine)
+        }),
+        ("Motion's shutter", "431348bc779303787e4517f1eedec780", true, |_, it| {
+            use filmcraft_project::{Keyframe, Param};
+            let motion = it.effect_mut("motion").unwrap();
+            motion.params.insert("motion_blur".into(), Param::new(ParamValue::Bool(true)));
+            let at = |x: f64| ParamValue::Vec2(filmcraft_geom::Vec2::new(x, 540.0));
+            let mut position = Param::new(at(0.0));
+            position.keyframes = vec![Keyframe::new(Tick::ZERO, at(0.0)), Keyframe::new(FrameRate::FPS_24.tick_of(48), at(900.0))];
+            motion.params.insert("position".into(), position);
+        }),
+    ];
+    let mut wrong = Vec::new();
+    for (what, before, changes, change) in cases {
+        let (mut p, _, ocean, seq) = setup();
+        let clip = place(&mut p, seq, 0, ocean, 0, 48);
+        let mut item = p.sequence(seq).unwrap().find_item(clip).unwrap().1.clone();
+        let media = p.item_mut(ocean).and_then(|i| i.as_media_mut()).unwrap();
+        media.media = MediaRef::File { path: "/p/clip.mov".into() };
+        change(media, &mut item);
+        *p.sequence_mut(seq).unwrap().find_item_mut(clip).unwrap().1 = item;
+        let now = by_frame(&video_segments(&p, seq), 10);
+        if (now != before) != changes {
+            wrong.push(format!("{what}: {now}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn previews_that_show_file_video_on_any_track_or_nest_are_not_reused() {
+    // a clip as it is on V1 (a video file's, or generated footage), and what lies above it or around it
+    let scene = |file: bool, hdr: bool, above: &str| {
+        let (mut p, matte, ocean, seq) = setup();
+        let r = FrameRate::FPS_24;
+        if file {
+            p.item_mut(ocean).and_then(|i| i.as_media_mut()).unwrap().media = MediaRef::File { path: "/p/clip.mov".into() };
+        }
+        if hdr {
+            p.sequence_mut(seq).unwrap().settings.color.working = filmcraft_color::WorkingSpace::Rec2100Pq;
+        }
+        place(&mut p, seq, 0, ocean, 0, 48);
+        match above {
+            "nothing" => {}
+            "a nested sequence around it" => {
+                let settings = p.sequence(seq).unwrap().settings.clone();
+                let outer = p.new_sequence("outer", settings, 1, 0, None);
+                place(&mut p, outer, 0, seq, 0, 48);
+                return by_frame(&video_segments(&p, outer), 10);
+            }
+            "an adjustment layer" => {
+                let adj = p.add_item(
+                    "adj",
+                    Label::Iris,
+                    ItemKind::AdjustmentLayer { width: 1920, height: 1080, rate: r, duration: Tick(4 * TICKS_PER_SECOND) },
+                    None,
+                );
+                place(&mut p, seq, 1, adj, 0, 48);
+            }
+            transition => {
+                // an adjustment layer, or a clip, that is switched off: the frame is still the CPU's
+                let off = transition.strip_suffix(" to an adjustment layer that is off").map(|t| (t, true));
+                let off = off.or_else(|| transition.strip_suffix(" to a clip that is off").map(|t| (t, false)));
+                let (transition, adjusts) = off.unwrap_or((transition, false));
+                let above = if adjusts {
+                    let kind = ItemKind::AdjustmentLayer { width: 1920, height: 1080, rate: r, duration: Tick(4 * TICKS_PER_SECOND) };
+                    p.add_item("adj", Label::Iris, kind, None)
+                } else {
+                    matte
+                };
+                let to = place(&mut p, seq, 1, above, 0, 48);
+                p.sequence_mut(seq).unwrap().find_item_mut(to).unwrap().1.enabled = off.is_none();
+                let to = Some(to);
+                p.sequence_mut(seq).unwrap().video_tracks[1].transitions.push(filmcraft_project::Transition {
+                    id: Default::default(),
+                    effect: find_effect(transition).unwrap().instance(),
+                    start: Tick::ZERO,
+                    duration: r.tick_of(48),
+                    from: None,
+                    to,
+                    align: Default::default(),
+                    reverse: false,
+                });
+            }
+        }
+        by_frame(&video_segments(&p, seq), 10)
+    };
+    // the hash before the change, and whether the picture can be another one now
+    let cases: [(bool, bool, &str, &str, bool); 14] = [
+        (true, false, "nothing", "a9eb7ad265fb3b3045ed079bb3117015", true),
+        (true, false, "cross_dissolve", "dc4c9e8e72549ea666732ababb6cea06", true),
+        (true, false, "push", "4b0090b542270ddc591251450051a047", true),
+        (true, false, "linear_wipe", "a67abe807f1c3cbe70c871512c011a74", true),
+        (true, false, "an adjustment layer", "5f18e6241beb716404dae5dc6781d691", true),
+        (true, false, "a nested sequence around it", "48d7d9e56e9a9b92c66f8136737c9ff0", true),
+        (true, false, "linear_wipe to a clip that is off", "a9eb7ad265fb3b3045ed079bb3117015", true),
+        (true, false, "cross_dissolve to an adjustment layer that is off", "a9eb7ad265fb3b3045ed079bb3117015", true),
+        (false, false, "nothing", "bc4aba1258ae38ce56c70669323e4a31", false),
+        (false, false, "linear_wipe", "458e45727d0a9e3f300e0591045c8918", false),
+        (false, false, "a nested sequence around it", "e25a8a6edd294c1848e1f71e820f9b7c", false),
+        (true, true, "nothing", "34fdacd2502c8ccbd800490151ed5a71", false),
+        (true, true, "linear_wipe", "184468494e2ee1adc6192da0fd651958", false),
+        (true, true, "a nested sequence around it", "a7aba585b427658a368df9b8046eec76", false),
+    ];
+    let mut wrong = Vec::new();
+    for (file, hdr, above, before, changes) in cases {
+        let now = scene(file, hdr, above);
+        if (now != before) != changes {
+            wrong.push(format!("file {file}, HDR {hdr}, {above}: {now}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 #[test]

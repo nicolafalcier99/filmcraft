@@ -209,6 +209,50 @@ impl MediaSource for Encoded {
     }
 }
 
+/// A source's (sRGB) frames as limited range BT.709 video, 8-bit 4:2:0 or 10-bit 4:2:2. Like the
+/// decoder of a camera file, it hands over the full picture whatever size it is asked for.
+struct Subsampled {
+    inner: SharedSource,
+    ten_bit_422: bool,
+}
+
+impl MediaSource for Subsampled {
+    fn info(&self) -> &filmcraft_media::MediaInfo {
+        self.inner.info()
+    }
+    fn video_frame(&self, req: filmcraft_media::FrameRequest) -> filmcraft_media::Result<Arc<filmcraft_frame::VideoFrame>> {
+        let f = self.inner.video_frame(filmcraft_media::FrameRequest { scale: 1.0, ..req })?;
+        let rgba = f.to_rgba8();
+        let (w, h) = (f.width as usize, f.height as usize);
+        let (chroma, rows, unit) = if self.ten_bit_422 { (filmcraft_frame::Chroma::C422, 1, 4.0) } else { (filmcraft_frame::Chroma::C420, 2, 1.0) };
+        let cw = w / 2;
+        let (mut y, mut u, mut v) = (vec![0u16; w * h], vec![0u16; cw * (h / rows)], vec![0u16; cw * (h / rows)]);
+        for r in 0..h {
+            for c in 0..w {
+                let p = &rgba[(r * w + c) * 4..];
+                let ycc = filmcraft_color::rgb_to_ycbcr(p[0] as f32 / 255.0, p[1] as f32 / 255.0, p[2] as f32 / 255.0, filmcraft_color::Matrix::Bt709);
+                y[r * w + c] = ((16.0 + 219.0 * ycc[0]) * unit).round() as u16;
+                if r % rows == 0 && c % 2 == 0 {
+                    u[r / rows * cw + c / 2] = ((128.0 + 224.0 * ycc[1]) * unit).round() as u16;
+                    v[r / rows * cw + c / 2] = ((128.0 + 224.0 * ycc[2]) * unit).round() as u16;
+                }
+            }
+        }
+        let mut frame = (*f).clone();
+        frame.data = if self.ten_bit_422 {
+            filmcraft_frame::PixelData::Yuv16 { planes: [y, u, v].map(Arc::new), chroma, bits: 10, alpha: None }
+        } else {
+            let bytes = |p: Vec<u16>| Arc::new(p.into_iter().map(|v| v as u8).collect::<Vec<u8>>());
+            filmcraft_frame::PixelData::Yuv8 { planes: [y, u, v].map(bytes), chroma, alpha: None }
+        };
+        frame.color = ColorInfo { range: filmcraft_color::Range::Limited, matrix: filmcraft_color::Matrix::Bt709, transfer: Transfer::Bt709, ..frame.color };
+        Ok(Arc::new(frame))
+    }
+    fn audio(&self, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+        self.inner.audio(start, frames, sample_rate)
+    }
+}
+
 // ---- scenes ----
 
 /// Motion (scale, rotation, position) and 70 % opacity over a full-frame background.
@@ -1008,4 +1052,171 @@ fn gpu_effect_chains_match_cpu_render() {
         failures.push(format!("½ resolution: interior p99 {p99}, mean {mean}"));
     }
     assert!(failures.is_empty(), "GPU effect chains differ from the CPU render:\n{}", failures.join("\n"));
+}
+
+/// A key on the upper of two copies of a video clip gives the one clip, on the GPU too: the keyed
+/// copy is decoded on the CPU, the other one by the shader or on the CPU as well, and all of them must
+/// read the chroma alike.
+#[test]
+fn gpu_keyed_copy_of_video_matches_the_single_clip() {
+    let Some((dev, q)) = device("gpu keyed copy", false) else {
+        return;
+    };
+    let mut c = filmcraft_gpu::GpuCompositor::new(&dev, &q);
+    type Change = fn(&mut Builder, ClipId);
+    let plain: Change = |_, _| {};
+    let mask: Change = |b, id| b.mask(id, "opacity", MaskPath::rect(60.0, 40.0, 560.0, 300.0), 0.0, |_| {});
+    let half_speed: Change = |b, id| {
+        b.clip(id).speed = 0.5;
+        b.clip(id).time_interpolation = filmcraft_project::TimeInterpolation::FrameBlending;
+    };
+    let shutter: Change = |b, id| {
+        // fast enough to blur at half size too, and covering the frame all the way
+        b.fixed(id, "motion", &[("scale", fl(160.0))]);
+        let motion = b.clip(id).effect_mut("motion").expect("motion");
+        motion.params.insert("motion_blur".into(), filmcraft_project::Param::new(ParamValue::Bool(true)));
+        let position = motion.params.get_mut("position").expect("position");
+        position.put_keyframe(Tick::ZERO, pt(200.0, 180.0));
+        position.put_keyframe(RATE.tick_of(48), pt(440.0, 180.0));
+    };
+    let emboss: Change = |b, id| b.effect(id, "emboss", &[]);
+    let masked_tint: Change = |b, id| {
+        b.effect(id, "tint", &[("amount", fl(60.0))]);
+        b.mask(id, "tint", MaskPath::rect(100.0, 50.0, 400.0, 300.0), 0.0, |_| {});
+    };
+    let log = Some(ColorSpace::SLog3SGamut3Cine);
+    // what is done to both copies, and to the keyed one alone; the sequence's width (the media is 640 wide)
+    let cases: [(&str, bool, Option<ColorSpace>, u32, Change, Change); 11] = [
+        ("8-bit 4:2:0", false, None, 640, plain, plain),
+        ("10-bit 4:2:2", true, None, 640, plain, plain),
+        ("media twice the sequence's size", false, None, 320, plain, plain),
+        ("10-bit media twice the sequence's size", true, None, 320, plain, plain),
+        ("S-Log3 footage", true, log, 640, plain, plain),
+        ("Frame Blending at half speed", false, None, 640, half_speed, plain),
+        ("Motion's shutter", false, None, 640, shutter, plain),
+        ("an opacity mask on both", false, None, 640, mask, plain),
+        ("an opacity mask on the keyed copy", false, None, 640, plain, mask),
+        ("an effect only the CPU draws", false, None, 640, emboss, plain),
+        ("a masked effect", false, None, 640, masked_tint, plain),
+    ];
+    let mut failures = Vec::new();
+    for (what, ten_bit_422, space, width, both, keyed) in cases {
+        // at the sequence's size, and at half of it
+        for scale in [1.0f32, 0.5] {
+            let mut shot = |effect: Option<(&str, &[(&str, ParamValue)])>| {
+                let mut b = Builder::new(2);
+                let item = b.demo(DemoScene::Forest);
+                let inner = b.map.0.remove(&item).unwrap();
+                b.map.0.insert(item, Arc::new(Subsampled { inner, ten_bit_422 }) as SharedSource);
+                if let ItemKind::Media(m) = &mut b.p.item_mut(item).unwrap().kind {
+                    m.interpret.color_space = space;
+                }
+                let s = &mut b.p.sequence_mut(b.seq).unwrap().settings;
+                (s.width, s.height) = (width, width * 9 / 16);
+                let lower = b.place(0, item, 0, 48);
+                both(&mut b, lower);
+                if let Some((id, params)) = effect {
+                    let top = b.place(1, item, 0, 48);
+                    both(&mut b, top);
+                    keyed(&mut b, top);
+                    b.effect(top, id, params);
+                }
+                let s = b.at(13);
+                let opts = RenderOptions { scale, ..Default::default() };
+                let plan = filmcraft_render::plan::plan_frame(&s.project, s.seq, RATE.tick_of(s.frame), opts, c.caps(), &s.sources);
+                c.composite(&plan);
+                c.read_output().expect("GPU readback")
+            };
+            let one = shot(None);
+            for (effect, params) in [
+                ("color_key", vec![("color", ParamValue::Color([0.3, 0.5, 0.2, 1.0])), ("tolerance", fl(60.0))]),
+                ("luma_key", vec![("threshold", fl(60.0)), ("cutoff", fl(20.0))]),
+                ("ultra_key", vec![("key_color", ParamValue::Color([0.3, 0.5, 0.2, 1.0])), ("setting", ParamValue::Choice(3)), ("spill", fl(0.0))]),
+                // removes nothing: its copy covers the one below
+                ("color_key", vec![("color", ParamValue::Color([1.0, 0.0, 1.0, 1.0])), ("tolerance", fl(0.0)), ("feather", fl(0.0))]),
+            ] {
+                // the shutter mixes a moving matte and a moving picture each for itself: what a key
+                // thins under it is not the one clip's blur, however alike the copies are read
+                if what == "Motion's shutter" && params[0].1 != ParamValue::Color([1.0, 0.0, 1.0, 1.0]) {
+                    continue;
+                }
+                let pair = shot(Some((effect, &params)));
+                assert_eq!((pair.0, pair.1), (one.0, one.1));
+                // on the edge of a mask or of a moved picture two copies cover more than one does
+                let inside = |i: usize| {
+                    let (x, y) = ((i % one.0 as usize) as f32 / one.0 as f32, (i / one.0 as usize) as f32 / one.1 as f32);
+                    let near = |v: f32, edge: f32| (v - edge).abs() < 0.01;
+                    !what.contains("mask") || !(near(x, 60.0 / 640.0) || near(x, 560.0 / 640.0) || near(y, 40.0 / 360.0) || near(y, 300.0 / 360.0))
+                };
+                let off = |a: &[u8], b: &[u8]| a.iter().zip(b).map(|(a, b)| a.abs_diff(*b)).max().unwrap_or(0);
+                let steps =
+                    || pair.2.as_chunks::<4>().0.iter().zip(one.2.as_chunks::<4>().0).enumerate().filter(|(i, _)| inside(*i)).map(|(_, (a, b))| off(a, b));
+                let (worst, over) = (steps().max().unwrap_or(0), steps().filter(|d| *d > 1).count());
+                if worst > 1 {
+                    failures.push(format!("{what}, {effect} at {scale}: {worst} steps from the one clip, {over} pixels above 1"));
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// While a wipe shows, the CPU renders the whole frame: a clip on another track must look the same on
+/// the frames before it, which the GPU compositor draws, whoever reads its video there.
+#[test]
+fn gpu_wipe_on_another_track_leaves_the_clips_as_they_were() {
+    let Some((dev, q)) = device("gpu wipe elsewhere", false) else {
+        return;
+    };
+    let mut c = filmcraft_gpu::GpuCompositor::new(&dev, &q);
+    let green = || vec![("color", ParamValue::Color([0.3, 0.5, 0.2, 1.0])), ("tolerance", fl(60.0))];
+    // removes nothing: its copy covers what is below
+    let idle = || vec![("color", ParamValue::Color([1.0, 0.0, 1.0, 1.0])), ("tolerance", fl(0.0)), ("feather", fl(0.0))];
+    let mut failures = Vec::new();
+    for ten_bit_422 in [false, true] {
+        let mut shot = |frame: i64, key_in_nest: bool, nested: bool, on_nest: Option<Vec<(&str, ParamValue)>>| {
+            let mut b = Builder::new(2);
+            let item = b.demo(DemoScene::Forest);
+            let inner = b.map.0.remove(&item).unwrap();
+            b.map.0.insert(item, Arc::new(Subsampled { inner, ten_bit_422 }) as SharedSource);
+            // a still picture, so that two frames can be compared
+            let clip = b.place(1, item, 0, 48);
+            b.clip(clip).frame_hold = Some(Tick::ZERO);
+            if key_in_nest {
+                b.effect(clip, "color_key", &green());
+            }
+            if nested {
+                let settings = b.p.sequence(b.seq).unwrap().settings.clone();
+                let inner = std::mem::replace(&mut b.seq, b.p.new_sequence("outer", settings, 2, 0, None));
+                let nest = b.place(1, inner, 0, 48);
+                if let Some(params) = on_nest {
+                    b.effect(nest, "color_key", &params);
+                }
+            }
+            let (from, to) = (b.place(0, item, 0, 24), b.place(0, item, 24, 24));
+            for id in [from, to] {
+                b.fixed(id, "opacity", &[("opacity", fl(0.0))]);
+            }
+            b.transition(0, "linear_wipe", from, to, 24, 12);
+            let s = b.at(frame);
+            let plan = filmcraft_render::plan::plan_frame(&s.project, s.seq, RATE.tick_of(s.frame), RenderOptions::default(), c.caps(), &s.sources);
+            assert_eq!(matches!(plan, filmcraft_render::plan::FramePlan::Image(_)), frame >= 18, "frame {frame}");
+            c.composite(&plan);
+            c.read_output().expect("GPU readback").2
+        };
+        let mut check = |what: &str, a: &[u8], b: &[u8]| {
+            let d = a.iter().zip(b).map(|(a, b)| a.abs_diff(*b)).max().unwrap_or(0);
+            if d > 1 {
+                failures.push(format!("4:2:2 {ten_bit_422}, {what}: {d} steps"));
+            }
+        };
+        check("a clip as it is", &shot(17, false, false, None), &shot(18, false, false, None));
+        check("a keyed clip", &shot(17, true, false, None), &shot(18, true, false, None));
+        check("a clip in a nested sequence", &shot(17, false, true, None), &shot(18, false, true, None));
+        check("a keyed clip in a nested sequence", &shot(17, true, true, None), &shot(18, true, true, None));
+        check("a keyed nested sequence", &shot(17, false, true, Some(green())), &shot(18, false, true, Some(green())));
+        // the CPU draws a nested sequence with an effect, the shader the clips of one without
+        check("a key that removes nothing on a nested sequence", &shot(17, false, true, None), &shot(17, false, true, Some(idle())));
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

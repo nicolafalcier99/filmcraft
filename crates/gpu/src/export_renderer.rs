@@ -441,6 +441,75 @@ mod tests {
         assert_eq!((r.compositor.gpu_adjustments, r.compositor.cpu_adjustments), counts, "no adjustment step reached the compositor");
     }
 
+    /// Without an effect stage the CPU runs the effects of the clips the shader would have drawn: it
+    /// must read their video as it does for the clips the plan leaves to it, or a key on one of two
+    /// copies shows another picture at colour edges.
+    #[test]
+    fn a_keyed_copy_of_a_tinted_video_matches_it_without_an_effect_stage() {
+        use filmcraft_frame::{AudioBuffer, Chroma, PixelData, VideoFrame};
+        use filmcraft_project::ParamValue;
+
+        struct Still(filmcraft_media::MediaInfo, Arc<VideoFrame>);
+        impl MediaSource for Still {
+            fn info(&self) -> &filmcraft_media::MediaInfo {
+                &self.0
+            }
+            fn video_frame(&self, _: filmcraft_media::FrameRequest) -> filmcraft_media::Result<Arc<VideoFrame>> {
+                Ok(self.1.clone())
+            }
+            fn audio(&self, _: i64, frames: usize, rate: u32) -> filmcraft_media::Result<AudioBuffer> {
+                Ok(AudioBuffer::silence(rate, 2, frames))
+            }
+        }
+
+        let Some(mut r) = ExportRenderer::new() else {
+            eprintln!("SKIPPED (gpu export keyed tint): no adapter");
+            return;
+        };
+        r.compositor.fx = None;
+        let (p, seq, mut m) = project(false);
+        let media = p.sequence(seq).unwrap().video_tracks[0].items[0].item;
+        // 4:2:0 video with an edge between strong colours at every third chroma sample
+        let (w, h) = (320usize, 180usize);
+        let edges = |a: u8, b: u8| Arc::new((0..w / 2 * (h / 2)).map(|i| if ((i % (w / 2)) / 3).is_multiple_of(2) { a } else { b }).collect::<Vec<u8>>());
+        let frame = VideoFrame {
+            data: PixelData::Yuv8 { planes: [Arc::new(vec![120; w * h]), edges(100, 150), edges(98, 158)], chroma: Chroma::C420, alpha: None },
+            color: filmcraft_color::ColorInfo::REC709,
+            ..VideoFrame::transparent_f32(w as u32, h as u32)
+        };
+        let info = m.0.get(&media).unwrap().info().clone();
+        m.0.insert(media, Arc::new(Still(info, Arc::new(frame))));
+        let mut shot = |key: Option<(&str, &[(&str, ParamValue)])>| {
+            let mut p = (*p).clone();
+            let mut tint = filmcraft_project::find_effect("tint").unwrap().instance();
+            tint.param_mut("amount").unwrap().value = ParamValue::Float(40.0);
+            let mut upper = p.sequence(seq).unwrap().video_tracks[0].items[0].clone();
+            upper.id = filmcraft_project::ClipId(p.alloc_id());
+            upper.effects.push(tint.clone());
+            p.sequence_mut(seq).unwrap().video_tracks[0].items[0].effects.push(tint);
+            if let Some((id, params)) = key {
+                let mut e = filmcraft_project::find_effect(id).unwrap().instance();
+                for (name, value) in params {
+                    e.param_mut(name).unwrap().value = value.clone();
+                }
+                upper.effects.push(e);
+                p.sequence_mut(seq).unwrap().video_tracks[1].items.push(upper);
+            }
+            r.render_rgba8(&p, seq, Tick::ZERO, RenderOptions::default(), &m).expect("rendered").2
+        };
+        let one = shot(None);
+        let float = ParamValue::Float;
+        // the second one removes nothing, so its copy covers the one below
+        for params in [
+            [("color", ParamValue::Color([0.5, 0.4, 0.3, 1.0])), ("tolerance", float(30.0)), ("feather", float(50.0))],
+            [("color", ParamValue::Color([1.0, 1.0, 1.0, 1.0])), ("tolerance", float(0.0)), ("feather", float(0.0))],
+        ] {
+            let pair = shot(Some(("color_key", &params)));
+            let d = one.iter().zip(&pair).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+            assert!(d <= 1, "{params:?}: {d} steps from the one clip");
+        }
+    }
+
     /// A frame planned as one CPU image comes back from `render_gpu_rgba8` as its host pixels (what
     /// `render_rgba8` returns), so the export that asked does not render it a second time.
     #[test]

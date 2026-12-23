@@ -273,6 +273,19 @@ pub fn alignment(tr: &Transition, cut: Tick, frame: Tick) -> Alignment {
     }
 }
 
+/// [`alignment`] as it is read where a transition can be placed finer than a frame: with `sample`, the length of an
+/// audio sample, for sound edited between frames. Center at Cut is then within a sample of the cut, so that a slide of
+/// less than half a frame stays where it was put. A transition centred on whole frames, which has a frame more on one
+/// side when its length is an odd number of them, still reads as centred. Without `sample` this is [`alignment`].
+pub fn alignment_between(tr: &Transition, cut: Tick, frame: Tick, sample: Option<Tick>) -> Alignment {
+    let Some(sample) = sample else { return alignment(tr, cut, frame) };
+    // two samples of the doubled centre: an end on a whole sample can be one off on each side
+    let fine = alignment(tr, cut, Tick(sample.0.saturating_mul(2)));
+    let (head, tail) = (cut - tr.start, tr.end() - cut);
+    let on_frames = frame > Tick::ZERO && head.0 % frame.0 == 0 && tail.0 % frame.0 == 0 && (head.0 - tail.0).abs() == frame.0;
+    if fine == Alignment::Custom && on_frames { Alignment::Center } else { fine }
+}
+
 fn find(seq: &Sequence, id: TransitionId) -> Option<(&Track, &Transition)> {
     seq.all_tracks().find_map(|t| t.transitions.iter().find(|x| x.id == id).map(|x| (t, x)))
 }
@@ -318,7 +331,8 @@ pub fn set_span(seq: &mut Sequence, id: TransitionId, start: Tick, duration: Tic
     }
     let (lo, cut, hi) = bounds(track, tr).ok_or_else(|| EditError::Other("the transition's clips are gone".into()))?;
     if duration < min.max(Tick(1)) {
-        return Err(EditError::Other("a transition lasts at least one frame".into()));
+        let shortest = if min < frame { "audio sample" } else { "frame" };
+        return Err(EditError::Other(format!("a transition lasts at least one {shortest}")));
     }
     let end = start.0.checked_add(duration.0).map(Tick).ok_or_else(|| EditError::Other("transition out of range".into()))?;
     if start < lo || end > hi {

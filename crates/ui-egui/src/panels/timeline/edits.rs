@@ -168,6 +168,7 @@ fn apply_one(app: &mut FilmcraftApp, ctx: &egui::Context, edit: &TimelineEdit) {
             _ => {}
         },
         TimelineEdit::Drop(drop) => super::drops::apply(app, ctx, drop),
+        TimelineEdit::CutAll { at, .. } => exec(app, "timeline.razor", json!({"time": at.0})),
         TimelineEdit::Transition(event) => transition(app, event),
         TimelineEdit::SelectTransitions(change) => {
             line_keys::clear(app);
@@ -370,9 +371,8 @@ fn clip(app: &mut FilmcraftApp, event: &EditEvent<ClipEdit>) {
         ClipEdit::Cut { clip, at, all_tracks, .. } => {
             let caption = app.session.active_sequence().is_some_and(|seq| is_caption(seq, clip.0));
             match (caption, *all_tracks) {
-                (true, true) => exec(app, "captions.split", json!({"time": at.0})),
+                (_, true) => exec(app, "timeline.razor", json!({"time": at.0})),
                 (true, false) => exec(app, "captions.split", json!({"caption": clip.0, "time": at.0})),
-                (false, true) => exec(app, "timeline.razor", json!({"time": at.0})),
                 (false, false) => exec(app, "timeline.razor", json!({"time": at.0, "clip": clip.0})),
             }
         }

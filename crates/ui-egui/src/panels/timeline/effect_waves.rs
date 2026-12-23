@@ -2,13 +2,18 @@
 //! ([`ClipSound`]), made in the background.
 //!
 //! A clip gets one when the painter shows it, and a new one when its sound changes; the old one stays on show until the
-//! new one is ready, and the source's own waveform while there is none. A change is waited out for [`SETTLE`] first, so a
+//! new one is ready, and the source's own waveform while there is none. A clip cut or copied from another starts with that
+//! one's wave, which stays its old one however soon the other gets a new wave. A change is waited out for [`SETTLE`] first, so a
 //! value dragged through a hundred steps makes one new wave, not a hundred. Volume is no part of the sound here: the mixer applies
 //! it after the effects, and the painter multiplies it in.
+//!
+//! Once a clip has its wave, the sound up to [`ROOM`] seconds past each of its edges is read too, behind the waves still
+//! waited for: it is what a trim that makes the clip longer shows before the new wave is made. A change of timing alone
+//! (a trim, a new speed) is not waited out.
 
-use std::collections::HashMap;
-use std::sync::Mutex;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use craft::host::queue::Priority;
@@ -23,6 +28,8 @@ use super::{FilmcraftApp, ItemId};
 
 /// Seconds a clip's sound stays as it is before its wave is made again.
 const SETTLE: f64 = 0.25;
+/// Seconds of the sound read past each edge of a clip.
+const ROOM: f64 = 5.0;
 /// Waves made at once: each reads and processes a whole clip, and playback needs the processor too.
 const LANES: usize = 2;
 /// Passes after which a clip nothing painted again counts as out of sight and its job ends: about a second, so a
@@ -42,9 +49,40 @@ pub(super) struct Wave {
     /// The rate its samples are counted at.
     pub(super) rate: u32,
     pub(super) peaks: Peaks,
+    /// The sound past the clip's edges, once it was read.
+    room: OnceLock<Room>,
+}
+
+/// What a clip would play in the seconds before and after it, were it made longer.
+struct Room {
+    /// The seconds `before` and `after` stand for.
+    head: f64,
+    tail: f64,
+    before: Peaks,
+    after: Peaks,
 }
 
 impl Wave {
+    /// The memory its peaks take.
+    fn bytes(&self) -> usize {
+        self.peaks.bytes() + self.room.get().map_or(0, |room| room.before.bytes() + room.after.bytes())
+    }
+
+    /// Whether the sound past the clip's edges was read.
+    pub(super) fn has_room(&self) -> bool {
+        self.room.get().is_some()
+    }
+
+    /// The peaks past an edge that have some of the span between the positions `from` and `to`, which lies outside the
+    /// wave, and the span as positions in them.
+    pub(super) fn beside(&self, from: f64, to: f64) -> Option<(&Peaks, f64, f64)> {
+        let room = self.room.get()?;
+        let (peaks, shift, length) =
+            if from.max(to) <= 0.0 { (&room.before, room.head, room.head) } else { (&room.after, -self.clip.duration.seconds(), room.tail) };
+        let (from, to) = (from + shift, to + shift);
+        (from.max(to) > 0.0 && from.min(to) < length).then_some((peaks, from, to))
+    }
+
     /// How far into the wave's sound (seconds) clip `it` is at timeline time `t`: where the wave has the same moment of the
     /// media, so a wave made before a trim or a new speed still lies on the sound.
     pub(super) fn position(&self, it: &TrackItem, t: Tick) -> f64 {
@@ -105,19 +143,47 @@ struct Watch {
     /// tried once more when that moves.
     failed: bool,
     recoveries: u64,
+    /// The key the sound past the edges was sent for.
+    room_sent: Option<u64>,
     /// The pass it was last painted in.
     asked: u64,
+    /// The wave of the clip this one was cut or copied from, to be kept as its own until its own is made.
+    lent: Option<Arc<Wave>>,
 }
 
 /// The waves of the Timeline's clips with effects.
 #[derive(Default)]
 pub(super) struct EffectWaves {
-    shown: HashMap<ClipId, Wave>,
+    /// A clip and those cut or copied from it can have one wave between them.
+    shown: HashMap<ClipId, Arc<Wave>>,
     watched: Mutex<HashMap<ClipId, Watch>>,
     pass: u64,
     sent: AtomicU64,
-    /// A job gives the key it was sent for, and the wave unless it failed.
-    lane: Lane<ClipId, (u64, Option<Wave>)>,
+    /// Jobs by clip, and whether they read the sound past its edges. A job gives the key it was sent for, and what it
+    /// read unless it failed.
+    lane: Lane<(ClipId, bool), (u64, Option<Made>)>,
+}
+
+/// What a job read.
+enum Made {
+    Wave(Box<Wave>),
+    Room(Box<Room>),
+}
+
+/// Puts what a job read of `clip` on show.
+fn keep(shown: &mut HashMap<ClipId, Arc<Wave>>, clip: ClipId, key: u64, made: Made) {
+    match made {
+        Made::Wave(wave) => {
+            shown.insert(clip, Arc::new(*wave));
+        }
+        // only beside the wave of the same sound
+        Made::Room(room) => {
+            if let Some(wave) = shown.get(&clip).filter(|wave| wave.key == key && wave.clip.id == clip) {
+                // read once for a wave: a second one says the same
+                let _ = wave.room.set(*room);
+            }
+        }
+    }
 }
 
 impl EffectWaves {
@@ -136,25 +202,32 @@ impl EffectWaves {
         queue.run_inline(1);
         let watched = watched.get_mut().unwrap_or_else(|e| e.into_inner());
         watched.retain(|_, watch| *pass - watch.asked <= GONE);
-        queue.reprioritize(|clip, priority| watched.contains_key(clip).then_some(priority));
+        // before any new wave takes the place of the one a clip was lent
+        for (clip, watch) in watched.iter_mut() {
+            if let Some(wave) = watch.lent.take() {
+                shown.insert(*clip, wave);
+            }
+        }
+        queue.reprioritize(|(clip, _), priority| watched.contains_key(clip).then_some(priority));
         while let Some(done) = queue.try_recv() {
+            let (clip, room) = done.key;
             match done.result {
-                (_, Some(wave)) => {
-                    shown.insert(done.key, wave);
-                }
+                (key, Some(made)) => keep(shown, clip, key, made),
                 (key, None) => {
-                    if let Some(watch) = watched.get_mut(&done.key) {
+                    if let Some(watch) = watched.get_mut(&clip).filter(|_| !room) {
                         watch.failed |= watch.sent == Some(key);
                     }
                 }
             }
         }
-        let mut bytes = shown.values().map(|wave| wave.peaks.bytes()).sum::<usize>();
+        // a wave two clips have is counted once, and its memory is free when the last of them lets it go
+        let mut counted = HashSet::new();
+        let mut bytes = shown.values().filter(|wave| counted.insert(Arc::as_ptr(wave))).map(|wave| wave.bytes()).sum::<usize>();
         if bytes > budget {
             shown.retain(|clip, wave| {
                 let keep = bytes <= budget || watched.contains_key(clip);
-                if !keep {
-                    bytes -= wave.peaks.bytes();
+                if !keep && Arc::strong_count(wave) == 1 {
+                    bytes -= wave.bytes();
                 }
                 keep
             });
@@ -165,10 +238,10 @@ impl EffectWaves {
     pub(super) fn forget(&mut self, item: ItemId) {
         let watched = self.watched.get_mut().unwrap_or_else(|e| e.into_inner());
         if let Some(queue) = self.lane.existing() {
-            queue.reprioritize(|clip, priority| watched.get(clip).is_none_or(|watch| watch.clip.item != item).then_some(priority));
+            queue.reprioritize(|(clip, _), priority| watched.get(clip).is_none_or(|watch| watch.clip.item != item).then_some(priority));
             while let Some(done) = queue.try_recv() {
-                if let Some(wave) = done.result.1 {
-                    self.shown.insert(done.key, wave);
+                if let (key, Some(made)) = done.result {
+                    keep(&mut self.shown, done.key.0, key, made);
                 }
             }
         }
@@ -189,7 +262,7 @@ impl EffectWaves {
     /// Whether no clip in sight waits for a wave: each was sent for, and no job is left.
     pub(super) fn settled(&self) -> bool {
         let watched = self.watched.lock().unwrap_or_else(|e| e.into_inner());
-        let shown = |clip: &ClipId, key: u64| self.shown.get(clip).is_some_and(|wave| wave.key == key);
+        let shown = |clip: &ClipId, key: u64| self.shown.get(clip).is_some_and(|wave| wave.key == key && wave.clip.id == *clip);
         self.lane.idle() && watched.iter().all(|(clip, watch)| watch.sent == Some(watch.key) || shown(clip, watch.key))
     }
 
@@ -204,7 +277,7 @@ impl EffectWaves {
         // Replaced by another item: nothing known of the old one holds, and its job makes a sound the clip no longer has.
         if watched.get(&it.id).is_some_and(|watch| watch.clip.item != it.item) {
             watched.remove(&it.id);
-            queue.reprioritize(|clip, priority| (*clip != it.id).then_some(priority));
+            queue.reprioritize(|(clip, _), priority| (*clip != it.id).then_some(priority));
         }
         let same = |watch: &&Watch| watch.revision == revision || (watch.played == played && same_sound(&watch.clip, it));
         let known = watched.get(&it.id).filter(same).map(|watch| watch.sound);
@@ -228,17 +301,22 @@ impl EffectWaves {
             sent: None,
             failed: false,
             recoveries: 0,
+            room_sent: None,
             asked: self.pass,
+            lent: None,
         });
+        // a trim or a new speed is one change, not a value on its way
+        let timing = known.is_none() && watch.played == played && watch.clip.effects == it.effects;
         if known.is_none() {
             (watch.clip, watch.played, watch.sound) = (it.clone(), played, sound);
         }
         (watch.revision, watch.asked) = (revision, self.pass);
         if watch.key != key {
-            (watch.key, watch.since, watch.failed) = (key, now, false);
+            (watch.key, watch.since, watch.failed) = (key, if timing { f64::NEG_INFINITY } else { now }, false);
+            watch.room_sent = None;
             // the job on its way makes a sound the clip no longer has
             if watch.sent.take().is_some() {
-                queue.reprioritize(|clip, priority| (*clip != it.id).then_some(priority));
+                queue.reprioritize(|(clip, _), priority| (*clip != it.id).then_some(priority));
             }
         }
         let media = project.resolve_media(it.item).map(|(root, m, _)| (root, &m.media));
@@ -256,8 +334,27 @@ impl EffectWaves {
         }
         let own = self.shown.get(&it.id).filter(|wave| wave.clip.item == it.item && wave.is_of(media));
         let have = own.or_else(|| self.shown.values().find(|wave| wave.has_sound_of(it) && wave.is_of(media)));
+        if own.is_none() {
+            watch.lent = have.cloned();
+        }
         let shown = have.map(|wave| Shown { wave, current: wave.key == key && wave.clip.id == it.id });
-        if shown.is_some_and(|shown| shown.current) || watch.sent == Some(key) {
+        if let Some(Shown { wave, current: true }) = shown {
+            // As for the wave itself: a file that is not open yet is not opened here, on the interface thread.
+            let readable = || nested || (app.session.media.is_open(project, it.item) && app.session.source(it.item).is_some());
+            if !wave.has_room() && watch.room_sent != Some(key) && readable() {
+                watch.room_sent = Some(key);
+                let (project, clip) = (project.clone(), it.clone());
+                let provider = app.session.media.provider(project.clone(), app.session.services.clone()).stop_on_failed_links(Default::default());
+                let wake = Repaint::of(ctx);
+                queue.submit((it.id, true), Priority::BACKGROUND, move |cancel| {
+                    let _wake = wake;
+                    let room = read_room(&project, sequence, &clip, &provider, &|| cancel.is_cancelled() || provider.link_failure().is_some());
+                    (key, room.filter(|_| provider.link_failure().is_none()).map(|room| Made::Room(Box::new(room))))
+                });
+            }
+            return shown;
+        }
+        if watch.sent == Some(key) {
             return shown;
         }
         let left = watch.since + SETTLE - now;
@@ -277,10 +374,10 @@ impl EffectWaves {
         let wake = Repaint::of(ctx);
         // of the clips in sight the short ones first, so a long recording does not keep the others waiting
         let minutes = (it.duration.seconds() / 60.0).clamp(0.0, 90.0) as u32;
-        queue.submit(it.id, Priority(Priority::VISIBLE.0 - minutes), move |cancel| {
+        queue.submit((it.id, false), Priority(Priority::VISIBLE.0 - minutes), move |cancel| {
             let _wake = wake;
             let made = read_wave(&project, sequence, clip, &provider, key, &|| cancel.is_cancelled() || provider.link_failure().is_some());
-            (key, made.filter(|_| provider.link_failure().is_none()))
+            (key, made.filter(|_| provider.link_failure().is_none()).map(|wave| Made::Wave(Box::new(wave))))
         });
         shown
     }
@@ -292,7 +389,31 @@ fn read_wave(project: &Project, sequence: ItemId, clip: TrackItem, sources: &dyn
     let rate = sound.sample_rate();
     let media = project.resolve_media(clip.item).map(|(root, m, _)| (root, m.media.clone()));
     let list = grid_peaks(rate, sound.len(), |start, n| if cancelled() { None } else { sound.read(start, n) })?;
-    Some(Wave { key, clip, media, rate, peaks: Peaks::new(list) })
+    Some(Wave { key, clip, media, rate, peaks: Peaks::new(list), room: OnceLock::new() })
+}
+
+/// The sound `clip` of sequence `sequence` would play past its edges, as far as [`ROOM`] and its media go.
+fn read_room(project: &Project, sequence: ItemId, clip: &TrackItem, sources: &dyn SourceProvider, cancelled: &dyn Fn() -> bool) -> Option<Room> {
+    let length = project.item(clip.item).map(|item| item.duration()).filter(|length| *length > Tick::ZERO);
+    let past = length.map(|length| length - clip.source_out());
+    // a reversed clip starts at the end of what it plays
+    let (head, tail) = if clip.reverse { (past, Some(clip.source_in)) } else { (Some(clip.source_in), past) };
+    let speed = clip.speed.abs().max(1e-6);
+    let room = |media: Option<Tick>| Tick::from_seconds_f64(media.map_or(ROOM, |media| (media.seconds() / speed).clamp(0.0, ROOM)));
+    let (head, tail) = (room(head), room(tail));
+    let mut wider = clip.clone();
+    filmcraft_edit::move_edge(&mut wider, filmcraft_edit::Edge::In, Tick::ZERO - head, false);
+    filmcraft_edit::move_edge(&mut wider, filmcraft_edit::Edge::Out, tail, true);
+    let mut sound = ClipSound::of_item(project, sequence, &wider, sources)?;
+    let (rate, length) = (sound.sample_rate(), sound.len());
+    let mut part = |from: i64, samples: i64| {
+        let list = grid_peaks(rate, samples, |start, n| if cancelled() { None } else { sound.read(from + start, n) })?;
+        Some(Peaks::new(list))
+    };
+    let samples = |t: Tick| t.to_units_floor(i64::from(rate));
+    let before = part(0, samples(head))?;
+    let after = part(length - samples(tail), samples(tail))?;
+    Some(Room { head: head.seconds(), tail: tail.seconds(), before, after })
 }
 
 #[cfg(test)]
@@ -314,7 +435,7 @@ mod tests {
     }
 
     fn wave(clip: TrackItem, peaks: usize) -> Wave {
-        Wave { key: 1, clip, media: None, rate: 48_000, peaks: Peaks::new(vec![(-0.5, 0.5); peaks]) }
+        Wave { key: 1, clip, media: None, rate: 48_000, peaks: Peaks::new(vec![(-0.5, 0.5); peaks]), room: OnceLock::new() }
     }
 
     /// While a clip is trimmed, moved or played at another speed and its new wave is not there yet, the old one lies on
@@ -386,16 +507,33 @@ mod tests {
         let mut waves = EffectWaves::default();
         let it = clip();
         for id in 0..4 {
-            waves.shown.insert(ClipId(id), wave(TrackItem { id: ClipId(id), ..it.clone() }, 1_000));
+            waves.shown.insert(ClipId(id), Arc::new(wave(TrackItem { id: ClipId(id), ..it.clone() }, 1_000)));
         }
         let one = waves.shown[&ClipId(0)].peaks.bytes();
-        let watch =
-            Watch { clip: it.clone(), revision: 0, played: (48_000, 2), sound: 0, key: 1, since: 0.0, sent: None, failed: false, recoveries: 0, asked: 1 };
+        let watch = Watch {
+            clip: it.clone(),
+            revision: 0,
+            played: (48_000, 2),
+            sound: 0,
+            key: 1,
+            since: 0.0,
+            sent: None,
+            failed: false,
+            recoveries: 0,
+            room_sent: None,
+            asked: 1,
+            lent: None,
+        };
         waves.watched.get_mut().unwrap().insert(ClipId(2), watch);
         waves.pump_to(&ctx, 2 * one);
         assert_eq!(waves.shown.len(), 2);
         assert!(waves.shown.contains_key(&ClipId(2)), "the one on show stays");
         waves.pump_to(&ctx, 0);
         assert_eq!(waves.shown.keys().copied().collect::<Vec<_>>(), [ClipId(2)]);
+        // a wave two clips have takes its memory once
+        let both = Arc::clone(&waves.shown[&ClipId(2)]);
+        waves.shown.insert(ClipId(5), both);
+        waves.pump_to(&ctx, one);
+        assert_eq!(waves.shown.len(), 2);
     }
 }

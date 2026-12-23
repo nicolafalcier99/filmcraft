@@ -189,3 +189,62 @@ fn an_earlier_deferred_read_does_not_fail_the_export() {
     assert!(!filmcraft_media::pending::is_set());
     std::fs::remove_file(path).unwrap();
 }
+
+/// The still of a clip the CPU draws has the picture the Program monitor plans for its GPU: over a plain track as a
+/// layer, and under a wipe on another track, where the CPU renders the whole frame.
+#[test]
+fn an_exported_frame_reads_video_as_the_planned_frame_does() {
+    use filmcraft_media::MediaSource;
+    use filmcraft_project::{ParamValue, TrackKind, find_effect};
+    use filmcraft_render::plan::{DeviceCaps, FramePlan, execute_cpu, plan_frame};
+    use filmcraft_time::TimeRange;
+    let r = FrameRate::FPS_24;
+    let mut s = Session::default();
+    let shape = GeneratorSource::new(Generator::BlackVideo, 320, 180, r, Tick(10 * TICKS_PER_SECOND));
+    let video = crate::previews_tests::StillVideo(shape.info().clone());
+    let mut p = (*s.project).clone();
+    let item = crate::demo::add_generator(&mut p, &s.media, shape, "Video", Label::Iris, None);
+    let settings = filmcraft_project::SequenceSettings { width: 320, height: 180, frame_rate: r, ..Default::default() };
+    let seq = p.new_sequence("Seq", settings, 2, 0, None);
+    let mut keyed = p.make_track_item(item, TrackKind::Video, Tick::ZERO, TimeRange::new(Tick::ZERO, r.tick_of(24)), r).unwrap();
+    let mut key = find_effect("color_key").unwrap().instance();
+    for (name, value) in [("color", ParamValue::Color([0.5, 0.4, 0.3, 1.0])), ("tolerance", ParamValue::Float(30.0)), ("feather", ParamValue::Float(50.0))] {
+        key.param_mut(name).unwrap().value = value;
+    }
+    keyed.effects.push(key);
+    let mut unseen = p.make_track_item(item, TrackKind::Video, r.tick_of(12), TimeRange::new(Tick::ZERO, r.tick_of(12)), r).unwrap();
+    unseen.effect_mut("opacity").unwrap().param_mut("opacity").unwrap().value = ParamValue::Float(0.0);
+    let to = Some(unseen.id);
+    let tracks = &mut p.sequence_mut(seq).unwrap().video_tracks;
+    tracks[1].items = vec![keyed];
+    tracks[0].items = vec![unseen];
+    tracks[0].transitions.push(filmcraft_project::Transition {
+        id: Default::default(),
+        effect: find_effect("linear_wipe").unwrap().instance(),
+        start: r.tick_of(12),
+        duration: r.tick_of(6),
+        from: None,
+        to,
+        align: Default::default(),
+        reverse: false,
+    });
+    s.project = Arc::new(p);
+    s.media.insert(item, Arc::new(video));
+    s.state.active_sequence = Some(seq);
+
+    let dir = std::env::temp_dir().join(format!("fc-frame-chroma-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let provider = s.media.full_res_provider(s.project.clone(), s.services.clone());
+    for (frame, whole) in [(5, false), (14, true)] {
+        let t = r.tick_of(frame);
+        let plan = plan_frame(&s.project, seq, t, Default::default(), DeviceCaps::ALL, &provider);
+        assert_eq!(matches!(plan, FramePlan::Image(_)), whole, "frame {frame}");
+        let shown = execute_cpu(&plan).to_rgba8();
+        let path = dir.join(format!("{frame}.png"));
+        s.execute("file.exportFrame", json!({"target": "program", "time": t.0, "path": path.to_string_lossy()})).unwrap();
+        let still = image::open(&path).unwrap().to_rgba8();
+        let d = shown.iter().zip(still.as_raw()).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+        assert!(d <= 1, "frame {frame}: the still is {d} steps from the monitor's picture");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}

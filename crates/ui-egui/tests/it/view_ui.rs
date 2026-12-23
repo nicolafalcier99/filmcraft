@@ -430,3 +430,43 @@ fn a_wheel_click_on_the_zoom_select_sets_fit() {
         d.frames(3);
     }
 }
+
+/// Holding the mouse wheel down and dragging moves the picture in both monitors with the pointer, from Fit too and
+/// whatever tool is picked, and the picture stays where it was let go. Fit brings it back.
+#[test]
+fn a_held_mouse_wheel_moves_the_monitors_picture() {
+    use filmcraft_ui_egui::state::Tool;
+    let mut d = Driver::demo();
+    let item = d.app().session.project.items.values().find(|i| i.name == "Ocean_Sunset.mp4").map(|i| i.id.0).expect("a video clip in the demo");
+    d.exec("source.open", json!({"item": item}));
+    let mut wrong = Vec::new();
+    for monitor in ["program", "source"] {
+        let pan = |d: &mut Driver| if monitor == "program" { d.app().ui.program.pan } else { d.app().ui.source.pan };
+        for zoom in ["fit", "200"] {
+            for tool in [Tool::Selection, Tool::Razor, Tool::Hand, Tool::Pen, Tool::Type] {
+                d.app().ui.tool = tool;
+                d.ok("ui.menu.invoke", json!({"id": "view.magnification.fit", "params": {"monitor": monitor}}));
+                d.ok("ui.menu.invoke", json!({"id": format!("view.magnification.{zoom}"), "params": {"monitor": monitor}}));
+                d.frames(4);
+                let picture = d.rect(&format!("{monitor}.picture"));
+                let at = egui::pos2((picture[0] + picture[2] / 2.0) as f32, (picture[1] + picture[3] / 2.0) as f32);
+                let before = pan(&mut d);
+                let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Middle, pressed, modifiers: egui::Modifiers::NONE };
+                let mut events = vec![egui::Event::PointerMoved(at), button(at, true)];
+                events.extend((1..=6).map(|n| egui::Event::PointerMoved(at + egui::vec2(5.0, 3.0) * n as f32)));
+                events.push(button(at + egui::vec2(30.0, 18.0), false));
+                for event in events {
+                    d.harness.input_mut().events.push(event);
+                    d.harness.step();
+                }
+                d.frames(4);
+                let after = pan(&mut d);
+                let moved = [after[0] - before[0], after[1] - before[1]];
+                if (moved[0] - 30.0).abs() > 1.5 || (moved[1] - 18.0).abs() > 1.5 {
+                    wrong.push(format!("{monitor} at {zoom} with {tool:?}: moved {moved:?}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "the picture follows the pointer by 30, 18:\n{}", wrong.join("\n"));
+}

@@ -478,3 +478,66 @@ fn an_unwritable_preview_folder_fails_the_audio_job() {
     assert!(!s.previews.audio_segments(&s.project, s.state.active_sequence.unwrap()).iter().any(|g| s.previews.has_audio(&g.hash)));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// One picture of 4:2:0 video, with an edge between strong colours at every third chroma sample.
+pub(crate) struct StillVideo(pub filmcraft_media::MediaInfo);
+
+impl filmcraft_media::MediaSource for StillVideo {
+    fn info(&self) -> &filmcraft_media::MediaInfo {
+        &self.0
+    }
+    fn video_frame(&self, _: filmcraft_media::FrameRequest) -> filmcraft_media::Result<Arc<filmcraft_frame::VideoFrame>> {
+        use filmcraft_frame::{Chroma, PixelData, VideoFrame};
+        let edges = |a: u8, b: u8| Arc::new((0..160 * 90).map(|i| if ((i % 160) / 3) % 2 == 0 { a } else { b }).collect::<Vec<u8>>());
+        Ok(Arc::new(VideoFrame {
+            data: PixelData::Yuv8 { planes: [Arc::new(vec![120; 320 * 180]), edges(100, 150), edges(98, 158)], chroma: Chroma::C420, alpha: None },
+            color: filmcraft_color::ColorInfo::REC709,
+            ..VideoFrame::transparent_f32(320, 180)
+        }))
+    }
+    fn audio(&self, _: i64, frames: usize, rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+        Ok(filmcraft_frame::AudioBuffer::silence(rate, 2, frames))
+    }
+}
+
+/// The rendered part of a clip lies between frames the monitor plans for its GPU: a keyed video clip that does not
+/// change must have the same colour edges in both.
+#[test]
+fn a_rendered_part_of_a_keyed_video_clip_looks_like_the_planned_frame_beside_it() {
+    use filmcraft_render::plan::{DeviceCaps, FramePlan, execute_cpu, plan_frame};
+    let r = FrameRate::FPS_24;
+    let mut s = Session::default();
+    let mut p = (*s.project).clone();
+    let shape = GeneratorSource::new(Generator::BlackVideo, 320, 180, r, Tick(10 * TICKS_PER_SECOND));
+    let video = StillVideo(filmcraft_media::MediaSource::info(&shape).clone());
+    let item = crate::demo::add_generator(&mut p, &s.media, shape, "Video", Label::Iris, None);
+    let seq = p.new_sequence("Seq", SequenceSettings { width: 320, height: 180, frame_rate: r, ..Default::default() }, 1, 0, None);
+    let mut clip = p.make_track_item(item, TrackKind::Video, Tick::ZERO, TimeRange::new(Tick::ZERO, r.tick_of(24)), r).unwrap();
+    let mut key = find_effect("color_key").unwrap().instance();
+    for (name, value) in [("color", ParamValue::Color([0.5, 0.4, 0.3, 1.0])), ("tolerance", ParamValue::Float(30.0)), ("feather", ParamValue::Float(50.0))] {
+        key.param_mut(name).unwrap().value = value;
+    }
+    clip.effects.push(key);
+    p.sequence_mut(seq).unwrap().video_tracks[0].items = vec![clip];
+    s.project = Arc::new(p);
+    let mut sources = filmcraft_render::SourceMap::default();
+    sources.0.insert(item, Arc::new(video) as filmcraft_media::SharedSource);
+
+    let plan = plan_frame(&s.project, seq, r.tick_of(5), Default::default(), DeviceCaps::ALL, &sources);
+    let FramePlan::Layers { layers, .. } = &plan else { panic!("planned as one image") };
+    assert!(layers.iter().all(|l| matches!(l.frame.data, filmcraft_frame::PixelData::RgbaF32(_))), "the key is left to the shader");
+    let beside = execute_cpu(&plan).over_black_rgba8();
+
+    // frame 6 as a preview renders it, written as it is instead of in ProRes
+    let dir = tmp("part-chroma");
+    std::fs::create_dir_all(&dir).unwrap();
+    let settings = crate::previews::part_settings(dir.join("part.png").to_string_lossy().to_string(), TimeRange::new(r.tick_of(6), r.tick_of(1)));
+    let settings = filmcraft_export::ExportSettings { format: filmcraft_export::Format::PngSequence, ..settings };
+    filmcraft_export::export(&s.project, seq, &settings, &sources, &Default::default()).unwrap();
+    let files: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|f| f.unwrap().path()).collect();
+    assert_eq!(files.len(), 1, "{files:?}");
+    let rendered = image::open(&files[0]).unwrap().to_rgba8();
+    let _ = std::fs::remove_dir_all(&dir);
+    let d = max_diff(&beside, rendered.as_raw());
+    assert!(d <= 1, "the rendered frame is {d} steps from the planned one beside it");
+}

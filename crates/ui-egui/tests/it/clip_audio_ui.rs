@@ -528,7 +528,13 @@ fn option_over_the_volume_line_shows_the_adding_pointer() {
     hover(&mut d, false);
     assert_eq!(cursor(&d), egui::CursorIcon::ResizeVertical, "the line drags its level up and down");
     hover(&mut d, true);
-    assert_eq!(cursor(&d), egui::CursorIcon::Crosshair, "Option adds a key: the Pen tool's pointer");
+    let adding =
+        craft::behavior::PaintedCursor::tool(craft::ui::primitives::ToolIcon::Pen.icon(), egui::vec2(0.0, 24.0), Some(craft::behavior::CursorBadge::Add));
+    assert_eq!(
+        craft::ui::runtime::cursor::current(&d.harness.ctx),
+        Some(craft::behavior::Cursor::Painted(adding)),
+        "Option adds a key: the Pen tool's pointer"
+    );
     hover(&mut d, false);
     assert_eq!(cursor(&d), egui::CursorIcon::ResizeVertical, "without Option the arrows are back");
 }

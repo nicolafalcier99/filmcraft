@@ -505,6 +505,8 @@ pub struct MonitorRuntime {
     pub(crate) editing_picture: bool,
     /// The picture's zoom and pan.
     pub view: craft::ui::dialog::FullWindowView,
+    /// The picture was dragged by hand (the mouse wheel held down, or the Hand tool), so it may stand off the centre.
+    pub(crate) moved: bool,
     /// The In/Out range drag in progress.
     pub range: Option<RangeDraft>,
     /// The Source monitor's drag tool.

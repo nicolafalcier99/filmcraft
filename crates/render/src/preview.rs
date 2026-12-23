@@ -55,6 +55,15 @@ pub const HASH_VERSION: &str = "filmcraft-preview-v1";
 /// shutter follows the clip's speed, and Motion has one. 6: neither mixes the two sides of a held keyframe.
 const SHUTTER_VERSION: u32 = 7;
 
+/// Bump when keyed pictures change. It goes only into the hash of a segment that draws a key.
+/// 2: Ultra Key suppresses spill at its soft edge only, and the keys keep values above white.
+const KEYER_VERSION: u32 = 2;
+
+/// Bump when previews read the video of files in another way. It goes only into the hash of a segment that shows some
+/// ([`shows_file`]), and not in an HDR / wide-gamut sequence, whose previews read it as before. 2: subsampled chroma is
+/// filtered as the GPU compositor's shader does ([`crate::plan::render_whole_frame`]), an untouched clip's too.
+const CPU_VIDEO_VERSION: u32 = 2;
+
 /// Multiple of the frame duration a frame may take before a segment is marked red. Playback
 /// renders ahead on several worker threads (2–6), so a frame can take somewhat longer than its
 /// display duration and still keep up.
@@ -114,6 +123,17 @@ fn frame_ceil(rate: FrameRate, t: Tick) -> i64 {
 enum Layer<'a> {
     Item(usize, &'a TrackItem),
     Transition(usize, &'a Transition, Option<&'a TrackItem>, Option<&'a TrackItem>),
+}
+
+impl<'a> Layer<'a> {
+    /// The clips it shows.
+    fn items(&self) -> impl Iterator<Item = &'a TrackItem> + use<'a> {
+        let (one, two) = match self {
+            Layer::Item(_, it) => (Some(*it), None),
+            Layer::Transition(_, _, a, b) => (*a, *b),
+        };
+        one.into_iter().chain(two)
+    }
 }
 
 fn layers_at<'a>(seq: &'a Sequence, t: Tick) -> Vec<Layer<'a>> {
@@ -203,6 +223,9 @@ pub fn video_segments(project: &Project, seq_id: ItemId) -> Vec<Segment> {
         }
         if absolute {
             h.json(&("absolute", fa));
+        }
+        if seq.settings.color.is_plain() && layers.iter().flat_map(Layer::items).any(|it| shows_file(project, it.item, 0)) {
+            h.json(&("cpu video", CPU_VIDEO_VERSION));
         }
         let cost_ms = estimate_cost(project, seq, &layers, fa..fb, &loads);
         let budget = rate.frame_duration().seconds() * 1000.0 * REALTIME_BUDGET;
@@ -371,7 +394,19 @@ fn hash_item(h: &mut Fnv128, project: &Project, it: &TrackItem, origin: Tick, ki
     }
     h.json(&c);
     hash_shutter(h, blurs || kind == TrackKind::Video && it.effects.iter().any(|e| shutter_samples_covered(e).is_some()));
+    if kind == TrackKind::Video && it.effects.iter().any(crate::is_keyer) {
+        h.json(&("keyer", KEYER_VERSION));
+    }
     hash_source(h, project, it.item, kind, depth);
+}
+
+/// Whether `id` shows a media file, whose chroma can be subsampled: itself, or in any track of a nested sequence.
+fn shows_file(project: &Project, id: ItemId, depth: u32) -> bool {
+    if let Some(nested) = project.sequence(id) {
+        // as deep as `hash_source` follows them
+        return depth <= 8 && nested.video_tracks.iter().flat_map(|t| &t.items).any(|it| shows_file(project, it.item, depth + 1));
+    }
+    project.resolve_media(id).is_some_and(|(_, media, _)| matches!(media.media, filmcraft_project::MediaRef::File { .. }))
 }
 
 fn hash_source(h: &mut Fnv128, project: &Project, id: ItemId, kind: TrackKind, depth: u32) {
@@ -645,6 +680,8 @@ fn shutter_load(project: &Project, it: &TrackItem, e: &filmcraft_project::Effect
             frame_rate: seq.settings.frame_rate.as_f64(),
             speed: it.effect_speed(),
             working: seq.settings.color.working,
+            after_key: false,
+            reach: Default::default(),
         };
         match e.effect.as_str() {
             "move" => {

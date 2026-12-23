@@ -39,6 +39,11 @@ before switching. Choose **FilmCraft Default** to restore the usual shortcuts.
 | Ripple delete selected Timeline clips and close the gap | Delete | Forward Delete (⌦) or Fn+Delete |
 
 T selects FilmCraft's Ripple Edit tool. Roll, Slip and Slide remain separate tools.
+
+Ripple delete, on a clip or on a selected gap, moves everything that starts in or after the gap left on every track
+whose Sync Lock is on. A clip that starts before the gap, such as music under the cut, stays where it is, and linked
+picture and sound stay together. It is refused only when a clip would land on another one, and the message names all of
+them. Locked tracks stay as they are.
 The two deletion shortcuts above apply when the Timeline has focus. See the
 [agreed key mapping](https://github.com/storytold/filmcraft/issues/6090#issuecomment-7685393612)
 and the [Edit page decision in #6107](https://github.com/storytold/filmcraft/issues/6107#resolve-edit-page-decision),
@@ -59,6 +64,7 @@ Premiere has these as keys only (most are not in a menu). Modules: `filmcraft_en
 | Targeting | Toggle All Video/Audio Targets, Toggle All Source Video/Audio; Toggle Target Video/Audio 1–8, Move All Video/Audio Targets Up/Down, Toggle Mute/Solo for targeted audio, Toggle Track Output for targeted video (unbound, as in Premiere) | Cmd+0/9, Cmd+Alt+0/9 |
 | Tracks | Expand/Minimize All Tracks (again restores), Increase/Decrease Video/Audio Tracks Height, Show Next/Previous Screen | Shift+= / Shift+-, Cmd+= / Cmd+- / Alt+= / Alt+-, PageDown/PageUp (Timeline); Alt+wheel over the video or the audio track headers sizes those tracks |
 | Keyframes | Copy, Cut, Paste of the keyframes selected in Effect Controls or on Volume lines in the Timeline (Paste puts the first one at the playhead); a keyframe's menu also has Reverse, which runs the curve backwards. Shift or Cmd+click adds a keyframe to the selection, the Pen tool's box selects several; Shift while dragging moves them only in time or only in level | Cmd+C / Cmd+X / Cmd+V |
+| Effects | Copy, Cut, Paste of the effect selected in Effect Controls. Paste adds it to every selected clip; with only the clip it came from selected, it goes in as a second one right under the selected effect. An effect or preset dragged from the Effects panel into Effect Controls lands at the blue line | Cmd+C / Cmd+X / Cmd+V |
 | Work area | Set Work Area Bar In/Out Point (`sequence.setWorkAreaIn` / `setWorkAreaOut` in `filmcraft_engine::commands`; the Timeline panel menu's Work Area Bar shows and hides the bar) | Alt+[ / Alt+] (Timeline) |
 | Monitors | Zoom Program/Source Monitor to 100%/Fit, Full Screen Program Monitor (the picture alone; Esc leaves it), Play In to Out with Preroll/Postroll, Play from Playhead to Out Point, Export Frame, Set/Clear Poster Frame | Cmd+Shift+1/0, Cmd+Alt+Shift+1/0, Ctrl+`, Shift+Space, Ctrl+Space, Shift+E, Cmd+P / Alt+P |
 | Panels | Maximize or Restore Active Frame Width (the frame across the window, its height kept) / Active Frame / Frame Under Cursor, Select Next/Previous Panel, Toggle Source/Program Monitor Focus, Workspaces 7–9 | Shift+`, Alt+Shift+`, `, Ctrl+Shift+. / ,, Alt+Shift+7/8/9 |

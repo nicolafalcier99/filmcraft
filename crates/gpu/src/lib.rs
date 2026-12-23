@@ -963,7 +963,12 @@ impl GpuCompositor {
                 if self.fx.is_some() && lfx.size.0.max(lfx.size.1) <= max_side {
                     return None;
                 }
-                let img = filmcraft_render::plan::effect_image(&l.frame, lfx);
+                // the chroma as the shader reads it in the layers beside this one
+                let full = l.frame.with_full_chroma().map(Arc::new);
+                let img = filmcraft_render::plan::effect_image(full.as_ref().unwrap_or(&l.frame), lfx);
+                if let Some(full) = full {
+                    filmcraft_frame::pool::recycle(full);
+                }
                 Some(PlanLayer::new(Arc::new(VideoFrame::rgba_f32(img.w as u32, img.h as u32, img.px)), l.matrix, l.opacity, l.blend))
             })
             .collect();

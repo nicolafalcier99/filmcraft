@@ -314,9 +314,12 @@ impl<'a> SequenceModel<'a> {
             }
             None => span,
         };
+        // a roll that takes a picture along goes by its frames, also under sound edited between them
+        let mut roll_grid = None;
         let roll = match (trn.from, trn.to) {
             (Some(a), Some(b)) => {
                 let limits = self.roll_limits.get_or_init(|| RollLimits::new(self.seq, self.app.session.state.linked_selection));
+                roll_grid = limits.picture_cut(&limits.cuts(a, b)).map(|_| self.seq.settings.frame_rate);
                 let probe = |d: Tick| limits.delta(&self.app.session, a, b, d).unwrap_or(Tick::ZERO);
                 TimeRange::from_bounds(cut + probe(-FAR), cut + probe(FAR))
             }
@@ -335,6 +338,7 @@ impl<'a> SequenceModel<'a> {
             .kind(kind)
             .reach(reach)
             .roll(roll)
+            .roll_grid(roll_grid)
             .ends(ends)
     }
 }

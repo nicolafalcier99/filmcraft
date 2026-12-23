@@ -27,14 +27,14 @@ pub struct SourcePlayback {
     pub(crate) turning: Option<f64>,
 }
 
-/// The sound of `media`, the file of item `id`, up to `end` in frames at rate `sr`: fills a buffer from a cursor at that
-/// rate, as the Source monitor plays it. A frame that does not decode is silence, and `failed` is told. `None` when the
-/// file is not there.
+/// The sound of `media`, the file of item `id`, from `first` up to `end` in frames at rate `sr`: fills a buffer from a
+/// cursor at that rate, as the Source monitor plays it. A frame that does not decode is silence, and `failed` is told.
+/// `None` when the file is not there.
 fn media_mix(
     session: &Session,
     id: ItemId,
     media: &MediaClip,
-    end: i64,
+    (first, end): (i64, i64),
     sr: u32,
     failed: impl Fn(String) + Send + 'static,
 ) -> Option<impl FnMut(i64, &mut [f32], usize) + Send + 'static> {
@@ -44,7 +44,14 @@ fn media_mix(
     let mixdown = filmcraft_audio_dsp::channels::Mixdown::from_id(&session.prefs.audio.mixdown_type).unwrap_or_default();
     Some(move |cursor: i64, buf: &mut [f32], ch: usize| {
         buf.fill(0.0);
-        if ch == 0 || cursor >= end {
+        if ch == 0 {
+            return;
+        }
+        // silence before `first`: playing a subclip backward reads there
+        let skip = usize::try_from(first.saturating_sub(cursor)).unwrap_or(0).min(buf.len() / ch);
+        let Some(buf) = buf.get_mut(skip * ch..).filter(|b| !b.is_empty()) else { return };
+        let cursor = cursor.saturating_add(i64::try_from(skip).unwrap_or(0));
+        if cursor >= end {
             return;
         }
         let frames = (buf.len() / ch).min(usize::try_from(end.saturating_sub(cursor)).unwrap_or(0));
@@ -79,7 +86,7 @@ pub(crate) fn scrub_mix(
                 return Err("Source media is offline: use Link Media first".into());
             }
             let failed = move |e: String| failed(format!("Source audio decoding failed: {e}"));
-            let mix = media_mix(session, view.media, media, view.end.to_units_floor(i64::from(sr)), sr, failed)
+            let mix = media_mix(session, view.media, media, (0, view.end.to_units_floor(i64::from(sr))), sr, failed)
                 .ok_or("Source audio is unavailable: check Link Media")?;
             Ok(Some(Box::new(mix)))
         }
@@ -103,7 +110,7 @@ impl FilmcraftApp {
     }
 
     /// J / K / L in the Source monitor: play at `speed` × real time (negative = backward) from the
-    /// Source playhead. Sound plays at normal forward speed only, as in the Program monitor.
+    /// Source playhead. Sound plays at the speeds it plays at in the Program monitor (`shuttle_mix_rate`).
     pub fn shuttle_source(&mut self, speed: f64) -> Result<(), String> {
         if !speed.is_finite() || speed == 0.0 {
             return Err("Source shuttle speed must be a non-zero number".into());
@@ -194,13 +201,7 @@ impl FilmcraftApp {
     fn start_source_audio(&mut self, now: f64) {
         source_volume::follow(self);
         self.source_playback.clock.audio_clock = false;
-        if (self.source_playback.clock.speed - 1.0).abs() > 1e-9 {
-            if let Some(audio) = self.audio.as_mut() {
-                audio.stop();
-            }
-            self.source_playback.clock.audio_retry_at = 0.0;
-            return;
-        }
+        let speed = self.source_playback.clock.speed;
         let Some(item) = self.source_playback.item else { return };
         let Some(view) = source_view(&self.session, item) else { return };
         let Some(audio) = self.audio.as_mut() else { return };
@@ -213,72 +214,60 @@ impl FilmcraftApp {
         let Some(pi) = self.session.project.item(view.media) else { return };
         // as in `start_audio`: a device that opens at another rate than the mix was made for gets a new mix, once
         for again in [true, false] {
-            let fill: Box<dyn FnMut(&mut [f32], usize) + Send> = match &pi.kind {
+            let has_sound = match &pi.kind {
+                ItemKind::Media(media) => media.info.has_audio(),
+                ItemKind::Sequence(seq) => seq.audio_tracks.iter().any(|t| !t.items.is_empty()),
+                _ => return,
+            };
+            // no sound, or a speed the Program monitor is silent at too
+            if !has_sound || crate::shuttle_mix_rate(sr, speed).is_none() {
+                audio.stop();
+                self.source_playback.clock.audio_retry_at = 0.0;
+                return;
+            }
+            let mix = match &pi.kind {
                 ItemKind::Media(media) => {
-                    if !media.info.has_audio() {
-                        audio.stop();
-                        self.source_playback.clock.audio_retry_at = 0.0;
-                        return;
-                    }
                     // A seek gets its own failure slot: a late callback from the old stream cannot stop it.
                     self.source_playback.failure = Arc::new(Mutex::new(None));
                     let failure = self.source_playback.failure.clone();
-                    let end = self
-                        .source_playback
-                        .clock
-                        .stop_at
-                        .unwrap_or_else(|| if self.source_playback.clock.looping { view.selected_range().end() } else { view.end })
-                        .to_units_floor(i64::from(sr));
+                    let clock = &self.source_playback.clock;
+                    // backward, the sound starts inside whatever stops a forward run
+                    let end = if speed < 0.0 {
+                        view.end
+                    } else {
+                        clock.stop_at.unwrap_or_else(|| if clock.looping { view.selected_range().end() } else { view.end })
+                    };
                     let failed = move |e: String| {
                         *failure.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(format!("Source audio decoding failed: {e}"));
                     };
-                    let Some(mix) = media_mix(&self.session, view.media, media, end, sr, failed) else {
+                    let session = &self.session;
+                    let mix = shuttle::at_speed(session, sr, speed, |rate| {
+                        let frames = (view.start.to_units_floor(i64::from(rate)), end.to_units_floor(i64::from(rate)));
+                        media_mix(session, view.media, media, frames, rate, failed).map(|mix| Box::new(mix) as _)
+                    });
+                    if mix.is_none() {
                         self.ui.status = "Source audio is unavailable: check Link Media".into();
-                        return;
-                    };
-
-                    let cursor = self.session.state.source_playhead.to_units_floor(i64::from(sr));
-
-                    audio.stop();
-                    #[cfg(not(target_arch = "wasm32"))]
-                    let fill = crate::play_ahead::spawn(mix, cursor, sr, audio.channels(), self.source_playback.clock.audio_stats.clone());
-                    #[cfg(target_arch = "wasm32")]
-                    let fill = {
-                        let (mut mix, mut cursor) = (mix, cursor);
-                        Box::new(move |buf: &mut [f32], ch: usize| {
-                            mix(cursor, buf, ch);
-                            cursor = cursor.saturating_add(i64::try_from(buf.len() / ch.max(1)).unwrap_or(0));
-                        })
-                    };
-                    fill
-                }
-                ItemKind::Sequence(seq) => {
-                    if seq.audio_tracks.iter().all(|t| t.items.is_empty()) {
-                        audio.stop();
-                        self.source_playback.clock.audio_retry_at = 0.0;
-                        return;
                     }
-                    let Some((mix_rate, mix)) = shuttle::mix(&self.session, item, sr, self.source_playback.clock.speed) else {
-                        audio.stop();
-                        self.source_playback.clock.audio_retry_at = 0.0;
-                        return;
-                    };
-                    let cursor = self.session.state.source_playhead.to_units_floor(i64::from(mix_rate));
-
-                    audio.stop();
-                    #[cfg(not(target_arch = "wasm32"))]
-                    let fill = crate::play_ahead::spawn(mix, cursor, sr, audio.channels(), self.source_playback.clock.audio_stats.clone());
-                    #[cfg(target_arch = "wasm32")]
-                    let fill = {
-                        let (mut mix, mut cursor) = (mix, cursor);
-                        Box::new(move |buf: &mut [f32], ch: usize| {
-                            mix(cursor, buf, ch);
-                            cursor = cursor.saturating_add(i64::try_from(buf.len() / ch.max(1)).unwrap_or(0));
-                        })
-                    };
-                    fill
+                    mix
                 }
-                _ => return,
+                _ => shuttle::mix(&self.session, view.media, sr, speed),
+            };
+            let Some((mix_rate, mix)) = mix else {
+                audio.stop();
+                self.source_playback.clock.audio_retry_at = 0.0;
+                return;
+            };
+            let cursor = self.session.state.source_playhead.to_units_floor(i64::from(mix_rate));
+            audio.stop();
+            #[cfg(not(target_arch = "wasm32"))]
+            let fill = crate::play_ahead::spawn(mix, cursor, sr, audio.channels(), self.source_playback.clock.audio_stats.clone());
+            #[cfg(target_arch = "wasm32")]
+            let fill = {
+                let (mut mix, mut cursor) = (mix, cursor);
+                Box::new(move |buf: &mut [f32], ch: usize| {
+                    mix(cursor, buf, ch);
+                    cursor = cursor.saturating_add(i64::try_from(buf.len() / ch.max(1)).unwrap_or(0));
+                })
             };
             match audio.start(self.source_playback.level.over(fill)) {
                 Ok(rate) if rate != sr => {

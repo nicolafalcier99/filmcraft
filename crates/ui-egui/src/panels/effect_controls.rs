@@ -215,18 +215,18 @@ pub(crate) fn selected_clips(app: &FilmcraftApp) -> Vec<(ClipId, TrackItem, Trac
 
 /// An effect (or preset) dragged from the Effects panel and released over this panel is applied to
 /// the clip shown here, so it need not be aimed at the clip in the Timeline (#2326). Transitions
-/// need an edge, so they stay Timeline drops.
-fn drop_effect(app: &mut FilmcraftApp, effect: &str, clips: &[(ClipId, TrackItem, TrackKind)]) {
+/// need an edge, so they stay Timeline drops. It goes where the line showed (`landing`), else at the end.
+fn drop_effect(app: &mut FilmcraftApp, effect: &str, clips: &[(ClipId, TrackItem, TrackKind)], landing: Option<reorder::Landing>) {
     // the video clip first; its linked audio clip takes audio effects the video clip refuses
     let mut result = Err(filmcraft_engine::EngineError::NoSequence);
-    for (clip, _, _) in clips {
-        let params_clips = json!([clip.0]);
+    for (clip, _, _) in clips.iter().filter(|(clip, _, _)| landing.is_none_or(|l| l.clip == *clip)) {
+        let (clips, before) = (json!([clip.0]), landing.map(|l| l.before));
         result = if let Some(name) = effect.strip_prefix("preset:") {
-            app.session.execute("presets.apply", json!({"preset": name, "clips": params_clips}))
+            app.session.execute("presets.apply", json!({"preset": name, "clips": clips, "before": before}))
         } else if let Some(name) = effect.strip_prefix(crate::drag::LUMETRI_PRESET_PREFIX) {
-            app.session.execute("lumetri.applyPreset", json!({"name": name, "clips": params_clips}))
+            app.session.execute("lumetri.applyPreset", json!({"name": name, "clips": clips, "before": before}))
         } else {
-            app.session.execute("effects.apply", json!({"effect": effect, "clips": params_clips}))
+            app.session.execute("effects.apply", json!({"effect": effect, "clips": clips, "before": before}))
         };
         if result.is_ok() {
             break;
@@ -241,6 +241,8 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     live_keys::step_back(app);
     let clips = selected_clips(app);
     let has_clip = !clips.is_empty();
+    // the pass of the drop shows no drag any more: it lands where the line stood in the pass before
+    let landing = reorder::landing(ui.ctx()).filter(|l| clips.iter().any(|(clip, _, _)| *clip == l.clip));
     let shown = DropAction::<crate::drag::DragPayload>::new(move |payload| {
         let crate::drag::DragPayload::Effect(effect) = payload else { return false };
         has_clip
@@ -253,7 +255,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     // they take it at once, so they always show one time at one place.
     .show(ui, |ui, _| with_env(ui, |env| env.motion = Some(craft::behavior::MotionMode::Reduced), |ui| show_body(app, ui, rect, &clips)));
     if let Some(crate::drag::DragPayload::Effect(effect)) = shown.output.dropped {
-        drop_effect(app, &effect, &clips);
+        drop_effect(app, &effect, &clips, landing);
     }
     live_keys::step_on(app);
 }
@@ -390,7 +392,16 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
             keyframes.set(Some(Keyframes { area, shown, view, lanes, playhead }));
         })
         .show_at(ui, rect, |ui, _| {
-            let area = zoom::KeyframeArea::new(*clip, range, ui.available_width() - list);
+            // The lanes keep half a keyframe free at both ends, so one on the clip's first or last time is drawn whole,
+            // and the rows' scroll bar stands past them. Both are kept whether the bar shows or not.
+            let env = Env::of(ui);
+            let half_key = env.tokens.size.icon.md / 2.0;
+            let bar = StyleCx::of_env(ui.ctx(), &env).scroll_bar().thickness;
+            let rtl = ui.layout().prefer_right_to_left();
+            // at the left and at the right: the bar stands at the end of the rows
+            let (left, right) = if rtl { (half_key + bar, half_key) } else { (half_key, half_key + bar) };
+            let (before, after) = if rtl { (list + right, left) } else { (list + left, right) };
+            let area = zoom::KeyframeArea::new(*clip, range, ui.available_width() - list - left - right);
             let shown = area.view(app);
             let mut view = shown;
             let lane_playhead = area.playhead(playhead);
@@ -399,12 +410,12 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
             let strip = TimelineView::new(tl!("Effect Controls"), Bind::bound(&mut view), format, end)
                 .strip()
                 .follow(FollowMode::None, false, lane_playhead)
-                .header_extent(list)
+                .header_extent(before)
+                .trailing_extent(after)
                 .overlay(&overlay);
             let mut lanes_rect = Rect::NOTHING;
             strip.show(ui, |ui, _| {
-                let rtl = ui.layout().prefer_right_to_left();
-                let top = TopStrip::new(list).show(ui, |ui, _| {
+                let top = TopStrip::new(before).show(ui, |ui, _| {
                     Stack::new().fill_width().show(ui, |ui, _| {
                         let entries = [
                             Entry::new(false, tlf!("Source · {name}", name = it.name).to_string()).enabled(false),
@@ -420,7 +431,8 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
                         if ui.input(|i| i.modifiers.shift) {
                             ruler = ruler.snap(&key_targets);
                         }
-                        let ruler = ruler.show(ui);
+                        // the playhead stays on the clip shown: the Timeline's ruler takes it anywhere
+                        let ruler = ruler.scrub_limits(it.frame_span(rate)).show(ui);
                         for event in &ruler.playhead.events {
                             if let Some(time) = event.value() {
                                 app.stop_for_scrub();
@@ -433,9 +445,11 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
                 // the lanes' side of the strip: the headers stand along the start edge
                 let mut lanes = top.output.rect;
                 if rtl {
-                    lanes.max.x -= list;
+                    lanes.min.x += left;
+                    lanes.max.x -= list + right;
                 } else {
-                    lanes.min.x += list;
+                    lanes.min.x += list + left;
+                    lanes.max.x -= right;
                 }
                 overlay.panes(lanes, lanes.left());
                 lanes_rect = lanes;
@@ -450,6 +464,8 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
                 .playhead(lane_playhead)
                 .grid(key_grid)
                 .list_width(list)
+                .lane_margins(left, right)
+                .start(Some(start))
                 .divider_key("effectControls.divider")
                 .show(ui, |ui, key, cell| {
                     if video_hint_row.as_ref() == Some(&key) && matches!(cell, Cell::Content) {
@@ -501,6 +517,7 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
                 rows::handle_events(app, ui, *clip, item, &output, build);
             }
             reorder::drag_effects(app, ui, clips, &builds, &output.items.shown, list);
+            reorder::aim_drop(app, ui, clips, &builds, &output.items.shown, list);
             // Alt held for the drag: Premiere copies the keys instead of moving them. The
             // framework previews the drop as a move; the commit keeps the originals and the
             // copies become the selection. The Copy cursor names the drop while it runs.
