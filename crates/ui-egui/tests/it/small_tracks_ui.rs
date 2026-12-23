@@ -95,6 +95,57 @@ fn a_small_tracks_hidden_line_takes_no_pen_press() {
     assert_eq!(d.audio_clip().1, keys + 1, "the premise: the same press on the taller track adds one");
 }
 
+/// The corner triangles and the duplicate-frame stripes painted in `body`.
+fn marks(d: &Driver, body: egui::Rect) -> (usize, usize) {
+    fn each(shape: &egui::Shape, body: egui::Rect, seen: &mut (usize, usize)) {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| each(s, body, seen)),
+            egui::Shape::Path(path) if path.closed && path.points.len() == 3 => {
+                let corner = [body.left_top(), body.right_top()];
+                seen.0 += usize::from(path.points.iter().any(|p| corner.iter().any(|c| c.distance(*p) < 1.5)));
+            }
+            egui::Shape::Rect(r) if r.fill.a() > 0 => {
+                let stripe = (r.rect.bottom() - body.bottom()).abs() < 0.6 && r.rect.height() < 4.0 && r.rect.width() > 8.0;
+                seen.1 += usize::from(stripe && body.expand(1.0).contains_rect(r.rect));
+            }
+            _ => {}
+        }
+    }
+    let mut seen = (0, 0);
+    d.harness.output().shapes.iter().for_each(|s| each(&s.shape, body, &mut seen));
+    seen
+}
+
+/// A clip that reaches its media's ends and repeats another's frames: its corner triangles and duplicate stripe are
+/// left out on a small track and there one point higher.
+#[test]
+fn a_small_track_paints_no_triangle_and_no_duplicate_stripe() {
+    let mut d = Driver::demo();
+    // one piece of media placed whole, twice: it starts on the media's first frame and repeats every frame
+    let (item, end, frame) = {
+        let seq = d.harness.state().session.active_sequence().unwrap();
+        (seq.video_tracks[0].items[0].item.0, seq.duration().0, seq.settings.frame_rate.frame_duration().0)
+    };
+    d.exec("timeline.place", json!({"item": item, "track": "V1", "time": end, "sourceIn": 0, "duration": 100 * frame}));
+    d.exec("timeline.place", json!({"item": item, "track": "V1", "time": end + 100 * frame, "sourceIn": 0, "duration": 100 * frame}));
+    let seq = d.harness.state().session.active_sequence().unwrap();
+    let clip = seq.video_tracks[0].items.iter().find(|it| it.start.0 == end).expect("the placed clip").id.0;
+    d.exec("sequence.showDuplicateFrameMarkers", json!({"on": true}));
+    d.ok("ui.set", json!({"timeline": {"pps": 4.0, "scroll": 0.0, "thumbnails": "head"}}));
+    let body = |d: &mut Driver| {
+        d.frames(3);
+        let [x, y, w, h] = d.expect_rect(&format!("timeline.clip.{clip}")).map(|v| v as f32);
+        egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(w, h))
+    };
+    d.heights(37);
+    let tall = body(&mut d);
+    d.wait_until("the duplicate stripe", |d| marks(d, tall).1 > 0);
+    assert!(marks(&d, tall).0 > 0, "premise: a corner triangle at 37 points");
+    d.heights(36);
+    let small = body(&mut d);
+    assert_eq!(marks(&d, small), (0, 0));
+}
+
 /// Pictures of small tracks and the first taller one, with a cross dissolve, a fade in and a fade out: written only with
 /// `FILMCRAFT_UI_SHOTS=<dir>`, dark and light.
 #[test]

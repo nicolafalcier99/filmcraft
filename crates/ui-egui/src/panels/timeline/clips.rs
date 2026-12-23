@@ -347,8 +347,11 @@ fn fx_badge(tokens: &craft::theme::Tokens, on: bool, fill: craft::theme::Rgba, c
 const SMALL_BADGE_INSET: f32 = 6.0;
 
 /// The fx badge's plate at the end of `clear`, the name band without the corner boxes, for letters `size` large with
-/// `pad` round them; `None` where the boxes leave it no room.
-fn badge_plate(band: Rect, clear: Rect, size: egui::Vec2, pad: f32) -> Option<Rect> {
+/// `pad` round them; `None` where the boxes leave it no room. On a small row (`compact`), whose band is the whole clip,
+/// the plate keeps [`SMALL_BADGE_INSET`] from its top and bottom: the lowest points are a transition bar's.
+fn badge_plate(band: Rect, clear: Rect, size: egui::Vec2, pad: f32, compact: bool) -> Option<Rect> {
+    let inset = vec2(0.0, if compact { SMALL_BADGE_INSET } else { 0.0 });
+    let (band, clear) = (band.shrink2(inset), clear.shrink2(inset));
     // The plate keeps half a pad around the letters and stays inside the name band.
     let plate = Rect::from_center_size(pos2(clear.max.x - pad - size.x / 2.0, band.center().y), vec2(size.x + pad, (size.y + pad / 2.0).min(band.height())));
     (clear == band || plate.min.x >= clear.min.x).then_some(plate)
@@ -407,9 +410,7 @@ pub(super) fn paint(app: &FilmcraftApp, cx: &ContentPainterCx<'_>, face: &ClipFa
                 let run = TextRun::new("fx").role(TypeRole::Caption).color(sx.color(badge.letters));
                 let layout = draw.layout(&run, face.name_band.width());
                 let size = layout.size();
-                // a small row's lowest points are a transition bar's, and the badge stands clear of them
-                let inset = vec2(0.0, if face.compact { SMALL_BADGE_INSET } else { 0.0 });
-                let Some(plate) = badge_plate(face.name_band.shrink2(inset), face.clear_band.shrink2(inset), size, pad) else { return };
+                let Some(plate) = badge_plate(face.name_band, face.clear_band, size, pad, face.compact) else { return };
                 draw.fill(&PaintShape::Rect(plate, craft::ui::style::UiTokens::corner(tokens.shape.radius.sm)), sx.color(badge.plate));
                 draw.galley(pos2(plate.center().x - size.x / 2.0, plate.center().y - size.y / 2.0), &layout);
             });
@@ -459,11 +460,21 @@ mod tests {
     fn the_fx_badge_stands_clear_of_the_corner_boxes() {
         let band = Rect::from_min_size(pos2(0.0, 0.0), vec2(200.0, 17.0));
         let (size, pad) = (vec2(10.0, 13.0), 6.0);
-        let end = |clear: Rect| badge_plate(band, clear, size, pad).map(|plate| plate.max.x);
+        let end = |clear: Rect| badge_plate(band, clear, size, pad, false).map(|plate| plate.max.x);
         assert_eq!(end(band), Some(197.0), "no box");
         assert_eq!(end(band.with_max_x(158.0)), Some(155.0), "a box at the end");
         assert_eq!(end(band.with_min_x(42.0).with_max_x(158.0)), Some(155.0), "both boxes, room between");
         assert_eq!(end(band.with_min_x(42.0).with_max_x(58.0)), None, "both boxes, no room");
+    }
+
+    /// On a small row the badge ends above the transition bar, which stands 5 points high at most.
+    #[test]
+    fn a_small_rows_fx_badge_ends_above_the_transition_bar() {
+        for height in [24.0, 36.0] {
+            let row = Rect::from_min_size(pos2(0.0, 0.0), vec2(200.0, height));
+            let plate = badge_plate(row, row, vec2(10.0, 13.0), 6.0, true).expect("room for the badge");
+            assert!(plate.max.y <= row.max.y - 5.0 && plate.min.y >= row.min.y, "row {height}: {plate:?}");
+        }
     }
 
     #[test]

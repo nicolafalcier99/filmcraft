@@ -564,6 +564,10 @@ impl ct::TimelineModel for SequenceModel<'_> {
     }
 
     fn clip_line(&self, clip: ct::ClipId) -> Option<ct::ValueLineInfo<'_>> {
+        // a small row draws no line: none is read for it
+        if self.app.ui.timeline.audio_track_h < super::SMALL_TRACK_BELOW {
+            return None;
+        }
         let slot = self.storage.index.audio.get(&clip.0)?;
         let make = || {
             let item = self.seq.audio_tracks.get(slot.track)?.items.get(slot.item)?;
@@ -584,7 +588,7 @@ impl ct::TimelineModel for SequenceModel<'_> {
     }
 
     fn clip_hidden_keys(&self, clip: ct::ClipId) -> (u32, u32) {
-        if super::keys_hidden(self.app) {
+        if self.app.ui.timeline.video_track_h < super::SMALL_TRACK_BELOW || super::keys_hidden(self.app) {
             return (0, 0);
         }
         let Some((track, item, counted)) = self.storage.index.video.get(&clip.0) else { return (0, 0) };
@@ -726,6 +730,28 @@ mod tests {
             source_channels: Vec::new(),
             audio_stream: 0,
             graphic: None,
+        }
+    }
+
+    /// A row lower than the limit has no line read and no keys counted for it; one point higher it does.
+    #[test]
+    fn a_small_row_reads_no_line_and_counts_no_keys() {
+        use craft::timeline::TimelineModel;
+        let mut session = filmcraft_engine::Session::default();
+        session.execute("file.openDemoProject", serde_json::json!({})).unwrap();
+        let seq = session.active_sequence().unwrap();
+        let (audio, video) = (seq.audio_tracks[0].items[0].id, seq.video_tracks[0].items[0].clone());
+        let past = video.end().0 + seq.settings.frame_rate.frame_duration().0 * 10;
+        let key = serde_json::json!({"clip": video.id.0, "effect": "opacity", "param": "opacity", "time": past, "value": 50.0});
+        session.execute("effects.addKeyframe", key).unwrap();
+        let mut app = FilmcraftApp::new(session, &egui::Context::default());
+        for (height, shown) in [(36.0, false), (37.0, true)] {
+            (app.ui.timeline.audio_track_h, app.ui.timeline.video_track_h) = (height, height);
+            let seq = app.session.active_sequence().unwrap().clone();
+            let storage = Storage::new(&app, &seq);
+            let model = SequenceModel::new(&app, &seq, &storage);
+            assert_eq!(model.clip_line(ct::ClipId(audio.0)).is_some(), shown, "the line at {height}");
+            assert_eq!(model.clip_hidden_keys(ct::ClipId(video.id.0)) == (0, 1), shown, "the count at {height}");
         }
     }
 
