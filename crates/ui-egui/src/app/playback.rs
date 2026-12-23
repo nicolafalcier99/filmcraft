@@ -370,9 +370,11 @@ impl FilmcraftApp {
             // a wait that only ran out does not move the timeline: the stall check does
             if self.playback.audio_first_wake {
                 // the timeline stood until now: none of that wait is for `count_open_wait`
-                self.playback.anchor_time = now - f as f64 / f64::from(audio.sample_rate().max(1));
+                let sound_at = now - f as f64 / f64::from(audio.sample_rate().max(1));
+                self.playback.anchor_time = sound_at;
+                self.playback.audio_first_wake = false;
+                panels::voiceover::on_first_sound(self, sound_at);
             }
-            self.end_first_wake();
         }
     }
 
@@ -393,7 +395,10 @@ impl FilmcraftApp {
         self.playback.anchor_time = now - heard;
         // the timeline still stands where the capture began: nothing of the take is before this sound
         if (self.playback.anchor_tick.0 - capture_start.0).abs() < frame.0 {
-            panels::voiceover::on_play(self);
+            // the wait that counts is the microphone's, from when its capture last started over
+            if now - heard - self.playback.take_synced_at >= TAKE_OPEN_WAIT_S {
+                panels::voiceover::on_first_sound(self, now - heard);
+            }
         } else {
             self.playback.anchor_tick += Tick::from_seconds_f64(wait * self.playback.speed);
         }

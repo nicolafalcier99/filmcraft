@@ -1017,6 +1017,10 @@ impl Session {
         self.project_instance = Arc::new(());
         self.applied_targeting.clear();
         self.changed_targeting.clear();
+        // a recording pass names tracks of the document it was made in
+        self.mixrec = Default::default();
+        self.mcrec = Default::default();
+        self.previews.live.clear_all();
         self.document_epoch = self.document_epoch.wrapping_add(1);
         #[cfg(not(target_arch = "wasm32"))]
         {

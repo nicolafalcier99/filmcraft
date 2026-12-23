@@ -201,6 +201,9 @@ impl FormOwner for NewProject {
         if let Some(reason) = refusal(&*app.session.services, &request) {
             return Accepted::Refused(reason);
         }
+        if !save_prompts::end_transport(app) {
+            return Accepted::Refused(app.ui.status.clone());
+        }
         if !app.session.is_dirty() {
             match request.create(app, false) {
                 Ok(_) => {

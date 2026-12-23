@@ -255,6 +255,19 @@ fn gesture(s: &mut Session, strip: &str, pts: &[(f64, f64)]) {
     }
 }
 
+/// Another project's sequences can have the same ids: a pass never crosses over to it.
+#[test]
+fn a_pass_does_not_outlive_its_project() {
+    let mut s = demo();
+    set_mode(&mut s, "A1", "Write");
+    s.execute("mixer.recordStart", json!({"time": 0})).unwrap();
+    gesture(&mut s, "A1", &[(0.0, -10.0), (1.0, -10.0)]);
+    let strip = a1(&s).id;
+    s.execute("file.openDemoProject", json!({"force": true})).unwrap();
+    assert!(!s.mixrec.active(), "the pass went with its project");
+    assert!(s.previews.live.get(strip, LANE_VOLUME).is_none(), "and so did what it held");
+}
+
 #[test]
 fn touch_records_while_held_and_returns_over_automatch() {
     let mut s = demo();

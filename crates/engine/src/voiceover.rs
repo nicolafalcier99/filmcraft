@@ -69,6 +69,10 @@ pub trait AudioInput: Send {
     }
     /// Drop everything captured so far: the next sample read is "now".
     fn discard(&mut self);
+    /// Drop the oldest `frames` captured and keep what came after them.
+    fn drop_oldest(&mut self, frames: usize) {
+        self.read(frames);
+    }
     fn stop(&mut self);
 }
 
@@ -379,7 +383,8 @@ fn start(s: &mut Session, p: &Value) -> Result<Value> {
     }))
 }
 
-/// Playback really started at `time`: drop what was captured so far and count from there.
+/// Playback really started at `time`: drop what was captured so far and count from there. With `drop`, only that many
+/// seconds are dropped: the sound began that long after the capture did, and the rest belongs to the take.
 fn sync(s: &mut Session, p: &Value) -> Result<Value> {
     if s.voiceover.pending_stop.is_some() {
         return Err(bad("audio.voiceover.sync", "save or discard the stopped take before restarting capture"));
@@ -388,7 +393,11 @@ fn sync(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad("audio.voiceover.sync", "no voice-over is recording"));
     }
     let t = time_p(s, p, "").unwrap_or(s.playhead());
-    s.voiceover.input().discard();
+    let before = f64_p(p, "drop").zip(s.voiceover.rec.as_ref().map(|r| r.format.sample_rate));
+    match before {
+        Some((seconds, rate)) => s.voiceover.input().drop_oldest((seconds.clamp(0.0, 60.0) * f64::from(rate)).round() as usize),
+        None => s.voiceover.input().discard(),
+    }
     s.voiceover.captured.clear();
     s.voiceover.pending_stop = None;
     let Some(rec) = s.voiceover.rec.as_mut() else { return Err(bad("audio.voiceover.sync", "no voice-over is recording")) };
@@ -579,7 +588,7 @@ pub fn commands() -> Vec<CommandSpec> {
             true,
         ),
         spec("audio.voiceover.start", "Start Voice-over Recording", r#"{"track":"A1"|id?,"time":ticks?,"preroll":seconds?}"#, can_start, start, true),
-        spec("audio.voiceover.sync", "Sync Voice-over Capture", r#"{"time":ticks?}"#, is_recording, sync, true),
+        spec("audio.voiceover.sync", "Sync Voice-over Capture", r#"{"time":ticks?,"drop":seconds?}"#, is_recording, sync, true),
         spec("audio.voiceover.stop", "Stop Voice-over Recording", r#"{"time":ticks?,"dir":str?,"discard":bool?}"#, is_recording, stop, true),
     ]
 }

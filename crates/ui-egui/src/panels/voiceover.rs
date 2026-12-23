@@ -64,10 +64,22 @@ fn stop(app: &mut FilmcraftApp) -> Result<Value, String> {
 
 /// Playback (and the audio clock) really started: capture from here.
 pub fn on_play(app: &mut FilmcraftApp) {
+    sync(app, json!({"time": app.session.playhead().0}));
+}
+
+/// The output's first sound came at `at` (the app's clock), maybe a while before now: of what the
+/// microphone took since the capture started over, only the part before it is dropped.
+pub(crate) fn on_first_sound(app: &mut FilmcraftApp, at: f64) {
+    let before = (at - app.playback.take_synced_at).max(0.0);
+    sync(app, json!({"time": app.session.playhead().0, "drop": before}));
+}
+
+fn sync(app: &mut FilmcraftApp, params: Value) {
     if app.session.voiceover.recording() {
-        let t = app.session.playhead();
-        if let Err(e) = app.session.execute("audio.voiceover.sync", json!({"time": t.0})) {
-            app.ui.status = e.to_string();
+        match app.session.execute("audio.voiceover.sync", params) {
+            // read after the command: opening the devices before it took real time
+            Ok(_) => app.playback.take_synced_at = app.now(),
+            Err(e) => app.ui.status = e.to_string(),
         }
     }
 }

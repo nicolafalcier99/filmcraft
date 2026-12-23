@@ -96,6 +96,20 @@ fn open(app: &mut FilmcraftApp, ctx: &egui::Context, after: After, guard: CloseG
 
 /// Routes commands that require a save decision. `menu`: the command comes from the interface, not `engine.execute`.
 pub(crate) fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Value, menu: bool) -> Option<Result<Value, String>> {
+    // These replace the project (`file.open` ends the transport in `ask_before_open`).
+    if matches!(
+        id,
+        "file.closeProject"
+            | "file.closeAllProjects"
+            | "file.revert"
+            | "file.openDemoProject"
+            | "file.newProject"
+            | "file.newProjectFromTemplate"
+            | "file.recover"
+    ) && !end_transport(app)
+    {
+        return Some(Err(app.ui.status.clone()));
+    }
     if id == "file.open" {
         return params.get("path").and_then(Value::as_str).and_then(|path| ask_before_open(app, ctx, path, false, Vec::new()));
     }
@@ -132,6 +146,9 @@ pub(crate) fn ask_before_open(
     edit_after_open: bool,
     media: Vec<String>,
 ) -> Option<Result<Value, String>> {
+    if !end_transport(app) {
+        return Some(Err(app.ui.status.clone()));
+    }
     if !app.session.is_dirty() {
         return None;
     }
@@ -149,9 +166,29 @@ pub(crate) fn waiting_to_create(app: &FilmcraftApp, request: &Arc<new_project::R
     app.save_prompt.as_ref().is_some_and(|prompt| matches!(&prompt.after, After::Create(held) if Arc::ptr_eq(held, request)))
 }
 
+/// A voice-over take and an automation pass live only in memory until the transport stops, and belong to the open
+/// project: stops it before that project is asked about, replaced or closed. False when a take could not be placed
+/// (`ui.status` says why): what asked waits, once. Asked again, it goes on without the take.
+pub(crate) fn end_transport(app: &mut FilmcraftApp) -> bool {
+    if !app.transport_running() {
+        return true;
+    }
+    app.stop();
+    let unplaced = app.session.voiceover.recording();
+    let held = unplaced && !app.take_held;
+    app.take_held = unplaced;
+    !held
+}
+
 /// Holds a window close until the save decision is answered.
 pub(crate) fn intercept_quit(app: &mut FilmcraftApp, ctx: &egui::Context) -> bool {
-    if app.quit_confirmed || !app.session.is_dirty() {
+    if app.quit_confirmed {
+        return false;
+    }
+    if !end_transport(app) {
+        return true;
+    }
+    if !app.session.is_dirty() {
         return false;
     }
     if !app.save_prompt.as_ref().is_some_and(|p| p.after == After::Quit) {
@@ -379,6 +416,95 @@ mod tests {
             assert_ne!(app.session.document_epoch, epoch, "{after:?}: {}", app.ui.status);
             assert!(app.save_prompt.is_none());
         }
+    }
+
+    /// The demo project saved to a file in `dir`, with voice-overs recorded beside it from a made-up input.
+    fn saved_in(dir: &std::path::Path, prepare: impl FnOnce(&mut filmcraft_engine::Session)) -> FilmcraftApp {
+        let mut session = filmcraft_engine::Session::default();
+        session.execute("file.openDemoProject", json!({})).unwrap();
+        session.voiceover.input = Some(Box::new(filmcraft_engine::voiceover::SyntheticInput::clicks()));
+        session.execute("file.projectSettings.scratchDisks", json!({"captured": dir.to_string_lossy()})).unwrap();
+        prepare(&mut session);
+        session.execute("file.saveAs", json!({"path": dir.join("cut.fcproj").to_string_lossy()})).unwrap();
+        assert!(!session.is_dirty());
+        FilmcraftApp::new(session, &egui::Context::default())
+    }
+
+    /// A take that has recorded for a second.
+    fn start_take(app: &mut FilmcraftApp) {
+        app.session.set_playhead(filmcraft_time::Tick::ZERO);
+        app.session.execute("audio.voiceover.start", json!({})).unwrap();
+        app.session.set_playhead(filmcraft_time::Tick::from_seconds_f64(1.0));
+    }
+
+    /// A Write pass on A1 whose fader was moved, a second into it.
+    fn start_pass(app: &mut FilmcraftApp) {
+        let second = filmcraft_time::Tick::from_seconds_f64(1.0);
+        app.session.execute("mixer.recordStart", json!({"time": 0})).unwrap();
+        app.session.execute("mixer.touch", json!({"strip": "A1", "lane": "volume", "value": -10.0, "time": 0})).unwrap();
+        app.session.set_playhead(second);
+    }
+
+    fn write_a1(session: &mut filmcraft_engine::Session) {
+        session.execute("mixer.setStrip", json!({"strip": "A1", "mode": "Write"})).unwrap();
+    }
+
+    fn has_take(app: &FilmcraftApp) -> bool {
+        app.session.project.items.values().any(|i| i.name == "Voice-over 1.wav")
+    }
+
+    #[test]
+    fn quitting_places_a_running_take_and_asks_to_save_it() {
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = saved_in(dir.path(), |_| {});
+        start_take(&mut app);
+        assert!(intercept_quit(&mut app, &ctx), "the window stays for the question: {}", app.ui.status);
+        assert!(has_take(&app), "{}", app.ui.status);
+        assert!(app.session.is_dirty() && app.save_prompt.is_some());
+    }
+
+    #[test]
+    fn quitting_writes_a_running_automation_pass_and_asks_to_save_it() {
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = saved_in(dir.path(), write_a1);
+        start_pass(&mut app);
+        assert!(intercept_quit(&mut app, &ctx));
+        assert!(!app.session.mixrec.active() && app.session.is_dirty() && app.save_prompt.is_some());
+    }
+
+    #[test]
+    fn a_take_that_cannot_be_placed_holds_the_quit_once() {
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = saved_in(dir.path(), |_| {});
+        start_take(&mut app);
+        app.session.execute("timeline.setTrack", json!({"track": "A1", "locked": true})).unwrap();
+        app.session.saved_revision = app.session.revision;
+        assert!(intercept_quit(&mut app, &ctx), "held");
+        assert!(app.ui.status.contains("locked"), "{}", app.ui.status);
+        assert!(app.session.voiceover.recording(), "the take is still there");
+        assert!(!intercept_quit(&mut app, &ctx), "asked again, it quits");
+    }
+
+    #[test]
+    fn a_running_pass_is_written_into_its_own_project_before_another_opens() {
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        let dir = tempfile::tempdir().unwrap();
+        let other = dir.path().join("other.fcproj").to_string_lossy().into_owned();
+        filmcraft_engine::Session::default().execute("file.saveAs", json!({"path": other})).unwrap();
+        let mut app = saved_in(dir.path(), write_a1);
+        start_pass(&mut app);
+        let epoch = app.session.document_epoch;
+        let answer = crate::menus::invoke(&mut app, &ctx, "file.open", json!({"path": other})).unwrap();
+        assert_eq!(answer["dialog"], "openProject", "the pass made it dirty, so it is asked about");
+        assert_eq!(app.session.document_epoch, epoch);
+        assert!(!app.session.mixrec.active() && app.session.is_dirty());
     }
 
     #[test]

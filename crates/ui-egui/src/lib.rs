@@ -172,6 +172,8 @@ pub struct Playback {
     /// The output wakes its device in the middle of a voice-over take: it plays silence, and the
     /// timeline follows the wall clock.
     audio_behind: bool,
+    /// When a voice-over's capture last started over (the app's clock).
+    take_synced_at: f64,
     /// When playback lost its output (a failed open or a dead stream), when it is opened again
     /// (monotonic host s; 0 = not retrying). Pause/play proves a fresh stream works, so a stream the
     /// device keeps dropping is reopened on a timer (see [`AUDIO_RETRY_S`]).
@@ -477,6 +479,8 @@ pub struct FilmcraftApp {
     /// The next close request quits without asking to save (Save / Don't Save was chosen in the
     /// quit prompt, or the control channel's `app.quit`).
     pub quit_confirmed: bool,
+    /// A close or a quit waited for a voice-over take that could not be placed; the next one goes on.
+    take_held: bool,
     fonts_ready: bool,
     /// Where every language change installs the interface fonts from.
     font_source: appearance::FontSource,

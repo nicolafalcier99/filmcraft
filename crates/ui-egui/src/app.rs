@@ -159,6 +159,7 @@ impl FilmcraftApp {
             shortcuts_notice: None,
             panic_next_frame: false,
             quit_confirmed: false,
+            take_held: false,
             fonts_ready: false,
             font_source: appearance::FontSource::default(),
             pending_web_font: None,

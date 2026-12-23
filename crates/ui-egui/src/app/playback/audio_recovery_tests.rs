@@ -845,7 +845,7 @@ fn source_playback_waits_for_headphones_to_wake() {
 }
 
 /// A microphone that counts how often its capture starts over.
-struct Microphone(Arc<AtomicUsize>);
+struct Microphone(Arc<AtomicUsize>, Arc<AtomicUsize>);
 
 impl filmcraft_engine::voiceover::AudioInput for Microphone {
     fn devices(&self) -> Vec<String> {
@@ -862,6 +862,11 @@ impl filmcraft_engine::voiceover::AudioInput for Microphone {
     }
     fn discard(&mut self) {
         self.0.fetch_add(1, Ordering::Relaxed);
+    }
+    fn drop_oldest(&mut self, frames: usize) {
+        // the capture starts over too, from a later sample
+        self.0.fetch_add(1, Ordering::Relaxed);
+        self.1.store(frames, Ordering::Relaxed);
     }
     fn stop(&mut self) {}
 }
@@ -905,14 +910,16 @@ struct Take {
     ctx: egui::Context,
     headset: Arc<Headset>,
     discards: Arc<AtomicUsize>,
+    /// Frames the last partial drop took off the front of the capture.
+    dropped: Arc<AtomicUsize>,
 }
 
 impl Take {
     fn start(waking: bool) -> Self {
         let mut session = Session::default();
         session.execute("file.openDemoProject", json!({})).unwrap();
-        let discards = Arc::new(AtomicUsize::new(0));
-        session.voiceover.input = Some(Box::new(Microphone(discards.clone())));
+        let (discards, dropped) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        session.voiceover.input = Some(Box::new(Microphone(discards.clone(), dropped.clone())));
         session.set_playhead(Tick::ZERO);
         session.execute("audio.voiceover.start", json!({})).unwrap();
         let mut app = FilmcraftApp::new(session, &egui::Context::default());
@@ -922,7 +929,7 @@ impl Take {
         app.set_now_for_test(10.0);
         app.play(1.0);
         app.end_preroll(10.0);
-        Self { app, ctx: egui::Context::default(), headset, discards }
+        Self { app, ctx: egui::Context::default(), headset, discards, dropped }
     }
 
     fn step(&mut self, now: f64) {
@@ -1159,6 +1166,32 @@ fn an_output_that_keeps_failing_to_open_in_a_take_does_not_shift_it() {
     take.end();
 }
 
+/// The interface may come round well after the first sound: what was said since then is kept.
+#[test]
+fn a_late_look_at_a_new_output_drops_only_what_came_before_its_first_sound() {
+    let mut take = Take::start(false);
+    take.headset.played.store(14_400, Ordering::Relaxed);
+    take.step(10.36);
+    // the capture began at 10.0, the 0.3 s of sound at 10.06
+    let dropped = take.dropped.load(Ordering::Relaxed);
+    assert!(dropped.abs_diff(2_880) <= 1, "dropped {dropped} frames");
+    assert_eq!(take.app.session.voiceover.rec.as_ref().unwrap().capture_start, Tick::ZERO);
+    take.end();
+}
+
+/// The same after headphones that woke: their first sound came before the pass that sees it.
+#[test]
+fn a_late_look_at_woken_headphones_keeps_what_was_said_since_they_sounded() {
+    let mut take = Take::start(true);
+    take.step(10.4);
+    take.headset.waking.store(false, Ordering::Relaxed);
+    take.headset.played.store(14_400, Ordering::Relaxed);
+    take.step(10.8);
+    let dropped = take.dropped.load(Ordering::Relaxed);
+    assert!(dropped.abs_diff(24_000) <= 1, "dropped {dropped} frames");
+    take.end();
+}
+
 /// Loop does not restart a take at the Out point: that dropped everything recorded.
 #[test]
 fn loop_does_not_start_a_voice_over_take_over() {
@@ -1170,7 +1203,7 @@ fn loop_does_not_start_a_voice_over_take_over() {
     session.execute("markers.markIn", json!({"seconds": 1.0})).unwrap();
     session.execute("markers.markOut", json!({"seconds": 2.0})).unwrap();
     let discards = Arc::new(AtomicUsize::new(0));
-    session.voiceover.input = Some(Box::new(Microphone(discards.clone())));
+    session.voiceover.input = Some(Box::new(Microphone(discards.clone(), Arc::default())));
     session.set_playhead(Tick::ZERO);
     session.execute("audio.voiceover.start", json!({})).unwrap();
     let out = session.voiceover.rec.as_ref().unwrap().punch_out.unwrap();
