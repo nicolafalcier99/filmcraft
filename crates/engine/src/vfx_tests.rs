@@ -480,3 +480,262 @@ fn lens_distortion_fill_alpha_refuses_new_keys_and_allows_removing_old_ones() {
     s.execute("effects.deleteKeyframe", json!({"clip": clip, "effect": idx, "param": "fill_alpha", "mediaTime": 0})).unwrap();
     assert_eq!(keys(&s), 0);
 }
+
+/// The sliders Ultra Key's presets fill.
+const ULTRA_SLIDERS: [&str; 13] =
+    ["transparency", "highlight", "shadow", "tolerance", "pedestal", "choke", "soften", "contrast", "mid_point", "desaturate", "range", "spill", "spill_luma"];
+
+/// Ultra Key on the first V1 clip, over a gradient of greens so that every stage of the key has pixels to work on.
+/// Gives the clip and the index of the key.
+fn keyed_greens() -> (Session, u64, usize) {
+    let mut s = demo();
+    let clip = first_v1_clip(&s);
+    s.execute("effects.apply", json!({"clips": [clip], "effect": "four_color_gradient"})).unwrap();
+    for (param, color) in [("c1", "#00cc33"), ("c2", "#8ce673"), ("c3", "#005919"), ("c4", "#809980")] {
+        s.execute("effects.setParam", json!({"clip": clip, "effect": "four_color_gradient", "param": param, "value": color})).unwrap();
+    }
+    let r = s.execute("effects.apply", json!({"clips": [clip], "effect": "ultra_key"})).unwrap();
+    let key = r["applied"][0]["index"].as_u64().unwrap() as usize;
+    (s, clip, key)
+}
+
+fn rows(setting: u32) -> &'static [(&'static str, f64)] {
+    filmcraft_project::effect::ultra_key_setting(setting).unwrap()
+}
+
+fn row(setting: u32, id: &str) -> f64 {
+    rows(setting).iter().find(|(k, _)| *k == id).unwrap().1
+}
+
+/// A value well away from the one the preset has.
+fn away(setting: u32, id: &str) -> f64 {
+    let v = row(setting, id);
+    if v >= 50.0 { v - 40.0 } else { v + 40.0 }
+}
+
+/// Puts the instance under `setting` with stored sliders that differ from the preset's, as an imported one can have:
+/// the preset is what renders.
+fn preset_over_stale_values(s: &mut Session, clip: u64, key: usize, setting: u32) {
+    s.edit_sequence("Stale values", |q, _, _| {
+        let (_, it) = q.find_item_mut(ClipId(clip)).unwrap();
+        let e = &mut it.effects[key];
+        e.params.get_mut("setting").unwrap().value = ParamValue::Choice(setting);
+        for id in ULTRA_SLIDERS {
+            e.params.insert(id.to_string(), filmcraft_project::Param::new(ParamValue::Float(1.0)));
+        }
+        Ok(())
+    })
+    .unwrap();
+}
+
+fn instance(s: &Session, clip: u64, key: usize) -> filmcraft_project::EffectInstance {
+    s.active_sequence().unwrap().find_item(ClipId(clip)).unwrap().1.effects[key].clone()
+}
+
+fn setting_of(s: &Session, clip: u64, key: usize) -> ParamValue {
+    instance(s, clip, key).params["setting"].value.clone()
+}
+
+fn picture(s: &Session) -> Vec<u32> {
+    s.render_program(0.25).unwrap().px.iter().map(|v| v.to_bits()).collect()
+}
+
+/// Every slider but `but` holds the value of `setting`'s preset and has no keyframes.
+fn assert_rows(s: &Session, clip: u64, key: usize, setting: u32, but: &str) {
+    let e = instance(s, clip, key);
+    for (id, v) in rows(setting).iter().filter(|(id, _)| *id != but) {
+        assert_eq!(e.params[*id].value.as_f64(), Some(*v), "{id} under setting {setting}, after {but}");
+        assert!(e.params[*id].keyframes.is_empty(), "{id}");
+    }
+}
+
+fn set_ultra(s: &mut Session, clip: u64, key: usize, param: &str, value: Value) {
+    s.execute("effects.setParam", json!({"clip": clip, "effect": key, "param": param, "value": value})).unwrap();
+}
+
+#[test]
+fn every_ultra_key_slider_works_under_every_preset() {
+    let (mut s, clip, key) = keyed_greens();
+    assert_eq!(ULTRA_SLIDERS.len(), rows(0).len());
+    for setting in 0..3 {
+        for id in ULTRA_SLIDERS {
+            preset_over_stale_values(&mut s, clip, key, setting);
+            let project = s.project.to_json();
+            let before = picture(&s);
+            set_ultra(&mut s, clip, key, id, json!(away(setting, id)));
+            assert_eq!(setting_of(&s, clip, key), ParamValue::Choice(3), "{id} under {setting}");
+            assert_eq!(instance(&s, clip, key).params[id].value.as_f64(), Some(away(setting, id)));
+            assert_rows(&s, clip, key, setting, id);
+            // Mid Point is the pivot of Contrast, so it shows only with Contrast above 0
+            if id == "mid_point" && row(setting, "contrast") == 0.0 {
+                assert_eq!(picture(&s), before, "{id} under {setting} without contrast");
+                set_ultra(&mut s, clip, key, "contrast", json!(60.0));
+                let with_contrast = picture(&s);
+                set_ultra(&mut s, clip, key, id, json!(row(setting, id)));
+                assert_ne!(picture(&s), with_contrast, "{id} under {setting} with contrast");
+                s.execute("edit.undo", json!({})).unwrap();
+                s.execute("edit.undo", json!({})).unwrap();
+            } else {
+                assert_ne!(picture(&s), before, "{id} under {setting} does nothing");
+            }
+            let changed = s.project.to_json();
+            s.execute("edit.undo", json!({})).unwrap();
+            assert_eq!(s.project.to_json(), project, "one undo, {id} under {setting}");
+            assert_eq!(picture(&s), before);
+            s.execute("edit.redo", json!({})).unwrap();
+            assert_eq!(s.project.to_json(), changed);
+            s.execute("edit.undo", json!({})).unwrap();
+        }
+    }
+}
+
+/// Leaving a preset keeps the picture: a slider set to the value it shows changes nothing seen, and the preset chosen
+/// again afterwards gives its own values back. Settings other than the sliders leave the preset alone.
+#[test]
+fn leaving_an_ultra_key_preset_keeps_the_picture() {
+    let (mut s, clip, key) = keyed_greens();
+    for setting in 0..3 {
+        preset_over_stale_values(&mut s, clip, key, setting);
+        let before = picture(&s);
+        set_ultra(&mut s, clip, key, "cc_saturation", json!(100.0));
+        set_ultra(&mut s, clip, key, "output", json!(0));
+        assert_eq!(setting_of(&s, clip, key), ParamValue::Choice(setting));
+        assert_eq!(instance(&s, clip, key).params["choke"].value.as_f64(), Some(1.0));
+        set_ultra(&mut s, clip, key, "tolerance", json!(row(setting, "tolerance")));
+        assert_eq!(setting_of(&s, clip, key), ParamValue::Choice(3));
+        assert_eq!(picture(&s), before, "setting {setting}");
+        set_ultra(&mut s, clip, key, "tolerance", json!(away(setting, "tolerance")));
+        set_ultra(&mut s, clip, key, "setting", json!(setting));
+        assert_rows(&s, clip, key, setting, "");
+        assert_eq!(picture(&s), before, "setting {setting} chosen again");
+    }
+}
+
+#[test]
+fn a_dragged_ultra_key_slider_leaves_the_preset_in_one_undo_step() {
+    let (mut s, clip, key) = keyed_greens();
+    preset_over_stale_values(&mut s, clip, key, 2);
+    let project = s.project.to_json();
+    for (value, begin) in [(60.0, true), (30.0, false)] {
+        s.execute(
+            "effects.setParam",
+            json!({"clip": clip, "effect": key, "param": "pedestal", "value": value, "merge": true, "begin": begin, "fromShown": true}),
+        )
+        .unwrap();
+    }
+    assert_eq!(instance(&s, clip, key).params["pedestal"].value.as_f64(), Some(30.0));
+    assert_rows(&s, clip, key, 2, "pedestal");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.project.to_json(), project);
+}
+
+/// A request that is refused leaves the preset and the stored values as they are.
+#[test]
+fn a_refused_value_leaves_the_ultra_key_preset() {
+    let (mut s, clip, key) = keyed_greens();
+    preset_over_stale_values(&mut s, clip, key, 1);
+    let project = s.project.to_json();
+    assert!(s.execute("effects.setParam", json!({"clip": clip, "effect": key, "param": "choke", "value": 500.0})).is_err());
+    assert_eq!(s.project.to_json(), project);
+}
+
+#[test]
+fn only_the_ultra_key_that_was_changed_leaves_its_preset() {
+    let (mut s, clip, key) = keyed_greens();
+    let r = s.execute("effects.apply", json!({"clips": [clip], "effect": "ultra_key"})).unwrap();
+    let second = r["applied"][0]["index"].as_u64().unwrap() as usize;
+    let other = s.active_sequence().unwrap().video_tracks[0].items[1].id.0;
+    let r = s.execute("effects.apply", json!({"clips": [other], "effect": "ultra_key"})).unwrap();
+    let on_other = r["applied"][0]["index"].as_u64().unwrap() as usize;
+    let (first_before, other_before) = (instance(&s, clip, key), instance(&s, other, on_other));
+    set_ultra(&mut s, clip, second, "soften", json!(20.0));
+    assert_eq!(setting_of(&s, clip, second), ParamValue::Choice(3));
+    assert_eq!(instance(&s, clip, key), first_before);
+    assert_eq!(instance(&s, other, on_other), other_before);
+}
+
+#[test]
+fn resetting_an_ultra_key_slider_under_a_preset_keeps_the_other_values() {
+    let (mut s, clip, key) = keyed_greens();
+    preset_over_stale_values(&mut s, clip, key, 1);
+    let project = s.project.to_json();
+    s.execute("effects.resetParam", json!({"clip": clip, "effect": key, "param": "tolerance"})).unwrap();
+    assert_eq!(setting_of(&s, clip, key), ParamValue::Choice(3));
+    assert_eq!(instance(&s, clip, key).params["tolerance"].value.as_f64(), Some(row(0, "tolerance")));
+    assert_rows(&s, clip, key, 1, "tolerance");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.project.to_json(), project);
+}
+
+/// Keyframes a preset hides, as a file saved before can have them.
+fn plant_hidden_keys(s: &mut Session, clip: u64, key: usize, ids: &[&str]) {
+    let at = s.active_sequence().unwrap().find_item(ClipId(clip)).unwrap().1.source_in;
+    s.edit_sequence("Old keys", |q, _, _| {
+        let (_, it) = q.find_item_mut(ClipId(clip)).unwrap();
+        for id in ids {
+            let param = it.effects[key].params.get_mut(*id).unwrap();
+            param.put_keyframe(at, ParamValue::Float(80.0));
+            param.put_keyframe(at + filmcraft_time::Tick::from_seconds_f64(1.0), ParamValue::Float(20.0));
+        }
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
+fn an_ultra_key_slider_with_hidden_keyframes_takes_the_value_set() {
+    let (mut s, clip, key) = keyed_greens();
+    preset_over_stale_values(&mut s, clip, key, 0);
+    plant_hidden_keys(&mut s, clip, key, &["pedestal", "choke"]);
+    let before = picture(&s);
+    set_ultra(&mut s, clip, key, "pedestal", json!(row(0, "pedestal")));
+    assert!(instance(&s, clip, key).params["pedestal"].keyframes.is_empty());
+    assert_rows(&s, clip, key, 0, "");
+    assert_eq!(picture(&s), before);
+}
+
+#[test]
+fn toggle_animation_under_an_ultra_key_preset_starts_from_what_is_shown() {
+    let (mut s, clip, key) = keyed_greens();
+    preset_over_stale_values(&mut s, clip, key, 2);
+    let project = s.project.to_json();
+    let before = picture(&s);
+    s.execute("effects.toggleAnimation", json!({"clip": clip, "effect": key, "param": "tolerance"})).unwrap();
+    assert_eq!(setting_of(&s, clip, key), ParamValue::Choice(3));
+    let keys = instance(&s, clip, key).params["tolerance"].keyframes.clone();
+    assert_eq!(keys.iter().map(|k| k.value.as_f64()).collect::<Vec<_>>(), [Some(row(2, "tolerance"))]);
+    assert_rows(&s, clip, key, 2, "tolerance");
+    assert_eq!(picture(&s), before);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.project.to_json(), project);
+
+    // on a parameter that shows as animated it is a switch off, not on again
+    plant_hidden_keys(&mut s, clip, key, &["tolerance"]);
+    s.execute("effects.toggleAnimation", json!({"clip": clip, "effect": key, "param": "tolerance"})).unwrap();
+    assert!(!instance(&s, clip, key).params["tolerance"].is_animated());
+    assert_rows(&s, clip, key, 2, "");
+    assert_eq!(picture(&s), before);
+}
+
+#[test]
+fn deleting_a_keyframe_an_ultra_key_preset_hides_leaves_the_preset() {
+    let (mut s, clip, key) = keyed_greens();
+    preset_over_stale_values(&mut s, clip, key, 1);
+    plant_hidden_keys(&mut s, clip, key, &["spill"]);
+    let at = instance(&s, clip, key).params["spill"].keyframes[0].time.0;
+    let project = s.project.to_json();
+    let before = picture(&s);
+    let delete =
+        |s: &mut Session, time: i64| s.execute("effects.deleteKeyframe", json!({"clip": clip, "effect": key, "param": "spill", "mediaTime": time})).unwrap();
+
+    // nothing at that time: nothing changes
+    assert_eq!(delete(&mut s, at + 1)["removed"], json!(false));
+    assert_eq!(s.project.to_json(), project);
+
+    assert_eq!(delete(&mut s, at)["removed"], json!(true));
+    assert_eq!(setting_of(&s, clip, key), ParamValue::Choice(3));
+    assert_rows(&s, clip, key, 1, "");
+    assert_eq!(picture(&s), before);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.project.to_json(), project);
+}

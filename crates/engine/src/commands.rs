@@ -4903,6 +4903,9 @@ fn build() -> Vec<CommandSpec> {
                         e.enabled = true;
                     }
                     add_missing_param(e, &pid);
+                    if mask_arg.is_none() {
+                        leave_ultra_key_preset(e, &pid);
+                    }
                     let start = blur.start().zip(effect_at).and_then(|(it, index)| crate::param_target::read_before(it, index, &e.effect, mask_arg, &pid));
                     let (keyframes, v) = crate::param_target::edit(e, mask_arg, &pid, |prm| {
                         let v = json_to_param(&prm.value, &val).ok_or_else(|| bad("effects.setParam", "value has the wrong type"))?;
@@ -4952,14 +4955,7 @@ fn build() -> Vec<CommandSpec> {
                         && let ParamValue::Choice(setting) = v
                         && let Some(rows) = filmcraft_project::effect::ultra_key_setting(setting)
                     {
-                        for (id, value) in rows {
-                            if let Some(p) = e.param_mut(id) {
-                                p.value = ParamValue::Float(*value);
-                                p.keyframes.clear();
-                            } else {
-                                e.params.insert((*id).to_string(), filmcraft_project::Param::new(ParamValue::Float(*value)));
-                            }
-                        }
+                        write_ultra_key_rows(e, rows);
                     }
                     blur.apply(it, &moved);
                     Ok((keyframes, accepted_value))
@@ -5009,6 +5005,12 @@ fn build() -> Vec<CommandSpec> {
                     // value it renders with (`missing_value`), without touching an existing one
                     if p.get("mask").is_none_or(Value::is_null) {
                         add_missing_param(e, &pid);
+                        // leaving a preset takes the hidden keyframes: for a parameter that had some, that
+                        // is the switch off that was asked for
+                        let animated = e.params.get(&pid).is_some_and(filmcraft_project::Param::is_animated);
+                        if leave_ultra_key_preset(e, &pid) && animated {
+                            return Ok(());
+                        }
                     }
                     let mask = u64_p(p, "mask").map(|m| m as usize);
                     // Fill Alpha has no stopwatch. Other effects keep their existing command behavior.
@@ -5091,6 +5093,7 @@ fn build() -> Vec<CommandSpec> {
                     _ => None,
                 }
                 .ok_or_else(|| bad("effects.resetParam", "no such effect on clip"))?;
+                leave_ultra_key_preset(e, &pid);
                 if !reset_params(e, Some(&pid), frame, source, &clock) {
                     return Err(bad("effects.resetParam", format!("no param `{pid}`")));
                 }
@@ -5574,6 +5577,42 @@ fn add_missing_param(e: &mut filmcraft_project::EffectInstance, pid: &str) {
     }
 }
 
+/// Stores the values of an Ultra Key preset, without keyframes.
+fn write_ultra_key_rows(e: &mut filmcraft_project::EffectInstance, rows: &[(&str, f64)]) {
+    for (id, value) in rows {
+        if let Some(p) = e.param_mut(id) {
+            p.value = ParamValue::Float(*value);
+            p.keyframes.clear();
+        } else {
+            e.params.insert((*id).to_string(), filmcraft_project::Param::new(ParamValue::Float(*value)));
+        }
+    }
+}
+
+/// Before a change of `pid` on an Ultra Key: under a preset the sliders it fills render at its values, whatever is
+/// stored, so a change of one of them stores all of those values and sets Setting to Custom. The picture stays as it
+/// was until the change itself. Whether it did so.
+fn leave_ultra_key_preset(e: &mut filmcraft_project::EffectInstance, pid: &str) -> bool {
+    const CUSTOM: u32 = 3;
+    if e.effect != "ultra_key" {
+        return false;
+    }
+    // read as the renderer reads it: no Setting is the first preset
+    let setting = match e.param("setting").map(|p| &p.value) {
+        Some(ParamValue::Choice(c)) => *c,
+        _ => 0,
+    };
+    let Some(rows) = filmcraft_project::effect::ultra_key_setting(setting).filter(|rows| rows.iter().any(|(id, _)| *id == pid)) else {
+        return false;
+    };
+    write_ultra_key_rows(e, rows);
+    add_missing_param(e, "setting");
+    if let Some(p) = e.param_mut("setting") {
+        p.value = ParamValue::Choice(CUSTOM);
+    }
+    true
+}
+
 /// `effects.linkCoordinates`: one set of keyframes for X and Y of a separated point.
 fn link_coordinates(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "effects.linkCoordinates";
@@ -5731,6 +5770,11 @@ fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
         };
         let fill_alpha = mask.is_none() && e.effect == "lens_distortion" && pid == "fill_alpha";
         let start = start.as_ref().and_then(|it| crate::param_target::read_before(it, index, &e.effect, mask, &pid));
+        // deleting a keyframe a preset hides leaves the preset, which takes it with the others
+        let left_preset = op == "delete"
+            && mask.is_none()
+            && mtime.is_some_and(|t| crate::param_target::has_keyframe_at(e, None, &pid, t))
+            && leave_ultra_key_preset(e, &pid);
         crate::param_target::edit(e, mask, &pid, |prm| match op {
             "add" => {
                 // toggle: remove the keyframe on the playhead's frame, else add one
@@ -5759,7 +5803,7 @@ fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
                 Ok(())
             }
             "delete" => {
-                let removed = prm.remove_keyframe_at(mtime.ok_or_else(|| bad("keyframe", "need `mediaTime`"))?);
+                let removed = prm.remove_keyframe_at(mtime.ok_or_else(|| bad("keyframe", "need `mediaTime`"))?) || left_preset;
                 reply = json!({"removed": removed});
                 Ok(())
             }
