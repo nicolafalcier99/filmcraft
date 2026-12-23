@@ -686,7 +686,7 @@ pub struct PendingTrack {
     pub keys: Arc<Mutex<Vec<(Tick, MaskPath)>>>,
     applied: usize,
     /// `Session::document_epoch` when the job started; a different value means the project was replaced.
-    epoch: u64,
+    pub(crate) epoch: u64,
 }
 
 /// Longest side of the frames the tracker works on (speed; the result is in clip pixels).

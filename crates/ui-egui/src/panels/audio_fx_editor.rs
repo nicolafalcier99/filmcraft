@@ -13,6 +13,7 @@
 //! solo, bypass…), `fxEditor.<fx>.param.<param>` (sliders), `fxEditor.<fx>.xo.thumb.0…2` (crossover
 //! handles), `fxEditor.<fx>.reset`, `fxEditor.<fx>.close`.
 
+use filmcraft_engine::effect_order::{moved_places, new_place};
 use filmcraft_project::{ClipId, EffectInstance, ParamKind, ParamValue, TrackId};
 use filmcraft_time::Tick;
 use serde_json::{Value, json};
@@ -56,6 +57,9 @@ pub(crate) struct FxEditorDialog {
     key: String,
     /// Clip targets: the effect the window edits, found again when effects before it come or go.
     anchor: Option<Anchor>,
+    /// Clip targets: the clip's effects and the revision they were last seen at, to follow a change of their order.
+    effects: Vec<EffectInstance>,
+    seen: u64,
     view: Option<FxView>,
     edits: Vec<FxEdit>,
 }
@@ -677,8 +681,8 @@ pub(crate) fn sync(app: &mut FilmcraftApp, ctx: &egui::Context) {
     });
 }
 
-/// Keep a clip editor's index on its own effect when effects before it were inserted or removed;
-/// false when that effect is gone. Insert targets are left as they are.
+/// Keep a clip editor's index on its own effect when effects before it were inserted or removed, or
+/// the effects changed their order; false when that effect is gone. Insert targets are left as they are.
 fn follow(app: &FilmcraftApp, dialog: &mut FxEditorDialog) -> bool {
     let FxTarget::Clip { clip, index } = &mut dialog.target else {
         return true;
@@ -686,6 +690,22 @@ fn follow(app: &FilmcraftApp, dialog: &mut FxEditorDialog) -> bool {
     let Some((_, it)) = app.session.active_sequence().and_then(|seq| seq.find_item(ClipId(*clip))) else {
         return false;
     };
+    if dialog.seen != app.session.revision {
+        // alike effects are told apart only by their order, so a move is followed before the anchor is looked for.
+        // A move made in Effect Controls says where each went, equal ones too; undo, redo and the control channel
+        // are read from the two lists
+        let moved = app.key_moves.moved_effect.as_ref().filter(|m| m.clip.0 == *clip && m.revision >= dialog.seen && m.before == dialog.effects);
+        let to = match moved {
+            Some(m) => new_place(&m.before, m.from, m.to, *index),
+            None => moved_places(&dialog.effects, &it.effects).and_then(|places| places.get(*index).copied()),
+        };
+        if let Some(to) = to {
+            *index = to;
+            dialog.anchor = Anchor::of(&it.effects, to);
+        }
+        dialog.seen = app.session.revision;
+        dialog.effects.clone_from(&it.effects);
+    }
     match dialog.anchor.as_ref().and_then(|anchor| anchor.find(&it.effects)) {
         Some(at) => {
             *index = at;
@@ -862,21 +882,44 @@ fn apply_node(app: &mut FilmcraftApp, ctx: &egui::Context, target: &FxTarget, pi
     }
 }
 
-/// Open (or raise) the editor for a target. A clip effect's window is keyed by its [`Anchor`], so
-/// the same effect raises its window after effects before it moved it along.
+/// Open (or raise) the editor for a target. A clip effect that has a window raises it, also after
+/// it moved along; a new window is keyed by the effect's [`Anchor`].
 pub fn open(app: &mut FilmcraftApp, ctx: &egui::Context, target: FxTarget) {
-    let anchor = match &target {
-        FxTarget::Clip { clip, index } => {
-            app.session.active_sequence().and_then(|seq| seq.find_item(ClipId(*clip))).and_then(|(_, it)| Anchor::of(&it.effects, *index))
+    let effects = match &target {
+        FxTarget::Clip { clip, .. } => {
+            app.session.active_sequence().and_then(|seq| seq.find_item(ClipId(*clip))).map(|(_, it)| it.effects.clone()).unwrap_or_default()
         }
+        FxTarget::Insert { .. } => Vec::new(),
+    };
+    let anchor = match &target {
+        FxTarget::Clip { index, .. } => Anchor::of(&effects, *index),
         FxTarget::Insert { .. } => None,
     };
+    let seen = app.session.revision;
     let key = match (&target, &anchor) {
         (FxTarget::Clip { clip, .. }, Some(anchor)) => format!("clip-{clip}-{}-{}-{}", anchor.effect, anchor.essential, anchor.nth),
         _ => key(&target),
     };
     super::dialogs::host(ctx).with(|host| {
-        host.open(FxEditorDialog { target, key, anchor, view: None, edits: Vec::new() });
+        // the window of this target keeps the key it opened with; another effect's window may hold the key this
+        // one would get, when the two changed places since
+        let (mut own, mut taken) = (None, Vec::new());
+        for open in host.open_dialogs() {
+            if let Some(dialog) = host.get_dyn_mut(open.id).and_then(|dialog| dialog.downcast_mut::<FxEditorDialog>()) {
+                if dialog.target == target {
+                    own = Some(dialog.key.clone());
+                }
+                taken.push(dialog.key.clone());
+            }
+        }
+        let key = own.unwrap_or_else(|| {
+            let mut key = key;
+            while taken.contains(&key) {
+                key.push('+');
+            }
+            key
+        });
+        host.open(FxEditorDialog { target, key, anchor, effects, seen, view: None, edits: Vec::new() });
     });
 }
 
@@ -930,3 +973,49 @@ const PEQ_NODES: [(&str, &str, bool); 9] = [
     ("H", "high", true),
     ("LP", "lp", false),
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The clip targets of the open editor windows.
+    fn windows(ctx: &egui::Context) -> Vec<FxTarget> {
+        super::super::dialogs::host(ctx).with(|host| {
+            let mut targets = Vec::new();
+            for open in host.open_dialogs() {
+                if let Some(dialog) = host.get_dyn_mut(open.id).and_then(|dialog| dialog.downcast_mut::<FxEditorDialog>()) {
+                    targets.push(dialog.target.clone());
+                }
+            }
+            targets
+        })
+    }
+
+    /// A window keeps the key it opened with. Once its effect has changed places with an alike one, opening it again
+    /// raises that window, and opening the other one gives the other its own.
+    #[test]
+    fn a_moved_effect_raises_its_own_window_and_the_other_gets_one() {
+        let mut session = filmcraft_engine::Session::default();
+        session.execute("file.openDemoProject", json!({})).unwrap();
+        let clip = session.active_sequence().unwrap().audio_tracks[0].items[0].id;
+        for _ in 0..2 {
+            session.execute("effects.apply", json!({"clips": [clip.0], "effect": "parametric_eq"})).unwrap();
+        }
+        let effects = session.active_sequence().unwrap().find_item(clip).unwrap().1.effects.clone();
+        let places: Vec<usize> = effects.iter().enumerate().filter(|(_, e)| e.effect == "parametric_eq").map(|(i, _)| i).collect();
+        let (first, second) = (places[0], places[1]);
+        session.execute("effects.setParam", json!({"clip": clip.0, "effect": first, "param": "master_gain", "value": -3.0})).unwrap();
+        let ctx = egui::Context::default();
+        let mut app = FilmcraftApp::new(session, &ctx);
+        let at = |index| FxTarget::Clip { clip: clip.0, index };
+        open(&mut app, &ctx, at(first));
+        app.session.execute("effects.reorder", json!({"clip": clip.0, "from": first, "to": second})).unwrap();
+        sync(&mut app, &ctx);
+        assert_eq!(windows(&ctx), [at(second)], "the window went with its effect");
+        open(&mut app, &ctx, at(second));
+        assert_eq!(windows(&ctx), [at(second)], "raised, not opened twice");
+        open(&mut app, &ctx, at(first));
+        let shown = windows(&ctx);
+        assert!(shown.len() == 2 && shown.contains(&at(first)) && shown.contains(&at(second)), "{shown:?}");
+    }
+}

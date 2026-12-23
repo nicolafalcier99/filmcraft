@@ -164,3 +164,35 @@ fn a_selected_keyframe_stays_with_its_effect_when_that_moves() {
     assert_eq!(d.app().ui.keyframe_selection[0].effect, places[0], "Undo takes it back");
     assert_eq!(selected(&mut d), Some(7.0));
 }
+
+/// A keyframe picked after a blur has moved goes with its blur through Undo and Redo of the move, though nothing was
+/// selected when it moved.
+#[test]
+fn a_keyframe_picked_after_a_move_stays_with_its_effect_through_undo_and_redo() {
+    let mut d = Driver::open(demo_session(), crate::support::builder().with_size(egui::vec2(1600.0, 1100.0)));
+    d.ok("ui.panel.show", json!({"panel": "EffectControls"}));
+    let seq = d.exec("sequence.inspect", json!({}));
+    let a = seq["video"][0]["items"][0]["clip"].as_u64().unwrap();
+    for _ in 0..2 {
+        d.exec("effects.apply", json!({"clips": [a], "effect": "gaussian_blur"}));
+    }
+    let places: Vec<usize> = d.effects(a).iter().enumerate().filter(|(_, e)| *e == "gaussian_blur").map(|(i, _)| i).collect();
+    let time = seq["video"][0]["items"][0]["start"].as_i64().unwrap_or(0);
+    for (effect, value) in [(places[0], 7.0), (places[1], 9.0)] {
+        d.exec("effects.addKeyframe", json!({"clip": a, "effect": effect, "param": "blurriness", "time": time}));
+        d.exec("effects.setParam", json!({"clip": a, "effect": effect, "param": "blurriness", "value": value, "time": time}));
+    }
+    d.exec("timeline.select", json!({"clips": [a]}));
+    d.frames(3);
+    d.exec("effects.reorder", json!({"clip": a, "from": places[0], "to": places[1]}));
+    d.frames(3);
+    let key_time = d.app().session.active_sequence().unwrap().find_item(ClipId(a)).unwrap().1.effects[places[1]].param("blurriness").unwrap().keyframes[0].time;
+    d.app().ui.keyframe_selection =
+        vec![filmcraft_ui_egui::state::KeyframeRef { clip: a, effect: places[1], param: "blurriness".into(), mask: None, time: key_time }];
+    d.frames(2);
+    for (command, place) in [("edit.undo", places[0]), ("edit.redo", places[1])] {
+        d.exec(command, json!({}));
+        d.frames(3);
+        assert_eq!(d.app().ui.keyframe_selection[0].effect, place, "{command}");
+    }
+}

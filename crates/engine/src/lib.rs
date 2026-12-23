@@ -1780,6 +1780,7 @@ impl Session {
         self.take_latest_reads(&cur);
         self.fix_media_after_history_change(origin.as_deref(), &cur);
         let restored = restored.filter(|peer| peer.0.as_ptr() == Arc::as_ptr(&self.project));
+        effect_order::follow_history(self, &cur);
         self.fix_state();
         self.bump_edit(restored.is_some());
         (label, cur, origin, restored)

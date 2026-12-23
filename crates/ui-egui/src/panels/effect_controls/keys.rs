@@ -8,7 +8,8 @@ use craft::timeline::ui::{KeyEvents, KeyframeId, KeyframeInterpolation, Keyframe
 use craft::ui::contract::{Props as _, Show as _, ShowContainer as _};
 use craft::ui::display::Divider;
 use craft::ui::menu::{Menu, MenuItem};
-use filmcraft_project::{ClipId, EffectInstance, Interpolation, Param, Project, TrackItem};
+use filmcraft_engine::effect_order::reorder_between;
+use filmcraft_project::{ClipId, EffectInstance, Interpolation, ItemId, Param, Project, TrackItem};
 use filmcraft_time::{FrameRate, Tick};
 use serde_json::json;
 
@@ -106,6 +107,18 @@ fn keyframe_disabled(it: &TrackItem, k: &KeyframeRef, ph: Tick, rate: FrameRate)
 pub(crate) struct KeyMoves {
     current: Weak<Project>,
     steps: Vec<KeyMove>,
+    /// The last effect moved from Effect Controls, for what names an effect of its clip by its place.
+    pub(crate) moved_effect: Option<EffectMove>,
+}
+
+/// Effect `from` of `clip` took the place of effect `to`, in the edit after revision `revision`.
+pub(crate) struct EffectMove {
+    pub revision: u64,
+    pub clip: ClipId,
+    pub from: usize,
+    pub to: usize,
+    /// The clip's effects before the move.
+    pub before: Vec<EffectInstance>,
 }
 
 struct KeyMove {
@@ -136,15 +149,12 @@ impl KeyMoves {
 
     fn restore(&mut self, session: &filmcraft_engine::Session, selected: &mut Vec<KeyframeRef>) {
         let current = Arc::as_ptr(&session.project);
-        if self.steps.is_empty() || self.current.as_ptr() == current {
+        if self.current.as_ptr() == current {
             return;
         }
         self.discard_expired();
-        let previous = std::mem::take(&mut self.current);
-        if self.steps.is_empty() {
-            return;
-        }
-        self.current = Arc::downgrade(&session.project);
+        // followed with no recorded moves too: keys selected after an effect moved still go with it through undo
+        let previous = std::mem::replace(&mut self.current, Arc::downgrade(&session.project));
 
         // A History panel jump can cross several moves between frames. Undo pushes the
         // snapshots it leaves onto redo in traversal order, and redo does the reverse.
@@ -153,23 +163,32 @@ impl KeyMoves {
             let Some(index) = stack.iter().rposition(|s| Arc::as_ptr(&s.1) == previous.as_ptr()) else { continue };
             let mut from = &stack[index].1;
             for to in stack[index + 1..].iter().map(|s| &s.1).chain([&session.project]) {
-                self.remap(from, to, selected);
+                self.remap(session.state.active_sequence, from, to, selected);
                 from = to;
             }
             break;
         }
     }
 
-    fn remap(&self, from: &Arc<Project>, to: &Arc<Project>, selected: &mut Vec<KeyframeRef>) {
-        let (from, to) = (Arc::as_ptr(from), Arc::as_ptr(to));
+    fn remap(&self, seq: Option<ItemId>, from: &Arc<Project>, to: &Arc<Project>, selected: &mut Vec<KeyframeRef>) {
+        let (left, restored) = (Arc::as_ptr(from), Arc::as_ptr(to));
         for m in self.steps.iter().rev() {
-            if from == m.after.as_ptr() && to == m.before.as_ptr() && *selected == m.moved {
+            if left == m.after.as_ptr() && restored == m.before.as_ptr() && *selected == m.moved {
                 selected.clone_from(&m.original);
-                break;
+                return;
             }
-            if from == m.before.as_ptr() && to == m.after.as_ptr() && *selected == m.original {
+            if left == m.before.as_ptr() && restored == m.after.as_ptr() && *selected == m.original {
                 selected.clone_from(&m.moved);
-                break;
+                return;
+            }
+        }
+        // another selection than the recorded ones: its keys go with their effects where only the order changed
+        let Some(seq) = seq else { return };
+        for key in selected {
+            if let Some((_, _, places)) = reorder_between(from, to, seq, ClipId(key.clip))
+                && let Some(place) = places.get(key.effect)
+            {
+                key.effect = *place;
             }
         }
     }

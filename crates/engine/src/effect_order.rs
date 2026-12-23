@@ -3,7 +3,7 @@
 //! keep their places (the renderer applies them after the standard ones whatever their place), and graphic layers keep
 //! theirs: Arrange (`graphics.arrangeLayer`) orders those.
 
-use filmcraft_project::EffectInstance;
+use filmcraft_project::{ClipId, EffectInstance, ItemId, Project};
 use serde_json::{Value, json};
 
 use crate::commands::{CommandSpec, NamedKeys, bad, clip_p, has_seq, u64_p, unlocked_effect_targets};
@@ -107,6 +107,62 @@ pub fn new_place(effects: &[EffectInstance], from: usize, to: usize, i: usize) -
         me
     };
     places.get(shifted).copied()
+}
+
+/// Where each effect of `from` is in `to`, when `to` holds the same effects in another order: each is matched to an
+/// equal one, equal ones in order of occurrence. `None` when the order is the same or the effects are not.
+pub fn moved_places(from: &[EffectInstance], to: &[EffectInstance]) -> Option<Vec<usize>> {
+    if from.len() != to.len() || from == to {
+        return None;
+    }
+    let mut taken = vec![false; to.len()];
+    from.iter()
+        .map(|effect| {
+            let (place, taken) = taken.iter_mut().enumerate().find(|(i, taken)| !**taken && to.get(*i) == Some(effect))?;
+            *taken = true;
+            Some(place)
+        })
+        .collect()
+}
+
+/// The effects of `clip` of sequence `seq` in `before` and in `after`, and where each of the first went
+/// ([`moved_places`]); `None` unless only their order differs.
+pub fn reorder_between<'a, 'b>(
+    before: &'a Project,
+    after: &'b Project,
+    seq: ItemId,
+    clip: ClipId,
+) -> Option<(&'a [EffectInstance], &'b [EffectInstance], Vec<usize>)> {
+    let from = &before.sequence(seq)?.find_item(clip)?.1.effects;
+    let to = &after.sequence(seq)?.find_item(clip)?.1.effects;
+    Some((from, to, moved_places(from, to)?))
+}
+
+/// After a history step left `before`: the selected effect, the selected mask and the running mask tracks name their
+/// effect by its place, so they go with it where the step only changed the order of a clip's effects.
+pub(crate) fn follow_history(s: &mut Session, before: &Project) {
+    for job in &mut s.mask_jobs {
+        if job.epoch == s.document_epoch
+            && let Some((_, _, places)) = reorder_between(before, &s.project, job.seq, job.target.clip)
+            && let Some(place) = places.get(job.target.effect)
+        {
+            job.target.effect = *place;
+        }
+    }
+    let Some(seq) = s.state.active_sequence else { return };
+    if let Some(mask) = &mut s.state.selected_mask
+        && let Some((_, _, places)) = reorder_between(before, &s.project, seq, mask.clip)
+        && let Some(place) = places.get(mask.effect)
+    {
+        mask.effect = *place;
+    }
+    let selected = s.state.selected_effect.as_ref().and_then(|sel| {
+        let (from, to, places) = reorder_between(before, &s.project, seq, sel.clip)?;
+        EffectSel::of(sel.clip, to, *places.get(sel.index(from)?)?)
+    });
+    if selected.is_some() {
+        s.state.selected_effect = selected;
+    }
 }
 
 /// Whether effect `index` of `clip` can move one place up (`-1`) or down (`1`), and the effect whose place it takes.

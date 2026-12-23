@@ -99,9 +99,10 @@ fn target(shown: &[Shown], clip: ClipId, from: usize, y: f32) -> Option<(usize, 
 }
 
 /// Moves effect `from` of `clip` to the place of effect `to` (`effects.reorder`), for the drag and the menu. The
-/// selected keyframes name their effect by its index, so they go with it.
+/// selected keyframes name their effect by its index, so they go with it; an open effect editor is told of the move.
 pub(super) fn move_effect(app: &mut FilmcraftApp, clip: ClipId, from: usize, to: usize) {
     let before = app.session.active_sequence().and_then(|q| q.find_item(clip)).map(|(_, item)| item.effects.clone()).unwrap_or_default();
+    let revision = app.session.revision;
     if let Err(err) = app.session.execute("effects.reorder", json!({"clip": clip.0, "from": from, "to": to})) {
         app.ui.status = err.to_string();
         return;
@@ -113,6 +114,7 @@ pub(super) fn move_effect(app: &mut FilmcraftApp, clip: ClipId, from: usize, to:
         }
     }
     app.key_moves.record(&app.session, &mut app.ui.keyframe_selection, moved);
+    app.key_moves.moved_effect = Some(super::keys::EffectMove { revision, clip, from, to, before });
 }
 
 /// Runs the header drag of one pass of Effect Controls: `rows` is where the list showed its rows, `list` the width of
