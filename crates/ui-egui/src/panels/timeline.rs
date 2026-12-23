@@ -190,6 +190,25 @@ pub(crate) fn keys_hidden(app: &FilmcraftApp) -> bool {
     app.session.prefs.timeline.hides_keyframes_at(app.ui.timeline.time.points_per_second) && app.ui.tool != Tool::Pen && app.key_drag.is_none()
 }
 
+/// What a drag of a value line grabbed.
+#[derive(Clone, Default)]
+pub(crate) struct LineGrab {
+    /// The level under the pointer when the drag began: dB for a clip's line, the lane's value for a track's.
+    pub from: f64,
+    /// The keyframes it moves: their times and levels.
+    pub keys: Vec<(filmcraft_time::Tick, f64)>,
+    /// For a line dragged as a whole, decided as the drag began: how far down and up its keys go together.
+    pub room: Option<(f64, f64)>,
+}
+
+impl LineGrab {
+    /// What the grabbed levels change by with the pointer at the level `to`.
+    pub(crate) fn change(&self, to: f64) -> f64 {
+        let by = to - self.from;
+        self.room.map_or(by, |(down, up)| by.clamp(down, up))
+    }
+}
+
 /// The framework tool for the app's tool; the monitor-only tools press as the Selection tool.
 pub(super) fn timeline_tool(tool: Tool) -> TimelineTool {
     match tool {
@@ -269,7 +288,7 @@ fn render_bar(app: &mut FilmcraftApp, seq: ItemId) -> Vec<RenderSpan> {
 }
 
 /// A track lower than this many points is small: its clips show their colour, name and fx badge, and no thumbnails,
-/// waveforms, value lines, keyframes or marks, none of which is then asked for or takes the pointer.
+/// waveforms, value lines, keyframes or marks, none of which is then read for them or takes the pointer.
 const SMALL_TRACK_BELOW: f32 = 37.0;
 
 /// Draw the Timeline over `rect` and apply what the user did. With no (or a damaged) active

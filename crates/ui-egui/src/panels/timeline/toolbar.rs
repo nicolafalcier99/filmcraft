@@ -186,6 +186,16 @@ pub(crate) fn settings(app: &mut FilmcraftApp, ui: &mut Ui, opener: &Response) {
                 app.ui.timeline.audio_track_h = sizes.least;
                 body.request_close();
             }
+            Divider::horizontal().show(ui);
+            let hide =
+                Button::new(tl!("Hide Keyframes from This Zoom")).variant(Variant::GHOST).automation_key("timeline.settings.hideKeyframesFromZoom").show(ui);
+            if hide.clicks > 0 {
+                let ctx = ui.ctx().clone();
+                if let Err(e) = crate::menus::invoke(app, &ctx, "timeline.hideKeyframesFromZoom", json!({})) {
+                    app.ui.status = e;
+                }
+                body.request_close();
+            }
         });
     });
     ui.data_mut(|d| d.insert_temp(open_id, open));

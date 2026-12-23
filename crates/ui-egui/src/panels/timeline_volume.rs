@@ -144,6 +144,22 @@ pub(crate) fn every_key(it: &TrackItem) -> Vec<(Tick, f64)> {
 /// A level (dB) a Shift drag moves: a keyframe's, named by its media time, or with `None` the one of a clip without any.
 pub(crate) type Level = (Option<Tick>, f64);
 
+/// How far `levels` can go down and up together between `floor` and `top`: to where the first of them reaches an end.
+/// One that is at or past an end from the start does not hold the others.
+pub(crate) fn level_room(levels: impl Iterator<Item = f64> + Clone, floor: f64, top: f64) -> (f64, f64) {
+    let down = levels.clone().filter(|l| *l > floor).map(|l| floor - l).fold(floor - top, f64::max);
+    let up = levels.filter(|l| *l < top).map(|l| top - l).fold(top - floor, f64::min);
+    (down, up)
+}
+
+/// The range Volume's level can hold (dB).
+pub(crate) fn volume_range() -> (f64, f64) {
+    match filmcraft_project::find_effect("volume").and_then(|d| d.param("level")).map(|p| &p.kind) {
+        Some(ParamKind::Float { min, max, .. }) => (*min, *max),
+        _ => (*FADER_RANGE.start(), *FADER_RANGE.end()),
+    }
+}
+
 /// A drag of the Volume line of one of several selected audio clips, while Shift is held (it may be pressed or let go
 /// mid-drag): it moves the level of all of them by the same decibels. Without Shift the dragged clip alone moves and
 /// the others stand at the levels they had when the drag began.
@@ -169,6 +185,9 @@ pub(crate) struct VolumesDrag {
     pub taken: bool,
     /// How far (dB) the levels can go down and up together: to where the first of them reaches an end of the range.
     limits: (f64, f64),
+    /// How far the dragged clip goes while it goes alone: any way, or with its line dragged as a whole, to where the
+    /// first of its own levels reaches an end of the range.
+    alone: (f64, f64),
 }
 
 /// The selected audio clips a Shift drag on the Volume line of `clip` moves together: each selected clip with a Volume on
@@ -183,28 +202,43 @@ fn moved_together(session: &filmcraft_engine::Session, clip: ClipId) -> Option<V
 
 impl VolumesDrag {
     /// The drag that starts on the line of `clip` at `from` dB; `None` when no other selected clip has a Volume to move
-    /// with it, so the drag is that line's alone.
-    pub(crate) fn begin(session: &filmcraft_engine::Session, id: GestureId, clip: ClipId, from: f64) -> Option<Self> {
+    /// with it, so the drag is that line's alone. `whole`: the Timeline leaves the keys out, so each clip's line is
+    /// taken with all of them.
+    pub(crate) fn begin(session: &filmcraft_engine::Session, id: GestureId, clip: ClipId, from: f64, whole: bool) -> Option<Self> {
         let items = moved_together(session, clip)?;
         let rate = session.sequence_rate();
-        let levels: Vec<(ClipId, Level)> = items.iter().flat_map(|it| levels_at(it, session.playhead(), rate).into_iter().map(|l| (it.id, l))).collect();
+        let levels: Vec<(ClipId, Level)> = items.iter().flat_map(|it| levels_at(it, session.playhead(), rate, whole).into_iter().map(|l| (it.id, l))).collect();
         // a dragged clip with one plain level follows the pointer exactly, as its line alone does, so Shift pressed in the
         // middle of the drag makes the others follow it without the dragged clip jumping by how far off its line it was grabbed
         let from = match levels.iter().filter(|(c, _)| *c == clip).collect::<Vec<_>>().as_slice() {
             [(_, (None, level))] => *level,
             _ => from,
         };
-        Some(Self::of_levels(session, id, clip, from, levels))
+        let mut drag = Self::of_levels(session, id, clip, from, levels);
+        if whole {
+            let own = drag.levels.iter().filter(|(c, _)| *c == clip).map(|(_, (_, level))| *level);
+            drag.alone = level_room(own, *FADER_RANGE.start(), *FADER_RANGE.end());
+        }
+        Some(drag)
     }
 
     /// The drag of `levels` that starts on the line of `clip` at `from` dB.
     pub(crate) fn of_levels(session: &filmcraft_engine::Session, id: GestureId, clip: ClipId, from: f64, levels: Vec<(ClipId, Level)>) -> Self {
-        let (floor, top) = (*FADER_RANGE.start(), *FADER_RANGE.end());
-        let each = || levels.iter().map(|(_, (_, level))| *level);
-        let down = each().filter(|l| *l > floor).map(|l| floor - l).fold(floor - top, f64::max);
-        let up = each().filter(|l| *l < top).map(|l| top - l).fold(top - floor, f64::min);
+        let limits = level_room(levels.iter().map(|(_, (_, level))| *level), *FADER_RANGE.start(), *FADER_RANGE.end());
         let (document, sequence) = (session.document_epoch, session.state.active_sequence);
-        VolumesDrag { id, document, sequence, lead: clip, from, levels, at: from, together: false, taken: false, limits: (down, up) }
+        VolumesDrag {
+            id,
+            document,
+            sequence,
+            lead: clip,
+            from,
+            levels,
+            at: from,
+            together: false,
+            taken: false,
+            limits,
+            alone: (f64::NEG_INFINITY, f64::INFINITY),
+        }
     }
 
     /// What the levels change by (dB) with the pointer at `to` dB: the same for all, so it ends where the first of them
@@ -221,11 +255,8 @@ impl VolumesDrag {
     /// to that limit, so the edit is valid.
     pub(crate) fn moved_by(&self, to: f64, together: bool) -> impl Iterator<Item = (ClipId, Option<Tick>, f64)> + '_ {
         let (floor, top) = (*FADER_RANGE.start(), *FADER_RANGE.end());
-        let (min, max) = match filmcraft_project::find_effect("volume").and_then(|d| d.param("level")).map(|p| &p.kind) {
-            Some(ParamKind::Float { min, max, .. }) => (*min, *max),
-            _ => (floor, top),
-        };
-        let by = if together { self.change(to) } else { to - self.from };
+        let (min, max) = volume_range();
+        let by = if together { self.change(to) } else { (to - self.from).clamp(self.alone.0, self.alone.1) };
         self.levels.iter().map(move |(clip, (time, level))| {
             let by = if together || *clip == self.lead { by } else { 0.0 };
             (*clip, *time, (level + by).clamp(floor.min(*level), top.max(*level)).clamp(min, max))
@@ -235,15 +266,16 @@ impl VolumesDrag {
 
 /// The levels of `it` that a Shift drag moves with the playhead at `playhead`: the keyframe on the playhead's frame, or
 /// the two around it (one where the clip has none on the other side), also one trimmed off the clip, which still shapes
-/// the line there. A clip the playhead is not on moves as a whole, with all its keyframes, and so does one that has none.
-fn levels_at(it: &TrackItem, playhead: Tick, rate: FrameRate) -> Vec<Level> {
+/// the line there. A clip the playhead is not on moves as a whole, with all its keyframes, and so does one that has none,
+/// and with `whole` every clip.
+fn levels_at(it: &TrackItem, playhead: Tick, rate: FrameRate, whole: bool) -> Vec<Level> {
     let Some(param) = level(it) else { return Vec::new() };
     let db = |value: &ParamValue| value.as_f64().unwrap_or(0.0);
     if param.keyframes.is_empty() {
         return vec![(None, db(&param.value))];
     }
     let mut keys: Vec<(Tick, Level)> = param.keyframes.iter().map(|k| (timeline_time(it, k.time), (Some(k.time), db(&k.value)))).collect();
-    if !it.range().contains(playhead) {
+    if whole || !it.range().contains(playhead) {
         return param.keyframes.iter().map(|k| (Some(k.time), db(&k.value))).collect();
     }
     keys.sort_by_key(|(t, _)| *t);

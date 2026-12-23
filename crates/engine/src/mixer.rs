@@ -1259,7 +1259,8 @@ fn merge_key(s: &mut Session, p: &Value) -> Option<String> {
 }
 
 /// Most keyframes one `mixer.setKeyframe` writes through `keys`.
-const MAX_SET_KEYS: usize = 1024;
+/// The most keyframes one `mixer.setKeyframe` takes.
+pub const MAX_SET_KEYS: usize = 1024;
 
 fn set_kf(s: &mut Session, p: &Value) -> Result<Value> {
     let id = strip_p(s, p, "mixer.setKeyframe")?;

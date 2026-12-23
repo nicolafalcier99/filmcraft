@@ -59,13 +59,15 @@ fn exists(app: &FilmcraftApp, (of, media): &Key) -> bool {
     clip(app, *of).is_some_and(|it| all_keys(it).any(|key| key.media == *media))
 }
 
-/// The selected keyframes, none when the selection has ended or the Timeline leaves keyframes out.
+/// The selected keyframes, none when the selection has ended or the Timeline leaves keyframes out: zoomed out past
+/// them, or on a small track.
 pub(super) fn selected(app: &FilmcraftApp) -> &[Key] {
     let held = &app.line_keys;
     let (document, sequence, clips) = &held.picked_in;
     let state = &app.session.state;
     let ends = (*document, *sequence) != (app.session.document_epoch, state.active_sequence) || *clips != state.selection;
-    if ends || super::keys_hidden(app) { &[] } else { &held.keys }
+    let small = app.ui.timeline.audio_track_h < super::SMALL_TRACK_BELOW;
+    if ends || small || super::keys_hidden(app) { &[] } else { &held.keys }
 }
 
 /// The selected keyframes as the Timeline names them: by the time they stand at.

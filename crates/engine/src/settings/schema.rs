@@ -602,7 +602,7 @@ pub(super) static CATEGORIES: &[Category] = &[
             f("timeline.mouseScrolling", "Timeline Mouse Scrolling", Kind::Choice(MOUSE_SCROLL), true),
             b("timeline.showEffectControls", "Show Effect Controls When a Clip or Transition Is Clicked", true),
             b("timeline.hideZoomedKeyframes", "Hide Keyframes When Zoomed Out", true),
-            sub("timeline.keyframeZoomLimit", "Zoom Limit", float(0.1, 10_000.0, 1, "pt/s"), "timeline.hideZoomedKeyframes", true),
+            sub("timeline.keyframeZoomLimit", "Zoom Limit", float(0.1, 24_000.0, 1, "pt/s"), "timeline.hideZoomedKeyframes", true),
             b("timeline.motionBlurOnKeyframes", "Turn on motion blur for clips I animate", true),
             sub("timeline.motionBlurAngle", "Shutter Angle", float(0.0, 360.0, 0, "°"), "timeline.motionBlurOnKeyframes", true),
             Row::Group(
