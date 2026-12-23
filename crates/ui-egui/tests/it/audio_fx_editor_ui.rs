@@ -397,3 +397,38 @@ fn an_open_editor_stays_with_its_equalizer_when_that_moves() {
     d.frames(2);
     assert_eq!(state(&mut d), [(Some(-3.0), true), (Some(5.0), false)], "and it is still the one after Undo");
 }
+
+/// Another sequence opens while a Ducking number is being dragged: the editor goes with its track, and the value is
+/// stored where the drag began instead of being held over every later play.
+#[test]
+fn a_drag_cut_off_by_another_sequence_stores_the_value_where_it_began() {
+    let mut d = Driver::demo();
+    d.exec("mixer.addInsert", json!({"strip": "A2", "effect": "ducking"}));
+    d.ok("ui.set", json!({"workspace": "Audio"}));
+    d.frames(3);
+    d.click("mixer.showEffects");
+    d.click("mixer.A2.fx.0");
+    d.click("mixer.A2.fx.0.edit");
+    d.frames(3);
+    let session = &d.harness.state().session;
+    let (first, strip) = (session.state.active_sequence.unwrap(), session.active_sequence().unwrap().audio_tracks[1].id);
+    let stored = |d: &mut Driver| d.harness.state().session.project.sequence(first).unwrap().audio_tracks[1].lane_value("fx.0.amount", Default::default());
+    let before = stored(&mut d);
+    let r = d.element("fxEditor.ducking.param.amount").unwrap();
+    let from = egui::pos2(r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
+    let to = from + egui::vec2(60.0, 0.0);
+    let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    for event in [egui::Event::PointerMoved(from), button(from, true), egui::Event::PointerMoved(to)] {
+        d.harness.input_mut().events.push(event);
+        d.frames(1);
+    }
+    let held = d.harness.state().session.previews.live.get(strip, "fx.0.amount").map(|h| h.value);
+    assert!(held.is_some_and(|held| held != before), "premise: the drag holds a changed value: {held:?} {before}");
+    d.exec("file.newSequence", json!({"name": "Other"}));
+    d.frames(3);
+    d.harness.input_mut().events.push(button(to, false));
+    d.frames(3);
+    assert!(d.ids("fxEditor.ducking.").is_empty(), "premise: the editor closed");
+    assert!(d.harness.state().session.previews.live.get(strip, "fx.0.amount").is_none(), "nothing stays held");
+    assert_eq!(Some(stored(&mut d)), held, "stored in the sequence it was grabbed in");
+}
