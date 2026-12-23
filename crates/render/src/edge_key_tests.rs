@@ -235,6 +235,59 @@ fn odd_frames_give_no_panic_and_no_nan() {
     assert!(pixel(&out, 8, 4).iter().all(|v| v.is_finite()));
 }
 
+#[test]
+fn an_all_screen_frame_is_emptied_and_one_without_screen_is_left_as_it_was() {
+    let skin = picture(W, H, |_, _| opaque(SKIN));
+    let screen = picture(W, H, |_, _| opaque(SCREEN));
+    for thin in [0.0, 2.0] {
+        let e = key(SCREEN, &[("thin", ParamValue::Float(thin))]);
+        assert_eq!(keyed(&skin, &e).px, skin.px, "Edge Thin {thin}");
+        assert!(keyed(&screen, &e).px.iter().all(|v| *v == 0.0), "Edge Thin {thin}");
+    }
+}
+
+#[test]
+fn a_frame_keys_the_same_whatever_was_keyed_before_it() {
+    // large enough for the key to work in buffers it has used before, and a size no other test has
+    let (w, h) = (331, 203);
+    let soft: [f32; 3] = std::array::from_fn(|k| (lin(SKIN)[k] + lin(SCREEN)[k]) / 2.0);
+    let holes = picture(w, h, |x, y| match (x / 7 + y / 5) % 6 {
+        0 => [0.0; 4],
+        1 => [f32::NAN, 0.5, 0.5, 1.0],
+        2 => [1e-7, 0.0, 0.0, 1e-7],
+        3 => opaque(SKIN),
+        4 => [soft[0], soft[1], soft[2], 1.0],
+        _ => opaque(SCREEN),
+    });
+    let bits = |i: &Image| i.px.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+    for thin in [0.0, 2.0] {
+        let e = key(SCREEN, &[("thin", ParamValue::Float(thin))]);
+        // one kept whole and one removed in part, in colours the picture does not have
+        let after = [[0.9, 0.1, 0.1], [0.2, 0.62, 0.3]].map(|c| {
+            keyed(&picture(w, h, |x, _| opaque(if x < w / 2 { c } else { SKIN })), &e);
+            bits(&keyed(&holes, &e))
+        });
+        assert_eq!(after[0], after[1], "Edge Thin {thin}");
+    }
+}
+
+#[test]
+fn a_grid_spread_in_bands_is_the_grid_spread_whole() {
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(8).build().unwrap();
+    let (w, h) = (23, 600);
+    for cells in [3.0, 5.0, 9.0, 17.0, 33.0] {
+        // one seed every so often, at every distance from a border between bands
+        for first in 0..151 {
+            let seeds: Vec<f32> = (0..w * h).map(|i| if i % w == 11 && (i / w) % 151 == first { 1.0 } else { 0.0 }).collect();
+            let mut whole = seeds.clone();
+            crate::edge_key::sweep(&mut whole, w, 1.0 / cells);
+            let mut bands = seeds;
+            pool.install(|| crate::edge_key::spread(&mut bands, w, h, cells));
+            assert!(whole.iter().zip(&bands).all(|(a, b)| a.to_bits() == b.to_bits()), "{cells} cells, seeds from row {first}");
+        }
+    }
+}
+
 // Luma Key with Remove Fringe.
 
 const WHITE: [f32; 3] = [1.0; 3];

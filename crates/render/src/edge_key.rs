@@ -12,6 +12,7 @@
 use std::sync::OnceLock;
 
 use filmcraft_color::{Matrix, linear_to_srgb, luma709, rgb_to_ycbcr, srgb_to_linear};
+use filmcraft_frame::pool;
 use filmcraft_project::EffectInstance;
 use rayon::prelude::*;
 
@@ -90,7 +91,8 @@ fn encode_table() -> &'static [f32; 1026] {
 #[inline]
 fn encode(table: &[f32; 1026], v: f32) -> f32 {
     if !(0.003_130_8..1.0).contains(&v) {
-        return linear_to_srgb(v.max(0.0));
+        // pure white is common in graphics, and the table's last entry is what the curve gives it
+        return if v == 1.0 { table[1024] } else { linear_to_srgb(v.max(0.0)) };
     }
     let q = v.sqrt() * 1024.0;
     let i = (q as usize).min(1024);
@@ -113,31 +115,57 @@ fn straight(p: &[f32]) -> Option<[f32; 3]> {
     c.iter().all(|v| v.is_finite()).then_some(c)
 }
 
-/// The weighted colour sums of one side in a cell, and how many pixels of it the cell holds.
-#[derive(Clone, Copy, Default)]
-struct Side {
-    sum: [f32; 4],
-    count: f32,
+/// One side of one cell: the weighted colour sums, the sum of the weights and the number of pixels.
+type Side = [f32; 5];
+
+/// The values a cell holds: what stays, then what goes.
+const SIDES: usize = 10;
+
+#[inline]
+fn add(side: &mut Side, c: [f32; 3], weight: f32) {
+    for k in 0..3 {
+        side[k] += c[k] * weight;
+    }
+    side[3] += weight;
+    side[4] += 1.0;
 }
 
-impl Side {
+/// A side's mean colour, weighted by its share of the cell and by its distance from the other side.
+fn weighted(side: &Side, area: f32, near_other: f32) -> [f32; 4] {
+    let [r, g, b, total, count] = *side;
+    if total.is_nan() || total <= 0.0 {
+        return [0.0; 4];
+    }
+    let w = count / area * (0.02 + 0.98 * (1.0 - near_other).powi(2));
+    [r / total * w, g / total * w, b / total * w, w]
+}
+
+/// Where a point reads a coarse picture: the four cells around it and how far it is between them.
+#[derive(Clone, Copy)]
+struct At {
+    cells: [usize; 4],
+    tx: f32,
+    ty: f32,
+}
+
+impl At {
+    /// The same for every coarse picture of `w` by `h` cells.
     #[inline]
-    fn add(&mut self, c: [f32; 3], weight: f32) {
-        for k in 0..3 {
-            self.sum[k] += c[k] * weight;
-        }
-        self.sum[3] += weight;
-        self.count += 1.0;
+    fn new(w: usize, h: usize, x: f32, y: f32) -> At {
+        let (x, y) = (x.clamp(0.0, (w - 1) as f32), y.clamp(0.0, (h - 1) as f32));
+        let (x0, y0) = (x as usize, y as usize);
+        let (x1, y1) = ((x0 + 1).min(w - 1), (y0 + 1).min(h - 1));
+        At { cells: [y0 * w + x0, y0 * w + x1, y1 * w + x0, y1 * w + x1], tx: x - x0 as f32, ty: y - y0 as f32 }
     }
 
-    /// Its mean colour, weighted by its share of the cell and by its distance from the other side.
-    fn weighted(&self, area: f32, near_other: f32) -> [f32; 4] {
-        let [r, g, b, total] = self.sum;
-        if total.is_nan() || total <= 0.0 {
-            return [0.0; 4];
-        }
-        let w = self.count / area * (0.02 + 0.98 * (1.0 - near_other).powi(2));
-        [r / total * w, g / total * w, b / total * w, w]
+    #[inline]
+    fn read<const N: usize>(&self, px: &[[f32; N]]) -> [f32; N] {
+        let [a, b, c, d] = self.cells.map(|i| px[i]);
+        std::array::from_fn(|k| {
+            let top = a[k] + (b[k] - a[k]) * self.tx;
+            let bottom = c[k] + (d[k] - c[k]) * self.tx;
+            top + (bottom - top) * self.ty
+        })
     }
 }
 
@@ -149,20 +177,6 @@ struct Field {
 }
 
 impl Field {
-    #[inline]
-    fn at(&self, x: f32, y: f32) -> [f32; 4] {
-        let (x, y) = (x.clamp(0.0, (self.w - 1) as f32), y.clamp(0.0, (self.h - 1) as f32));
-        let (x0, y0) = (x as usize, y as usize);
-        let (x1, y1) = ((x0 + 1).min(self.w - 1), (y0 + 1).min(self.h - 1));
-        let (tx, ty) = (x - x0 as f32, y - y0 as f32);
-        let (a, b, c, d) = (self.px[y0 * self.w + x0], self.px[y0 * self.w + x1], self.px[y1 * self.w + x0], self.px[y1 * self.w + x1]);
-        std::array::from_fn(|k| {
-            let top = a[k] + (b[k] - a[k]) * tx;
-            let bottom = c[k] + (d[k] - c[k]) * tx;
-            top + (bottom - top) * ty
-        })
-    }
-
     /// `cells` (colour times weight, and the weight) with every cell given a colour: sums are
     /// added down a halving pyramid, and on the way up a cell of little weight takes the coarser
     /// colour. The fourth value of the result is above 0 where there is a colour.
@@ -194,7 +208,8 @@ impl Field {
                     if t >= 1.0 {
                         return mean(p);
                     }
-                    let c = field.at(((i % lw) as f32 + 0.5) / 2.0 - 0.5, ((i / lw) as f32 + 0.5) / 2.0 - 0.5);
+                    let (x, y) = (((i % lw) as f32 + 0.5) / 2.0 - 0.5, ((i / lw) as f32 + 0.5) / 2.0 - 0.5);
+                    let c = At::new(field.w, field.h, x, y).read(&field.px);
                     if p[3] <= 1e-9 {
                         return c;
                     }
@@ -212,51 +227,98 @@ impl Field {
 }
 
 /// Turns the 1s of `v` into 1 there, falling to 0 over `cells` cells around them (chamfer distance).
-fn spread(v: &mut [f32], w: usize, h: usize, cells: f32) {
+/// Every value of `v` starts at 0 or 1.
+pub(crate) fn spread(v: &mut [f32], w: usize, h: usize, cells: f32) {
     let step = 1.0 / cells.max(1.0);
+    // the rows a 1 can reach: each row crossed takes at least one step off it
+    let (mut rest, mut reach) = (1.0f32, 0);
+    while rest > 0.0 && reach < h {
+        rest -= step;
+        reach += 1;
+    }
+    // Bands of rows side by side, each on its own copy with the rows that can reach into it
+    let band = (h / rayon::current_num_threads()).max(4 * reach).max(32);
+    if band >= h {
+        return sweep(v, w, step);
+    }
+    let from = v.to_vec();
+    v.par_chunks_mut(band * w).enumerate().for_each(|(i, core)| {
+        let first = i * band;
+        let top = first.saturating_sub(reach);
+        let end = (first + core.len() / w + reach).min(h);
+        let mut own = from[top * w..end * w].to_vec();
+        sweep(&mut own, w, step);
+        core.copy_from_slice(&own[(first - top) * w..][..core.len()]);
+    });
+}
+
+/// `spread` over the rows of `v`: down and to the right, then the same from the other end.
+pub(crate) fn sweep(v: &mut [f32], w: usize, step: f32) {
     let diagonal = step * std::f32::consts::SQRT_2;
-    // down and to the right, then the same from the other end
-    for back in [false, true] {
-        for y in 0..h {
-            for x in 0..w {
-                let at = |x: usize, y: usize| if back { (h - 1 - y) * w + (w - 1 - x) } else { y * w + x };
-                let mut most = v[at(x, y)];
-                if x > 0 {
-                    most = most.max(v[at(x - 1, y)] - step);
-                }
-                if y > 0 {
-                    most = most.max(v[at(x, y - 1)] - step);
-                    if x > 0 {
-                        most = most.max(v[at(x - 1, y - 1)] - diagonal);
-                    }
-                    if x + 1 < w {
-                        most = most.max(v[at(x + 1, y - 1)] - diagonal);
-                    }
-                }
-                v[at(x, y)] = most;
-            }
+    // what the finished row before gives, all cells of a row at once
+    let from_row = |row: &mut [f32], done: &[f32]| {
+        for (v, &o) in row.iter_mut().zip(done) {
+            *v = v.max(o - step);
+        }
+        for (v, &o) in row.iter_mut().skip(1).zip(done) {
+            *v = v.max(o - diagonal);
+        }
+        for (v, &o) in row.iter_mut().zip(done.iter().skip(1)) {
+            *v = v.max(o - diagonal);
+        }
+    };
+    let h = v.len() / w;
+    for y in 0..h {
+        let (done, rest) = v.split_at_mut(y * w);
+        let row = &mut rest[..w];
+        if y > 0 {
+            from_row(row, &done[(y - 1) * w..]);
+        }
+        let mut last = f32::MIN;
+        for v in row {
+            last = v.max(last - step);
+            *v = last;
+        }
+    }
+    for y in (0..h).rev() {
+        let (rest, done) = v.split_at_mut((y + 1) * w);
+        let row = &mut rest[y * w..];
+        if y + 1 < h {
+            from_row(row, &done[..w]);
+        }
+        let mut last = f32::MIN;
+        for v in row.iter_mut().rev() {
+            last = v.max(last - step);
+            *v = last;
         }
     }
 }
 
-/// The cells whose pixels can be read with a band above 0: those with a cell at or beside them near
-/// what was surely kept, and one near what was surely removed.
-fn edge_cells(near: &Field) -> Vec<bool> {
-    let (w, h) = (near.w, near.h);
-    (0..w * h)
-        .into_par_iter()
-        .with_min_len(4096)
-        .map(|i| {
-            let (x, y) = (i % w, i / w);
-            let mut most = [0.0f32; 2];
-            for y in y.saturating_sub(1)..=(y + 1).min(h - 1) {
-                for n in &near.px[y * w + x.saturating_sub(1)..=y * w + (x + 1).min(w - 1)] {
-                    most = [most[0].max(n[0]), most[1].max(n[1])];
-                }
-            }
-            most[0] > 0.0 && most[1] > 0.0
-        })
-        .collect()
+/// Whether a cell's pixels can be read with a band above 0: a cell at or beside it is near what was
+/// surely kept, and one near what was surely removed.
+fn at_edge(near_removed: &[f32], near_solid: &[f32], w: usize, h: usize, i: usize) -> bool {
+    let (x, y) = (i % w, i / w);
+    let mut most = [0.0f32; 2];
+    for y in y.saturating_sub(1)..=(y + 1).min(h - 1) {
+        let near = y * w + x.saturating_sub(1)..=y * w + (x + 1).min(w - 1);
+        for (&r, &s) in near_removed[near.clone()].iter().zip(&near_solid[near]) {
+            most = [most[0].max(r), most[1].max(s)];
+        }
+    }
+    most[0] > 0.0 && most[1] > 0.0
+}
+
+/// What pass 2 has to do with a cell of the grid.
+#[derive(Clone, Copy, PartialEq)]
+enum Cell {
+    /// Every pixel surely kept and none near an edge: they stay as they are.
+    Solid,
+    /// Every pixel surely removed, none near an edge and nothing to bring one back.
+    Removed,
+    /// Near both what is kept and what is removed: the edge is solved here.
+    Edge,
+    /// Anything else: pixels that are neither surely kept nor surely removed, or can be brought back.
+    Mixed,
 }
 
 /// `first` gives a pixel's first matte and its distance from what is removed, from its colour in
@@ -277,53 +339,114 @@ fn solve(
     let (cw, ch) = (w.div_ceil(cell), h.div_ceil(cell));
 
     // pass 1: the first matte, and the two sides summed per cell
-    let mut matte = vec![0.0f32; w * h];
-    let mut cells = vec![(Side::default(), Side::default()); cw * ch];
-    matte.par_chunks_mut(w * cell).zip(cells.par_chunks_mut(cw)).zip(img.px.par_chunks(w * 4 * cell)).for_each(|((matte, cells), px)| {
-        for (i, (m, p)) in matte.iter_mut().zip(px.as_chunks::<4>().0).enumerate() {
-            let Some(c) = straight(p) else { continue };
-            let (a, d) = first(c);
-            *m = a;
-            let (stays, goes) = &mut cells[i % w / cell];
-            if a >= 1.0 {
-                // the colours farthest from the key say best what stays
-                stays.add(into(c), d.min(4.0).powi(4));
-            } else if a <= 0.0 {
-                goes.add(into(c), (1.0 - d / look.tol).max(0.02).powi(2));
+    let mut matte = pool::take_f32_overwritten(w * h);
+    let mut cells = pool::take_f32_overwritten(cw * ch * SIDES);
+    let mut near_solid = vec![0.0f32; cw * ch];
+    let mut near_removed = vec![0.0f32; cw * ch];
+    matte
+        .par_chunks_mut(w * cell)
+        .zip(cells.par_chunks_mut(cw * SIDES))
+        .zip(near_solid.par_chunks_mut(cw).zip(near_removed.par_chunks_mut(cw)))
+        .zip(img.px.par_chunks(w * 4 * cell))
+        .for_each(|(((matte, cells), (solid, removed)), px)| {
+            cells.fill(0.0);
+            for (matte, px) in matte.chunks_mut(w).zip(px.chunks(w * 4)) {
+                // a cell's run of pixels at a time, its sums held close meanwhile
+                for ((sides, matte), px) in cells.as_chunks_mut::<SIDES>().0.iter_mut().zip(matte.chunks_mut(cell)).zip(px.chunks(cell * 4)) {
+                    let mut stays: Side = [sides[0], sides[1], sides[2], sides[3], sides[4]];
+                    let mut goes: Side = [sides[5], sides[6], sides[7], sides[8], sides[9]];
+                    for (m, p) in matte.iter_mut().zip(px.as_chunks::<4>().0) {
+                        let Some(c) = straight(p) else {
+                            // the matte is a used one: every pixel is written
+                            *m = 0.0;
+                            continue;
+                        };
+                        let (a, d) = first(c);
+                        *m = a;
+                        if a >= 1.0 {
+                            // the colours farthest from the key say best what stays
+                            add(&mut stays, into(c), d.min(4.0).powi(4));
+                        } else if a <= 0.0 {
+                            add(&mut goes, into(c), (1.0 - d / look.tol).max(0.02).powi(2));
+                        }
+                    }
+                    let (first_half, second_half) = sides.split_at_mut(5);
+                    first_half.copy_from_slice(&stays);
+                    second_half.copy_from_slice(&goes);
+                }
             }
-        }
-    });
+            for ((sides, solid), removed) in cells.as_chunks::<SIDES>().0.iter().zip(solid).zip(removed) {
+                *solid = f32::from(sides[4] > 0.0);
+                *removed = f32::from(sides[9] > 0.0);
+            }
+        });
 
     let sigma = 0.2 * look.feather.max(0.0) * px_scale;
+    let post = look.thin != 0.0 || sigma > 0.0;
+    let sides = cells.as_chunks::<SIDES>().0;
+    // a frame that is all kept or all removed has no edge to solve
+    let counted = |k: usize| sides.iter().map(|c| c[k] as usize).sum::<usize>();
+    let all_kept = sigma <= 0.0 && counted(4) == w * h;
+    let all_removed = !post && counted(9) == w * h;
+    if all_kept || all_removed {
+        if all_removed {
+            img.px.par_chunks_mut(w * 4).zip(matte.par_chunks(w)).for_each(|(px, matte)| {
+                for (p, &m) in px.as_chunks_mut::<4>().0.iter_mut().zip(matte) {
+                    for v in p {
+                        *v *= m;
+                    }
+                }
+            });
+        }
+        pool::recycle_f32(matte);
+        pool::recycle_f32(cells);
+        return;
+    }
     let reach = (look.reach * px_scale).max(3.0 * sigma) / cell as f32 + 1.0;
-    let mut near_solid: Vec<f32> = cells.iter().map(|c| f32::from(c.0.count > 0.0)).collect();
-    let mut near_removed: Vec<f32> = cells.iter().map(|c| f32::from(c.1.count > 0.0)).collect();
     rayon::join(|| spread(&mut near_solid, cw, ch, reach), || spread(&mut near_removed, cw, ch, reach));
+    let kinds: Vec<Cell> = sides
+        .par_iter()
+        .enumerate()
+        .with_min_len(4096)
+        .map(|(i, c)| {
+            let pixels = (w - i % cw * cell).min(cell) * (h - i / cw * cell).min(cell);
+            if at_edge(&near_removed, &near_solid, cw, ch, i) {
+                Cell::Edge
+            } else if c[4] as usize == pixels {
+                Cell::Solid
+            } else if !post && c[9] as usize == pixels {
+                Cell::Removed
+            } else {
+                Cell::Mixed
+            }
+        })
+        .collect();
     let area = (cell * cell) as f32;
-    let (stays, goes) = rayon::join(
-        || Field::filled(cells.par_iter().zip(&near_removed).map(|(c, &n)| c.0.weighted(area, n)).collect(), cw, ch),
-        || Field::filled(cells.par_iter().zip(&near_solid).map(|(c, &n)| c.1.weighted(area, n)).collect(), cw, ch),
-    );
-    let near = Field { w: cw, h: ch, px: near_removed.iter().zip(&near_solid).map(|(&r, &s)| [r, s, 0.0, 0.0]).collect() };
-    let edge = edge_cells(&near);
+    let filled = |side: usize, near_other: &[f32]| {
+        let weigh = |(c, &n): (&[f32; SIDES], &f32)| weighted(&[c[side], c[side + 1], c[side + 2], c[side + 3], c[side + 4]], area, n);
+        Field::filled(sides.par_iter().zip(near_other).with_min_len(4096).map(weigh).collect(), cw, ch)
+    };
+    let (stays, goes) = rayon::join(|| filled(0, &near_removed), || filled(5, &near_solid));
+    // one value a cell, read as the coarse pictures are
+    let near_removed = near_removed.as_chunks::<1>().0;
+    let near_solid = near_solid.as_chunks::<1>().0;
 
     // pass 2: solve the edge and take the backing's share out of its colour
-    let post = look.thin != 0.0 || sigma > 0.0;
     let per_cell = 1.0 / cell as f32;
     // the coverage of one pixel; its colour is rewritten, its own coverage left as it was
     let pixel = |x: usize, y: usize, p: &mut [f32], m: f32| -> f32 {
         let Some(linear) = straight(p) else { return m };
         let (gx, gy) = ((x as f32 + 0.5) * per_cell - 0.5, (y as f32 + 0.5) * per_cell - 0.5);
-        let n = near.at(gx, gy);
-        let band = (n[0].min(n[1]) * 2.0).min(1.0);
+        let at = At::new(cw, ch, gx, gy);
+        let band = (at.read(near_removed)[0].min(at.read(near_solid)[0]) * 2.0).min(1.0);
         // away from the edge a solid pixel stays, and a removed one too unless Thin or Feather can bring it back
         if band <= 0.0 && (m >= 1.0 || (m <= 0.0 && !post)) {
             return m;
         }
         let v = into(linear);
-        let back = goes.at(gx, gy);
+        let back = at.read(&goes.px);
         let back = if back[3] > 0.0 { [back[0], back[1], back[2]] } else { look.backing };
-        let front = stays.at(gx, gy);
+        let front = at.read(&stays.px);
         let mut a = m;
         if band > 0.0 && front[3] > 0.0 {
             let fb: [f32; 3] = std::array::from_fn(|k| front[k] - back[k]);
@@ -340,6 +463,13 @@ fn solve(
         }
         if a >= 1.0 {
             return 1.0;
+        }
+        // a pixel that is emptied keeps only the signs of its colour, which needs no curve
+        if !post && a == 0.0 && front[3] > 0.0 && p[3] < 1e6 && front.iter().all(|v| v.abs() < 1e6) {
+            for k in 0..3 {
+                p[k] = 0.0f32.copysign(front[k]);
+            }
+            return a;
         }
         let colour: [f32; 3] = if a <= 0.0 && front[3] > 0.0 {
             // grown or feathered back, it shows what stays and not the backing
@@ -360,15 +490,29 @@ fn solve(
     // Away from the edge a solid pixel stays as it is, and a removed one is only emptied: whole
     // cells of the grid are passed over, which is most of a picture
     let row = |y: usize, px: &mut [f32], matte: &mut [f32]| {
-        let edge = &edge[y / cell * cw..][..cw];
-        for (i, ((px, matte), &edge)) in px.chunks_mut(cell * 4).zip(matte.chunks_mut(cell)).zip(edge).enumerate() {
-            for (x, (p, m)) in px.as_chunks_mut::<4>().0.iter_mut().zip(matte).enumerate() {
-                if edge || (*m < 1.0 && (post || *m > 0.0)) {
-                    *m = pixel(i * cell + x, y, p, *m);
+        let kinds = &kinds[y / cell * cw..][..cw];
+        for (i, ((px, matte), &kind)) in px.chunks_mut(cell * 4).zip(matte.chunks_mut(cell)).zip(kinds).enumerate() {
+            let pixels = px.as_chunks_mut::<4>().0.iter_mut().zip(matte);
+            match kind {
+                Cell::Solid => {}
+                Cell::Removed => {
+                    for (p, m) in pixels {
+                        for v in p {
+                            *v *= *m;
+                        }
+                    }
                 }
-                if !post && *m < 1.0 && p[3] > 0.0 {
-                    for v in p {
-                        *v *= *m;
+                Cell::Edge | Cell::Mixed => {
+                    let edge = kind == Cell::Edge;
+                    for (x, (p, m)) in pixels.enumerate() {
+                        if edge || (*m < 1.0 && (post || *m > 0.0)) {
+                            *m = pixel(i * cell + x, y, p, *m);
+                        }
+                        if !post && *m < 1.0 && p[3] > 0.0 {
+                            for v in p {
+                                *v *= *m;
+                            }
+                        }
                     }
                 }
             }
@@ -376,6 +520,8 @@ fn solve(
     };
     img.px.par_chunks_mut(w * 4).zip(matte.par_chunks_mut(w)).enumerate().for_each(|(y, (px, matte))| row(y, px, matte));
     if !post {
+        pool::recycle_f32(matte);
+        pool::recycle_f32(cells);
         return;
     }
     thin(&mut matte, w, h, look.thin * px_scale);
@@ -387,12 +533,14 @@ fn solve(
             }
         }
     });
+    pool::recycle_f32(matte);
+    pool::recycle_f32(cells);
 }
 
-/// `m` with its rows as columns, a few at a time so that each row read is used for all of them.
-fn turned(m: &[f32], w: usize, h: usize) -> Vec<f32> {
+/// Writes `m` into `out` with its rows as columns, a few at a time so that each row read is used for
+/// all of them.
+fn turn(m: &[f32], out: &mut [f32], w: usize, h: usize) {
     const BLOCK: usize = 16;
-    let mut out = vec![0.0; m.len()];
     out.par_chunks_mut(h * BLOCK).enumerate().for_each(|(i, columns)| {
         for (y, row) in m.chunks_exact(w).enumerate() {
             for (column, &v) in columns.chunks_exact_mut(h).zip(&row[i * BLOCK..]) {
@@ -400,72 +548,98 @@ fn turned(m: &[f32], w: usize, h: usize) -> Vec<f32> {
             }
         }
     });
-    out
 }
 
-/// Runs `row` over every row of `m`, then over every column.
-fn both_ways(m: &mut Vec<f32>, w: usize, h: usize, row: impl Fn(&mut [f32], &mut Vec<f32>) + Sync) {
-    let pass = |m: &mut [f32], w: usize| m.par_chunks_mut(w).for_each_init(Vec::new, |old, r| row(r, old));
+/// The rows a filter takes at once.
+const ROWS: usize = 16;
+
+/// Runs `rows` over every row of `m`, `ROWS` of them at a time, then over every column.
+fn both_ways<T: Default + Send>(m: &mut [f32], w: usize, h: usize, rows: impl Fn(&mut [f32], usize, &mut T) + Sync) {
+    let pass = |m: &mut [f32], w: usize| m.par_chunks_mut(w * ROWS).for_each_init(T::default, |kept, r| rows(r, w, kept));
     pass(m, w);
-    let mut columns = turned(m, w, h);
+    let mut columns = pool::take_f32_overwritten(m.len());
+    turn(m, &mut columns, w, h);
     pass(&mut columns, h);
-    *m = turned(&columns, h, w);
+    turn(&columns, m, h, w);
+    pool::recycle_f32(columns);
 }
 
 /// Shrinks (t > 0) or grows (t < 0) the matte by |t| pixels, fractions included.
-fn thin(m: &mut Vec<f32>, w: usize, h: usize, t: f32) {
+fn thin(m: &mut [f32], w: usize, h: usize, t: f32) {
     let r = t.abs().min(1024.0);
     if r.is_nan() || r <= 0.0 {
         return;
     }
     let (n, part) = (r as usize, r.fract());
     let pick = move |a: f32, b: f32| if t > 0.0 { a.min(b) } else { a.max(b) };
-    both_ways(m, w, h, |row, old| {
-        old.clear();
-        old.extend_from_slice(row);
-        // whole rows against whole rows, one distance at a time, which the compiler can vectorise; the
-        // first and last pixel reach the windows that stick out at the ends through the smaller distances
-        let ring = |row: &mut [f32], d: usize| {
-            let d = d.min(old.len());
-            for (v, &o) in row[d..].iter_mut().zip(old.iter()) {
-                *v = pick(*v, o);
+    both_ways(m, w, h, |rows, w, kept: &mut (Vec<f32>, Vec<f32>)| {
+        let (old, wider) = kept;
+        for row in rows.chunks_mut(w) {
+            old.clear();
+            old.extend_from_slice(row);
+            // whole rows against whole rows, one distance at a time, which the compiler can vectorise; the
+            // first and last pixel reach the windows that stick out at the ends through the smaller distances
+            let ring = |row: &mut [f32], d: usize| {
+                let d = d.min(old.len());
+                for (v, &o) in row[d..].iter_mut().zip(old.iter()) {
+                    *v = pick(*v, o);
+                }
+                for (v, &o) in row.iter_mut().zip(&old[d..]) {
+                    *v = pick(*v, o);
+                }
+            };
+            for d in 1..=n {
+                ring(row, d);
             }
-            for (v, &o) in row.iter_mut().zip(&old[d..]) {
-                *v = pick(*v, o);
-            }
-        };
-        for d in 1..=n {
-            ring(row, d);
-        }
-        if part > 0.0 {
-            let mut wider = row.to_vec();
-            ring(&mut wider, n + 1);
-            for (v, u) in row.iter_mut().zip(wider) {
-                *v += (u - *v) * part;
+            if part > 0.0 {
+                wider.clear();
+                wider.extend_from_slice(row);
+                ring(wider, n + 1);
+                for (v, &u) in row.iter_mut().zip(wider.iter()) {
+                    *v += (u - *v) * part;
+                }
             }
         }
     });
 }
 
-/// A Gaussian of `sigma` pixels as three running box means each way, their width a fraction.
-fn blur(m: &mut Vec<f32>, w: usize, h: usize, sigma: f32) {
+/// A Gaussian of `sigma` pixels as three running box means each way, their width a fraction. The
+/// rows are worked side by side, each keeping its own running sum.
+fn blur(m: &mut [f32], w: usize, h: usize, sigma: f32) {
     if sigma.is_nan() || sigma <= 0.0 {
         return;
     }
     let r = (((4.0 * sigma * sigma + 1.0).sqrt() - 1.0) / 2.0).min(4096.0);
     let (n, part) = (r as isize, r.fract());
     let k = 1.0 / (2.0 * r + 1.0);
-    both_ways(m, w, h, |row, old| {
+    both_ways(m, w, h, |rows, w, kept: &mut (Vec<[f32; ROWS]>, Vec<[f32; ROWS]>)| {
+        let (old, new) = kept;
+        // the rows interleaved; where there are fewer than `ROWS` the rest stay empty
+        old.clear();
+        old.resize(w, [0.0; ROWS]);
+        new.clear();
+        new.resize(w, [0.0; ROWS]);
+        for (lane, row) in rows.chunks(w).enumerate() {
+            for (o, &v) in old.iter_mut().zip(row) {
+                o[lane] = v;
+            }
+        }
+        let last = w as isize - 1;
         for _ in 0..3 {
-            old.clear();
-            old.extend_from_slice(row);
-            let last = old.len() as isize - 1;
             let at = |i: isize| old[i.clamp(0, last) as usize];
-            let mut sum: f32 = (-n..=n).map(at).sum();
-            for (x, v) in (0isize..).zip(row.iter_mut()) {
-                let (before, after) = (at(x - n - 1), at(x + n + 1));
-                *v = ((sum + part * (before + after)) * k).clamp(0.0, 1.0);
-                sum += after - at(x - n);
+            let mut sum: [f32; ROWS] = std::array::from_fn(|l| (-n..=n).map(|i| at(i)[l]).sum());
+            for (x, v) in (0isize..).zip(new.iter_mut()) {
+                let (before, after, gone) = (at(x - n - 1), at(x + n + 1), at(x - n));
+                for l in 0..ROWS {
+                    v[l] = ((sum[l] + part * (before[l] + after[l])) * k).clamp(0.0, 1.0);
+                    sum[l] += after[l] - gone[l];
+                }
+            }
+            std::mem::swap(old, new);
+        }
+        for (lane, row) in rows.chunks_mut(w).enumerate() {
+            for (v, o) in row.iter_mut().zip(old.iter()) {
+                *v = o[lane];
             }
         }
     });
