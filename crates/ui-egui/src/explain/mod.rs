@@ -104,7 +104,7 @@ pub(crate) fn explainer(wait: u32) -> Explainer {
 
 #[cfg(test)]
 mod tests {
-    use super::{like, text};
+    use super::{MAX_CHARS, like, text};
 
     #[test]
     fn a_greyed_out_button_also_says_what_it_needs() {
@@ -139,6 +139,30 @@ mod tests {
         assert!(!question.is_empty());
         for key in ["shortcuts.assignKey", "shortcuts.detail.assign", "shortcuts.detail.useDefault", "shortcuts.detail.clear", "shortcuts.setForm.ok"] {
             assert!(!needs(key).is_empty() && needs(key) != question, "{key}: {}", needs(key));
+        }
+    }
+
+    /// A setting without a text of its own falls back on one that fits any effect. The color keys have one for each.
+    #[test]
+    fn every_setting_of_the_color_keys_and_the_parts_of_its_row_have_a_text_of_their_own() {
+        let blur = &filmcraft_project::find_effect("gaussian_blur").expect("the effect").params[0];
+        let general = text(Some(&format!("effectControls.gaussian_blur.{}", blur.id)), None, true).expect("the premise: any setting has a text");
+        for effect in ["ultra_key", "color_key", "luma_key", "track_matte"] {
+            let header = format!("effectControls.effect.{effect}");
+            let settings = filmcraft_project::find_effect(effect).expect("the effect").params.iter();
+            let settings: Vec<String> = settings.map(|setting| format!("effectControls.{effect}.{}", setting.id)).collect();
+            let parts = settings.iter().flat_map(|row| ["lane", "keyframe.0", "stopwatch", "reset"].map(|part| format!("{row}.{part}")));
+            for key in parts.chain(settings.iter().cloned()).chain([header]) {
+                let own = text(Some(&key), None, true);
+                assert!(own.as_ref().is_some_and(|own| *own != general), "{key}: {own:?}");
+                for enabled in [true, false] {
+                    let chars = text(Some(&key), None, enabled).map_or(0, |text| text.chars().count());
+                    assert!(chars <= MAX_CHARS, "{key}: {chars} characters");
+                }
+            }
+            for row in &settings {
+                assert_eq!(text(Some(&format!("{row}.name")), None, true), text(Some(row), None, true), "the name of a row says what the row says");
+            }
         }
     }
 

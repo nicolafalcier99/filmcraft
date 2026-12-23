@@ -8,6 +8,8 @@ use super::{Explain, like};
 
 /// The explanation of the button keyed or commanded `key`.
 pub(super) fn explain(key: &str) -> Option<Explain> {
+    // the name of a row in Effect Controls says what the row says
+    let key = key.strip_suffix(".name").filter(|row| row.starts_with("effectControls.")).unwrap_or(key);
     more_buttons(key).or_else(|| {
         // the more particular keys come first: the patterns of the effect rows would take them too
         transition(key)
@@ -35,7 +37,9 @@ fn transition_part(key: &str) -> Option<&str> {
 
 fn transition(key: &str) -> Option<Explain> {
     Some(match transition_part(key)? {
-        "duration" => Explain::new(tl!("Sets how long this transition lasts. It cannot be longer than the clips it joins allow.")),
+        "duration" => Explain::new(tl!(
+            "Sets how long this transition lasts, as far as its clips allow. For sound it counts audio samples while Edit Audio Between Frames is on."
+        )),
         "alignment" => Explain::new(tl!("Chooses where the transition sits on the cut: centered on it, starting at it or ending at it."))
             .needs(tl!("Needs a clip on both sides.")),
         "reverse" => Explain::new(tl!("Plays this transition's movement backwards.")),
@@ -57,7 +61,7 @@ fn transition(key: &str) -> Option<Explain> {
 
 fn effect_rows(key: &str) -> Option<Explain> {
     let found = match key {
-        "effectControls.ruler" => Explain::new(tl!("Click or drag here to move the playhead. Hold Shift to make it jump to keyframes.")),
+        "effectControls.ruler" => Explain::new(tl!("Click or drag here to move the playhead inside this clip. Hold Shift to make it jump to keyframes.")),
         "effectControls.graphicTimeHint" => {
             Explain::new(tl!("Only information, clicking does nothing. It tells how this graphic's animation and the clip's effects follow time."))
         }
@@ -95,6 +99,25 @@ fn effect_rows(key: &str) -> Option<Explain> {
         k if like("effectControls.effect.*.twirl", k) => Explain::new(tl!("Shows or hides the settings of this effect.")),
         k if like("effectControls.effect.*.edit", k) => Explain::new(tl!("Opens a window where you edit this audio effect with graphs and sliders.")),
 
+        k if standard_effect(k) => Explain::new(tl!(
+            "Click to select this effect, to copy or cut it. Pasted on this clip alone, the copy goes under it. Drag it up or down to change the order."
+        )),
+
+        // a graph has keyframes of its own, which also move up and down
+        k if like("effectControls.*.keyframe.*", k) && !k.contains(".graph.") => {
+            Explain::new(tl!("Drag to move this keyframe (a saved value) inside the clip. Hold Alt to copy it. Right-click for more."))
+                .needs(tl!("Another setting of this effect turns it off."))
+        }
+        k if like("effectControls.*.lane", k) => {
+            Explain::new(tl!("Shows the keyframes (saved values) of this setting over time. Drag a box around several to select them."))
+                .needs(tl!("Another setting of this effect turns it off."))
+        }
+        k if ultra_key_slider(k, ".stopwatch") => {
+            Explain::new(tl!("Turns animation on or off, and Setting to Custom. On saves a keyframe (a value at one moment). Off deletes all its keyframes."))
+        }
+        k if ultra_key_slider(k, ".reset") => Explain::new(tl!(
+            "Puts this setting back to its start value, and Setting to Custom. If it is animated, saves that value as a keyframe at the playhead."
+        )),
         k if like("effectControls.*.stopwatch", k) => Explain::new(tl!(
             "Turns animation on or off. On saves a keyframe (a value at one moment). Off deletes all its keyframes; the value shown now stays."
         )),
@@ -135,6 +158,20 @@ fn effect_rows(key: &str) -> Option<Explain> {
     } else {
         found
     })
+}
+
+/// Whether `key` is the header of an effect that can be moved among the others, cut and pasted: not of Motion and the other
+/// fixed ones, nor of a title's layer.
+fn standard_effect(key: &str) -> bool {
+    let def = key.strip_prefix("effectControls.effect.").and_then(filmcraft_project::find_effect);
+    def.is_some_and(|def| !def.intrinsic && !filmcraft_project::graphic::is_layer_id(def.id))
+}
+
+/// Whether `key` is the `part` of an Ultra Key slider that its ready Settings fill: a change of one makes Setting Custom.
+fn ultra_key_slider(key: &str, part: &str) -> bool {
+    let slider = key.strip_prefix("effectControls.ultra_key.").and_then(|slider| slider.strip_suffix(part));
+    let filled = filmcraft_project::effect::ultra_key_setting(0).unwrap_or_default();
+    slider.is_some_and(|slider| filled.iter().any(|(id, _)| *id == slider))
 }
 
 fn masks(key: &str) -> Option<Explain> {
@@ -571,12 +608,69 @@ fn setting(key: &str) -> Option<Explain> {
             Explain::new(tl!("While this is ticked, the settings of this group do not change the sound. They are kept."))
         }
         ("panner", "balance") => Explain::new(tl!("Moves the sound of the selected clip toward the left or right speaker. 0 is the middle.")),
-        _ => match color_slider(id).filter(|_| effect == "lumetri") {
+        _ => match keying(effect, id).or_else(|| color_slider(id).filter(|_| effect == "lumetri")) {
             Some(found) => found,
             None => Explain::new(tl!("Changes this one setting of the effect on the clip. Watch or listen to the result; Undo takes it back."))
                 .needs(tl!("Another setting of this effect turns it off.")),
         },
     })
+}
+
+/// The settings of the effects that make a part of the picture see-through.
+fn keying(effect: &str, id: &str) -> Option<Explain> {
+    Some(Explain::new(match (effect, id) {
+        ("ultra_key", "key_color") => tl!("The color of the green or blue screen. The parts in this color become see-through."),
+        ("ultra_key", "output") => tl!(
+            "Composite is the result, Alpha Channel shows in white what stays, Color Channel removes nothing. Set it back to Composite: exports show it too."
+        ),
+        ("ultra_key", "setting") => {
+            tl!("All but Custom fill the sliders from Transparency to Luma with ready values and delete their keyframes. Moving one sets this to Custom.")
+        }
+        ("ultra_key", "transparency") => tl!("A higher number makes the screen more see-through. Changing it sets Setting to Custom."),
+        ("ultra_key", "highlight") => tl!("A higher number keeps more of what is brighter than Key Color. Changing it sets Setting to Custom."),
+        ("ultra_key", "shadow") => tl!("A higher number keeps more of what is darker than Key Color. Changing it sets Setting to Custom."),
+        ("ultra_key", "tolerance") => tl!("A higher number also removes colors less like Key Color. Changing it sets Setting to Custom."),
+        ("ultra_key", "pedestal") => tl!("A higher number removes more of the faint leftovers of the screen. Changing it sets Setting to Custom."),
+        ("ultra_key", "choke") => tl!("A higher number cuts more off the edges of what stays. Changing it sets Setting to Custom."),
+        ("ultra_key", "soften") => tl!("A higher number makes the edges of what stays softer. Changing it sets Setting to Custom."),
+        ("ultra_key", "contrast") => tl!("A higher number makes the edges of what stays harder. Changing it sets Setting to Custom."),
+        ("ultra_key", "mid_point") => {
+            tl!("A higher number lets Contrast remove more of the edges. It does nothing while Contrast is 0. Changing it sets Setting to Custom.")
+        }
+        ("ultra_key", "desaturate") => {
+            tl!("Makes the colors weaker where Spill works. It does nothing while Spill is 0. Changing it sets Setting to Custom.")
+        }
+        ("ultra_key", "range") => {
+            tl!("A higher number counts more colors as spill. It does nothing while Spill is 0. Changing it sets Setting to Custom.")
+        }
+        ("ultra_key", "spill") => {
+            tl!("Removes the tint of the screen from the soft edges beside removed parts. The rest keeps its color. Changing it sets Setting to Custom.")
+        }
+        ("ultra_key", "spill_luma") => {
+            tl!("Gives back brightness that Spill takes away. It does nothing while Spill is 0. Changing it sets Setting to Custom.")
+        }
+        ("ultra_key", "cc_saturation") => tl!("Makes the colors of what stays stronger (above 100) or weaker (below 100)."),
+        ("ultra_key", "cc_hue") => tl!("Turns the colors of what stays into other colors. 0 changes nothing."),
+        ("ultra_key", "cc_luminance") => tl!("Makes what stays brighter (above 100) or darker (below 100)."),
+
+        ("color_key", "color") => tl!("The color to remove. The parts in this color become see-through."),
+        ("color_key", "tolerance") => tl!("A higher number also removes colors less like Key Color."),
+        ("color_key", "thin") => tl!("This number is saved with the clip, but it does not change the picture yet."),
+        ("color_key", "feather") => tl!("A higher number makes colors just outside Color Tolerance partly see-through, so the edges are softer."),
+
+        ("luma_key", "threshold") => {
+            tl!("What is brighter than this stays solid; from here down to Cutoff it fades out. With Key Out Brights, it counts down from white.")
+        }
+        ("luma_key", "cutoff") => tl!("What is darker than this becomes see-through. With Key Out Brights, it counts down from white, so bright parts go."),
+        ("luma_key", "invert") => tl!("On: the bright parts of the picture become see-through. Off: the dark parts do."),
+
+        ("track_matte", "matte") => tl!("Chooses the video track whose picture decides where this clip shows. With None, all of the clip shows."),
+        ("track_matte", "composite") => {
+            tl!("Matte Alpha shows this clip where the picture of the chosen track is solid, Matte Luma where that picture is bright.")
+        }
+        ("track_matte", "reverse") => tl!("Shows this clip where it was hidden by the chosen track, and hides it where it showed."),
+        _ => return None,
+    }))
 }
 
 fn fx_editor(key: &str) -> Option<Explain> {
