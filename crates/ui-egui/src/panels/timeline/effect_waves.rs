@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use craft::host::queue::Priority;
+use filmcraft_engine::MediaPool;
 use filmcraft_project::{ClipId, MediaRef, Project, TrackItem};
 use filmcraft_render::SourceProvider;
 use filmcraft_render::clip_sound::{ClipSound, same_sound, sound_key};
@@ -242,9 +243,16 @@ impl EffectWaves {
         }
         let media = project.resolve_media(it.item).map(|(root, m, _)| (root, &m.media));
         // a nest can play any linked composition
-        let recoveries = if nested { app.session.media.link_recoveries() } else { media.map_or(0, |(root, _)| app.session.media.recoveries_of(root)) };
+        let linked = !nested && MediaPool::names_link(project, it.item);
+        let recoveries = if nested {
+            app.tl.peaks.retry_signal(app)
+        } else {
+            media.map_or(0, |(root, _)| app.session.media.recoveries_of(root)) + if linked { app.tl.peaks.retry.tick() } else { 0 }
+        };
         if watch.failed && watch.recoveries != recoveries {
             (watch.sent, watch.failed) = (None, false);
+        } else if watch.failed && (nested || linked) {
+            app.tl.peaks.retry.want();
         }
         let own = self.shown.get(&it.id).filter(|wave| wave.clip.item == it.item && wave.is_of(media));
         let have = own.or_else(|| self.shown.values().find(|wave| wave.has_sound_of(it) && wave.is_of(media)));

@@ -152,7 +152,8 @@ impl DuplicateCache {
 pub(crate) fn pump(app: &mut FilmcraftApp, ctx: &egui::Context) {
     app.tl.waveforms.get_mut().retain(|_, entry| std::mem::take(&mut entry.used));
     waveforms::pump_peaks(app, ctx);
-    app.tl.peaks.samples.pump(ctx);
+    let signal = app.tl.peaks.retry_signal(app);
+    app.tl.peaks.samples.pump(ctx, signal);
     app.tl.peaks.effects.pump(ctx);
     let view = &app.ui.timeline;
     let viewport = (view.time.start, view.time.points_per_second, view.v_scroll, view.a_scroll);

@@ -463,6 +463,17 @@ impl MediaPool {
         self.generation(item)
     }
 
+    /// Moves whenever [`Self::source_generation`] of any item does.
+    pub fn source_changes(&self) -> u64 {
+        self.sources.read().unwrap_or_else(PoisonError::into_inner).last
+    }
+
+    /// Whether `item`, a subclip through the media it ends in, names a linked composition.
+    pub fn names_link(p: &Project, item: ItemId) -> bool {
+        p.resolve_media(item)
+            .is_some_and(|(_, m, _)| matches!(&m.media, MediaRef::File { path } if filmcraft_link::watch::is_link_file(std::path::Path::new(path))))
+    }
+
     fn generation(&self, item: ItemId) -> u64 {
         self.sources.read().unwrap_or_else(PoisonError::into_inner).generation(item)
     }

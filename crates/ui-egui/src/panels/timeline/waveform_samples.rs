@@ -8,12 +8,13 @@ use std::ops::RangeInclusive;
 use std::sync::Mutex;
 
 use craft::host::queue::Priority;
+use filmcraft_engine::MediaPool;
 use filmcraft_project::ClipId;
 use filmcraft_render::clip_sound::ClipSound;
 use filmcraft_time::Tick;
 
 use super::effect_waves::Shown;
-use super::waveforms::{Lane, ListKey, Repaint};
+use super::waveforms::{Lane, LinkRetry, ListKey, Repaint};
 use super::{FilmcraftApp, ItemId};
 
 /// The samples show once a column covers less than this many seconds: half a peak.
@@ -59,6 +60,8 @@ pub(super) struct SampleCache {
     asked: Mutex<HashMap<BlockKey, u64>>,
     pass: u64,
     lane: Lane<BlockKey, Block>,
+    /// [`PeakCache::retry_signal`](super::waveforms::PeakCache::retry_signal) as last seen.
+    signal: u64,
 }
 
 /// The samples of one audio stream, at its own rate.
@@ -73,13 +76,17 @@ pub(super) struct Samples<'a> {
 impl SampleCache {
     /// Takes the finished blocks, and drops those out of sight: the waiting reads, and over the budget the blocks, the
     /// longest unseen first. Once per pass before the Timeline is shown.
-    pub(super) fn pump(&mut self, ctx: &egui::Context) {
+    pub(super) fn pump(&mut self, ctx: &egui::Context, signal: u64) {
+        // the blocks that could not be read are asked for again
+        if std::mem::replace(&mut self.signal, signal) != signal {
+            self.shown.retain(|_, block| !block.is_empty());
+        }
         self.pump_to(ctx, BUDGET);
     }
 
     fn pump_to(&mut self, ctx: &egui::Context, budget: usize) {
         self.pass += 1;
-        let SampleCache { shown, asked, pass, lane } = self;
+        let SampleCache { shown, asked, pass, lane, .. } = self;
         let Some(queue) = lane.ready(ctx) else { return };
         // without threads (wasm32) the queue runs nothing by itself: one job a pass
         #[cfg(target_arch = "wasm32")]
@@ -102,6 +109,11 @@ impl SampleCache {
             }
         }
         asked.retain(|key, _| shown.contains_key(key) || queue.contains(key));
+    }
+
+    #[cfg(test)]
+    pub(super) fn idle(&self) -> bool {
+        self.lane.idle()
     }
 
     /// Drops one item's samples and the reads still under way.
@@ -133,13 +145,16 @@ impl SampleCache {
             }
         };
         let samples = Samples { cache: self, stream: Stream::Item(((item, stream), picked)), content, rate: f64::from(rate.max(1)) };
-        self.fetch(ctx, samples, duration, seconds, |start| -> Option<BlockJob> {
+        let retry = (sequence.is_some() || MediaPool::names_link(project, item)).then_some(&app.tl.peaks.retry);
+        self.fetch(ctx, samples, (duration, seconds), retry, |start| -> Option<BlockJob> {
             if sequence.is_some() {
                 let project = project.clone();
-                let provider = app.session.media.provider(project.clone(), app.session.services.clone());
+                // a failed read of a linked composition is heard as silence: watched, so that it is not drawn as such
+                let provider = app.session.media.provider(project.clone(), app.session.services.clone()).stop_on_failed_links(Default::default());
                 return Some(Box::new(move || {
                     let seq = project.sequence(item)?;
-                    Some(filmcraft_render::audio::mix_sequence(&project, seq, start, FRAMES, &provider).channels)
+                    let channels = filmcraft_render::audio::mix_sequence(&project, seq, start, FRAMES, &provider).channels;
+                    provider.link_failure().is_none().then_some(channels)
                 }));
             }
             let src = app.session.source(item)?;
@@ -161,11 +176,14 @@ impl SampleCache {
         let wave = effects.wave;
         let clip = wave.clip.id;
         let samples = Samples { cache: self, stream: Stream::Clip(clip, wave.clip.item), content: wave.key, rate: f64::from(wave.rate) };
-        self.fetch(ctx, samples, wave.clip.duration, seconds, |start| -> Option<BlockJob> {
+        self.fetch(ctx, samples, (wave.clip.duration, seconds), Some(&app.tl.peaks.retry), |start| -> Option<BlockJob> {
             let sequence = app.session.state.active_sequence.filter(|_| effects.current)?;
             let project = app.session.project.clone();
-            let provider = app.session.media.provider(project.clone(), app.session.services.clone());
-            Some(Box::new(move || ClipSound::of(&project, sequence, clip, &provider)?.read(start, FRAMES)))
+            let provider = app.session.media.provider(project.clone(), app.session.services.clone()).stop_on_failed_links(Default::default());
+            Some(Box::new(move || {
+                let channels = ClipSound::of(&project, sequence, clip, &provider)?.read(start, FRAMES)?;
+                provider.link_failure().is_none().then_some(channels)
+            }))
         })?;
         Some(samples)
     }
@@ -176,8 +194,8 @@ impl SampleCache {
         &self,
         ctx: &egui::Context,
         samples: Samples<'_>,
-        duration: Tick,
-        seconds: RangeInclusive<f64>,
+        (duration, seconds): (Tick, RangeInclusive<f64>),
+        retry: Option<&LinkRetry>,
         read: impl Fn(i64) -> Option<BlockJob>,
     ) -> Option<()> {
         let queue = self.lane.existing()?;
@@ -186,7 +204,13 @@ impl SampleCache {
         for index in block_of(seconds.start().max(0.0))..=block_of(seconds.end().max(0.0)).min(last) {
             let key = (samples.stream, samples.content, index);
             self.asked.lock().unwrap_or_else(|e| e.into_inner()).insert(key, self.pass);
-            if self.shown.contains_key(&key) || queue.contains(&key) {
+            if let Some(block) = self.shown.get(&key) {
+                if let Some(retry) = retry.filter(|_| block.is_empty()) {
+                    retry.want();
+                }
+                continue;
+            }
+            if queue.contains(&key) {
                 continue;
             }
             if let Some(job) = read(index * BLOCK) {

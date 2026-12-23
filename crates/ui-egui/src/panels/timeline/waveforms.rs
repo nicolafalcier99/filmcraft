@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use craft::host::queue::{JobQueue, Priority, QueueOptions};
@@ -8,7 +9,7 @@ use craft::timeline::ui::ClipFace;
 use craft::ui::primitives::ContentPainterCx;
 use egui::{Color32, Rect, Shape, pos2};
 
-use filmcraft_engine::peak_cache;
+use filmcraft_engine::{MediaPool, peak_cache};
 use filmcraft_project::{ClipId, TrackItem};
 use filmcraft_time::{Tick, TimeRange};
 
@@ -250,6 +251,43 @@ fn scan_identity(app: &FilmcraftApp, item: ItemId, audio: String) -> ScanIdentit
 }
 
 /// The cached waveform peaks of the Timeline's clips.
+/// When to read again a linked sound that failed: its link may read again while no picture fails, so no recovery is
+/// counted. Those who find such a failure on show [`Self::want`] it; [`Self::tick`] then moves after a growing wait.
+#[derive(Default)]
+pub(super) struct LinkRetry {
+    wanted: AtomicBool,
+    tick: u64,
+    due: Option<f64>,
+    wait: f64,
+    /// The pool's changes and recoveries, as last seen: one starts the wait over.
+    seen: u64,
+}
+
+impl LinkRetry {
+    pub(super) fn tick(&self) -> u64 {
+        self.tick
+    }
+
+    pub(super) fn want(&self) {
+        self.wanted.store(true, Ordering::Relaxed);
+    }
+
+    fn pump(&mut self, ctx: &egui::Context, changes: u64) {
+        if changes != self.seen {
+            (self.seen, self.wait, self.due) = (changes, 0.0, None);
+        }
+        let now = ctx.input(|i| i.time);
+        if self.due.is_some_and(|due| now >= due) {
+            (self.tick, self.due) = (self.tick + 1, None);
+        }
+        if self.wanted.swap(false, Ordering::Relaxed) && self.due.is_none() {
+            self.wait = (self.wait * 2.0).clamp(2.0, 32.0);
+            self.due = Some(now + self.wait);
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(self.wait));
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct PeakCache {
     shown: HashMap<ListKey, Peaks>,
@@ -280,6 +318,7 @@ pub struct PeakCache {
     read_anew: HashSet<ListKey>,
     /// The waveform colour found for each clip colour ([`ink`]): the search is the same for every clip of a label.
     inks: Mutex<HashMap<Color32, Color32>>,
+    pub(super) retry: LinkRetry,
     /// The samples of the sounds shown at a close zoom.
     pub(super) samples: SampleCache,
     /// The peaks of clips whose effects change their sound.
@@ -357,6 +396,11 @@ impl PeakCache {
         partial.retain(|key, _| key.0.0 != item);
     }
 
+    /// Moves when a failed linked sound of a nest, or of its samples, is worth another read.
+    pub(super) fn retry_signal(&self, app: &FilmcraftApp) -> u64 {
+        app.session.media.source_changes().wrapping_add(app.session.media.link_recoveries()).wrapping_add(self.retry.tick)
+    }
+
     /// Drops every cached peak list. Jobs still running finish into the dropped queue and are discarded.
     pub fn clear(&mut self) {
         *self = PeakCache::default();
@@ -388,9 +432,13 @@ impl PeakCache {
         if have.is_some_and(|p| p.identity.as_ref() == Some(&identity)) {
             return have;
         }
-        let at = (0, app.session.media.recoveries_of(identity.root));
+        let linked = MediaPool::names_link(&app.session.project, item);
+        let at = (0, app.session.media.recoveries_of(identity.root) + if linked { self.retry.tick } else { 0 });
         let moved = self.tried.lock().unwrap_or_else(|e| e.into_inner()).get(&key).is_some_and(|tried| *tried != at);
         if self.scan_settled(key, &identity) && !moved {
+            if linked {
+                self.retry.want();
+            }
             return None;
         }
         // The same file read again after it changed on disk (or through a proxy): its list is made again, and until it is
@@ -464,11 +512,12 @@ impl PeakCache {
         if queue.contains(&key) {
             return have;
         }
-        // a mix that failed is made again when the sequence's sound changes or a linked composition reads again
-        let at = (content, app.session.media.link_recoveries());
+        // a mix that failed is made again when the sequence's sound changes, or a linked composition may read again
+        let at = (content, self.retry_signal(app));
         {
             let mut tried = self.tried.lock().unwrap_or_else(|e| e.into_inner());
             if self.failed.get(&key) == Some(&None) && tried.get(&key) == Some(&at) {
+                self.retry.want();
                 return have;
             }
             tried.insert(key, at);
@@ -497,6 +546,8 @@ impl PeakCache {
 
 /// Takes the finished peak jobs into the cache; once per pass before the Timeline is shown (`clips::pump`).
 pub(super) fn pump_peaks(app: &mut FilmcraftApp, ctx: &egui::Context) {
+    let changes = app.session.media.source_changes().wrapping_add(app.session.media.link_recoveries());
+    app.tl.peaks.retry.pump(ctx, changes);
     let peaks = &mut app.tl.peaks;
     let Some(_queue) = peaks.lane.ready(ctx) else { return };
     // without threads (wasm32) the queue runs nothing by itself: one job a pass
@@ -1365,6 +1416,71 @@ mod tests {
             assert!(shown(&app));
             assert!(app.tl.peaks.lane.idle(), "nest {nest}: finished peaks are not read again");
         }
+    }
+
+    /// Lets the Timeline's clock run on to `time`.
+    fn pass_at(app: &mut FilmcraftApp, ctx: &egui::Context, time: f64) {
+        let mut out = ctx.run_ui(egui::RawInput { time: Some(time), ..Default::default() }, |_| {});
+        out.textures_delta.clear();
+        pump_peaks(app, ctx);
+    }
+
+    /// A linked sound that fails while no picture does is read again after a while, and at once when its source is
+    /// read anew, for the item and for a nest that plays it, peaks and samples.
+    #[test]
+    fn a_failed_linked_sound_is_tried_again_without_a_failed_picture() {
+        for (nest, read_anew) in [(false, false), (true, false), (true, true)] {
+            let ctx = egui::Context::default();
+            let (mut app, item, _, link) = flaky_link::demo(&ctx);
+            let of = if nest { app.session.state.active_sequence.unwrap() } else { item };
+            pass_at(&mut app, &ctx, 1.0);
+            let shown = |app: &FilmcraftApp| app.tl.peaks.request(app, Some(&ctx), of, 0).is_some();
+            link.fail.store(true, std::sync::atomic::Ordering::Relaxed);
+            assert!(!shown(&app));
+            finish_peaks(&mut app, &ctx);
+            assert!(!shown(&app));
+            pass_at(&mut app, &ctx, 1.1);
+            assert!(!shown(&app) && app.tl.peaks.lane.idle(), "not tried every pass");
+            link.fail.store(false, std::sync::atomic::Ordering::Relaxed);
+            if read_anew {
+                // as Refresh Linked Compositions does
+                app.session.media.insert(item, link.clone());
+                pass_at(&mut app, &ctx, 1.2);
+            } else {
+                pass_at(&mut app, &ctx, 60.0);
+            }
+            assert!(!shown(&app));
+            finish_peaks(&mut app, &ctx);
+            assert!(shown(&app), "nest {nest}, read anew {read_anew}");
+        }
+    }
+
+    /// The blocks of a nest's samples read while a linked sound failed are not kept as silence.
+    #[test]
+    fn samples_of_a_failed_linked_sound_are_read_again() {
+        let ctx = egui::Context::default();
+        let (mut app, _, _, link) = flaky_link::demo(&ctx);
+        let nest = app.session.state.active_sequence.unwrap();
+        let loud = |app: &mut FilmcraftApp, time: f64| {
+            for _ in 0..3 {
+                pass_at(app, &ctx, time);
+                let signal = app.tl.peaks.retry_signal(app);
+                app.tl.peaks.samples.pump(&ctx, signal);
+                let span = app.tl.peaks.samples.request(app, &ctx, ((nest, 0), None), 0.0..=0.5).unwrap().span(0.1, 0.2);
+                while !app.tl.peaks.samples.idle() {
+                    app.tl.peaks.samples.pump(&ctx, signal);
+                    std::thread::yield_now();
+                }
+                if span.is_some() {
+                    return span;
+                }
+            }
+            None
+        };
+        link.fail.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(loud(&mut app, 1.0), None, "no samples, not silent ones");
+        link.fail.store(false, std::sync::atomic::Ordering::Relaxed);
+        assert!(loud(&mut app, 60.0).is_some_and(|(_, high)| high > 0.0));
     }
 
     /// One waveform stands for every channel: a sound on the right alone shows, and channels in opposite phase do not
