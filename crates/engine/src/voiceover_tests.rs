@@ -255,6 +255,20 @@ fn record_track_choice_sync_and_discard() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The sequence a take records in is not closed under it: Stop would find no playhead, and place nothing.
+#[test]
+fn a_sequence_stays_open_while_a_take_records_in_it() {
+    let dir = tmp("close");
+    let (mut s, rt, ti) = demo();
+    s.execute("audio.voiceover.start", json!({"track": rt, "time": sec(0.0)})).unwrap();
+    assert!(s.execute("sequence.close", json!({})).is_err());
+    let v = s.execute("audio.voiceover.stop", json!({"time": sec(2.0), "dir": dir})).unwrap();
+    assert_eq!(v["placed"], true);
+    assert_eq!(track_clips(&s, ti).len(), 1);
+    s.execute("sequence.close", json!({})).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn cue_times_count_down_whole_seconds() {
     let t = |x: f64| Tick(sec(x));

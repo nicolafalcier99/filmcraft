@@ -65,6 +65,8 @@ fn seek(app: &mut FilmcraftApp, source: bool, start: filmcraft_time::Tick) {
         if let Err(e) = app.session.execute("source.setPlayhead", json!({"time":start.0})) {
             app.ui.status = e.to_string();
         }
+    } else if app.take_running() {
+        app.ui.status = FilmcraftApp::take_running_refusal().into();
     } else {
         app.session.set_playhead(start);
     }

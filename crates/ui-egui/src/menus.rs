@@ -340,10 +340,12 @@ fn breaks_a_take(app: &FilmcraftApp, id: &str, params: &Value) -> bool {
     matches!(id, "playhead.set" | "audio.voiceover.sync") || (moves && !source)
 }
 
-/// Whether a text field has the keys: one of this window, or one of the window that has them, as a floating panel's is
-/// while the app's own pass runs for the main window.
-pub(crate) fn field_has_keys(ctx: &egui::Context) -> bool {
-    ctx.text_edit_focused() || craft::ui::runtime::windows::WindowHost::of(ctx).typing()
+/// Whether a text field has the keys, in the window that has them: a floating panel's, while the app's own pass runs for
+/// the main window. A field of a window that lost the keys has none, though it keeps its focus. Nor has a title being
+/// typed on the Program monitor: its typing is the project's own steps, which Undo and Redo walk.
+pub(crate) fn field_has_keys(app: &FilmcraftApp, ctx: &egui::Context) -> bool {
+    let host = craft::ui::runtime::windows::WindowHost::of(ctx);
+    if host.key_window() == host.current() { ctx.text_edit_focused() } else { app.ui.gfx_edit.is_none() && host.typing() }
 }
 
 /// Every key a focused text field takes for an Edit command but Paste's: [`text_field_chord`]'s and Select All's.
@@ -784,7 +786,7 @@ fn route(
     // The menus show a project's commands disabled with no project open; a shortcut or a click that still names one
     // is answered, not run on the empty project in its place. An explicit `engine.execute` runs on it, and the edit
     // commands a focused text field takes (a Settings field) reach the field.
-    let for_text_field = field_has_keys(ctx) && (text_field_chord(id).is_some() || matches!(id, "edit.selectAll" | "edit.paste"));
+    let for_text_field = field_has_keys(app, ctx) && (text_field_chord(id).is_some() || matches!(id, "edit.selectAll" | "edit.paste"));
     if !app.engine_call && !app.project_open() && !runs_without_project(id) && !for_text_field {
         return Err(tl!("Open or start a project first.").into());
     }
@@ -955,7 +957,7 @@ fn route_command(
     // click and an automation client's invoke reach the field, not the panel or project behind it. An explicit
     // `engine.execute` keeps the engine's.
     if !app.engine_call
-        && field_has_keys(ctx)
+        && field_has_keys(app, ctx)
         && let Some(chord) = text_field_chord(id)
     {
         let host = craft::ui::runtime::windows::WindowHost::of(ctx);
@@ -991,7 +993,7 @@ fn route_command(
     // does: the menu's click and an automation client's invoke reach the field, not the panel
     // behind it.
     if id == "edit.selectAll"
-        && field_has_keys(ctx)
+        && field_has_keys(app, ctx)
         && let Some(chord) = text_field_edit_chord(id)
     {
         let host = craft::ui::runtime::windows::WindowHost::of(ctx);

@@ -253,7 +253,7 @@ fn theme_rows() -> Vec<ThemeRow> {
 /// native menu on every OS (creating one on macOS when none is held) and invokes the clicked
 /// rows through `menus::invoke`.
 pub(crate) fn sync(app: &mut FilmcraftApp, ctx: &egui::Context) {
-    let field = menus::field_has_keys(ctx);
+    let field = menus::field_has_keys(app, ctx);
     let editing = field || app.ui.gfx_edit.is_some();
     // The rows read the preferences, the workspaces and the theme client, which carry no revision to key on, so the
     // bar is laid out and given its keymap and states each pass, and `app.menu_bar` is written (its revision moves)

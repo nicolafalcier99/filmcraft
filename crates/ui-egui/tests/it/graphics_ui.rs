@@ -259,6 +259,24 @@ fn a_rectangle_added_after_undoing_the_typing_stays_when_the_edit_ends() {
     assert_eq!(clips_and_steps(&mut d).0, before.0 + 1, "the graphic stays");
 }
 
+/// Undo by its key and by the menu takes back what is typed into a title, which is no text field of its own.
+#[test]
+fn undo_takes_back_the_typing_of_a_title() {
+    for by_menu in [false, true] {
+        let mut d = Driver::demo();
+        let (clip, _) = click_an_empty_title(&mut d);
+        d.ok("ui.type", json!({"text": "ZZ"}));
+        d.frames(3);
+        if by_menu {
+            d.ok("ui.menu.invoke", json!({"id": "edit.undo"}));
+        } else {
+            d.ok("ui.key", json!({"key": "Cmd+Z"}));
+        }
+        d.frames(4);
+        assert_eq!(d.exec("graphics.list", json!({"clip": clip}))["layers"][0]["text"], "", "by the menu: {by_menu}");
+    }
+}
+
 /// Undo and Redo of the typing leave the session's own step on top: emptied then, the title still goes with its steps.
 #[test]
 fn an_emptied_title_leaves_no_step_after_undo_and_redo_of_its_typing() {

@@ -204,6 +204,10 @@ impl VoiceOver {
     pub fn recording(&self) -> bool {
         self.rec.is_some()
     }
+    /// Whether the microphone is still being captured: not once the take is stopped and waits to be saved.
+    pub fn capturing(&self) -> bool {
+        self.rec.is_some() && self.pending_stop.is_none()
+    }
     /// The take being recorded, or waiting to be saved: a number no other take of this session has.
     pub fn take_number(&self) -> Option<u64> {
         self.rec.as_ref().map(|_| self.takes)

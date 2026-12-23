@@ -30,7 +30,7 @@ impl FilmcraftApp {
     /// Whether a voice-over take records with the transport running. Starting the transport over would capture the
     /// take anew and lose what was said, and moving the playhead would place its end elsewhere.
     pub(crate) fn take_running(&self) -> bool {
-        self.playback.playing && self.session.voiceover.recording()
+        self.playback.playing && self.session.voiceover.capturing()
     }
 
     /// What is said to whoever asks for another speed, range or place while [`Self::take_running`].

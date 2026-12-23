@@ -1411,6 +1411,21 @@ fn a_key_during_a_voice_over_take_keeps_what_was_said() {
     }
 }
 
+/// A stopped take that waits for its track to be unlocked has nothing left to capture, so playback is free again.
+#[test]
+fn a_take_that_waits_to_be_placed_leaves_playback_free() {
+    let mut take = Spoken::start("waiting");
+    take.speak(2);
+    let track = take.app.session.voiceover.rec.as_ref().unwrap().track.0;
+    take.app.session.execute("timeline.setTrack", json!({"track": track, "locked": true})).unwrap();
+    take.app.stop();
+    assert!(take.app.session.voiceover.recording(), "the premise: the take waits");
+    take.app.play(1.0);
+    take.app.play(2.0);
+    assert!((take.app.playback.speed - 2.0).abs() < 1e-9, "{}", take.app.ui.status);
+    let _ = std::fs::remove_dir_all(&take.dir);
+}
+
 /// A panel that asks for playback itself, and the automation's `ui.playback`, leave a running take alone too.
 #[test]
 fn asking_for_playback_during_a_voice_over_take_keeps_what_was_said() {
