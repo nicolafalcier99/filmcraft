@@ -113,7 +113,9 @@ fn dialogs(key: &str) -> Option<Explain> {
         "simplify.keep.audio" => Explain::new(tl!("The copy keeps only the sound and drops all video tracks.")),
         "simplify.ok" => Explain::new(tl!("Makes a new, simpler copy of the sequence with the choices above. Your original sequence does not change.")),
         "transcribe.language" => Explain::new(tl!("Chooses the language that is spoken. With auto, FilmCraft finds it out by itself.")),
-        "transcribe.ok" => Explain::new(tl!("Listens to the sequence and writes out the spoken words with their times.")),
+        "transcribe.ok" => Explain::new(tl!(
+            "Writes out the spoken words of the sequence with their times. A transcript its clips already have is replaced. Undo brings it back."
+        )),
         "transcribe.diarize" => Explain::new(tl!("Tries to tell the speakers apart and label who says what.")),
         "transcribe.track" => Explain::new(tl!("Chooses whose speech is written out: the whole mix or one sound track.")),
         "saveTemplate.ok" => {
@@ -187,6 +189,9 @@ fn dialogs(key: &str) -> Option<Explain> {
         "editMetadata.ok" => {
             Explain::new(tl!("Writes the fields you filled in to all selected clips and empties the ones ticked Clear. Other fields stay as they are."))
         }
+        "updateMetadata.ok" => Explain::new(tl!(
+            "Writes the details of the selected clips to small XMP text files next to their media. FilmCraft's older XMP files there are replaced. This cannot be undone."
+        )),
         "makeSubclip.restrictTrims" | "editSubclip.restrictTrims" => {
             Explain::new(tl!("Stops the short clip from being made longer than the start and end you chose."))
         }
@@ -1202,7 +1207,7 @@ fn settings(key: &str) -> Option<Explain> {
             Explain::new(tl!("Turns straight quote marks into curly ones when a new title is made. Text you type later does not change."))
         }
         "settings.graphics.defaultFont" => Explain::new(tl!("Chooses the font new titles start with. Titles you already have do not change.")),
-        "settings.labelPresets.save" => Explain::new(tl!("Saves the current label names and colors as a new preset file right away.")),
+        "settings.labelPresets.save" => Explain::new(tl!("Asks for a name, then saves the current label names and colors as a new preset.")),
         "settings.labelPresets.ok" => {
             Explain::new(tl!("Saves the label names and colors as a new preset file right away. A name that another preset has is not accepted."))
         }

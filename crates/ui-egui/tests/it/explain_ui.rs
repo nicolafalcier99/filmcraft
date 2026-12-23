@@ -390,6 +390,8 @@ const DESTRUCTIVE: &[&str] = &[
     "shortcuts.prompt.resetAll",
     "sync.ok",
     "text.captions.style.preset.ok",
+    "transcribe.ok",
+    "updateMetadata.ok",
     "voiceover.discard",
     "workspaces.save.ok",
 ];
