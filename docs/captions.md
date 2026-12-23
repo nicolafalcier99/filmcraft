@@ -73,7 +73,7 @@ Details of each format and the SCC encoder are in craft-libs' [`crates/captions/
 | `captions.add` | Sequence ▸ Captions ▸ Add Caption at Playhead (⌥⌘C) | `track`, `text`, `time`, `durationSeconds` (3) |
 | `captions.next` / `captions.previous` | Sequence ▸ Captions ▸ Go to Next/Previous Caption Segment (⌥⌘↓/↑) | |
 | `captions.showAll` / `captions.hideAll` | Sequence ▸ Captions | |
-| `captions.split` | Text panel ✂; Razor tool on a caption (⇧: every caption track) | `caption`, `time` (default: every caption under the playhead) |
+| `captions.split` | Text panel ✂; Razor tool on a caption (⇧: `timeline.razor`, every track, captions too) | `caption`, `time` (default: every caption under the playhead) |
 | `captions.merge` | Text panel | `captions` (consecutive, one track) |
 | `captions.setText` | Text panel text field | `caption`, `text`, `speaker` |
 | `captions.setTimes` | Text panel in/out fields | `caption`, `start…`/`end…` (`Time` ticks, `Frame`, `Seconds`, `Timecode`) |

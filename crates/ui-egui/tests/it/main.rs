@@ -88,6 +88,7 @@ mod plugins_ui;
 mod preview_resolution_ui;
 mod project_panel_ui;
 mod rate_stretch_group_ui;
+mod razor_all_tracks_ui;
 mod remix_ui;
 mod safe_zones_ui;
 mod script_ui;

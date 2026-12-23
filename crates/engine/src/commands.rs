@@ -4606,7 +4606,12 @@ fn build() -> Vec<CommandSpec> {
                 let tracks: Vec<TrackId> = tr.into_iter().collect();
                 s.edit_sequence("Razor", |q, ctx, _| {
                     let t = razor_time(q, &tracks, t);
-                    Ok(edit::razor(q, &tracks, t, ctx))
+                    let mut cuts = edit::razor(q, &tracks, t, ctx);
+                    // a cut through every track takes the captions too, in the same step
+                    if tracks.is_empty() {
+                        cuts.extend(edit::captions::split_captions_at(q, &[], q.settings.frame_rate.snap_nearest(t), ctx));
+                    }
+                    Ok(cuts)
                 })?
             };
             Ok(json!({"cuts": n.len()}))
