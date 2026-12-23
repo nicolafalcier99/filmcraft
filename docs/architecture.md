@@ -346,8 +346,9 @@ file ──► codecs (MP4/MOV, MKV, audio)        demux + decode, GOP-aware see
   shader with the CPU reference's formulas. The keys (Color Key, Luma Key, Ultra Key) run on the
   CPU and scale the pixels they thin, so what stays keeps its value. Over an unmoved, opaque copy of
   its own clip, Color Key, Luma Key and Ultra Key with Spill at 0 show that clip. Ultra Key's spill
-  suppression changes colours, but only of pixels the matte takes a part of, within a twelfth of the
-  picture's longer side of something it removed (in full to half of that): there the soft edge
+  suppression changes colours, but only of pixels the matte takes a part of (also those that its
+  Contrast then makes opaque again), within a twelfth of the picture's longer side of something it
+  removed (in full to half of that): there the soft edge
   differs from the clip below. Every media clip and subclip the CPU draws into a plan reads its
   subsampled chroma bilinearly, as the shader does (`RenderOptions::smooth_chroma`), so one copy
   of a clip that a key shows through another has the same colours whichever of the two draws it. A

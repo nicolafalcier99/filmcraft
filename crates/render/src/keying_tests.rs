@@ -335,6 +335,70 @@ fn ultra_key_suppresses_spill_at_the_soft_edge_only() {
     assert!(barely > 50, "only {barely} pixels with a matte between 0.85 and 0.975");
 }
 
+/// What a key leaves of [`green`] at the soft edge of [`green_screen`], against what its spill suppression
+/// leaves where it works in full, over the pixels of which `raw`, the matte before Contrast, leaves a share
+/// between 0.6 and 0.975: the largest difference, and how many of those pixels `matte` holds opaque.
+fn fringe_left(raw: &Image, matte: &Image, shown: &Image, full: impl Fn([f32; 3]) -> f32) -> (f32, usize) {
+    let (mut most, mut opaque) = (0.0f32, 0);
+    for (x, y) in (88..104).flat_map(|x| (0..H).map(move |y| (x, y))) {
+        if !(0.6..0.975).contains(&matte_at(raw, x, y)) || matte_at(matte, x, y) <= 0.0 {
+            continue;
+        }
+        opaque += usize::from(matte_at(matte, x, y) > 0.9999);
+        most = most.max((green(shown.get(x, y)) - full(green_screen(x, y))).abs());
+    }
+    (most, opaque)
+}
+
+#[test]
+fn ultra_key_suppresses_spill_where_contrast_makes_a_thinned_pixel_opaque_again() {
+    let one = render(&green_screen, None);
+    let key = |contrast: f64, output: u32| {
+        let params = [
+            ("key_color", colour(SCREEN)),
+            ("setting", ParamValue::Choice(3)),
+            ("spill", fl(50.0)),
+            ("desaturate", fl(25.0)),
+            ("contrast", fl(contrast)),
+            ("output", ParamValue::Choice(output)),
+        ];
+        render(&green_screen, Some(("ultra_key", &params)))
+    };
+    let raw = key(0.0, 1);
+    for contrast in [10.0, 50.0, 100.0] {
+        let (most, opaque) = fringe_left(&raw, &key(contrast, 1), &key(contrast, 2), green_after_full_suppression);
+        assert!(opaque > 50, "Contrast {contrast}: only {opaque} thinned pixels are opaque again");
+        assert!(most < 0.5, "Contrast {contrast}: {most} steps of green from full suppression");
+        // what the matte left opaque before Contrast is not an edge
+        let d = worst(&one, &key(contrast, 0), |x, _| x >= 104);
+        assert!(d <= 1.0, "Contrast {contrast}: the subject changed by {d} steps");
+    }
+}
+
+#[test]
+fn the_aggressive_setting_suppresses_the_spill_its_contrast_makes_opaque() {
+    let rows = filmcraft_project::effect::ultra_key_setting(2).unwrap();
+    let run = |contrast: Option<f64>, output: u32| {
+        let mut params: Vec<(&str, ParamValue)> = rows.iter().map(|(id, v)| (*id, fl(*v))).collect();
+        params.extend([("key_color", colour(SCREEN)), ("output", ParamValue::Choice(output))]);
+        // Aggressive as it is, or its values with another Contrast
+        params.push(("setting", ParamValue::Choice(if contrast.is_some() { 3 } else { 2 })));
+        if let Some(contrast) = contrast {
+            params.push(("contrast", fl(contrast)));
+        }
+        render(&green_screen, Some(("ultra_key", &params)))
+    };
+    // its own Desaturate, 50, takes half of what is left where the excess is large
+    let full = |c: [f32; 3]| {
+        let others = (c[0] + c[2]) / 2.0;
+        let excess = (c[1] - (c[0].max(c[2]) + others) / 2.0).max(0.0);
+        (c[1] - 0.5 * excess - others) * (1.0 - 0.5 * (excess * 4.0).min(1.0)) * 255.0
+    };
+    let (most, opaque) = fringe_left(&run(Some(0.0), 1), &run(None, 1), &run(None, 2), full);
+    assert!(opaque > 20, "only {opaque} thinned pixels are opaque again");
+    assert!(most < 0.5, "{most} steps of green from full suppression");
+}
+
 /// A pure green screen with a cyan subject right beside it, opaque to the key although green is one of
 /// its two strong channels.
 fn cyan_beside_green(x: usize, _y: usize) -> [f32; 3] {
@@ -343,16 +407,24 @@ fn cyan_beside_green(x: usize, _y: usize) -> [f32; 3] {
 
 #[test]
 fn ultra_key_leaves_an_opaque_colour_beside_the_screen() {
-    let key = |output: u32| {
-        let params = [("key_color", colour([0.0, 0.75, 0.0])), ("setting", ParamValue::Choice(0)), ("output", ParamValue::Choice(output))];
-        render(&cyan_beside_green, Some(("ultra_key", &params)))
-    };
-    let matte = key(1);
-    assert!((0..W).all(|x| (matte_at(&matte, x, 90) - if x < 160 { 0.0 } else { 1.0 }).abs() < 1e-3), "the screen goes, the subject is opaque");
     let one = render(&cyan_beside_green, None);
-    for (output, what) in [(0, "Composite"), (2, "Color Channel")] {
-        let d = worst(&one, &key(output), |x, _| x >= 160);
-        assert!(d <= 1.0, "{what}: an opaque pixel changed by {d} steps");
+    // the Default setting, and Custom with Contrast
+    for (setting, contrast) in [(0, 0.0), (3, 50.0), (3, 100.0)] {
+        let key = |output: u32| {
+            let params = [
+                ("key_color", colour([0.0, 0.75, 0.0])),
+                ("setting", ParamValue::Choice(setting)),
+                ("contrast", fl(contrast)),
+                ("output", ParamValue::Choice(output)),
+            ];
+            render(&cyan_beside_green, Some(("ultra_key", &params)))
+        };
+        let matte = key(1);
+        assert!((0..W).all(|x| (matte_at(&matte, x, 90) - if x < 160 { 0.0 } else { 1.0 }).abs() < 1e-3), "the screen goes, the subject is opaque");
+        for (output, what) in [(0, "Composite"), (2, "Color Channel")] {
+            let d = worst(&one, &key(output), |x, _| x >= 160);
+            assert!(d <= 0.01, "{what}, Contrast {contrast}: an opaque pixel changed by {d} steps");
+        }
     }
 }
 

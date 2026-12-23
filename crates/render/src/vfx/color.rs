@@ -209,12 +209,14 @@ pub fn ultra_key(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     if soften > 0.0 {
         alpha = blur_plane(&alpha, img.w, img.h, soften * 10.0 * cx.px_scale);
     }
+    let spill = pf("spill", fv(e, "spill", cx)) / 100.0;
+    // Contrast can make a pixel opaque that the key thinned: its colour is still part screen
+    let thinned = (contrast > 0.0 && spill > 0.0).then(|| alpha.clone());
     if contrast > 0.0 {
         let g = 1.0 + contrast * 4.0;
         alpha.par_iter_mut().for_each(|a| *a = ((*a - mid) * g + mid).clamp(0.0, 1.0));
     }
     // spill suppression + colour correction on the foreground
-    let spill = pf("spill", fv(e, "spill", cx)) / 100.0;
     let desat = pf("desaturate", fv(e, "desaturate", cx)) / 100.0;
     let range = pf("range", fv(e, "range", cx)) / 100.0;
     let sluma = pf("spill_luma", fv(e, "spill_luma", cx)) / 100.0;
@@ -237,11 +239,12 @@ pub fn ultra_key(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
                 p.fill(0.0);
                 continue;
             }
-            // spill goes only where the key took part of a pixel away, next to what it removed:
-            // not at all where the pixel is opaque, fully from 2 % removed, as the fringe of a
-            // screen is green long before the matte takes much of it
+            // spill goes only where the key took part of a pixel away, before Contrast or after it,
+            // next to what it removed: not at all where the pixel was opaque all along, fully from
+            // 2 % removed, as the fringe of a screen is green long before the matte takes much of it
+            let least = thinned.as_ref().and_then(|t| t.get(y * w + x)).map_or(a, |t| t.min(a));
             let weight = match &near {
-                Some(near) if a < 1.0 => ((1.0 - a) * 50.0).min(1.0) * near.at(x, y),
+                Some(near) if least < 1.0 => ((1.0 - least) * 50.0).min(1.0) * near.at(x, y),
                 _ => 0.0,
             };
             if weight <= 0.0 && !cc {
