@@ -1473,14 +1473,29 @@ pub fn slide_preview(s: &Session, clip: ClipId, delta: Tick) -> Result<(Tick, fi
 /// The sequence as `timeline.rateStretch` with `clips` leaves it, without editing anything: the Timeline's Shift drag of
 /// the Rate Stretch tool shows every selected clip where the release puts it.
 pub fn rate_stretch_group_preview(s: &Session, clips: &[ClipId], lead: ClipId, edge: Edge, delta: Tick, linked: bool) -> Result<filmcraft_project::Sequence> {
+    let clips = if linked { with_links(s, clips) } else { clips.to_vec() };
+    stretched_preview(s, |q, ctx| edit::rate_stretch_group(q, &clips, lead, edge, delta, ctx))
+}
+
+/// The sequence as `timeline.rateStretch` of `clip` alone leaves it, its linked partners along with `linked`, without
+/// editing anything: a partner takes the speed of the pair, so it can change by another length than the dragged edge.
+pub fn rate_stretch_preview(s: &Session, clip: ClipId, edge: Edge, delta: Tick, linked: bool) -> Result<filmcraft_project::Sequence> {
+    let clips = if linked { with_links(s, &[clip]) } else { vec![clip] };
+    stretched_preview(s, |q, ctx| edit::rate_stretch_items(q, &clips, edge, delta, ctx))
+}
+
+/// A copy of the active sequence as the release of `stretch` leaves it.
+fn stretched_preview(
+    s: &Session,
+    stretch: impl FnOnce(&mut filmcraft_project::Sequence, &mut edit::EditCtx<'_>) -> std::result::Result<f64, edit::EditError>,
+) -> Result<filmcraft_project::Sequence> {
     let mut q = s.active_sequence().ok_or(EngineError::NoSequence)?.clone();
     let durations = |id: ItemId| crate::media_duration(&s.project, &s.media, id);
     let starts = |id: ItemId| crate::media_start(&s.project, id);
     let mut next = s.project.next_id;
     let min_duration = q.settings.frame_rate.frame_duration();
     let mut ctx = edit::EditCtx { next_id: &mut next, media_duration: &durations, media_start: &starts, min_duration };
-    let clips = if linked { with_links(s, clips) } else { clips.to_vec() };
-    edit::rate_stretch_group(&mut q, &clips, lead, edge, delta, &mut ctx)?;
+    stretch(&mut q, &mut ctx)?;
     // as `Session::edit` does on the release: a transition whose two clips no longer meet goes
     for t in q.all_tracks_mut() {
         edit::remove_orphan_transitions(t);

@@ -606,20 +606,19 @@ impl ClipGesture {
                 g.stretch = Some((edit.clone(), clip, true));
             }
             ClipEdit::Trim { clip, edge, kind: TrimKind::Stretch, delta, linked } => {
-                let clip = &app_clip(*clip);
-                g.stretch = Some((edit.clone(), *clip, false));
-                // a rate stretch keeps the same media in a new length: that one squeezes
-                for c in Self::partners(app, *clip, *linked) {
-                    if let Some((_, it)) = seq.find_item(c) {
-                        let v = match edge {
-                            ClipEdge::In => (it.start + *delta, it.duration - *delta, None),
-                            ClipEdge::Out => (it.start, it.duration + *delta, None),
-                        };
-                        g.spans.insert(c, v);
+                let clip = app_clip(*clip);
+                g.stretch = Some((edit.clone(), clip, false));
+                // a rate stretch keeps the same media in a new length: that one squeezes. Each clip is where the release
+                // puts it, a linked one at the pair's speed and not by the dragged edge's delta
+                if let Ok(after) = filmcraft_engine::commands::rate_stretch_preview(&app.session, clip, engine_edge(*edge), *delta, *linked) {
+                    for c in Self::partners(app, clip, *linked) {
+                        if let Some((_, it)) = after.find_item(c) {
+                            g.spans.insert(c, (it.start, it.duration, None));
+                        }
                     }
+                    g.transitions_as_released(seq, &after);
                 }
-                g.deltas.push((*clip, *delta));
-                g.follow_edges(seq, Beside::Stays);
+                g.deltas.push((clip, *delta));
             }
             // an edge drag: the selection with it, and over the clips it reaches, which the drag shows giving way
             ClipEdit::Trim { clip, kind: TrimKind::Trim, .. } if seq.find_item(app_clip(*clip)).is_some() => {
@@ -1362,6 +1361,33 @@ mod tests {
         // Rate Stretch keeps the same media in a new length: drawn from the original item
         let p = update(&app, ClipEdit::Trim { clip: fw_clip(left.id), edge: ClipEdge::Out, kind: TrimKind::Stretch, delta, linked: true });
         assert!(p.item(left.id).is_none() && p.span(left.id).is_some());
+    }
+
+    /// Rate Stretch of a linked pair whose sound is shorter than its picture: the two take one speed, so the clip not
+    /// under the pointer changes by another length than the dragged edge. The preview shows each where the release puts it,
+    /// whichever of the two is dragged.
+    #[test]
+    fn a_rate_stretch_of_an_unequal_pair_previews_the_lengths_the_release_gives() {
+        let (mut app, seq) = demo();
+        let picture = seq.video_tracks[0].items[0].clone();
+        let sound = seq.audio_tracks.iter().flat_map(|t| &t.items).find(|i| i.link.is_some() && i.link == picture.link).unwrap().clone();
+        let seq_id = app.session.state.active_sequence.unwrap();
+        let q = Arc::make_mut(&mut app.session.project).sequence_mut(seq_id).unwrap();
+        for track in q.video_tracks.iter_mut().chain(&mut q.audio_tracks) {
+            track.transitions.clear();
+            track.items.retain(|i| i.id == picture.id || i.id == sound.id);
+        }
+        q.find_item_mut(sound.id).unwrap().1.duration = Tick(sound.duration.0 / 2);
+        let delta = seq.settings.frame_rate.tick_of(48);
+        for dragged in [picture.id, sound.id] {
+            let p = update(&app, ClipEdit::Trim { clip: fw_clip(dragged), edge: ClipEdge::Out, kind: TrimKind::Stretch, delta, linked: true });
+            app.session.execute("timeline.rateStretch", serde_json::json!({"clip": dragged.0, "edge": "out", "delta": delta.0})).unwrap();
+            for clip in [picture.id, sound.id] {
+                let after = app.session.active_sequence().unwrap().find_item(clip).unwrap().1;
+                assert_eq!(p.span(clip), Some((after.start, after.duration, None)), "dragged {}, clip {}", dragged.0, clip.0);
+            }
+            app.session.execute("edit.undo", serde_json::json!({})).unwrap();
+        }
     }
 
     /// Shift let go, or pressed, while the pointer stands still brings no new `Update`: the Rate Stretch preview still
