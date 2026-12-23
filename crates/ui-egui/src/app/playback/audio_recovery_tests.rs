@@ -1291,3 +1291,166 @@ fn a_slow_stream_after_a_retry_in_a_take_does_not_shift_it() {
     assert_eq!(take.discards(), synced, "nothing that was recorded is dropped");
     take.end();
 }
+
+/// A microphone that hears a voice: each second spoken has a level of its own, and what is captured stays until it is
+/// read or dropped. The test says how many frames were spoken so far.
+struct Talker {
+    spoken: Arc<AtomicUsize>,
+    taken: usize,
+}
+
+impl filmcraft_engine::voiceover::AudioInput for Talker {
+    fn devices(&self) -> Vec<String> {
+        vec!["Microphone".into()]
+    }
+    fn channels(&self, _: &str) -> u16 {
+        1
+    }
+    fn start(&mut self, _: &str, sample_rate: u32) -> Result<filmcraft_engine::voiceover::InputFormat, String> {
+        Ok(filmcraft_engine::voiceover::InputFormat { sample_rate, channels: 1 })
+    }
+    fn read(&mut self, frames: usize) -> Vec<Vec<f32>> {
+        let spoken = self.spoken.load(Ordering::Relaxed);
+        let voice = (self.taken..self.taken + frames).map(|i| if i < spoken { (i / 48_000 + 1) as f32 / 100.0 } else { 0.0 }).collect();
+        self.taken += frames;
+        vec![voice]
+    }
+    fn discard(&mut self) {
+        self.taken = self.spoken.load(Ordering::Relaxed);
+    }
+    fn stop(&mut self) {}
+}
+
+/// A take recording from time 0 on a [`Talker`], by the wall clock from the host time 10 s.
+struct Spoken {
+    app: FilmcraftApp,
+    ctx: egui::Context,
+    spoken: Arc<AtomicUsize>,
+    dir: std::path::PathBuf,
+    now: f64,
+}
+
+impl Spoken {
+    fn start(name: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("filmcraft-vo-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut session = Session::default();
+        session.execute("file.openDemoProject", json!({})).unwrap();
+        session.execute("file.projectSettings.scratchDisks", json!({"captured": dir.to_string_lossy()})).unwrap();
+        session.execute("audio.voiceover.settings", json!({"prerollSeconds": 0.0})).unwrap();
+        let spoken = Arc::new(AtomicUsize::new(0));
+        session.voiceover.input = Some(Box::new(Talker { spoken: spoken.clone(), taken: 0 }));
+        session.set_playhead(Tick::ZERO);
+        session.execute("audio.voiceover.start", json!({})).unwrap();
+        let mut app = FilmcraftApp::new(session, &egui::Context::default());
+        app.audio = None;
+        app.set_now_for_test(10.0);
+        app.play(1.0);
+        app.end_preroll(10.0);
+        Self { app, ctx: egui::Context::default(), spoken, dir, now: 10.0 }
+    }
+
+    /// Speak on for `seconds` while the app runs, ten passes a second.
+    fn speak(&mut self, seconds: u32) {
+        for _ in 0..seconds * 10 {
+            self.now += 0.1;
+            self.spoken.fetch_add(4_800, Ordering::Relaxed);
+            self.app.set_now_for_test(self.now);
+            let mut output = self.ctx.run_ui(egui::RawInput { time: Some(self.now), ..Default::default() }, |ui| self.app.advance_playback(ui.ctx()));
+            output.textures_delta.clear();
+        }
+    }
+
+    /// The placed take holds every one of the `seconds` spoken, each where it was said.
+    fn assert_all_placed(mut self, seconds: usize, what: &str) {
+        self.app.stop();
+        assert!(!self.app.session.voiceover.recording(), "{what}: {}", self.app.ui.status);
+        let file = std::fs::read_dir(&self.dir).unwrap().next().unwrap().unwrap().path();
+        let bytes = std::fs::read(file).unwrap();
+        let data = bytes.windows(4).position(|w| w == b"data").unwrap() + 8;
+        let samples: Vec<f32> = bytes[data..].chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
+        assert!(samples.len().abs_diff(seconds * 48_000) < 48_000 / 2, "{what}: {} s were placed", samples.len() as f64 / 48_000.0);
+        for second in 0..seconds {
+            let heard = samples[second * 48_000 + 24_000];
+            assert!((heard - (second + 1) as f32 / 100.0).abs() < 1e-6, "{what}: at {second} s the take holds {heard}");
+        }
+        let sequence = self.app.session.active_sequence().unwrap();
+        let item = self.app.session.project.items.values().find(|item| item.name.starts_with("Voice-over")).unwrap().id;
+        let placed = sequence.audio_tracks.iter().flat_map(|t| &t.items).find(|clip| clip.item == item).unwrap();
+        assert_eq!(placed.start, Tick::ZERO, "{what}: at the record point");
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// A key that changes the speed, plays a range or jumps does not start a running take over, and is told so.
+#[test]
+fn a_key_during_a_voice_over_take_keeps_what_was_said() {
+    let commands = [
+        ("playback.forward", json!({})),
+        ("playback.reverse", json!({})),
+        ("playback.slowForward", json!({})),
+        ("playback.slowReverse", json!({})),
+        ("playback.inToOut", json!({})),
+        ("playback.toOut", json!({})),
+        ("playback.inToOutPreroll", json!({})),
+        ("playhead.set", json!({"seconds": 1.0})),
+        ("playhead.start", json!({})),
+        ("playhead.end", json!({})),
+        ("markers.goToNext", json!({})),
+        ("audio.voiceover.sync", json!({})),
+    ];
+    for (command, params) in commands {
+        let mut take = Spoken::start(command);
+        take.speak(4);
+        let ctx = egui::Context::default();
+        let refused = crate::menus::invoke(&mut take.app, &ctx, command, params);
+        assert!(refused.is_err(), "{command}: {refused:?}");
+        take.speak(2);
+        assert!(take.app.playback.playing && (take.app.playback.speed - 1.0).abs() < 1e-9, "{command}: the take runs on");
+        take.assert_all_placed(6, command);
+    }
+}
+
+/// A panel that asks for playback itself, and the automation's `ui.playback`, leave a running take alone too.
+#[test]
+fn asking_for_playback_during_a_voice_over_take_keeps_what_was_said() {
+    let mut take = Spoken::start("play");
+    take.speak(4);
+    take.app.play(2.0);
+    take.speak(2);
+    take.assert_all_placed(6, "play");
+}
+
+/// The keys that end a take still do: the source monitor's transport and a step place what was said.
+#[test]
+fn a_key_that_stops_a_voice_over_take_places_it() {
+    for (command, params) in [("playback.toggle", json!({})), ("playhead.stepForward", json!({})), ("source.playback.play", json!({}))] {
+        let mut take = Spoken::start(command);
+        take.speak(4);
+        let ctx = egui::Context::default();
+        let _ = crate::menus::invoke(&mut take.app, &ctx, command, params);
+        if take.app.session.voiceover.recording() {
+            take.app.stop();
+        }
+        take.assert_all_placed(4, command);
+    }
+}
+
+/// A panel that panics turns the transport off: the take is placed then, or the next play would start it over.
+#[test]
+fn a_panic_during_a_voice_over_take_keeps_what_was_said() {
+    let mut take = Spoken::start("panic");
+    take.speak(4);
+    crate::control_holds::inject_panic(&mut take.app);
+    let ctx = egui::Context::default();
+    let mut frame = eframe::Frame::_new_kittest();
+    let mut output = ctx.run_ui(egui::RawInput { time: Some(take.now), ..Default::default() }, |ui| {
+        eframe::App::logic(&mut take.app, ui.ctx(), &mut frame);
+        eframe::App::ui(&mut take.app, ui, &mut frame);
+    });
+    output.textures_delta.clear();
+    assert!(take.app.ui_error.is_some(), "premise: the panel panicked");
+    take.app.play(1.0);
+    take.speak(1);
+    take.assert_all_placed(4, "panic");
+}

@@ -27,6 +27,17 @@ impl FilmcraftApp {
         self.ui.mode = mode;
     }
 
+    /// Whether a voice-over take records with the transport running. Starting the transport over would capture the
+    /// take anew and lose what was said, and moving the playhead would place its end elsewhere.
+    pub(crate) fn take_running(&self) -> bool {
+        self.playback.playing && self.session.voiceover.recording()
+    }
+
+    /// What is said to whoever asks for another speed, range or place while [`Self::take_running`].
+    pub(crate) fn take_running_refusal() -> &'static str {
+        tl!("A voice-over is recording: stop the take first.")
+    }
+
     pub fn toggle_play(&mut self, speed: f64) {
         if self.playback.playing {
             self.stop();
@@ -36,6 +47,10 @@ impl FilmcraftApp {
     }
 
     pub fn play(&mut self, speed: f64) {
+        if self.take_running() {
+            self.ui.status = Self::take_running_refusal().into();
+            return;
+        }
         // a live switching pass held open at the last stop ends before the next play records
         panels::multicam::end_held_pass(self);
         self.stop_source();
