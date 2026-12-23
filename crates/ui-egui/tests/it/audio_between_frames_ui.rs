@@ -442,3 +442,58 @@ fn an_audio_transition_is_made_dragged_and_typed_in_samples_while_the_switch_is_
     d.frames(3);
     assert!(span(&d).1 - held > FrameRate::new(48_000, 1).tick_of(100), "a drag of 40 points: {held:?} → {:?}", span(&d).1);
 }
+
+/// A length is typed in samples as it is typed in frames elsewhere: in full, short from the right, or as a change by
+/// `+` or `-`. The Duration field of Effect Controls, of the right-click popup and of Set Transition Duration take it.
+#[test]
+fn a_short_typed_duration_is_read_in_samples() {
+    let mut d = Driver::demo();
+    let (music, ..) = d.clips();
+    d.ok("ui.panel.show", json!({"panel": "EffectControls"}));
+    d.exec(COMMAND, json!({"on": true}));
+    d.frames(2);
+    let applied = d.exec("sequence.applyAudioTransition", json!({"clip": music, "edge": "out"}));
+    let id = applied["transition"].as_u64().expect("transition");
+    let length = |d: &Driver| {
+        let seq = d.harness.state().session.active_sequence().expect("sequence");
+        seq.audio_tracks.iter().flat_map(|t| &t.transitions).find(|x| x.id.0 == id).expect("the fade").duration
+    };
+    let sample = |n: i64| FrameRate::new(48_000, 1).tick_of(n);
+    let type_in = |d: &mut Driver, field: &str, text: &str| {
+        d.click(field);
+        d.ok("ui.type", json!({"text": text}));
+        d.ok("ui.key", json!({"key": "Enter"}));
+        d.frames(3);
+    };
+    d.exec("timeline.select", json!({"transitions": [id]}));
+    d.frames(3);
+    let field = "effectControls.transition.duration";
+    for (text, samples) in [("12345", 12_345), ("+480", 12_825), ("-25", 12_800), ("1:00", 48_000), ("0.5", 5), ("0:1:00", 48_000), ("12", 12)] {
+        type_in(&mut d, field, text);
+        assert_eq!(length(&d), sample(samples), "typed {text}");
+    }
+    type_in(&mut d, field, "1:00");
+
+    let (_, end) = d.span(music);
+    d.ok("ui.set", json!({"timeline": {"pps": PPS, "scroll": (end - Tick::from_seconds_f64(2.0)).seconds()}}));
+    d.frames(3);
+    let r = d.element_rect(&format!("timeline.transition.{id}")).expect("the fade on the Timeline");
+    let at = json!({"x": r[0] + r[2] * 0.5, "y": r[1] + r[3] * 0.5});
+
+    d.ok("ui.click", json!({"x": at["x"], "y": at["y"], "button": "secondary"}));
+    d.frames(3);
+    type_in(&mut d, "timeline.transitionSettings.duration", "+100");
+    assert_eq!(length(&d), sample(48_100), "typed in the popup");
+    d.ok("ui.key", json!({"key": "Escape"}));
+    d.frames(3);
+
+    let r = d.element_rect(&format!("timeline.transition.{id}")).expect("the fade on the Timeline");
+    d.ok("ui.click", json!({"x": r[0] + r[2] * 0.5, "y": r[1] + r[3] * 0.5, "count": 2}));
+    d.frames(3);
+    type_in(&mut d, "transitionDuration.value", "700");
+    if d.find_element("transitionDuration.ok").is_some() {
+        d.click("transitionDuration.ok");
+        d.frames(3);
+    }
+    assert_eq!(length(&d), sample(700), "typed in Set Transition Duration");
+}

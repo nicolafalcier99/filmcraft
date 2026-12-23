@@ -102,3 +102,42 @@ fn the_mixer_plays_a_fade_that_starts_between_frames() {
     assert_eq!(short[..2250], long[..2250], "nothing changes before the longer fade starts");
     assert_ne!(short[2250..2500], long[2250..2500], "it plays from its own sample, not from a frame");
 }
+
+/// Where the transition sits and what Effect Controls calls that.
+fn placed(s: &mut Session, made: &Value) -> (Transition, String) {
+    let id = made["transition"].clone();
+    let r = s.execute("sequence.setTransition", json!({"transition": id, "reverse": false, "betweenFrames": true})).unwrap();
+    (transition(s, made), r["align"].as_str().unwrap().to_owned())
+}
+
+#[test]
+fn a_slide_of_less_than_half_a_frame_is_not_lost_by_the_next_duration() {
+    let (mut s, left, _, _) = demo();
+    let rate = samples(&s);
+    let r = s.execute("sequence.applyAudioTransition", json!({"clip": left.0, "edge": "out", "betweenFrames": true})).unwrap();
+    let made = transition(&s, &r);
+    for slide in [480, -480, 3] {
+        let start = made.start + rate.tick_of(slide);
+        s.execute("sequence.setTransition", json!({"transition": r["transition"], "start": start.0, "duration": made.duration.0, "betweenFrames": true}))
+            .unwrap();
+        assert_eq!(placed(&mut s, &r).1, "custom", "slid {slide} samples");
+        let longer = made.duration + rate.tick_of(2);
+        s.execute("sequence.setTransition", json!({"transition": r["transition"], "duration": longer.0, "betweenFrames": true})).unwrap();
+        assert_eq!(transition(&s, &r).start, start - rate.tick_of(1), "the ends move equally around where it was put");
+        s.execute("sequence.setTransition", json!({"transition": r["transition"], "align": "center", "betweenFrames": true})).unwrap();
+        s.execute("sequence.setTransition", json!({"transition": r["transition"], "duration": made.duration.0, "betweenFrames": true})).unwrap();
+        assert_eq!(transition(&s, &r).start, made.start);
+    }
+}
+
+#[test]
+fn a_transition_centred_on_frames_still_reads_as_centred_between_frames() {
+    let (mut s, left, _, cut) = demo();
+    // an odd number of frames can't be halved: one side of the cut gets a frame more
+    let r = s.execute("sequence.applyAudioTransition", json!({"clip": left.0, "edge": "out", "frames": 23})).unwrap();
+    assert_eq!(placed(&mut s, &r).1, "center");
+    let fine = samples(&s).tick_of(12_345);
+    s.execute("sequence.setTransition", json!({"transition": r["transition"], "duration": fine.0, "betweenFrames": true})).unwrap();
+    let set = transition(&s, &r);
+    assert!((set.start.0 * 2 + set.duration.0 - cut.0 * 2).abs() <= samples(&s).tick_of(2).0, "re-centred to the sample: {:?}", set.start);
+}

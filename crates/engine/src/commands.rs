@@ -6628,7 +6628,8 @@ fn set_transition(s: &mut Session, p: &Value) -> Result<Value> {
     let (track, cur) = found.ok_or_else(|| bad(CMD, format!("no transition {id}")))?;
     let mut cur = cur.clone();
     let grid = transition_grid(s, p, q, track.kind);
-    let least = grid.map_or(frame, |g| g.frame_duration());
+    let sample = grid.map(|g| g.frame_duration());
+    let least = sample.unwrap_or(frame);
     if let Some(name) = str_p(p, "effect") {
         if track.locked {
             return Err(edit::EditError::Locked.into());
@@ -6649,7 +6650,10 @@ fn set_transition(s: &mut Session, p: &Value) -> Result<Value> {
         (Some(f), None) if (1..=10_000_000).contains(&f) && rate.tick_of(f) <= room => Some(rate.tick_of(f)),
         // sound between frames keeps the time it was given
         (None, Some(d)) if d > 0 && d <= room.0 => Some(if grid.is_some() { Tick(d) } else { rate.snap_nearest(Tick(d)) }.max(least)),
-        (Some(_), None) | (None, Some(_)) => return Err(bad(CMD, "a transition lasts at least one frame and can't extend past the clips it joins")),
+        (Some(_), None) | (None, Some(_)) => {
+            let shortest = if grid.is_some() { "audio sample" } else { "frame" };
+            return Err(bad(CMD, format!("a transition lasts at least one {shortest} and can't extend past the clips it joins")));
+        }
         (None, None) => None,
     };
     let align = match str_p(p, "align") {
@@ -6676,7 +6680,7 @@ fn set_transition(s: &mut Session, p: &Value) -> Result<Value> {
             }
             Some(st) => (if grid.is_some() { st } else { rate.snap_nearest(st) }, d),
             None => {
-                let al = align.unwrap_or_else(|| edit::transitions::alignment(&cur, cut, frame));
+                let al = align.unwrap_or_else(|| edit::transitions::alignment_between(&cur, cut, frame, sample));
                 let on = grid.unwrap_or(rate);
                 let st = edit::transitions::start_for(q, tid, d, al, frame, |t| on.snap(t)).ok_or_else(|| bad(CMD, format!("no transition {id}")))?;
                 (st, d)
@@ -6718,8 +6722,17 @@ fn set_transition(s: &mut Session, p: &Value) -> Result<Value> {
     // The span and alignment as the sequence stores them: the edit's tidy can change the span after the closure ran.
     let stored = s.active_sequence().and_then(|q| q.all_tracks().find_map(|tr| tr.transitions.iter().find(|x| x.id == tid).map(|x| (tr, x.clone()))));
     let (st, d) = stored.as_ref().map(|(_, x)| (x.start, x.duration)).or(after).unwrap_or((cur.start, cur.duration));
-    let al = stored.and_then(|(tr, x)| edit::transitions::cut(tr, &x).map(|cut| edit::transitions::alignment(&x, cut, frame).id()));
+    let al = stored.and_then(|(tr, x)| edit::transitions::cut(tr, &x).map(|cut| edit::transitions::alignment_between(&x, cut, frame, sample).id()));
     Ok(json!({"transition": id, "effect": cur.effect.effect, "reverse": cur.reverse, "start": st.0, "duration": d.0, "align": al}))
+}
+
+/// Why a cut takes no transition: its clips are shorter than the shortest one, a frame or (between frames) a sample.
+pub(crate) fn no_room(between_frames: bool) -> &'static str {
+    if between_frames {
+        "no room for a transition at this cut: the clip(s) around it are shorter than an audio sample"
+    } else {
+        "no room for a transition at this cut: the clip(s) around it are shorter than a frame"
+    }
 }
 
 /// The grid a transition on a track of `kind` is timed on when that is not the frames of the sequence: its audio
@@ -6836,7 +6849,7 @@ pub fn preview_transition(s: &Session, p: &Value, kind: TrackKind) -> Result<(Tr
     };
     let dur = dur.min(room);
     if dur < least {
-        return Err(bad("transition", "no room for a transition at this cut: the clip(s) around it are shorter than a frame"));
+        return Err(bad("transition", no_room(grid.is_some())));
     }
     // Where the transition sits on the cut: Center at Cut (default), Start at Cut (its start on
     // the cut) or End at Cut (its end on the cut). A one-sided fade keeps its clip edge.
@@ -6931,7 +6944,7 @@ pub fn inspect_sequence(s: &Session, id: ItemId, q: &filmcraft_project::Sequence
                 "enabled": i.enabled, "link": i.link, "label": i.label.name(), "customLabelColor": i.custom_label_color,
                 "effects": i.effects.iter().map(|e| json!({"effect": e.effect, "enabled": e.enabled, "masks": e.masks.len(), "params": e.params.iter().map(|(k, p)| (k.clone(), json!({"value": format!("{:?}", p.value), "keyframes": p.key_times().len(), "separated": p.is_separated()}))).collect::<serde_json::Map<_, _>>()})).collect::<Vec<_>>(),
             })).collect::<Vec<_>>(),
-            "transitions": t.transitions.iter().filter(|x| in_window(window, x.start, x.duration)).map(|x| json!({"id": x.id.0, "effect": x.effect.effect, "start": x.start.0, "duration": x.duration.0, "from": x.from.map(|c| c.0), "to": x.to.map(|c| c.0), "reverse": x.reverse, "align": filmcraft_edit::transitions::cut(t, x).map(|cut| filmcraft_edit::transitions::alignment(x, cut, rate.frame_duration()).id()), "params": x.effect.params.iter().map(|(k, v)| (k.clone(), serde_json::to_value(&v.value).unwrap_or_default())).collect::<serde_json::Map<_, _>>()})).collect::<Vec<_>>(),
+            "transitions": t.transitions.iter().filter(|x| in_window(window, x.start, x.duration)).map(|x| json!({"id": x.id.0, "effect": x.effect.effect, "start": x.start.0, "duration": x.duration.0, "from": x.from.map(|c| c.0), "to": x.to.map(|c| c.0), "reverse": x.reverse, "align": filmcraft_edit::transitions::cut(t, x).map(|cut| filmcraft_edit::transitions::alignment_between(x, cut, rate.frame_duration(), transition_grid(s, &Value::Null, q, t.kind).map(|g| g.frame_duration())).id()), "params": x.effect.params.iter().map(|(k, v)| (k.clone(), serde_json::to_value(&v.value).unwrap_or_default())).collect::<serde_json::Map<_, _>>()})).collect::<Vec<_>>(),
         })
     };
     // the frames export renders, a partial last frame included

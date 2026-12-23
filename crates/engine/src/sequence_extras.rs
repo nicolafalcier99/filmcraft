@@ -224,7 +224,7 @@ fn apply_at_edges(s: &mut Session, edges: Vec<(TrackKind, ClipId, &'static str)>
                 tr = edit::transitions::fit(on, &tr, least);
             }
             if tr.duration < least {
-                errors.push("no room for a transition at this cut: the clip(s) around it are shorter than a frame".into());
+                errors.push(crate::commands::no_room(least < frame).into());
                 continue;
             }
             match edit::add_transition(q, track, tr, ctx) {

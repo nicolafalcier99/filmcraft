@@ -304,7 +304,8 @@ fn transition_plan(app: &FilmcraftApp, seq: &Sequence, effect: &str, l: &Landing
             return None;
         }
         let (_, cut, _) = filmcraft_edit::transitions::bounds(track, tr)?;
-        let alignment = filmcraft_edit::transitions::alignment(tr, cut, seq.settings.frame_rate.frame_duration());
+        let sample = super::audio_grid(app, seq, track.id).map(|g| g.frame_duration());
+        let alignment = filmcraft_edit::transitions::alignment_between(tr, cut, seq.settings.frame_rate.frame_duration(), sample);
         return Some(TransitionPlan {
             command: "sequence.setTransition",
             params: json!({"transition":tr.id.0,"effect":effect}),
@@ -327,8 +328,9 @@ fn transition_plan(app: &FilmcraftApp, seq: &Sequence, effect: &str, l: &Landing
     };
     params["align"] = json!(align.id());
     let (_, tr) = filmcraft_engine::commands::preview_transition(&app.session, &params, kind).ok()?;
+    let sample = super::audio_grid(app, seq, track.id).map(|g| g.frame_duration());
     let label = crate::i18n::I18N
-        .t(crate::i18n::lang(), filmcraft_edit::transitions::alignment(&tr, cut, seq.settings.frame_rate.frame_duration()).label())
+        .t(crate::i18n::lang(), filmcraft_edit::transitions::alignment_between(&tr, cut, seq.settings.frame_rate.frame_duration(), sample).label())
         .to_string();
     Some(TransitionPlan { command: "effects.apply", params, range: TimeRange::new(tr.start, tr.duration), cut, label })
 }

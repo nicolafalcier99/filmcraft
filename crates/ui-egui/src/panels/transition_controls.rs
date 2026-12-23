@@ -103,7 +103,8 @@ fn lookup(app: &FilmcraftApp, id: TransitionId) -> Option<(Transition, Alignment
     seq.all_tracks().find_map(|tr| {
         let x = tr.transitions.iter().find(|x| x.id == id)?;
         let (lo, cut, hi) = trn::bounds(tr, x)?;
-        Some((x.clone(), trn::alignment(x, cut, rate.frame_duration()), hi - lo))
+        let sample = super::timeline::audio_grid(app, seq, tr.id).map(|g| g.frame_duration());
+        Some((x.clone(), trn::alignment_between(x, cut, rate.frame_duration(), sample), hi - lo))
     })
 }
 /// The first selected transition that still exists.
