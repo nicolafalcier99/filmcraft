@@ -532,26 +532,6 @@ struct AppliedTargeting {
     tracks: std::collections::BTreeSet<TrackId>,
 }
 
-/// The places of one kind to remember, ascending, and how many places they speak for. A track in `unseen` was added
-/// after the user's last change of targeting, so nobody switched it off: the places past the last other track are left
-/// out of the count, and one before it reads as the kept setup (`kept_places` among its first `kept_known`) has it,
-/// else targeted. `places` are the targeted places now; what the kept setup says past `tracks` stays.
-fn leave_unseen_out(
-    tracks: &[Track],
-    unseen: &std::collections::BTreeSet<TrackId>,
-    mut places: Vec<usize>,
-    (kept_places, kept_known): (&[usize], usize),
-) -> (Vec<usize>, usize) {
-    let count = tracks.iter().rposition(|t| !unseen.contains(&t.id)).map_or(0, |i| i + 1).max(kept_known);
-    places.retain(|i| tracks.get(*i).is_none_or(|t| !unseen.contains(&t.id)));
-    places.extend(
-        tracks.iter().enumerate().filter(|(i, t)| unseen.contains(&t.id) && *i < count && (*i >= kept_known || kept_places.contains(i))).map(|(i, _)| i),
-    );
-    places.extend(kept_places.iter().copied().filter(|i| *i >= tracks.len()));
-    places.sort_unstable();
-    (places, count)
-}
-
 /// The patch `dest` among `tracks`: one to a track that is gone goes to the first track of its kind, as Delete Tracks
 /// does; an unpatched source stays unpatched.
 fn live_dest(tracks: &[Track], dest: Option<TrackId>) -> Option<TrackId> {
@@ -594,21 +574,25 @@ fn setup_targeting(setup: &TargetingSetup, seq: &Sequence) -> Targeting {
 /// One kind's patch, targeted places and track count in a setup.
 type KindSetup = (Option<usize>, Vec<usize>, Option<usize>);
 
-/// One kind's part of the setup to keep for a sequence with `tracks` of it, which reads as `on` and would get
-/// `given` from `kept`; `now` is what it has, by places, and whether its patch is the given one. The tracks in
-/// `unseen` are not the user's choice ([`leave_unseen_out`]).
-fn kind_to_keep(
-    tracks: &[Track],
-    unseen: &std::collections::BTreeSet<TrackId>,
-    (on, given): (&Targeting, &Targeting),
-    (same_dest, dest, places): (bool, Option<usize>, Vec<usize>),
-    (kept_dest, kept_places, kept_count): (Option<usize>, &[usize], Option<usize>),
-) -> KindSetup {
-    if same_dest && tracks.iter().all(|t| unseen.contains(&t.id) || on.targeted.contains(&t.id) == given.targeted.contains(&t.id)) {
-        return (kept_dest, kept_places.to_vec(), kept_count);
+/// One kind's part of the setup to remember. `ids` are the tracks of it that the user has seen: a track added since
+/// the targeting last changed is not among them, so it takes no place and adding it changes nothing here. `kept` as it
+/// stands when it would give `tg` this targeting; else what `tg` has, by places, and what `kept` says past `ids`.
+fn kind_to_keep(ids: &[TrackId], tg: &Targeting, dest: Option<TrackId>, kept: Option<&KindSetup>) -> KindSetup {
+    // a patch to a track that is gone reads as the first one
+    let dest = dest.and_then(|d| ids.iter().position(|id| *id == d).or((!ids.is_empty()).then_some(0)));
+    let targeted: Vec<usize> = (0..ids.len()).filter(|i| ids.get(*i).is_some_and(|id| tg.targeted.contains(id))).collect();
+    let Some(kept) = kept else { return (dest, targeted, Some(ids.len())) };
+    let (kept_dest, kept_places, kept_count) = kept;
+    let known = known_places(*kept_count, kept_places, *kept_dest);
+    let given_dest = kept_dest.and_then(|i| (i < ids.len()).then_some(i).or((!ids.is_empty()).then_some(0)));
+    let same_dest = dest == given_dest;
+    if same_dest && (0..ids.len()).all(|i| targeted.contains(&i) == (i >= known || kept_places.contains(&i))) {
+        return kept.clone();
     }
-    let (places, count) = leave_unseen_out(tracks, unseen, places, (kept_places, known_places(kept_count, kept_places, kept_dest)));
-    (if same_dest { kept_dest } else { dest }, places, Some(count))
+    let mut places = targeted;
+    places.extend(kept_places.iter().copied().filter(|i| *i >= ids.len()));
+    places.sort_unstable();
+    (if same_dest { *kept_dest } else { dest }, places, Some(ids.len().max(known)))
 }
 
 /// A gap on one track of the active sequence (see [`EditorState::gap_selection`]).
@@ -1942,13 +1926,6 @@ impl Session {
         {
             self.state.active_sequence = p.sequences().next().map(|i| i.id);
         }
-        // a patch to a track that an undo took back would otherwise read as unpatched
-        for (id, tg) in &mut self.state.targeting {
-            if let Some(seq) = p.sequence(*id) {
-                tg.video_dest = live_dest(&seq.video_tracks, tg.video_dest);
-                tg.audio_dest = live_dest(&seq.audio_tracks, tg.audio_dest);
-            }
-        }
         self.state.open_sequences.retain(|s| p.sequence(*s).is_some());
         self.state.timeline_views.retain(|s, _| p.sequence(*s).is_some());
         if let Some(s) = self.state.source_item
@@ -2052,7 +2029,8 @@ impl Session {
     pub fn targeting(&self) -> Targeting {
         let Some(sid) = self.state.active_sequence else { return Targeting::default() };
         if let Some(t) = self.state.targeting.get(&sid) {
-            return t.clone();
+            // A track that is gone is left out here, not in what is kept: an undo can bring it back.
+            return self.active_sequence().map_or_else(|| t.clone(), |seq| targeting_on(t, seq));
         }
         // Default: V1/A1 patched and all tracks targeted.
         let seq = self.active_sequence();
@@ -2092,33 +2070,14 @@ impl Session {
             return None;
         }
         self.note_targeting_changes();
-        let mut now = self.targeting_setup()?;
+        let tg = self.state.targeting.get(&id)?;
         let seq = self.active_sequence()?;
-        let unseen: std::collections::BTreeSet<TrackId> =
-            self.changed_targeting.get(&id).map(|changed| seq.all_tracks().map(|t| t.id).filter(|t| !changed.tracks.contains(t)).collect()).unwrap_or_default();
-        let Some(kept) = kept else {
-            let video = leave_unseen_out(&seq.video_tracks, &unseen, now.video_targeted, (&[], 0));
-            let audio = leave_unseen_out(&seq.audio_tracks, &unseen, now.audio_targeted, (&[], 0));
-            (now.video_targeted, now.video_tracks) = (video.0, Some(video.1));
-            (now.audio_targeted, now.audio_tracks) = (audio.0, Some(audio.1));
-            return Some(now);
-        };
-        let on = targeting_on(self.state.targeting.get(&id)?, seq);
-        let given = setup_targeting(kept, seq);
-        let video = kind_to_keep(
-            &seq.video_tracks,
-            &unseen,
-            (&on, &given),
-            (on.video_dest == given.video_dest, now.video_dest, now.video_targeted),
-            (kept.video_dest, &kept.video_targeted, kept.video_tracks),
-        );
-        let audio = kind_to_keep(
-            &seq.audio_tracks,
-            &unseen,
-            (&on, &given),
-            (on.audio_dest == given.audio_dest, now.audio_dest, now.audio_targeted),
-            (kept.audio_dest, &kept.audio_targeted, kept.audio_tracks),
-        );
+        let changed = self.changed_targeting.get(&id);
+        let seen = |tracks: &[Track]| -> Vec<TrackId> { tracks.iter().map(|t| t.id).filter(|t| changed.is_none_or(|c| c.tracks.contains(t))).collect() };
+        let video = kept.map(|k| (k.video_dest, k.video_targeted.clone(), k.video_tracks));
+        let audio = kept.map(|k| (k.audio_dest, k.audio_targeted.clone(), k.audio_tracks));
+        let video = kind_to_keep(&seen(&seq.video_tracks), tg, tg.video_dest, video.as_ref());
+        let audio = kind_to_keep(&seen(&seq.audio_tracks), tg, tg.audio_dest, audio.as_ref());
         Some(TargetingSetup {
             video_dest: video.0,
             video_targeted: video.1,

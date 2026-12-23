@@ -160,3 +160,41 @@ fn a_track_added_after_the_last_change_of_targeting_is_not_remembered_as_off() {
     assert_eq!(now.video_tracks, Some(4));
     assert!(!now.video_targeted.contains(&3));
 }
+
+#[test]
+fn delete_tracks_taken_back_leaves_the_targeting_as_it_was() {
+    let mut a = three_tracks();
+    a.execute("timeline.setTargeting", json!({"track": "V3", "sourcePatch": true})).unwrap();
+    let set_up = a.chosen_targeting_setup(None).expect("the user set it");
+    // the same setup, only applied to another session
+    let mut b = three_tracks();
+    assert!(b.apply_targeting_setup(&set_up));
+    for (mut s, applied) in [(a, false), (b, true)] {
+        let before = s.targeting();
+        s.execute("sequence.deleteTracks", json!({"video": "V3"})).unwrap();
+        assert_eq!(s.targeting().video_dest, Some(video_ids(&s)[0]), "meanwhile the patch is on the first track");
+        assert_eq!(s.targeting().targeted.len(), before.targeted.len() - 1);
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(s.targeting(), before, "applied: {applied}");
+        s.execute("edit.redo", json!({})).unwrap();
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(s.targeting(), before, "after redo, applied: {applied}");
+        if !applied {
+            assert_eq!(s.chosen_targeting_setup(Some(&set_up)), Some(set_up.clone()));
+        }
+    }
+}
+
+#[test]
+fn a_track_added_between_others_changes_nothing_in_the_kept_setup() {
+    for after in ["V1", "first"] {
+        let mut s = three_tracks();
+        s.execute("timeline.setTargeting", json!({"track": "V2", "targeted": false})).unwrap();
+        s.execute("timeline.setTargeting", json!({"track": "V3", "sourcePatch": true})).unwrap();
+        let kept = s.chosen_targeting_setup(None).expect("the user set it");
+        s.execute("sequence.addTracks", json!({"video": 1, "audio": 0, "videoAfter": after})).unwrap();
+        assert_eq!(s.chosen_targeting_setup(Some(&kept)), Some(kept.clone()), "added after {after}");
+        let fresh = s.chosen_targeting_setup(None).expect("the user set it");
+        assert_eq!((fresh.video_targeted, fresh.video_dest, fresh.video_tracks), (vec![0, 2], Some(2), Some(3)), "{after}");
+    }
+}

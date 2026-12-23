@@ -165,7 +165,7 @@ pub fn select_nearest(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let ph = s.playhead();
     let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
-    let targeted = s.state.active_sequence.and_then(|id| s.state.targeting.get(&id)).map(|t| t.targeted.clone()).unwrap_or_default();
+    let targeted = s.targeting().targeted;
     let mut points = Vec::new();
     for tr in seq.video_tracks.iter().chain(seq.audio_tracks.iter()) {
         if tr.locked || (!targeted.is_empty() && !targeted.contains(&tr.id)) {

@@ -975,15 +975,6 @@ fn delete_tracks(s: &mut Session, p: &Value) -> Result<Value> {
         q.caption_tracks.retain(|t| !doomed.contains(&t.id));
         st.selection.retain(|c| q.find_item(*c).is_some());
         st.caption_selection.retain(|c| q.find_caption(*c).is_some());
-        if let Some(tg) = st.targeting.get_mut(&seq_id) {
-            tg.targeted.retain(|t| !doomed.contains(t));
-            if tg.video_dest.is_some_and(|t| doomed.contains(&t)) {
-                tg.video_dest = q.video_tracks.first().map(|t| t.id);
-            }
-            if tg.audio_dest.is_some_and(|t| doomed.contains(&t)) {
-                tg.audio_dest = q.audio_tracks.first().map(|t| t.id);
-            }
-        }
         Ok(())
     })?;
     Ok(json!({"deleted": n}))
