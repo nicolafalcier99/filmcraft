@@ -1860,23 +1860,35 @@ fn queue_retry(s: &mut Session, p: &Value) -> Result<Value> {
     if matches!(it.status, QueueStatus::Encoding | QueueStatus::Ready) {
         return Err(bad(cmd, "only finished, failed or cancelled exports can be retried"));
     }
-    let mut warnings = Vec::new();
+    let mut warnings: Vec<String> = Vec::new();
     let renamed = if it.settings.exclusive_output {
         // a bin export keeps its files: a retry takes an unused name where the old one is gone or taken
         Some(bin::retry_path(s, it)?)
     } else {
         // a cancelled or failed item let go of its files: if another item has one since, number this one
         let claims = QueueClaims::of(s, Some(it.id));
-        // a renamed versioned file would lose its version ending (`clip_r2_2.wav`): refused
-        if it.version_number.is_some()
-            && let Some(held) =
-                output_files(&it.project, it.sequence, &it.settings, &it.settings.path).iter().find(|file| claims.holds_file(&queue_path_key(file)))
-        {
-            return Err(bad(cmd, format!("{} is taken since; export it again for another number", file_name(held))));
+        // a renamed versioned file would lose its version ending (`clip_r2_2.wav`): refused. An export started at once
+        // may have taken the name too: kept for the session with an automatic number, or while it runs.
+        if it.version_number.is_some() {
+            let files = output_files(&it.project, it.sequence, &it.settings, &it.settings.path);
+            let taken = files.iter().find(|file| {
+                let key = queue_path_key(file);
+                claims.holds_file(&key)
+                    || running_export_writes(s, &key)
+                    || s.export_queue.given.iter().any(|(given, holder)| *given == key && *holder != Some(it.id))
+            });
+            if let Some(held) = taken {
+                return Err(bad(cmd, format!("{} is taken since; export it again for another number", file_name(held))));
+            }
+            // A typed number replaces what is there: said when the item never started, so the file is not its own. An
+            // automatic one holds its names in `given`, and writes over nothing (`pump_queue`).
+            if !it.started && !s.export_queue.given.iter().any(|(_, holder)| *holder == Some(it.id)) {
+                warnings.extend(files.iter().filter(|file| version_taken(s, file)).map(|file| format!("{REPLACES_WARNING}{}", file_name(file))));
+            }
         }
         let renamed = claims.free_path(s, &it.project, it.sequence, &it.settings);
         if renamed.is_some() {
-            warnings.push(RENAMED_WARNING);
+            warnings.push(RENAMED_WARNING.to_string());
         }
         renamed
     };

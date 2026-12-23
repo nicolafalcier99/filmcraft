@@ -324,9 +324,11 @@ progress and stop it:
   file only where none is again. An export started at once with an automatic number makes its files on disk only where none
   is, too, and removes the caption file it wrote when it fails or is cancelled. The browser cannot add a file only if it is new in its project storage (`/opfs`): a queued
   export with an automatic number that the app names itself goes to `/exports` instead, as a bin
-  export does, and a `path` under `/opfs` is refused when it is added. A retried versioned export whose file another queued export holds since
-  is refused, not renamed
-  (the new name would lose its version ending). A number from 1 to 9999 is used as it is, except that
+  export does, and a `path` under `/opfs` is refused when it is added. A retried versioned export is refused, not renamed
+  (the new name would lose its version ending), when one of its files is taken since: another queued export holds it,
+  an export this session gave that name with an automatic number, or a running export writes it. A retry of a typed
+  number whose encode never started says `replaces the existing file <name>` in its `warnings` for each of its files
+  that is there by then, as it replaces it. A number from 1 to 9999 is used as it is, except that
   `export.queue.add` refuses it when another queued export writes one of its files; `export.resolve` does not
   look at the queue for such a number. For each file the
   export writes that is there (the file, its caption file, an OP-Atom channel file) the result's

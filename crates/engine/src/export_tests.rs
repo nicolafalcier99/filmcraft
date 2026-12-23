@@ -2271,6 +2271,33 @@ fn a_retried_versioned_export_whose_name_is_taken_is_refused() {
     let e = s.execute("export.queue.retry", json!({"id": first})).unwrap_err().to_string();
     assert!(e.contains("clip_r2.wav is taken since"), "{e}");
     assert!(queue(&mut s).iter().all(|item| version_of(item["path"].as_str().unwrap()).1 == Some(2)), "no file name lost its version ending");
+
+    // an export started at once with an automatic number takes the name of a cancelled typed item
+    let mut s = demo();
+    let dir = Scratch::new("version-retry-at-once");
+    let typed = |s: &mut Session, number: u32| {
+        s.execute("export.queue.add", wav(dir.path("clip.wav"), json!({"versionNumber": number}))).unwrap();
+        let item = queue(s).pop().unwrap();
+        (item["id"].clone(), item["path"].as_str().unwrap().to_string())
+    };
+    let (id, path) = typed(&mut s, 1);
+    s.execute("export.queue.cancel", json!({"id": id})).unwrap();
+    let out = s.execute("file.exportMedia", wav(dir.path("clip.wav"), json!({"versionNumber": true, "wait": true}))).unwrap();
+    assert_eq!(out["path"], json!(path), "premise: the automatic export took the number");
+    let finished = std::fs::read(&path).unwrap();
+    let e = s.execute("export.queue.retry", json!({"id": id, "start": true, "wait": true})).unwrap_err().to_string();
+    assert!(e.contains("clip_r1.wav is taken since"), "{e}");
+    assert_eq!(std::fs::read(&path).unwrap(), finished);
+
+    // a file made at a typed name since is replaced, and the retry says so; the item's own file needs no warning
+    let (id, path) = typed(&mut s, 3);
+    s.execute("export.queue.cancel", json!({"id": id})).unwrap();
+    std::fs::write(&path, b"made meanwhile").unwrap();
+    let retried = s.execute("export.queue.retry", json!({"id": id})).unwrap();
+    assert_eq!(retried["warnings"], json!(["replaces the existing file clip_r3.wav"]), "{retried}");
+    s.execute("export.queue.start", json!({"wait": true})).unwrap();
+    let again = s.execute("export.queue.retry", json!({"id": id})).unwrap();
+    assert_eq!(again["warnings"], json!([]), "{again}");
 }
 
 /// A queued export with an automatic version number whose file was made while it waited writes nothing over it: the
