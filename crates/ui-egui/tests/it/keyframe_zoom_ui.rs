@@ -7,7 +7,6 @@ use serde_json::json;
 
 driver!(Driver);
 
-/// The demo's first audio clip, with two Volume keys on it and one trimmed off its end.
 impl Driver {
     /// The demo with its first audio clip as it comes, on rows 80 points high.
     fn plain() -> (Self, u64) {
@@ -28,6 +27,7 @@ impl Driver {
         self.exec("effects.addKeyframe", json!({"clip": clip, "effect": "volume", "param": "level", "time": time, "value": level}));
     }
 
+    /// The demo's first audio clip, with two Volume keys on it and one trimmed off its end.
     fn demo() -> (Self, u64) {
         let (mut d, clip) = Self::plain();
         let (start, duration, rate) = {

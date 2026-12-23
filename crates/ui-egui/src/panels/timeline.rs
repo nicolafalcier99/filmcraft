@@ -288,7 +288,8 @@ fn render_bar(app: &mut FilmcraftApp, seq: ItemId) -> Vec<RenderSpan> {
 }
 
 /// A track lower than this many points is small: its clips show their colour, name and fx badge, and no thumbnails,
-/// waveforms, value lines, keyframes or marks, none of which is then read for them or takes the pointer.
+/// waveforms, value lines, keyframes or marks, none of which takes the pointer. No thumbnail, waveform or clip Volume
+/// line is then read for them, and no hidden keyframes are counted.
 const SMALL_TRACK_BELOW: f32 = 37.0;
 
 /// Draw the Timeline over `rect` and apply what the user did. With no (or a damaged) active

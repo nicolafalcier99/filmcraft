@@ -41,7 +41,7 @@ pub(super) fn waveform_gain(it: &TrackItem) -> impl Fn(Tick) -> f32 + '_ {
 }
 
 /// Timeline time of media time `m`, the inverse of [`TrackItem::moving_source_time_at`].
-pub(super) fn timeline_time(it: &TrackItem, m: Tick) -> Tick {
+fn timeline_time(it: &TrackItem, m: Tick) -> Tick {
     let rel = if it.reverse { it.source_out().0.saturating_sub(1).saturating_sub(m.0) } else { m.0.saturating_sub(it.source_in.0) };
     Tick(it.start.0.saturating_add((rel as f64 / it.speed.abs().max(1e-6)).round() as i64))
 }
@@ -53,7 +53,7 @@ pub(super) fn timeline_time(it: &TrackItem, m: Tick) -> Tick {
 pub(super) fn placed(it: &TrackItem, m: Tick) -> (Tick, Ordering) {
     let t = timeline_time(it, m);
     let end = Tick(it.start.0.saturating_add(it.duration.0.max(0)));
-    // two media ticks either way, in timeline ticks
+    // four media ticks either way, in timeline ticks
     let slack = (4.0 / it.speed.abs().max(1e-6)).ceil() as i64;
     if t.0 < it.start.0.saturating_sub(slack) {
         (t, Ordering::Less)

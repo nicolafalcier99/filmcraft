@@ -1,5 +1,5 @@
-//! Small tracks: a track lower than 37 points shows its clips' colour and name and no more, and asks for none of the
-//! pictures and waveforms it leaves out.
+//! Small tracks: a track lower than 37 points shows its clips' colour, name and fx badge, and a transition as a bar,
+//! and asks for none of the pictures and waveforms it leaves out.
 
 use crate::support::{Drive, Launch, builder, demo_session, driver, shots_dir};
 use filmcraft_engine::project::ItemId;

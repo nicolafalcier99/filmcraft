@@ -468,7 +468,8 @@ mod tests {
         assert_eq!(end(band.with_min_x(42.0).with_max_x(58.0)), None, "both boxes, no room");
     }
 
-    /// On a small row the badge ends above the transition bar, which stands 5 points high at most.
+    /// On a small row whose transition bar stands on its bottom, at most 5 points high, the badge ends above it. V1's
+    /// bar stands a little higher beside the pane divider.
     #[test]
     fn a_small_rows_fx_badge_ends_above_the_transition_bar() {
         for height in [24.0, 36.0] {

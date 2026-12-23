@@ -241,7 +241,8 @@ pub struct FilmcraftApp {
     /// Selection follows ordinary keyframe moves through the session's undo history.
     pub(crate) key_moves: panels::effect_controls::keys::KeyMoves,
     /// What each running drag of a clip's Volume line or a track's lane grabbed, by its gesture; removed when the
-    /// drag ends.
+    /// line's own drag commits or is cancelled. A drag that Shift took over, or that lost its lane, leaves its entry
+    /// behind unused.
     pub(crate) line_grabs: HashMap<craft::behavior::GestureId, panels::timeline::LineGrab>,
     /// The running Shift drag of a Volume line, which moves every selected audio clip's level.
     pub(crate) volumes_drag: Option<panels::timeline_volume::VolumesDrag>,
