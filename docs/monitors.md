@@ -63,13 +63,12 @@ Play auditions the full source span by default. Play In to Out and Play to Out
 address the marked Source range when Source has focus. The Source wrench menu can loop the
 marked range; Program keeps its separate loop setting.
 
-Normal forward playback has sound. With Source focused, L plays forward and J backward; pressing
-the same key again doubles the speed up to 8×, K stops, Shuttle Slow Right/Left play at ¼ speed,
-and the left/right frame-step keys step the Source playhead. Source shuttle speeds other than
-normal forward play without sound, and backward playback stops on the first frame. Program
-shuttle plays sound from 0.5× to 4× in either direction; its ¼× and 8× speeds are silent. Source
-sequences are not yet supported and report an explanatory error. A failed audio device leaves
-the picture advancing with a status message; a decoding error stops Source.
+Source has sound at the speeds the Program monitor has it: 0.5× to 4× forward and backward, for
+clips and sequences, while ¼× and 8× are silent. With Source focused, L plays forward and J
+backward; pressing the same key again doubles the speed up to 8×, K stops, Shuttle Slow Right/Left
+play at ¼ speed, and the left/right frame-step keys step the Source playhead. Backward playback
+stops on the first frame. A failed audio device leaves the picture advancing with a status message;
+a decoding error stops Source.
 
 The volume dial and the number beside it, under the picture, set how loud Source plays: one volume
 for every source clip, kept after a restart (`prefs.set` `audio.sourceVolume`, -60 to 6 dB, where -60 is
