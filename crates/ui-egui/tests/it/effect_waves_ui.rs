@@ -635,3 +635,46 @@ fn a_drag_shows_the_sound_next_to_the_clip_as_it_will_play() {
         assert!((held - made).abs() < 0.1 * made, "{edge}: {held} while dragged, {made} once read");
     }
 }
+
+/// A long clip cut in two: the longer part has no wave of its own for a while, and keeps showing the effects after the
+/// shorter part's new wave replaced the one they shared, also when it is made longer in that time.
+#[test]
+fn the_long_part_of_a_cut_clip_never_shows_the_level_of_its_source() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut d, item) = Driver::with_sound(&dir, 200.0, |i| tone(i, 8_000.0));
+    let clip = d.place(&item, "A1", 0.0);
+    d.view(0.0, 160.0);
+    d.wait_until("the source's waveform", |d| d.height(clip, 0.2, 0.8) > 0.2);
+    let dry = d.top(clip).0;
+    // 120 s of the 200 s, so that there is sound to pull out past its end
+    d.lengthen(clip, "out", -2_000);
+    d.apply(clip, "lowpass", &[("cutoff", 600.0)]);
+    d.settle();
+    d.exec("timeline.razor", json!({"clip": clip, "time": ticks(10.0)}));
+    let parts =
+        |d: &mut Driver| -> Vec<u64> { d.app().session.active_sequence().unwrap().audio_tracks.iter().flat_map(|t| &t.items).map(|it| it.id.0).collect() };
+    let right = parts(&mut d).into_iter().find(|id| *id != clip).expect("the right part");
+    let check = |d: &mut Driver, when: &str| {
+        let now = d.top(right).0;
+        assert!(now < 0.2 * dry, "{when}: {now} of {dry}");
+    };
+    let mut frames = 0;
+    while d.wave(clip).is_none_or(|wave| wave.len() > 3_000) {
+        check(&mut d, "while the short part is read");
+        frames += 1;
+        assert!(frames < 2_000, "the short part's wave was not made");
+    }
+    for frame in 0..5 {
+        check(&mut d, &format!("frame {frame} after the short part's wave"));
+    }
+    assert!(!d.harness.state().tl.peaks.effects_settled(), "the premise: the long part is still being read");
+    // shorter and longer again at the cut, and 30 s past the end of the clip it was cut from
+    for (edge, by) in [("in", -50), ("in", 25), ("out", 750)] {
+        d.lengthen(right, edge, by);
+        for frame in 0..3 {
+            check(&mut d, &format!("{edge} by {by}, frame {frame}"));
+        }
+    }
+    d.settle();
+    check(&mut d, "once read");
+}
