@@ -338,7 +338,7 @@ impl LinkRetry {
 pub struct PeakCache {
     shown: HashMap<ListKey, Peaks>,
     /// The content key each nested sequence's shown peaks were mixed from.
-    made_from: HashMap<ItemId, u64>,
+    made_from: HashMap<ListKey, u64>,
     /// The content key of each nested sequence's sound, with the session revision it was worked out for: working it
     /// out walks the whole sequence, so it is kept until the revision changes.
     seen: Mutex<HashMap<ItemId, (u64, u64)>>,
@@ -443,7 +443,7 @@ impl PeakCache {
         self.progress.get_mut().unwrap_or_else(|e| e.into_inner()).retain(|key, _| key.0.0 != item);
         let PeakCache { shown, made_from, seen, failed, partial, .. } = self;
         shown.retain(|key, _| key.0.0 != item);
-        made_from.remove(&item);
+        made_from.retain(|key, _| key.0.0 != item);
         seen.get_mut().unwrap_or_else(|e| e.into_inner()).remove(&item);
         // Jobs drained above may have recorded failures for other items; this item's own
         // failure settles are dropped so Generate Audio Waveform retries it.
@@ -469,8 +469,9 @@ impl PeakCache {
 
     /// [`request`](Self::request) with the list's largest peak, for the painter, of the channels `picked` alone.
     pub(super) fn peaks_for(&self, app: &FilmcraftApp, ctx: Option<&egui::Context>, item: ItemId, stream: usize, picked: Option<Picked>) -> Option<&Peaks> {
-        if app.session.project.sequence(item).is_some() {
-            return self.request_sequence(app, ctx, item);
+        if let Some(sequence) = app.session.project.sequence(item) {
+            // only a multi-camera source can be heard in more ways than one
+            return self.request_sequence(app, ctx, item, if sequence.multicam.is_some() { stream } else { 0 });
         }
         self.media_peaks(app, ctx, ((item, stream), picked), false)
     }
@@ -619,13 +620,13 @@ impl PeakCache {
         }
     }
 
-    /// Peaks of a nested sequence's mix, in the same form as a media item's. They are mixed in the background, and again
+    /// Peaks of a nested sequence's mix as [`heard`] in the way `stream` names, in the same form as a media item's. They are mixed in the background, and again
     /// whenever the sequence's sound changes; until the new ones are ready the old ones stay on show.
-    fn request_sequence(&self, app: &FilmcraftApp, ctx: Option<&egui::Context>, item: ItemId) -> Option<&Peaks> {
+    fn request_sequence(&self, app: &FilmcraftApp, ctx: Option<&egui::Context>, item: ItemId, stream: usize) -> Option<&Peaks> {
         let content = self.sequence_content(app, item);
-        let key = ((item, 0), None);
+        let key = ((item, stream), None);
         let have = self.shown.get(&key);
-        if have.is_some() && self.made_from.get(&item) == Some(&content) {
+        if have.is_some() && self.made_from.get(&key) == Some(&content) {
             return have;
         }
         let Some(queue) = self.lane.existing() else { return have };
@@ -649,6 +650,7 @@ impl PeakCache {
         queue.submit(key, Priority::VISIBLE, move |_| {
             let _wake = wake;
             let Some(seq) = project.sequence(item) else { return PeakJobResult::Failed { identity: None } };
+            let seq = &*heard(seq, stream);
             let sr = seq.settings.sample_rate.max(1);
             let samples = seq.duration().to_units_floor(i64::from(sr)).max(0);
             let list = grid_peaks(sr, samples, |start, n| {
@@ -662,6 +664,26 @@ impl PeakCache {
             }
         });
         have
+    }
+}
+
+/// Which list of peaks stands for the sound of `it`, as the stream [`PeakCache::peaks_for`] takes: the clip's audio
+/// stream, and for a clip of a multi-camera source one number for each way the source can be heard by it.
+pub(super) fn stream_of(project: &filmcraft_project::Project, it: &TrackItem) -> usize {
+    let Some(source) = project.sequence(it.item) else { return it.audio_stream };
+    if source.multicam.is_none() {
+        return 0;
+    }
+    it.multicam_angle(source).map_or(1, |angle| angle.saturating_add(2))
+}
+
+/// The nested sequence `source` as a clip whose [`stream_of`] is `stream` hears it: a multi-camera source plays the
+/// cameras of its audio setting, as the mixer does. Stream 0 is the sequence as it is.
+pub(super) fn heard(source: &filmcraft_project::Sequence, stream: usize) -> std::borrow::Cow<'_, filmcraft_project::Sequence> {
+    if stream == 0 || source.multicam.is_none() {
+        std::borrow::Cow::Borrowed(source)
+    } else {
+        std::borrow::Cow::Owned(source.with_angle_audio(stream.checked_sub(2)))
     }
 }
 
@@ -718,7 +740,7 @@ fn retained_resume(
 /// for the item validates it against the current source and rescans rather than showing it.
 fn take(
     shown: &mut HashMap<ListKey, Peaks>,
-    made_from: &mut HashMap<ItemId, u64>,
+    made_from: &mut HashMap<ListKey, u64>,
     failed: &mut HashMap<ListKey, Option<ScanIdentity>>,
     partial: &mut HashMap<ListKey, (ScanIdentity, usize, Vec<(f32, f32)>)>,
     key: ListKey,
@@ -739,7 +761,7 @@ fn take(
             // not at the first failure, which may be over by the next read: a silent stretch would say the sound is that
             if failed.insert(key, None).is_some() {
                 shown.insert(key, Peaks { identity: None, picked: key.1, ..Peaks::new(list) });
-                made_from.remove(&key.0.0);
+                made_from.remove(&key);
             }
             return;
         }
@@ -749,7 +771,7 @@ fn take(
     partial.remove(&key);
     shown.insert(key, Peaks { identity: made.identity, picked: key.1, ..Peaks::new(made.list) });
     if let Some(from) = made.from {
-        made_from.insert(key.0.0, from);
+        made_from.insert(key, from);
     }
 }
 
@@ -763,6 +785,8 @@ pub(super) struct CachedMesh {
     /// The peaks of the clip's sound after its effects, when it was drawn from them, and whether those past its edges
     /// were there.
     effects: Option<(Weak<Vec<(f32, f32)>>, bool)>,
+    /// [`Sound::shaped`] then: it puts the level effects on what is drawn also while there are no such peaks.
+    shaped: bool,
     style: Waveform,
     shape: Shape,
     pub(super) used: bool,
@@ -859,6 +883,7 @@ impl Waveform {
         let effects = sound.effects.map(|e| (Arc::downgrade(&e.wave.peaks.list), e.wave.has_room()));
         if let Some(old) = meshes.get_mut(&key)
             && old.style == self
+            && old.shaped == sound.shaped
             && old.project.ptr_eq(&project)
             && old.peaks.ptr_eq(&peaks)
             && match (&old.effects, &effects) {
@@ -871,7 +896,7 @@ impl Waveform {
             return old.shape.clone();
         }
         let shape = draw();
-        meshes.insert(key, CachedMesh { project, peaks, effects, style: self, shape: shape.clone(), used: true });
+        meshes.insert(key, CachedMesh { project, peaks, effects, shaped: sound.shaped, style: self, shape: shape.clone(), used: true });
         shape
     }
 
@@ -912,7 +937,7 @@ impl Waveform {
         }
         let at = |k: i64| it.source_time_at(self.time_at(it, k)).seconds();
         let (from, to) = (at(first), at(last + 1));
-        let key = ((it.item, it.audio_stream), sound.peaks.picked);
+        let key = ((it.item, stream_of(&app.session.project, it)), sound.peaks.picked);
         close(from, at(first + 1)).then(|| cache.request(app, ctx, key, from.min(to)..=from.max(to))).flatten()
     }
 
@@ -926,7 +951,9 @@ impl Waveform {
         let thin = if samples.is_some() { self.step.max(1.0) } else { self.step };
         // what is the same for every column is found once: the clip's Volume (one gain unless it has keyframes), and where
         // a column begins, which is where the one before it ended
-        let gain = waveform_display_gain(effects.map_or(peaks.max, |e| e.wave.peaks.max), it.gain_db, self.boost_quiet);
+        // boosted by the source's level, not by what the effects make of it: what they do to the level stays to be seen
+        let gain = waveform_display_gain(peaks.max, it.gain_db, self.boost_quiet);
+        let gain = if filmcraft_render::audio::muted(it) { 0.0 } else { gain };
         let volume = crate::panels::timeline_volume::waveform_gain(it);
         let level = shaped.then(|| filmcraft_render::audio_fx::plain_gain(it));
         let old = effects.filter(|e| !e.current).map(|e| filmcraft_render::audio_fx::plain_gain(&e.wave.clip));
@@ -1115,6 +1142,11 @@ fn sequence_audio_key(project: &filmcraft_project::Project, item: ItemId) -> u64
         (seg.first_sample, seg.samples, seg.hash).hash(&mut h);
     }
     project.sequence(item).map(|q| (q.duration().0, q.settings.sample_rate)).hash(&mut h);
+    // which cameras of a multi-camera source are heard is no part of its segments
+    if let Some(cameras) = project.sequence(item).and_then(|q| q.multicam.as_ref()) {
+        (cameras.audio as u8).hash(&mut h);
+        cameras.cameras.iter().for_each(|c| (c.video_track.map(|t| t.0), c.audio_tracks.iter().map(|t| t.0).collect::<Vec<_>>()).hash(&mut h));
+    }
     h.finish()
 }
 
@@ -1469,6 +1501,39 @@ mod tests {
         let reopened = Arc::new(filmcraft_project::Project::default());
         assert_eq!(style.cached(&mut meshes, key, &reopened, sound(&regenerated), || first.clone()), first);
         assert_eq!(meshes.len(), 1);
+    }
+
+    /// Before a clip's wave after its effects is made, View ▸ Show Effects in Audio Waveforms decides whether their
+    /// level is put on the source's: the shape drawn with it on is not kept when it is turned off.
+    #[test]
+    fn a_waveform_is_drawn_again_when_effects_are_no_longer_shown() {
+        let mut session = filmcraft_engine::Session::default();
+        session.execute("file.openDemoProject", serde_json::json!({})).unwrap();
+        let mut clip = session.active_sequence().unwrap().audio_tracks[0].items[0].clone();
+        clip.start = Tick::ZERO;
+        let mut amplify = filmcraft_project::find_effect("amplify").unwrap().instance();
+        amplify.param_mut("gain").unwrap().value = filmcraft_project::ParamValue::Float(-20.0);
+        clip.effects.push(amplify);
+        let body = Rect::from_min_size(pos2(10.0, 20.0), vec2(200.0, 48.0));
+        let style = Waveform {
+            area: body,
+            shown: body.shrink(1.0),
+            view: TimeView { start: Tick::ZERO, points_per_second: 40.0 },
+            lane_left: body.min.x,
+            range: clip.range(),
+            step: 1.0,
+            col: Color32::WHITE,
+            dynamic: false,
+            centered: true,
+            boost_quiet: false,
+        };
+        let peaks = Peaks::new(vec![(-0.5, 0.5); 6000]);
+        let mut meshes = Meshes::default();
+        let key = (session.state.active_sequence, clip.id);
+        let shaped = Sound { shaped: true, ..sound(&peaks) };
+        let with = style.cached(&mut meshes, key, &session.project, shaped, || style.draw(&clip, shaped, None));
+        let without = style.cached(&mut meshes, key, &session.project, sound(&peaks), || style.draw(&clip, sound(&peaks), None));
+        assert_ne!(with, without);
     }
 
     #[test]

@@ -678,3 +678,203 @@ fn the_long_part_of_a_cut_clip_never_shows_the_level_of_its_source() {
     d.settle();
     check(&mut d, "once read");
 }
+
+/// Clip ▸ Remix plays the media's pieces in another order: the wave shows them as they play, with no other effect on
+/// the clip.
+#[test]
+fn a_remixed_clip_shows_the_remixed_sound() {
+    use filmcraft_render::remix::{Remix, TickPiece};
+    use filmcraft_time::Tick;
+    let dir = tempfile::tempdir().unwrap();
+    // 2 s loud, then 2 s silent
+    let (mut d, item) = Driver::with_sound(&dir, 4.0, |i| if i < 2 * SR { tone(i, 440.0) } else { 0.0 });
+    let clip = d.place(&item, "A1", 0.0);
+    d.view(0.0, 5.0);
+    d.wait_until("the source's waveform", |d| d.height(clip, 0.05, 0.4) > 0.3);
+    // the two halves change places
+    let sequence = d.app().session.state.active_sequence.unwrap();
+    let swap = |p: &mut filmcraft_project::Project, _: &mut _| {
+        let half = Tick(ticks(2.0));
+        let remix = Remix {
+            target: Tick(ticks(4.0)),
+            segments: 50.0,
+            variations: 50.0,
+            original: Tick(ticks(4.0)),
+            xfade: Tick(0),
+            pieces: vec![TickPiece { src: half, len: half }, TickPiece { src: Tick(0), len: half }],
+        };
+        for it in p.sequence_mut(sequence).unwrap().audio_tracks.iter_mut().flat_map(|t| &mut t.items) {
+            remix.clone().store(it);
+        }
+        Ok(())
+    };
+    d.app().session.edit("Remix", swap).unwrap();
+    d.settle();
+    let (first, last) = (d.height(clip, 0.05, 0.4), d.height(clip, 0.6, 0.95));
+    assert!(first < 0.05 && last > 0.3, "silent first, loud last: {first} then {last}");
+    save_shot(&mut d, 30, "remix-shown.png");
+    // the source as it is, which is what was drawn before
+    d.menu("view.effectsInAudioWaveforms");
+    save_shot(&mut d, 30, "remix-source.png");
+}
+
+/// The clip's Channel Volume and Panner are heard, so the wave shows them, each channel's own.
+#[test]
+fn the_clips_channel_volume_and_panner_show_on_the_wave() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut d, item) = Driver::with_stereo(&dir, 4.0, |i| [tone(i, 440.0), 0.0]);
+    let clip = d.place(&item, "A1", 0.0);
+    d.view(0.0, 5.0);
+    d.wait_until("the source's waveform", |d| d.height(clip, 0.2, 0.8) > 0.1);
+    let dry = d.height(clip, 0.2, 0.8);
+    // turned to the silent side, and back
+    d.set(clip, "panner", "balance", 100.0);
+    d.settle();
+    let away = d.height(clip, 0.2, 0.8);
+    assert!(away < 0.1 * dry, "the only sound is panned out: {away} of {dry}");
+    save_shot(&mut d, 30, "panner-right.png");
+    d.set(clip, "panner", "balance", 0.0);
+    d.settle();
+    assert!((d.height(clip, 0.2, 0.8) - dry).abs() < 1e-3, "and back");
+    save_shot(&mut d, 30, "panner-middle.png");
+    for (side, falls) in [("right", false), ("left", true)] {
+        d.set(clip, "channel_volume", side, -60.0);
+        d.settle();
+        let now = d.height(clip, 0.2, 0.8);
+        assert_eq!(now < 0.1 * dry, falls, "Channel Volume {side} at -60 dB: {now} of {dry}");
+    }
+    d.menu("view.effectsInAudioWaveforms");
+    assert!((d.height(clip, 0.2, 0.8) - dry).abs() < 1e-3, "View ▸ Show Effects in Audio Waveforms off");
+}
+
+/// The Balance and ambisonics panner effects move the sound between the channels and out of them: alone on a clip they
+/// show as they do beside other effects.
+#[test]
+fn a_balance_effect_alone_shows_on_the_wave() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut d, item) = Driver::with_stereo(&dir, 4.0, |i| [tone(i, 440.0), 0.0]);
+    let clip = d.place(&item, "A1", 0.0);
+    d.view(0.0, 5.0);
+    d.wait_until("the source's waveform", |d| d.height(clip, 0.2, 0.8) > 0.1);
+    let dry = d.height(clip, 0.2, 0.8);
+    d.apply(clip, "panner_ambisonics", &[("pan", 180.0)]);
+    d.settle();
+    let behind = d.height(clip, 0.2, 0.8);
+    assert!(behind < 0.9 * dry, "behind the listener it is quieter: {behind} of {dry}");
+    d.exec("effects.remove", json!({"clip": clip, "index": d.item(clip).effects.len() - 1}));
+    d.apply(clip, "balance_a", &[("balance", 100.0)]);
+    d.settle();
+    let away = d.height(clip, 0.2, 0.8);
+    assert!(away < 0.1 * dry, "the only sound is balanced out: {away} of {dry}");
+}
+
+/// A clip muted in Essential Sound is silent, and its wave flat.
+#[test]
+fn a_clip_muted_in_essential_sound_is_flat() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut d, item) = Driver::with_sound(&dir, 4.0, |i| tone(i, 440.0));
+    let clip = d.place(&item, "A1", 0.0);
+    d.view(0.0, 5.0);
+    d.wait_until("the source's waveform", |d| d.height(clip, 0.2, 0.8) > 0.2);
+    let dry = d.height(clip, 0.2, 0.8);
+    d.exec("essentialSound.setType", json!({"clips": [clip], "type": "dialogue"}));
+    d.exec("essentialSound.set", json!({"clips": [clip], "key": "mute", "value": true}));
+    let muted = d.height(clip, 0.2, 0.8);
+    save_shot(&mut d, 30, "essential-muted.png");
+    assert!(muted < 0.05 * dry, "nothing is heard: {muted} of {dry}");
+    d.exec("essentialSound.set", json!({"clips": [clip], "key": "mute", "value": false}));
+    assert!((d.height(clip, 0.2, 0.8) - dry).abs() < 1e-3);
+}
+
+/// Boost Quiet Audio Waveforms brings a quiet recording up, and leaves what the effects then do to it visible.
+#[test]
+fn a_level_effect_shows_with_quiet_waveforms_boosted() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut d, item) = Driver::with_sound(&dir, 4.0, |i| tone(i, 440.0));
+    let clip = d.place(&item, "A1", 0.0);
+    d.view(0.0, 5.0);
+    d.menu("view.boostQuietWaveforms");
+    d.apply(clip, "amplify", &[]);
+    d.settle();
+    let before = d.height(clip, 0.2, 0.8);
+    save_shot(&mut d, 30, "boost-amplify-flat.png");
+    d.set(clip, "amplify", "gain", -6.0);
+    d.settle();
+    let after = d.height(clip, 0.2, 0.8);
+    save_shot(&mut d, 30, "boost-amplify-down.png");
+    assert!(after < 0.6 * before, "6 dB down is half as high: {after} of {before}");
+}
+
+/// Two clips of one multi-camera source that switches audio play different cameras, and show them.
+#[test]
+fn clips_of_a_multi_camera_source_show_the_camera_they_play() {
+    use filmcraft_project::TrackId;
+    use filmcraft_project::multicam::{Camera, MulticamAudio, MulticamSel, MulticamSource};
+    let dir = tempfile::tempdir().unwrap();
+    let (mut d, item) = Driver::with_sound(&dir, 4.0, |i| tone(i, 440.0));
+    let loud = d.place(&item, "A1", 0.0);
+    let quiet = d.place(&item, "A2", 0.0);
+    d.exec("timeline.select", json!({"clips": [loud, quiet]}));
+    d.exec("clip.nest", json!({"name": "Cameras"}));
+    let nest = d.app().session.active_sequence().unwrap().audio_tracks.iter().flat_map(|t| &t.items).next().expect("the nest").clone();
+    d.exec("timeline.razor", json!({"clip": nest.id.0, "time": ticks(2.0)}));
+    let cameras = |p: &mut filmcraft_project::Project, _: &mut _| {
+        let source = p.sequence_mut(nest.item).unwrap();
+        // a camera is an angle for its video track; the nest of two sounds has none, so these are only names
+        let tracks: Vec<_> = source.audio_tracks.iter().map(|t| t.id).zip(900..).map(|(audio, video)| (TrackId(video), audio)).collect();
+        for it in source.audio_tracks.get_mut(1).into_iter().flat_map(|t| &mut t.items) {
+            it.gain_db = -18.0;
+        }
+        let camera = |(video, audio)| Camera { name: "camera".into(), video_track: Some(video), audio_tracks: vec![audio], enabled: true, source: None };
+        source.multicam = Some(MulticamSource { cameras: tracks.into_iter().map(camera).collect(), audio: MulticamAudio::SwitchAudio, sync: String::new() });
+        Ok(())
+    };
+    d.app().session.edit("Cameras", cameras).unwrap();
+    let parts: Vec<u64> = {
+        let mut parts: Vec<TrackItem> = d.app().session.active_sequence().unwrap().audio_tracks.iter().flat_map(|t| &t.items).cloned().collect();
+        parts.sort_by_key(|it| it.start);
+        parts.iter().map(|it| it.id.0).collect()
+    };
+    assert_eq!(parts.len(), 2, "the premise");
+    let sequence = d.app().session.state.active_sequence.unwrap();
+    let angles = |p: &mut filmcraft_project::Project, _: &mut _| {
+        for it in p.sequence_mut(sequence).unwrap().audio_tracks.iter_mut().flat_map(|t| &mut t.items) {
+            it.multicam = Some(MulticamSel { enabled: true, angle: u32::from(it.id.0 == parts[1]) });
+        }
+        Ok(())
+    };
+    d.app().session.edit("Angles", angles).unwrap();
+    d.view(0.0, 5.0);
+    let heights = |d: &mut Driver| (d.height(parts[0], 0.2, 0.8), d.height(parts[1], 0.2, 0.8));
+    d.wait_until("both waveforms", |d| parts.iter().all(|p| !d.painted(*p).is_empty()));
+    d.settle();
+    let (first, second) = heights(&mut d);
+    save_shot(&mut d, 30, "multicam-switch-audio.png");
+    assert!(first > 0.3 && second > 0.03 && second < 0.3 * first, "camera 1 is loud, camera 2 quiet: {first} and {second}");
+    // close up, where the samples are drawn
+    d.view(3.0, 0.08);
+    d.wait_until("the quiet camera's samples", |d| d.swing(parts[1]) > 0.03 && d.swing(parts[1]) < 0.3 * first);
+    // with all cameras heard, both show both
+    d.view(0.0, 5.0);
+    let all = |p: &mut filmcraft_project::Project, _: &mut _| {
+        p.sequence_mut(nest.item).unwrap().multicam.as_mut().unwrap().audio = MulticamAudio::AllCameras;
+        Ok(())
+    };
+    d.app().session.edit("All Cameras", all).unwrap();
+    d.wait_until("both cameras in both", |d| {
+        let (first, second) = (d.height(parts[0], 0.2, 0.8), d.height(parts[1], 0.2, 0.8));
+        second > 0.3 && (first - second).abs() < 0.02
+    });
+    // and with an effect on a clip, a change of the source's audio setting makes a new wave
+    d.apply(parts[1], "lowpass", &[("cutoff", 5_000.0)]);
+    d.settle();
+    let both = d.height(parts[1], 0.2, 0.8);
+    let switch = |p: &mut filmcraft_project::Project, _: &mut _| {
+        p.sequence_mut(nest.item).unwrap().multicam.as_mut().unwrap().audio = MulticamAudio::SwitchAudio;
+        Ok(())
+    };
+    d.app().session.edit("Switch Audio", switch).unwrap();
+    d.settle();
+    let one = d.height(parts[1], 0.2, 0.8);
+    assert!(one < 0.5 * both, "camera 2 alone: {one} of {both}");
+}

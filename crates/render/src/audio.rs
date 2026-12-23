@@ -13,7 +13,7 @@ use std::collections::HashMap;
 
 use filmcraft_audio_dsp::channels::{self as chans, Layout, Mixdown};
 use filmcraft_frame::AudioBuffer;
-use filmcraft_project::{AudioChannels, Project, Sequence, Track, TrackId, TrackItem};
+use filmcraft_project::{AudioChannels, EffectInstance, Project, Sequence, Track, TrackId, TrackItem};
 use filmcraft_time::{TICKS_PER_SECOND, Tick, TimeRange};
 
 use crate::audio_fx::{Chain, SAVED_STATES, SavedChains};
@@ -225,6 +225,62 @@ pub fn pan_gains(pan: f32) -> (f32, f32) {
     ((a.cos() * k).min(1.0), (a.sin() * k).min(1.0))
 }
 
+/// Whether Essential Sound ▸ Mute silences the clip, whatever its effects and gains are.
+pub fn muted(item: &TrackItem) -> bool {
+    item.essential.as_ref().is_some_and(|e| e.mute)
+}
+
+/// The clip's Channel Volume, unless it is off or bypassed.
+fn channel_volume(item: &TrackItem) -> Option<&EffectInstance> {
+    item.effect("channel_volume").filter(|e| e.enabled && !e.param("bypass").and_then(|p| p.value.as_bool()).unwrap_or(false))
+}
+
+/// The clip's Panner, unless it is off.
+fn panner(item: &TrackItem) -> Option<&EffectInstance> {
+    item.effect("panner").filter(|e| e.enabled)
+}
+
+/// The gains of Channel Volume `effect` on the left and right channel at media time `at`.
+fn channel_volume_gains(effect: Option<&EffectInstance>, at: Tick) -> (f32, f32) {
+    effect.map(|e| (db_to_gain(e.f64_at("left", at)), db_to_gain(e.f64_at("right", at)))).unwrap_or((1.0, 1.0))
+}
+
+/// The settings of the clip's Channel Volume and of its Panner, each only while it is away from the middle at some time:
+/// the sound's channels are then not as loud as they are after the effects. `None` while both leave them alone.
+pub(crate) fn placing(item: &TrackItem) -> Option<impl PartialEq + serde::Serialize + '_> {
+    let away = |e: &&EffectInstance, ids: &[&str]| ids.iter().any(|id| e.param(id).is_some_and(|p| p.is_animated() || p.value.as_f64() != Some(0.0)));
+    let volume = channel_volume(item).filter(|e| away(e, &["left", "right"])).map(|e| &e.params);
+    let pan = panner(item).filter(|e| away(e, &["balance"])).map(|e| &e.params);
+    (volume.is_some() || pan.is_some()).then_some((volume, pan))
+}
+
+/// Puts the clip's Channel Volume and Panner on `channels`, the channels `carriers` of its sound on a track `w` wide from
+/// timeline sample `from` at rate `sr`, as [`mix_item`] puts them on what it plays.
+pub(crate) fn place(item: &TrackItem, channels: &mut [Vec<f32>], carriers: &[usize], w: usize, from: i64, sr: u32) {
+    let (volume, pan) = (channel_volume(item), panner(item));
+    let frames = channels.first().map_or(0, Vec::len);
+    let mut at = 0;
+    while at < frames {
+        // on the grid of 64 samples the mixer changes its gains on
+        let block = from.saturating_add(at as i64).div_euclid(64);
+        let end = usize::try_from((block + 1) * 64 - from).unwrap_or(frames).min(frames);
+        let mt = item.source_time_at(Tick::from_units(block * 64, i64::from(sr)));
+        let (cl, cr) = channel_volume_gains(volume, mt);
+        let (pl, pr) = pan.map_or((1.0, 1.0), |e| pan_gains((e.f64_at("balance", mt) / 100.0) as f32));
+        for (samples, carrier) in channels.iter_mut().zip(carriers) {
+            let gain = match (w, *carrier) {
+                (2, 0) => cl * pl,
+                (2, _) => cr * pr,
+                (_, chans::L) => cl,
+                (_, chans::R) => cr,
+                _ => 1.0,
+            };
+            samples.iter_mut().take(end).skip(at).for_each(|v| *v *= gain);
+        }
+        at = end.max(at + 1);
+    }
+}
+
 /// `timing` is the clip as stored: keyframed volume and pan are evaluated on its media time, not on
 /// `item`'s, whose `source_in` a transition's handles have shifted.
 fn mix_item(project: &Project, item: &TrackItem, timing: &TrackItem, win: Window, sources: &dyn SourceProvider, out: &mut AudioBuffer, live: &ClipLive) {
@@ -236,7 +292,7 @@ fn mix_item(project: &Project, item: &TrackItem, timing: &TrackItem, win: Window
     if a1 <= a0 {
         return;
     }
-    if item.essential.as_ref().is_some_and(|e| e.mute) {
+    if muted(item) {
         return;
     }
     let w = out.channels.len();
@@ -245,8 +301,8 @@ fn mix_item(project: &Project, item: &TrackItem, timing: &TrackItem, win: Window
     // gains: clip gain × Volume (keyframed, per 64-sample block) × channel volume × panner
     let clip_gain = db_to_gain(item.gain_db);
     let vol = item.effect("volume").filter(|e| e.enabled && !e.param("bypass").and_then(|p| p.value.as_bool()).unwrap_or(false));
-    let chv = item.effect("channel_volume").filter(|e| e.enabled && !e.param("bypass").and_then(|p| p.value.as_bool()).unwrap_or(false));
-    let pan = item.effect("panner").filter(|e| e.enabled);
+    let chv = channel_volume(item);
+    let pan = panner(item);
     let off = (a0 - start) as usize;
     // Gains change on an absolute 64-sample grid, so the output does not depend on how callers cut
     // the timeline into requests.
@@ -260,7 +316,7 @@ fn mix_item(project: &Project, item: &TrackItem, timing: &TrackItem, win: Window
             None if live.vol.is_some() => db_to_gain(level(0.0)),
             None => 1.0,
         };
-        let (cl, cr) = chv.map(|e| (db_to_gain(e.f64_at("left", mt)), db_to_gain(e.f64_at("right", mt)))).unwrap_or((1.0, 1.0));
+        let (cl, cr) = channel_volume_gains(chv, mt);
         let balance = |auto: f64| live.pan.map(|o| o.at(t_tl, auto)).unwrap_or(auto);
         let (pl, pr) = match pan {
             Some(e) => pan_gains((balance(e.f64_at("balance", mt)) / 100.0) as f32),

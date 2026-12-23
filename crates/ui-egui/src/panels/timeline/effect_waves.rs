@@ -5,7 +5,7 @@
 //! new one is ready, and the source's own waveform while there is none. A clip cut or copied from another starts with that
 //! one's wave, which stays its old one however soon the other gets a new wave. A change is waited out for [`SETTLE`] first, so a
 //! value dragged through a hundred steps makes one new wave, not a hundred. Volume is no part of the sound here: the mixer applies
-//! it after the effects, and the painter multiplies it in.
+//! it after the effects, and the painter multiplies it in. Channel Volume and the Panner are part of it.
 //!
 //! Once a clip has its wave, the sound up to [`ROOM`] seconds past each of its edges is read too, behind the waves still
 //! waited for: it is what a trim that makes the clip longer shows before the new wave is made. A change of timing alone
@@ -86,6 +86,10 @@ impl Wave {
     /// How far into the wave's sound (seconds) clip `it` is at timeline time `t`: where the wave has the same moment of the
     /// media, so a wave made before a trim or a new speed still lies on the sound.
     pub(super) fn position(&self, it: &TrackItem, t: Tick) -> f64 {
+        // a remixed clip plays pieces of its media in an order of their own: only the time in the clip says where it is
+        if filmcraft_render::remix::is_remixed(it) {
+            return (t - it.start).seconds();
+        }
         let made = &self.clip;
         if (made.source_in, made.duration, made.reverse) == (it.source_in, it.duration, it.reverse) && made.speed == it.speed {
             return (t - it.start).seconds();
@@ -112,6 +116,9 @@ impl Wave {
         let (from, to) = (it.source_in, it.source_out());
         (made.item, made.audio_stream, made.reverse) == (it.item, it.audio_stream, it.reverse)
             && made.source_channels == it.source_channels
+            && made.multicam == it.multicam
+            // where a piece of a remix lies cannot be told from the media it plays
+            && !filmcraft_render::remix::is_remixed(it)
             && made.source_in <= from
             && to <= made.source_out() + Tick(1)
             && made.effects == it.effects
@@ -341,7 +348,8 @@ impl EffectWaves {
         if let Some(Shown { wave, current: true }) = shown {
             // As for the wave itself: a file that is not open yet is not opened here, on the interface thread.
             let readable = || nested || (app.session.media.is_open(project, it.item) && app.session.source(it.item).is_some());
-            if !wave.has_room() && watch.room_sent != Some(key) && readable() {
+            // a remix has its pieces and nothing past them
+            if !wave.has_room() && watch.room_sent != Some(key) && !filmcraft_render::remix::is_remixed(it) && readable() {
                 watch.room_sent = Some(key);
                 let (project, clip) = (project.clone(), it.clone());
                 let provider = app.session.media.provider(project.clone(), app.session.services.clone()).stop_on_failed_links(Default::default());

@@ -1,9 +1,10 @@
-//! The sound of one clip after its speed, reverse and audio effects, for its waveform.
+//! The sound of one clip after its speed, reverse, audio effects, Channel Volume and Panner, for its waveform.
 //!
-//! It is what the mixer plays of the clip before clip gain, Volume, Channel Volume, Panner, transitions and the track: the
-//! same reads, effects, pre-roll and latency compensation ([`crate::audio`], [`crate::audio_fx`]). The mixer applies
-//! those gains after every effect, wherever Volume stands in the rack, so a painter multiplies them in and a change of
-//! Volume needs no new sound.
+//! It is what the mixer plays of the clip before clip gain, Volume, Essential Sound ▸ Mute, transitions and the track: the
+//! same reads, effects, pre-roll and latency compensation ([`crate::audio`], [`crate::audio_fx`]). Clip gain and Volume
+//! are one gain for every channel, applied after every effect wherever Volume stands in the rack, so a painter multiplies
+//! them in and a change of Volume needs no new sound. Channel Volume and the Panner treat each channel on its own, which
+//! one shape for all channels cannot take back, so they are in the samples.
 //!
 //! A reader keeps the chain of the clip's own effects to itself, so drawing a waveform neither takes nor pushes out the
 //! chain a playing clip goes on with. The clips inside a nested sequence are mixed as the mixer does it, through the
@@ -101,6 +102,9 @@ impl<'a> ClipSound<'a> {
             }
             at += n;
         }
+        if audio::placing(self.item).is_some() {
+            audio::place(self.item, &mut out, &self.carriers, self.width, first.saturating_add(start), self.rate);
+        }
         Some(out)
     }
 }
@@ -117,18 +121,19 @@ fn played(it: &TrackItem) -> impl PartialEq + serde::Serialize + '_ {
     ((it.item, it.audio_stream, &it.source_channels, &it.multicam), part)
 }
 
-/// A key that changes when the sound a [`ClipSound`] of clip `it` reads does: with its effects and their settings, what
-/// it plays of its item and how, and the `rate` and `width` (channels) of the track it is played at. It stays the same
-/// when the clip moves, and with its gain, Volume, Channel Volume and Panner. A change inside the item itself (a file read
-/// again, an edit in a nested sequence) is not in it.
+/// A key that changes when the sound a [`ClipSound`] of clip `it` reads does: with its effects and their settings, its
+/// Channel Volume and Panner, what it plays of its item and how, and the `rate` and `width` (channels) of the track it is
+/// played at. It stays the same when the clip moves, and with its gain and Volume. A change inside the item itself (a
+/// file read again, an edit in a nested sequence) is not in it.
 pub fn sound_key(rate: u32, width: usize, it: &TrackItem) -> u64 {
     let mut h = crate::preview::Fnv128::new();
     h.json(&(rate, width, shaping(it).collect::<Vec<_>>()));
     h.json(&played(it));
+    h.json(&audio::placing(it));
     (h.0 ^ (h.0 >> 64)) as u64
 }
 
 /// Whether [`sound_key`] is the same for two clips at one rate and width, told without writing out their effects.
 pub fn same_sound(a: &TrackItem, b: &TrackItem) -> bool {
-    played(a) == played(b) && shaping(a).eq(shaping(b))
+    played(a) == played(b) && audio::placing(a) == audio::placing(b) && shaping(a).eq(shaping(b))
 }
