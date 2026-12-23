@@ -914,6 +914,34 @@ fn existing_keyframes_are_kept_unless_replace_is_asked() {
     assert!((got - target).abs() <= 0.5, "the clip plays at {got} LUFS, target {target}");
 }
 
+/// Clip Volume of Essential Sound is an offset inside the Volume keyframes. A curve that replaces them carries it,
+/// so switching Clip Volume off leaves the curve where one made without it stands.
+#[test]
+fn replaced_keyframes_keep_the_clip_volume_offset() {
+    let levels = |clip_volume: bool| {
+        let mut s = session(2, "Standard");
+        let c = place(&mut s, "offset", stereo_wav(&two_phrases()), "A1", 0.0);
+        s.execute("essentialSound.setType", json!({"clips": [c.0], "type": "dialogue"})).unwrap();
+        fade_out(&mut s, c, 4.4, 5.4);
+        if clip_volume {
+            s.execute("essentialSound.set", json!({"clips": [c.0], "values": {"volume.on": true, "volume.level_db": 6.0}})).unwrap();
+        }
+        let r = s.execute(CMD, json!({"clips": [c.0], "target": -22.0, "strength": 50.0, "replaceKeyframes": true})).unwrap();
+        assert_eq!(row(&r, c)["curve"], "written", "{}", row(&r, c));
+        if clip_volume {
+            s.execute("essentialSound.set", json!({"clips": [c.0], "key": "volume.on", "value": false})).unwrap();
+        }
+        let keys = item(&s, c).effect("volume").unwrap().param("level").unwrap().keyframes.clone();
+        keys.iter().map(|k| k.value.as_f64().unwrap()).collect::<Vec<_>>()
+    };
+    let (without, with) = (levels(false), levels(true));
+    assert_eq!(with.len(), without.len(), "{with:?} against {without:?}");
+    assert!(
+        with.iter().zip(&without).all(|(a, b)| (a - b).abs() <= 0.1),
+        "after Clip Volume off the curve stands where it does without it: {with:?} against {without:?}"
+    );
+}
+
 #[test]
 fn the_curve_follows_a_trimmed_and_a_slowed_clip() {
     // trimmed: the file starts with 2.5 s that the clip does not show
