@@ -1378,3 +1378,54 @@ fn a_keyframe_past_a_zoomed_edge_stays_out_of_the_scroll_bar() {
     d.frames(3);
     assert!(d.harness.state().ui.keyframe_selection.is_empty(), "the keyframe takes no press in the bar's column");
 }
+
+/// A keyframe that a trim left a frame past either end of the clip still shows beside the lane, takes a click there and
+/// can be dragged back onto the clip's frames.
+#[test]
+fn a_keyframe_a_trim_left_past_the_clip_can_be_clicked_and_dragged_in() {
+    for (edge, frames) in [("out", -2), ("in", 1)] {
+        let (mut d, clip) = Driver::second_clip();
+        d.scale_ramp(&clip, 1.0, false);
+        let (_, last, frame) = d.span(&clip);
+        let on_last = d.item(&clip).moving_source_time_at(last);
+        d.set_last_scale_key(&clip, on_last);
+        let whole = d.scale_marks()[0].1[2];
+        let keyed = d.parameter(&clip, "motion", "scale");
+        d.exec("timeline.trim", json!({"clip": clip.id, "edge": edge, "mode": "regular", "delta": frame.0 * frames}));
+        d.frames(3);
+        assert_eq!(d.parameter(&clip, "motion", "scale"), keyed, "{edge}: the trim moves no keyframe");
+        let (it, (first, last, _)) = (d.item(&clip), d.span(&clip));
+        let out = edge == "out";
+        let index = usize::from(out);
+        let left_at = it.timeline_time_of(keyed.keyframes[index].time);
+        assert_eq!(left_at, if out { it.end() + frame } else { it.start - frame }, "premise: {edge}: a frame past the clip");
+
+        let marks = d.scale_marks();
+        // a keyframe the lane does not show is still listed, with the whole lane as its place
+        assert!(marks.len() == 2 && marks.iter().all(|(_, at)| at[2] <= whole + 0.1), "{edge}: both keyframes show: {marks:?}");
+        d.reveal(&marks[index].0);
+        let (marks, lane) = (d.scale_marks(), d.rect("effectControls.motion.scale.lane"));
+        let mark = marks[index].1;
+        // the mark's side toward the clip is whole, the other can end with the room beside the lane
+        let past = if out { mark[0] + whole / 2.0 - (lane[0] + lane[2]) } else { lane[0] - (mark[0] + mark[2] - whole / 2.0) };
+        assert!(past > 0.5 && past < whole / 2.0, "premise: {edge}: its middle is {past} past the lane, a keyframe is {whole} wide");
+
+        let from = center(mark);
+        d.harness.state_mut().ui.keyframe_selection.clear();
+        d.ok("ui.click", json!({"x": from.x, "y": from.y}));
+        d.frames(3);
+        let picked: Vec<Tick> = d.harness.state().ui.keyframe_selection.iter().map(|key| key.time).collect();
+        assert_eq!(picked, [keyed.keyframes[index].time], "{edge}: the click selects it");
+
+        let to = from + egui::vec2(half_gap(&mut d, &marks[0].0, &marks[1].0) * if out { -1.0 } else { 1.0 }, 0.0);
+        d.press_drag(from, to, egui::Modifiers::NONE);
+        let dragged = d.parameter(&clip, "motion", "scale");
+        d.release(to, egui::Modifiers::NONE);
+        let dropped = d.parameter(&clip, "motion", "scale");
+        assert_eq!(dragged, dropped, "{edge}: the drop leaves what the drag showed");
+        let at = it.timeline_time_of(dropped.keyframes[index].time);
+        assert!(at > first && at < last, "{edge}: dragged in to {at:?}, the clip shows {first:?}..={last:?}");
+        assert_eq!(at, d.harness.state().session.sequence_rate().snap_nearest(at), "{edge}: on a frame");
+        assert_eq!(dropped.keyframes[1 - index], keyed.keyframes[1 - index], "{edge}: the other keyframe stays");
+    }
+}
