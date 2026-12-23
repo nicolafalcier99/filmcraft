@@ -94,7 +94,8 @@ Premiere Pro does not write FCPXML.
 | OMF | the nested sequence's sound, mixed by the engine with what is on the clip (`NestNeeds::Render`), as one clip named after the sequence. Without that essence: a gap, and the report names the sequence | media in the document |
 
 The FCP7 XML and FCPXML exports count, in one report line, the clips that lose the shape of a
-keyframe curve (a slope on a piece that does not hold, or X and Y with keyframes of their own),
+keyframe curve (a slope on a piece that does not hold; with X and Y apart, also an ease without
+slopes on either, or keyframe times or kinds that differ between them),
 in the exported sequence and every sequence nested in it, each clip once. A clip the writer leaves
 out is not counted: in FCP7 XML one shorter than a frame (a nested sequence's clip stays), in
 FCPXML a title, adjustment layer or generator. A curve on a parameter the format writes without

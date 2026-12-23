@@ -58,18 +58,22 @@ pub(crate) fn has_own_curve(param: &film::Param) -> bool {
     param.is_animated() && (param.is_separated() || param.keyframes.iter().any(|k| k.in_slope.is_some() || k.out_slope.is_some() || k.split))
 }
 
-/// Whether the shared keyframes draw this parameter differently: a slope shapes a piece that does not hold, or X and
-/// Y have keyframes of their own. Narrower than [`has_own_curve`], which keeps every slope for OTIO.
+/// Whether the shared keyframes draw this parameter differently: a slope shapes a piece that does not hold, or, of a
+/// point with X and Y apart, either one is eased (with or without slopes) or they differ in keyframe times or kinds.
+/// Narrower than [`has_own_curve`], which keeps every slope for OTIO.
 pub(crate) fn loses_shape(param: &film::Param) -> bool {
-    let shaped = |p: &film::Param| {
-        p.keyframes.windows(2).any(|k| matches!(k, [a, b] if a.interp != film::Interpolation::Hold && (a.out_slope.is_some() || b.in_slope.is_some())))
-    };
     if !param.is_separated() {
-        return shaped(param);
+        return param
+            .keyframes
+            .windows(2)
+            .any(|k| matches!(k, [a, b] if a.interp != film::Interpolation::Hold && (a.out_slope.is_some() || b.in_slope.is_some())));
     }
     let (Some(x), Some(y)) = (param.axis(film::Axis::X), param.axis(film::Axis::Y)) else { return false };
+    // apart, an eased side has a limb even without a slope, and linking X and Y does not keep it
+    let eased =
+        |p: &film::Param| (0..p.keyframes.len()).any(|i| [film::HandleSide::In, film::HandleSide::Out].into_iter().any(|side| p.limb(i, side).is_some()));
     let timing = |p: &film::Param| p.keyframes.iter().map(|k| (k.time, k.interp)).collect::<Vec<_>>();
-    shaped(&x) || shaped(&y) || timing(&x) != timing(&y)
+    eased(&x) || eased(&y) || timing(&x) != timing(&y)
 }
 
 /// `param` with one set of keyframes, as the shared model holds it.
