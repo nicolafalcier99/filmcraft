@@ -1205,7 +1205,7 @@ fn settings(key: &str) -> Option<Explain> {
             Explain::new(tl!("Turns straight quote marks into curly ones when a new title is made. Text you type later does not change."))
         }
         "settings.graphics.defaultFont" => Explain::new(tl!("Chooses the font new titles start with. Titles you already have do not change.")),
-        "settings.labelPresets.save" => Explain::new(tl!("Saves the current label names and colors as a new preset file right away.")),
+        "settings.labelPresets.save" => Explain::new(tl!("Asks for a name, then saves the current label names and colors as a new preset.")),
         "settings.labelPresets.ok" => {
             Explain::new(tl!("Saves the label names and colors as a new preset file right away. A name that another preset has is not accepted."))
         }
