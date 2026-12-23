@@ -470,7 +470,7 @@ Premiere's auto-save can lose up to one interval of work. FilmCraft also keeps a
   project remains open and unsaved; use Save or Save As to keep it.
 - If removing the old recovery folder fails after the replacement is confirmed, the recovered project
   stays open and the candidate stays listed. The old folder may have been partly removed. Save or use
-  Save As before retrying: if the old snapshot remains intact, another recovery can overwrite unsaved edits.
+  Save As before retrying: if the old snapshot remains intact, another recovery opens that snapshot again; unsaved edits are first kept as an auto-save version.
 - A normal quit with nothing unsaved removes the session directory. Quitting with unsaved changes
   (Quit, Cmd+Q or the window's close button) first asks *"Save changes to 'X' before closing?"*
   with **Cancel**, **Don't Save** and **Save** (Save on a never-saved project opens the Save dialog);

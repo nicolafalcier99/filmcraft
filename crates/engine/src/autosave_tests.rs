@@ -281,7 +281,7 @@ fn recovering_keeps_the_unsaved_changes_of_the_project_it_replaces() {
     assert_eq!(*s.project, offered, "the offered work is open");
     let kept = result["snapshot"].as_str().expect("the replaced project was kept");
     let kept = filmcraft_format::decode(&std::fs::read(kept).unwrap()).unwrap();
-    assert_eq!(kept.project.items, work.items, "the replaced project's changes are in the kept copy");
+    assert_eq!(kept.project.root, work.root, "the replaced project's changes are in the kept copy");
     s.shutdown();
     std::fs::remove_dir_all(&d).unwrap();
 }

@@ -7354,7 +7354,7 @@ fn recover(s: &mut Session, id: Option<&str>, discard: bool) -> Result<Value> {
     }
     crate::autosave::discard_candidate(&c).map_err(|e| {
         EngineError::Other(format!(
-            "Recovered project is open and its new recovery copy is confirmed, but the old recovery folder could not be fully removed: {e}. The recovery candidate remains listed; some old files may already be gone. Save the project or use Save As before retrying; if the original recovery copy remains intact, running recovery again can overwrite unsaved edits."
+            "Recovered project is open and its new recovery copy is confirmed, but the old recovery folder could not be fully removed: {e}. The recovery candidate remains listed; some old files may already be gone. Save the project or use Save As before retrying."
         ))
     })?;
     per.candidates.remove(idx);
