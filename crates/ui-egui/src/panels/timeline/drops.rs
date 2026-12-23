@@ -622,7 +622,7 @@ fn dropped_on(app: &FilmcraftApp, effect: &str, clip: ClipId) -> Option<(Vec<Cli
     filmcraft_engine::commands::unlocked_effect_targets(&app.session, &targets).ok()?;
     let selection = &app.session.state.selection;
     let whole = selection.contains(&clip);
-    Some((if whole { selection.iter().copied().collect() } else { vec![clip] }, whole))
+    Some((if whole { selection.to_vec() } else { vec![clip] }, whole))
 }
 
 /// Applies a dropped effect or preset to the clip under the pointer and selects that clip; dropped
