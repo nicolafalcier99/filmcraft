@@ -612,18 +612,21 @@ fn a_gap_shorter_than_a_frame_is_refused_only_when_captions_would_move() {
 #[test]
 fn captions_off_the_frame_grid_lose_exactly_the_closed_stretch() {
     let old = |n: i64| FrameRate::FPS_25.tick_of(n);
-    for delete_the_clip in [true, false] {
+    // the middle clip: 25 frames at 25 fps are 24 new frames, 30 are 28.8, so the closed stretch is floored
+    for (delete_the_clip, middle) in [(true, 25), (false, 25), (true, 30), (false, 30)] {
         let mut fx = Fx::new();
         let v1 = fx.v(0);
         let c1 = fx.add_caption_track("C1", CaptionFormat::Subtitle);
-        let clips = [(0, 30, "a"), (30, 55, "b"), (55, 80, "c")].map(|(from, to, text)| {
+        let ranges = [(0, 30), (30, 30 + middle), (30 + middle, 55 + middle)];
+        let clips = [0, 1, 2].map(|n| {
+            let ((from, to), text) = (ranges[n], ["a", "b", "c"][n]);
             let id = fx.put(v1, from, to - from, 0);
             let mut n = fx.next;
             captions::add_caption(&mut fx.seq, c1, old(from), old(to) - old(from), text, &mut Fx::ctx(&mut n)).unwrap();
             fx.next = n;
             id
         });
-        for (id, (from, to)) in clips.into_iter().zip([(0, 30), (30, 55), (55, 80)]) {
+        for (id, (from, to)) in clips.into_iter().zip(ranges) {
             let item = fx.seq.find_item_mut(id).unwrap().1;
             (item.start, item.duration) = (old(from), old(to) - old(from));
         }
@@ -633,9 +636,11 @@ fn captions_off_the_frame_grid_lose_exactly_the_closed_stretch() {
             delete_items(&mut fx.seq, &[clips[1]]);
             close_gap(&mut fx.seq, v1, old(40)).unwrap();
         }
+        // the later clip moves by the whole new frames of the middle one
+        let moved = old(30 + middle) - R.snap(old(30 + middle) - old(30));
         let got: Vec<_> = fx.seq.caption_track(c1).unwrap().captions.iter().map(|c| (c.start, c.duration, c.text.as_str())).collect();
-        assert_eq!(got, vec![(old(0), old(30), "a"), (old(30), old(25), "c")], "delete the clip: {delete_the_clip}");
-        assert_eq!(fx.seq.find_item(clips[2]).unwrap().1.start, old(30));
+        assert_eq!(got, vec![(old(0), old(30), "a"), (moved, old(25), "c")], "delete the clip: {delete_the_clip}, middle: {middle}");
+        assert_eq!(fx.seq.find_item(clips[2]).unwrap().1.start, moved);
     }
 }
 
