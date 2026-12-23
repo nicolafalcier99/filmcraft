@@ -22,6 +22,8 @@ pub enum Store {
     Yuv420Smooth,
     /// 4:2:0 with sensor noise and block transform compression.
     Camera,
+    /// The camera's planes, its chroma interpolated before the decode.
+    CameraSmooth,
 }
 
 pub struct Scene {
@@ -33,12 +35,15 @@ pub struct Scene {
     pub alpha: Vec<f32>,
     /// Linear colour of the backing, per pixel.
     pub bg: Vec<Rgb>,
+    /// The linear picture as shot where it is not `fg` over `bg` in linear light: blended in the
+    /// encoded picture, or with the screen's light on the subject.
+    pub shot: Option<Vec<Rgb>>,
 }
 
 impl Scene {
     /// The picture as shot, linear.
     pub fn composite(&self) -> Vec<Rgb> {
-        over(&self.fg, &self.alpha, &self.bg)
+        self.shot.clone().unwrap_or_else(|| over(&self.fg, &self.alpha, &self.bg))
     }
 }
 
@@ -61,7 +66,7 @@ pub fn hash(x: u64, y: u64, z: u64) -> f32 {
     (h & 0xFF_FFFF) as f32 / 16_777_216.0
 }
 
-fn value_noise(x: f32, y: f32, cell: f32, seed: u64) -> f32 {
+pub fn value_noise(x: f32, y: f32, cell: f32, seed: u64) -> f32 {
     let (fx, fy) = (x / cell, y / cell);
     let (x0, y0) = (fx.floor(), fy.floor());
     let (tx, ty) = (fx - x0, fy - y0);
@@ -74,14 +79,14 @@ fn value_noise(x: f32, y: f32, cell: f32, seed: u64) -> f32 {
 
 /// Signed distance shapes: negative inside.
 #[derive(Clone, Copy)]
-enum Shape {
+pub enum Shape {
     Ellipse(f32, f32, f32, f32),
     Rect(f32, f32, f32, f32),
     Line(f32, f32, f32, f32, f32),
 }
 
 impl Shape {
-    fn dist(self, x: f32, y: f32) -> f32 {
+    pub fn dist(self, x: f32, y: f32) -> f32 {
         match self {
             Shape::Ellipse(cx, cy, rx, ry) => {
                 let (dx, dy) = ((x - cx) / rx, (y - cy) / ry);
@@ -104,14 +109,14 @@ impl Shape {
 /// A painted layer: shape, encoded colour, width of its soft edge in pixels (0 = hard, only
 /// anti-aliased) and opacity.
 #[derive(Clone, Copy)]
-struct Paint {
-    shape: Shape,
+pub struct Paint {
+    pub shape: Shape,
     color: Rgb,
     soft: f32,
     opacity: f32,
 }
 
-fn paint(shape: Shape, color: Rgb, soft: f32) -> Paint {
+pub fn paint(shape: Shape, color: Rgb, soft: f32) -> Paint {
     Paint { shape, color, soft, opacity: 1.0 }
 }
 
@@ -163,10 +168,10 @@ pub const SKIN: Rgb = [0.80, 0.60, 0.48];
 const DARK: Rgb = [0.10, 0.10, 0.13];
 const LIGHT: Rgb = [0.91, 0.90, 0.87];
 const GREY: Rgb = [0.50, 0.50, 0.50];
-const GREEN: Rgb = [0.18, 0.66, 0.27];
-const BLUE: Rgb = [0.10, 0.27, 0.70];
+pub const GREEN: Rgb = [0.18, 0.66, 0.27];
+pub const BLUE: Rgb = [0.10, 0.27, 0.70];
 
-fn people() -> Vec<Paint> {
+pub fn people() -> Vec<Paint> {
     vec![
         // dark clothes, hard edge
         paint(Shape::Rect(60.0, 190.0, 220.0, 380.0), DARK, 0.0),
@@ -180,12 +185,12 @@ fn people() -> Vec<Paint> {
     ]
 }
 
-fn flat(c: Rgb) -> Vec<Rgb> {
+pub fn flat(c: Rgb) -> Vec<Rgb> {
     vec![lin(c); W * H]
 }
 
 /// A badly lit screen: falls off to one side, darkens at the corners, and carries a soft shadow.
-fn uneven(c: Rgb) -> Vec<Rgb> {
+pub fn uneven(c: Rgb) -> Vec<Rgb> {
     let l = lin(c);
     (0..W * H)
         .map(|i| {
@@ -202,14 +207,14 @@ fn uneven(c: Rgb) -> Vec<Rgb> {
 }
 
 fn scene(name: &'static str, store: Store, fg_alpha: (Vec<Rgb>, Vec<f32>), bg: Vec<Rgb>) -> Scene {
-    Scene { name, store, fg: fg_alpha.0, alpha: fg_alpha.1, bg }
+    Scene { name, store, fg: fg_alpha.0, alpha: fg_alpha.1, bg, shot: None }
 }
 
-fn painted(paints: &[Paint]) -> (Vec<Rgb>, Vec<f32>) {
+pub fn painted(paints: &[Paint]) -> (Vec<Rgb>, Vec<f32>) {
     raster(|x, y| at(paints, x, y))
 }
 
-fn hair() -> (Vec<Rgb>, Vec<f32>) {
+pub fn hair() -> (Vec<Rgb>, Vec<f32>) {
     let mut p = vec![paint(Shape::Ellipse(200.0, 210.0, 70.0, 90.0), SKIN, 0.0), paint(Shape::Ellipse(455.0, 210.0, 70.0, 90.0), SKIN, 0.0)];
     for (head, color) in [(200.0f32, [0.22, 0.14, 0.08]), (455.0f32, [0.80, 0.66, 0.40])] {
         for s in 0..90u64 {
@@ -231,7 +236,7 @@ fn hair() -> (Vec<Rgb>, Vec<f32>) {
 }
 
 /// The people, each smeared by 48 px of sideways travel while the shutter is open.
-fn motion() -> (Vec<Rgb>, Vec<f32>) {
+pub fn motion() -> (Vec<Rgb>, Vec<f32>) {
     let p = people();
     raster(|x, y| {
         let (mut c, mut a) = ([0.0f32; 3], 0.0f32);
@@ -246,7 +251,7 @@ fn motion() -> (Vec<Rgb>, Vec<f32>) {
 }
 
 /// A pane of tinted glass, a drifting smoke and a solid post for reference.
-fn glass() -> (Vec<Rgb>, Vec<f32>) {
+pub fn glass() -> (Vec<Rgb>, Vec<f32>) {
     raster(|x, y| {
         let mut p = vec![
             Paint { shape: Shape::Rect(50.0, 60.0, 130.0, 300.0), color: [0.80, 0.88, 0.95], soft: 0.0, opacity: 0.2 },
@@ -267,7 +272,7 @@ fn glass() -> (Vec<Rgb>, Vec<f32>) {
 }
 
 /// Clothes with green or blue in them.
-fn greens() -> Vec<Paint> {
+pub fn greens() -> Vec<Paint> {
     vec![
         paint(Shape::Ellipse(110.0, 100.0, 45.0, 55.0), SKIN, 0.0),
         // olive, teal, mint, forest green

@@ -64,25 +64,6 @@ fn halve(p: &[f32], w: usize, h: usize) -> Vec<f32> {
         .collect()
 }
 
-/// 4:2:0 chroma back to every pixel, linear between sample centres, as 16-bit codes.
-fn interpolate(p: &[u8], w: usize, h: usize) -> Vec<u16> {
-    let (cw, ch) = (w / 2, h / 2);
-    (0..w * h)
-        .map(|i| {
-            let tap = |v: usize, n: usize| {
-                let q = ((v as f32 + 0.5) / 2.0 - 0.5).max(0.0);
-                (q as usize, (q as usize + 1).min(n - 1), q.fract())
-            };
-            let (x0, x1, tx) = tap(i % w, cw);
-            let (y0, y1, ty) = tap(i / w, ch);
-            let at = |x: usize, y: usize| f32::from(p[y * cw + x]);
-            let top = at(x0, y0) + (at(x1, y0) - at(x0, y0)) * tx;
-            let bot = at(x0, y1) + (at(x1, y1) - at(x0, y1)) * tx;
-            ((top + (bot - top) * ty) * 256.0).round() as u16
-        })
-        .collect()
-}
-
 fn codes(p: &[f32]) -> Vec<u8> {
     p.iter().map(|v| v.round().clamp(0.0, 255.0) as u8).collect()
 }
@@ -112,7 +93,7 @@ pub fn store_sized(linear: &[Rgb], w: usize, h: usize, how: Store) -> VideoFrame
     let mut y: Vec<f32> = ycc.iter().map(|p| 16.0 + 219.0 * p[0]).collect();
     let mut u: Vec<f32> = ycc.iter().map(|p| 128.0 + 224.0 * p[1]).collect();
     let mut v: Vec<f32> = ycc.iter().map(|p| 128.0 + 224.0 * p[2]).collect();
-    let camera = how == Store::Camera;
+    let camera = matches!(how, Store::Camera | Store::CameraSmooth);
     if camera {
         for (plane, (p, sigma)) in [(&mut y, 2.0), (&mut u, 2.5), (&mut v, 2.5)].into_iter().enumerate() {
             for (i, c) in p.iter_mut().enumerate() {
@@ -133,12 +114,12 @@ pub fn store_sized(linear: &[Rgb], w: usize, h: usize, how: Store) -> VideoFrame
         blocks(&mut v, cw, 5.0);
     }
     let (y, u, v) = (codes(&y), codes(&u), codes(&v));
-    if how == Store::Yuv420Smooth {
-        let wide: Vec<u16> = y.iter().map(|&c| u16::from(c) * 256).collect();
-        let planes = [Arc::new(wide), Arc::new(interpolate(&u, w, h)), Arc::new(interpolate(&v, w, h))];
-        return frame(w, h, PixelData::Yuv16 { planes, chroma: Chroma::C444, bits: 16, alpha: None });
+    let shot = frame(w, h, PixelData::Yuv8 { planes: [Arc::new(y), Arc::new(u), Arc::new(v)], chroma, alpha: None });
+    // the smooth decode is the app's own, as it is for the layers it draws for the GPU
+    match how {
+        Store::Yuv420Smooth | Store::CameraSmooth => shot.with_full_chroma().unwrap_or(shot),
+        _ => shot,
     }
-    frame(w, h, PixelData::Yuv8 { planes: [Arc::new(y), Arc::new(u), Arc::new(v)], chroma, alpha: None })
 }
 
 /// The image the app's effects get from this frame.

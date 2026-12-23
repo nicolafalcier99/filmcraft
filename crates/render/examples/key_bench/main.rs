@@ -3,16 +3,23 @@
 //! with, its errors measured, its sliders checked, and pictures written to look at.
 //!
 //!     cargo run --release -p filmcraft-render --example key_bench -- [OUTPUT FOLDER] [SCENE FILTER]
+//!     cargo run --release -p filmcraft-render --example key_bench -- --gate[=STEP]
 //!
-//! It changes nothing and asserts nothing: it prints tables to compare before and after a change.
+//! The first prints tables to compare before and after a change and asserts nothing. `--gate`
+//! prints every scene at its settings, checks the targets of the planned changes (all, or those of
+//! one step: 1, 3, 4, 5 or 6) and ends with a failure when one is missed.
 
+mod extra;
+mod gate;
 mod keys;
 mod measure;
 mod scene;
 mod sheet;
 mod store;
+mod study;
 
 use std::path::PathBuf;
+use std::process::ExitCode;
 use std::time::Instant;
 
 use filmcraft_project::effect::find_effect;
@@ -21,7 +28,7 @@ use filmcraft_render::Image;
 use rayon::prelude::*;
 
 use crate::keys::{changed, fresh, render, search, set};
-use crate::measure::{EDGE, INSIDE, OUTSIDE, REGIONS, Report, Truth, report};
+use crate::measure::{DARK, EDGE, GLASS, INSIDE, OUTSIDE, PHOTO, REGIONS, Report, Truth, WHITE, objects, report, seams};
 use crate::scene::{H, Rgb, Scene, W, enc};
 
 /// The keys an editor might reach for on a scene.
@@ -54,14 +61,40 @@ fn row(scene: &str, key: &str, setting: &str, r: &Report, params: &str) -> Strin
     let m = r.matte.map(|s| format!("{:5.1}/{:5.1}", s.mean, s.worst)).join(" ");
     let c = r.colour.map(|s| format!("{:5.1}/{:5.1}", s.mean, s.worst)).join(" ");
     let p = r.picture.map(|s| format!("{:5.1}/{:5.1}", s.mean, s.worst)).join(" ");
-    let g = r.grey.map(|s| format!("{:5.1}", s.mean)).join(" ");
-    format!("{scene:17} {key:11} {setting:4} | {m} | {c} | {p} | {g} | {params}")
+    let d = r.dark.map(|s| format!("{:5.1}", s.mean)).join(" ");
+    format!("{scene:24} {key:11} {setting:4} | {m} {:5.1} | {c} | {p} | {d} | {params}", r.partial)
 }
 
-struct Case {
+const HEADER: &str = "scene                    key         set  | matte edge   inside      outside     partly | colour edge  inside      | over dark    white       photo       black       | dark by edge in out | settings changed";
+
+/// The row of one output, and under it its solid objects and, for the glass scene, its seams.
+fn lines(c: &Case, key: &str, setting: &str, out: &Image, params: &str) -> Vec<String> {
+    let mut v = vec![row(c.scene.name, key, setting, &report(out, &c.scene, &c.truth), params)];
+    let solid: Vec<String> = objects(out, &c.scene.alpha).iter().map(|(x, y, mean, low)| format!("({x},{y}) {mean:.3}/{low:.2}")).collect();
+    if !solid.is_empty() {
+        v.push(format!("    solid objects, mean/lowest coverage: {}", solid.join(" ")));
+    }
+    if c.scene.name.starts_with("d_glass") || c.scene.name.starts_with("dn") {
+        let all: Vec<String> = GLASS.iter().zip(seams(out, &c.truth)).map(|((part, ..), s)| format!("{part} {s:.1}")).collect();
+        v.push(format!("    seams over dark blue: {}", all.join(" ")));
+    }
+    v
+}
+
+pub struct Case {
     scene: Scene,
     truth: Truth,
     src: Image,
+    /// The colour an eyedropper click on the backing gives.
+    picked: [f32; 3],
+}
+
+fn case(scene: Scene, photo: &[Rgb]) -> Case {
+    let truth = Truth::new(&scene, photo);
+    let src = store::decode(&store::store(&scene.composite(), scene.store));
+    // top right corner: backing in every scene
+    let picked = pick(&src, W - 20, 20, 5);
+    Case { scene, truth, src, picked }
 }
 
 struct Run {
@@ -71,8 +104,7 @@ struct Run {
 }
 
 fn run_case(c: &Case, out: &std::path::Path) -> Vec<String> {
-    // top right corner: backing in every scene
-    let picked = pick(&c.src, W - 20, 20, 5);
+    let picked = c.picked;
     let runs: Vec<Run> = keys_for(c.scene.name)
         .iter()
         .filter_map(|&key| {
@@ -85,28 +117,27 @@ fn run_case(c: &Case, out: &std::path::Path) -> Vec<String> {
     if let Err(e) = std::fs::create_dir_all(&dir) {
         eprintln!("cannot make {}: {e}", dir.display());
     }
-    let source = sheet::picture(&measure::finish(&c.src, &c.truth.backings[0]));
+    let source = sheet::picture(&measure::finish(&c.src, &c.truth.backings[DARK]));
     let answer_matte = sheet::matte(c.scene.alpha.iter().copied());
-    let answer = [sheet::picture(&c.truth.grey), sheet::picture(&c.truth.photo)];
+    let answer = [sheet::picture(&c.truth.dark), sheet::picture(&c.truth.white), sheet::picture(&c.truth.photo)];
     sheet::save(&dir.join("source.png"), &source);
     sheet::save(&dir.join("answer_matte.png"), &answer_matte);
-    sheet::save(&dir.join("answer_grey.png"), &answer[0]);
-    let mut rows = vec![vec![source.clone(), answer_matte.clone(), answer[0].clone(), answer[1].clone()]];
-    let mut lines = Vec::new();
+    sheet::save(&dir.join("answer_dark.png"), &answer[0]);
+    let mut rows = vec![vec![source.clone(), answer_matte.clone(), answer[0].clone(), answer[1].clone(), answer[2].clone()]];
+    let mut out_lines = Vec::new();
     let mut zoom = vec![answer[0].clone()];
     for r in &runs {
         for (setting, e) in [("def", &r.default), ("best", &r.best)] {
             let img = render(&c.src, e);
-            lines.push(row(c.scene.name, r.key, setting, &report(&img, &c.scene, &c.truth), &changed(e)));
+            out_lines.extend(lines(c, r.key, setting, &img, &changed(e)));
             let m = sheet::matte(img.px.as_chunks::<4>().0.iter().map(|p| p[3]));
-            let grey = sheet::picture(&measure::finish(&img, &c.truth.backings[0]));
-            let photo = sheet::picture(&measure::finish(&img, &c.truth.backings[2]));
+            let [dark, white, photo] = [DARK, WHITE, PHOTO].map(|b| sheet::picture(&measure::finish(&img, &c.truth.backings[b])));
             sheet::save(&dir.join(format!("{}_{setting}_matte.png", r.key)), &m);
-            sheet::save(&dir.join(format!("{}_{setting}_result.png", r.key)), &grey);
+            sheet::save(&dir.join(format!("{}_{setting}_result.png", r.key)), &dark);
             if setting == "best" {
-                zoom.push(grey.clone());
+                zoom.push(dark.clone());
             }
-            rows.push(vec![source.clone(), m, grey, photo]);
+            rows.push(vec![source.clone(), m, dark, white, photo]);
         }
     }
     // rows: truth, then each key at its defaults and at its best, in the order of `keys_for`
@@ -116,59 +147,20 @@ fn run_case(c: &Case, out: &std::path::Path) -> Vec<String> {
         let at = sheet::worst_window(&zoom[0], first);
         sheet::crops(&dir.join("zoom_best.png"), at, &zoom);
     }
-    lines
+    out_lines
 }
 
-fn timing(cases: &[Case]) {
-    const FW: usize = 1920;
-    const FH: usize = 1080;
-    let Some(c) = cases.iter().find(|c| c.scene.name.starts_with("he_")).or_else(|| cases.first()) else { return };
-    // the same scene three times as large
-    let big: Vec<Rgb> = {
-        let small = c.scene.composite();
-        (0..FW * FH).map(|i| small[(i / FW / 3) * W + (i % FW) / 3]).collect()
-    };
-    let src = store::decode(&store::store_sized(&big, FW, FH, scene::Store::Yuv420));
-    println!(
-        "\nTIME per 1920x1080 frame, median of 15 (min..max), {} threads; the effect alone, on a copy made outside the clock",
-        rayon::current_num_threads()
-    );
-    for key in ["ultra_key", "color_key", "luma_key", "logo_cutout"] {
-        let Some(mut e) = fresh(key, pick(&src, FW - 60, 60, 5)) else { continue };
-        let variants: &[(&str, &[(&str, f64)])] = if key == "ultra_key" {
-            &[("defaults", &[]), ("choke+soften+contrast", &[("choke", 10.0), ("soften", 10.0), ("contrast", 10.0)])]
-        } else {
-            &[("defaults", &[])]
-        };
-        for (label, params) in variants {
-            if !params.is_empty() {
-                set(&mut e, "setting", ParamValue::Choice(3));
-                for &(id, v) in *params {
-                    set(&mut e, id, ParamValue::Float(v));
-                }
-            }
-            if key == "luma_key" {
-                set(&mut e, "threshold", ParamValue::Float(60.0));
-                set(&mut e, "cutoff", ParamValue::Float(20.0));
-            }
-            let cx_time = |e: &EffectInstance| {
-                // `render` copies the source; take that copy's own time away
-                let t = Instant::now();
-                let copy = src.clone();
-                let copy_ms = t.elapsed().as_secs_f64() * 1000.0;
-                std::hint::black_box(&copy);
-                let t = Instant::now();
-                std::hint::black_box(render(&src, e));
-                (t.elapsed().as_secs_f64() * 1000.0 - copy_ms).max(0.0)
-            };
-            let mut t: Vec<f64> = (0..15).map(|_| cx_time(&e)).collect();
-            t.sort_by(f64::total_cmp);
-            println!("{key:11} {label:22} {:6.1} ms ({:.1}..{:.1})", t[7], t[0], t[14]);
-        }
-    }
+/// The rows of every key that fits the scene, each at the settings the targets are set for.
+fn settled(c: &Case) -> Vec<String> {
+    keys_for(c.scene.name)
+        .iter()
+        .chain(["luma_key"].iter().filter(|_| !keys_for(c.scene.name).contains(&"luma_key")))
+        .filter_map(|&key| gate::gated(key, c).map(|e| (key, e)))
+        .flat_map(|(key, e)| lines(c, key, "gate", &render(&c.src, &e), &changed(&e)))
+        .collect()
 }
 
-/// The largest change, in 8-bit steps over grey, and the share of pixels that changed.
+/// The largest change, in 8-bit steps over dark blue, and the share of pixels that changed.
 fn difference(a: &Image, b: &Image, grey: &[Rgb]) -> (u8, f32) {
     let (a, b) = (sheet::picture(&measure::finish(a, grey)), sheet::picture(&measure::finish(b, grey)));
     let d: Vec<u8> = a.iter().zip(&b).map(|(a, b)| (0..3).map(|k| a[k].abs_diff(b[k])).max().unwrap_or(0)).collect();
@@ -177,7 +169,7 @@ fn difference(a: &Image, b: &Image, grey: &[Rgb]) -> (u8, f32) {
 
 /// Move every slider of every key alone, to both ends of its range, and compare pictures.
 fn sliders(cases: &[Case]) {
-    println!("\nSLIDERS moved alone to each end of the range from a starting point: largest change (8-bit steps over grey) / most pixels changed (%)");
+    println!("\nSLIDERS moved alone to each end of the range from a starting point: largest change (8-bit steps over dark blue) / most pixels changed (%)");
     let probes = ["ha_noisy_edges", "d_glass", "g_greens", "k_flat_colour", "i_white_on_black", "j_logo_yellow"];
     // Luma Key and Color Key also start from a working setting: at their defaults one slider can
     // hide another.
@@ -211,7 +203,7 @@ fn sliders(cases: &[Case]) {
                 for v in &values {
                     let mut e = base.clone();
                     set(&mut e, p.id, v.clone());
-                    let (m, s) = difference(&before, &render(&c.src, &e), &c.truth.backings[0]);
+                    let (m, s) = difference(&before, &render(&c.src, &e), &c.truth.backings[DARK]);
                     (most, share) = (most.max(m), share.max(s));
                 }
             }
@@ -269,31 +261,39 @@ fn picks(cases: &[Case]) {
     }
 }
 
-fn main() {
+fn main() -> ExitCode {
     let start = Instant::now();
-    let mut args = std::env::args().skip(1);
+    let (flags, args): (Vec<String>, Vec<String>) = std::env::args().skip(1).partition(|a| a.starts_with("--"));
+    let gate = flags.iter().find_map(|f| f.strip_prefix("--gate"));
+    let mut args = args.into_iter();
     let out = args.next().map_or_else(|| PathBuf::from("target/key_bench"), PathBuf::from);
     let filter = args.next().unwrap_or_default();
     let photo = scene::photo();
-    let cases: Vec<Case> = scene::scenes()
-        .into_iter()
-        .filter(|s| s.name.contains(&filter))
-        .map(|scene| {
-            let truth = Truth::new(&scene, &photo);
-            let src = store::decode(&store::store(&scene.composite(), scene.store));
-            Case { scene, truth, src }
-        })
-        .collect();
-    timing(&cases);
-    sliders(&cases);
-    picks(&cases);
-    println!("\nRESULTS {W}x{H}. Matte error % (mean/worst 1%), colour error of what stays and picture error in 8-bit steps.");
-    println!(
-        "scene             key         set  | matte edge   inside      outside     | colour edge  inside      | over grey    white       photo       | grey by edge in out | settings changed"
-    );
-    let lines: Vec<Vec<String>> = cases.par_iter().map(|c| run_case(c, &out)).collect();
-    for l in lines.iter().flatten() {
+    let first = scene::scenes();
+    let listed: Vec<&str> = first.iter().map(|s| s.name).collect();
+    let cases: Vec<Case> =
+        extra::all(first).into_iter().filter(|s| s.name.contains(&filter)).collect::<Vec<_>>().into_par_iter().map(|s| case(s, &photo)).collect();
+    if let Some(step) = gate {
+        println!("RESULTS {W}x{H}, each key at the settings of its targets. Matte error % (mean/worst 1%), colour and picture error in 8-bit steps.\n{HEADER}");
+        let all: Vec<Vec<String>> = cases.par_iter().map(settled).collect();
+        for l in all.iter().flatten() {
+            println!("{l}");
+        }
+        let passed = gate::run(&cases, step.strip_prefix('=').and_then(|s| s.parse().ok()));
+        println!("whole run {:.0} s", start.elapsed().as_secs_f32());
+        return if passed { ExitCode::SUCCESS } else { ExitCode::FAILURE };
+    }
+    // the scenes of the first set are searched for their best settings, the rest shown as set
+    let (searched, more): (Vec<Case>, Vec<Case>) = cases.into_iter().partition(|c| listed.contains(&c.scene.name));
+    gate::times(&searched);
+    sliders(&searched);
+    picks(&searched);
+    println!("\nRESULTS {W}x{H}. Matte error % (mean/worst 1%), colour error of what stays and picture error in 8-bit steps.\n{HEADER}");
+    let mut all: Vec<Vec<String>> = searched.par_iter().map(|c| run_case(c, &out)).collect();
+    all.extend(more.par_iter().map(settled).collect::<Vec<_>>());
+    for l in all.iter().flatten() {
         println!("{l}");
     }
     println!("\npictures: {}\nwhole run {:.0} s", out.display(), start.elapsed().as_secs_f32());
+    ExitCode::SUCCESS
 }

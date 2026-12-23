@@ -9,9 +9,14 @@ use filmcraft_time::Tick;
 use crate::measure::{Truth, score};
 
 pub fn render(src: &Image, e: &EffectInstance) -> Image {
+    render_at(src, e, 1.0)
+}
+
+/// The key on a picture that is `px_scale` times the size of its source.
+pub fn render_at(src: &Image, e: &EffectInstance, px_scale: f32) -> Image {
     let cx = FxCtx {
         t: Tick::ZERO,
-        px_scale: 1.0,
+        px_scale,
         mask_scale: 1.0,
         seconds: 0.0,
         timecode: "",
@@ -20,6 +25,8 @@ pub fn render(src: &Image, e: &EffectInstance) -> Image {
         env: None,
         frame_rate: 25.0,
         speed: 1.0,
+        after_key: false,
+        reach: Default::default(),
         working: filmcraft_color::WorkingSpace::Rec709,
     };
     let mut out = src.clone();
@@ -31,6 +38,19 @@ pub fn set(e: &mut EffectInstance, id: &str, v: ParamValue) {
     if let Some(p) = e.param_mut(id) {
         p.value = v;
     }
+}
+
+/// The parameters that give a key its newer look. An instance without them renders as a project
+/// saved before them does.
+pub const NEW_LOOK: [&str; 3] = ["fringe", "ultra_key_screen_model", "logo_keeps_color"];
+
+/// `e` as a project saved before the newer look holds it.
+pub fn before(e: &EffectInstance) -> EffectInstance {
+    let mut e = e.clone();
+    for id in NEW_LOOK {
+        e.params.remove(id);
+    }
+    e
 }
 
 /// A key at its defaults with `picked` as its key colour.

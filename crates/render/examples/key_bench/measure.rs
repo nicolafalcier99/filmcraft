@@ -12,11 +12,21 @@ pub const REGIONS: [&str; 3] = ["edge", "inside", "outside"];
 
 pub struct Truth {
     pub region: Vec<usize>,
-    pub grey: Vec<Rgb>,
+    pub dark: Vec<Rgb>,
     pub white: Vec<Rgb>,
     pub photo: Vec<Rgb>,
-    pub backings: [Vec<Rgb>; 3],
+    pub black: Vec<Rgb>,
+    pub backings: [Vec<Rgb>; 4],
 }
+
+/// Where each backing sits in [`Truth::backings`].
+pub const DARK: usize = 0;
+pub const WHITE: usize = 1;
+pub const PHOTO: usize = 2;
+pub const BLACK: usize = 3;
+
+/// The dark blue a result is judged over: a grey one over grey would hide a hole.
+pub const DARK_BLUE: Rgb = [0.15, 0.17, 0.22];
 
 impl Truth {
     pub fn new(s: &Scene, photo: &[Rgb]) -> Self {
@@ -44,9 +54,10 @@ impl Truth {
                 }
             })
             .collect();
-        let backings = [vec![lin([0.5; 3]); W * H], vec![lin([1.0; 3]); W * H], photo.to_vec()];
-        let [grey, white, photo] = [0, 1, 2].map(|i| over(&s.fg, &s.alpha, &backings[i]));
-        Self { region, grey, white, photo, backings }
+        let flat = |c: Rgb| vec![lin(c); W * H];
+        let backings = [flat(DARK_BLUE), flat([1.0; 3]), photo.to_vec(), flat([0.0; 3])];
+        let [dark, white, photo, black] = [DARK, WHITE, PHOTO, BLACK].map(|i| over(&s.fg, &s.alpha, &backings[i]));
+        Self { region, dark, white, photo, black, backings }
     }
 }
 
@@ -73,10 +84,12 @@ pub struct Report {
     pub matte: [Stat; 3],
     /// Colour of what stays, on the edge and inside.
     pub colour: [Stat; 2],
-    /// Finished picture over grey, white, photo, whole frame.
-    pub picture: [Stat; 3],
-    /// Finished picture over grey, by region.
-    pub grey: [Stat; 3],
+    /// Finished picture over dark blue, white, photo and black, whole frame.
+    pub picture: [Stat; 4],
+    /// Finished picture over dark blue, by region.
+    pub dark: [Stat; 3],
+    /// Matte error on the partly covered pixels alone.
+    pub partial: f32,
 }
 
 /// The straight picture a key's output leaves over a backing.
@@ -84,7 +97,7 @@ pub fn finish(out: &Image, backing: &[Rgb]) -> Vec<Rgb> {
     out.px.as_chunks::<4>().0.iter().zip(backing).map(|(p, b)| std::array::from_fn(|k| p[k] + b[k] * (1.0 - p[3]))).collect()
 }
 
-fn diff(a: Rgb, b: Rgb) -> f32 {
+pub fn diff(a: Rgb, b: Rgb) -> f32 {
     let (a, b) = (enc(a).map(|v| v.min(1.0)), enc(b).map(|v| v.min(1.0)));
     ((a[0] - b[0]).abs() + (a[1] - b[1]).abs() + (a[2] - b[2]).abs()) * 255.0 / 3.0
 }
@@ -97,14 +110,14 @@ fn by_region(t: &Truth, value: impl Fn(usize) -> f32) -> [Stat; 3] {
     v.map(stat)
 }
 
-/// What the search minimises: the picture error over grey and over the photo, the three regions
+/// What the search minimises: the picture error over dark blue and over the photo, the three regions
 /// weighted alike (so a large clean backing does not hide a bad edge).
 pub fn score(out: &Image, t: &Truth) -> f32 {
     let mut sum = [0.0f64; 3];
     let mut n = [0u32; 3];
     for (i, p) in out.px.as_chunks::<4>().0.iter().enumerate() {
         let r = t.region[i];
-        for (backing, truth) in [(&t.backings[0], &t.grey), (&t.backings[2], &t.photo)] {
+        for (backing, truth) in [(&t.backings[DARK], &t.dark), (&t.backings[PHOTO], &t.photo)] {
             let got = std::array::from_fn(|k| p[k] + backing[i][k] * (1.0 - p[3]));
             sum[r] += f64::from(diff(got, truth[i]));
             n[r] += 1;
@@ -123,11 +136,87 @@ pub fn report(out: &Image, s: &Scene, t: &Truth) -> Report {
             colour[t.region[i]].push(diff([p[0] / p[3], p[1] / p[3], p[2] / p[3]], s.fg[i]));
         }
     }
-    let picture = [(0, &t.grey), (1, &t.white), (2, &t.photo)].map(|(b, truth)| {
+    let picture = [(DARK, &t.dark), (WHITE, &t.white), (PHOTO, &t.photo), (BLACK, &t.black)].map(|(b, truth)| {
         let got = finish(out, &t.backings[b]);
         stat(got.iter().zip(truth).map(|(&a, &b)| diff(a, b)).collect())
     });
-    let got = finish(out, &t.backings[0]);
-    let grey = by_region(t, |i| diff(got[i], t.grey[i]));
-    Report { matte, colour: colour.map(stat), picture, grey }
+    let got = finish(out, &t.backings[DARK]);
+    let dark = by_region(t, |i| diff(got[i], t.dark[i]));
+    let part: Vec<f32> = px.iter().zip(&s.alpha).filter(|&(_, &a)| a > 0.02 && a < 0.98).map(|(p, &a)| (p[3] - a).abs() * 100.0).collect();
+    Report { matte, colour: colour.map(stat), picture, dark, partial: stat(part).mean }
+}
+
+/// Picture error over white, dark blue and the photo: on the edge, and on the rest.
+pub fn edge_and_rest(out: &Image, t: &Truth) -> [f32; 2] {
+    let (mut sum, mut n) = ([0.0f64; 2], [0u32; 2]);
+    for (b, truth) in [(WHITE, &t.white), (DARK, &t.dark), (PHOTO, &t.photo)] {
+        for (i, got) in finish(out, &t.backings[b]).into_iter().enumerate() {
+            let r = usize::from(t.region[i] != EDGE);
+            sum[r] += f64::from(diff(got, truth[i]));
+            n[r] += 1;
+        }
+    }
+    [0, 1].map(|r| (sum[r] / f64::from(n[r].max(1))) as f32)
+}
+
+/// Mean and lowest coverage the key leaves on each solid object of the answer (at least 400 pixels
+/// that are fully covered and touch each other), with a pixel of the object to name it by.
+pub fn objects(out: &Image, alpha: &[f32]) -> Vec<(usize, usize, f32, f32)> {
+    let mut seen = vec![false; W * H];
+    let mut found = Vec::new();
+    for start in 0..W * H {
+        if seen[start] || alpha[start] < 0.98 {
+            continue;
+        }
+        seen[start] = true;
+        let mut todo = vec![start];
+        let (mut n, mut sum, mut low, mut xs, mut ys) = (0usize, 0.0f64, 1.0f32, 0usize, 0usize);
+        while let Some(i) = todo.pop() {
+            let a = out.px[i * 4 + 3];
+            (n, sum, low, xs, ys) = (n + 1, sum + f64::from(a), low.min(a), xs + i % W, ys + i / W);
+            let next = [(i % W > 0).then(|| i - 1), (i % W + 1 < W).then_some(i + 1), i.checked_sub(W), (i + W < W * H).then_some(i + W)];
+            for j in next.into_iter().flatten() {
+                if !seen[j] && alpha[j] >= 0.98 {
+                    seen[j] = true;
+                    todo.push(j);
+                }
+            }
+        }
+        if n >= 400 {
+            found.push((xs / n, ys / n, (sum / n as f64) as f32, low));
+        }
+    }
+    found
+}
+
+/// The three panes and the smoke of the glass scene: centre and half size, shrunk clear of their rims.
+pub const GLASS: [(&str, f32, f32, f32, f32); 4] =
+    [("pane20", 90.0, 180.0, 36.0, 116.0), ("pane45", 170.0, 180.0, 36.0, 116.0), ("pane70", 250.0, 180.0, 36.0, 116.0), ("smoke", 430.0, 180.0, 70.0, 100.0)];
+
+/// For each part of [`GLASS`]: the largest step between neighbouring pixels of the result over dark
+/// blue, less the same step in the answer. A seam or a patch shows as a large value.
+pub fn seams(out: &Image, t: &Truth) -> [f32; 4] {
+    let got = finish(out, &t.backings[DARK]);
+    GLASS.map(|(name, cx, cy, rx, ry)| {
+        let inside = |x: usize, y: usize| {
+            let (dx, dy) = ((x as f32 - cx) / rx, (y as f32 - cy) / ry);
+            if name == "smoke" { dx * dx + dy * dy <= 1.0 } else { dx.abs() <= 1.0 && dy.abs() <= 1.0 }
+        };
+        let largest = |p: &[Rgb]| {
+            let mut most = 0.0f32;
+            for y in 0..H - 1 {
+                for x in 0..W - 1 {
+                    let i = y * W + x;
+                    if inside(x, y) && inside(x + 1, y) {
+                        most = most.max(diff(p[i], p[i + 1]));
+                    }
+                    if inside(x, y) && inside(x, y + 1) {
+                        most = most.max(diff(p[i], p[i + W]));
+                    }
+                }
+            }
+            most
+        };
+        largest(&got) - largest(&t.dark)
+    })
 }
