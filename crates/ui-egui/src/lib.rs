@@ -60,6 +60,7 @@ mod dock_ui;
 mod drag;
 pub mod drag_watch;
 pub mod exit_hook;
+pub mod explain;
 pub mod os_file_hover;
 /// Thumbnail textures kept before the least recently used are freed (each is up to 320 px wide).
 const MAX_THUMB_TEXTURES: usize = 512;

@@ -1,0 +1,114 @@
+//! The explanations of the app's buttons, one file per area. A button that rests under the pointer or holds the
+//! keyboard long enough shows its explanation in its tooltip box (`craft::ui::contract::explain`).
+//!
+//! # Writing an explanation
+//! Each area file has one `explain(key)` that matches a button's automation key (or the id of the command it is bound
+//! to) and answers with an [`Explain`]:
+//!
+//! ```ignore
+//! "markers.selectAll" => Explain::new(tl!("Selects every marker in the list.")),
+//! key if like("timeline.track.*.locked", key) => {
+//!     Explain::new(tl!("Locks this track.")).needs(tl!("Open a sequence first."))
+//! }
+//! ```
+//!
+//! - One or two short sentences of simple English, at most [`MAX_CHARS`] characters, the `needs` sentence included.
+//! - Say what a click does and to what. Name a held key that changes it, and say when it cannot be undone.
+//! - `needs` is what a greyed-out button says it takes to use it.
+//! - Always `tl!` with a literal, so the translation catalogs see the text.
+//! - A key built at run time (one per track, per effect parameter, per colour) is matched with [`like`].
+
+mod effects;
+mod monitors;
+mod project;
+mod rest;
+mod timeline;
+
+use craft::ui::contract::explain::{Explained, Explainer};
+
+/// The most characters an explanation takes in English.
+pub const MAX_CHARS: usize = 160;
+
+/// One button's explanation.
+pub(crate) struct Explain {
+    what: &'static str,
+    needs: Option<&'static str>,
+}
+
+impl Explain {
+    /// What a click does.
+    pub(crate) fn new(what: &'static str) -> Self {
+        Explain { what, needs: None }
+    }
+
+    /// What it takes to use the button, said while it is greyed out.
+    pub(crate) fn needs(mut self, needs: &'static str) -> Self {
+        self.needs = Some(needs);
+        self
+    }
+
+    fn text(self, enabled: bool) -> String {
+        match self.needs.filter(|_| !enabled) {
+            Some(needs) => format!("{} {needs}", self.what),
+            None => self.what.to_owned(),
+        }
+    }
+}
+
+/// Whether `key` matches `pattern`, in which each `*` stands for one or more characters.
+pub(crate) fn like(pattern: &str, key: &str) -> bool {
+    let mut parts = pattern.split('*');
+    let Some(mut rest) = parts.next().and_then(|head| key.strip_prefix(head)) else { return false };
+    let mut parts = parts.peekable();
+    if parts.peek().is_none() {
+        return rest.is_empty();
+    }
+    while let Some(part) = parts.next() {
+        // the `*` before `part` takes at least one character
+        let mut chars = rest.chars();
+        if chars.next().is_none() {
+            return false;
+        }
+        rest = chars.as_str();
+        if parts.peek().is_none() {
+            return rest.ends_with(part);
+        }
+        match rest.find(part) {
+            Some(at) => rest = &rest[at + part.len()..],
+            None => return false,
+        }
+    }
+    false
+}
+
+fn find(name: &str) -> Option<Explain> {
+    [timeline::explain, monitors::explain, effects::explain, project::explain, rest::explain].into_iter().find_map(|area| area(name))
+}
+
+/// The explanation, in the interface language, of the button keyed `key` or bound to `command`; `enabled` is whether
+/// it can be used now.
+pub fn text(key: Option<&str>, command: Option<&str>, enabled: bool) -> Option<String> {
+    key.and_then(find).or_else(|| command.and_then(find)).map(|found| found.text(enabled))
+}
+
+/// What the framework looks explanations up with, after `wait` seconds of rest.
+pub(crate) fn explainer(wait: u32) -> Explainer {
+    Explainer::new(f64::from(wait.clamp(1, 10)), |control: &Explained<'_>| text(control.key, control.command, control.enabled))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::like;
+
+    #[test]
+    fn a_star_stands_for_one_or_more_characters() {
+        assert!(like("timeline.track.*.locked", "timeline.track.V1.locked"));
+        assert!(like("effect.*.reset", "effect.3.radius.reset"));
+        assert!(like("colour.*", "colour.#ff0000"));
+        assert!(like("a.*.b.*", "a.1.b.2"));
+        assert!(!like("timeline.track.*.locked", "timeline.track..locked"));
+        assert!(!like("timeline.track.*.locked", "timeline.track.V1.muted"));
+        assert!(!like("markers.add", "markers.addAll"));
+        assert!(!like("colour.*", "colour."));
+    }
+}
