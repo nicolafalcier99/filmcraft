@@ -463,6 +463,7 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
                 .grid(key_grid)
                 .list_width(list)
                 .lane_margins(left, right)
+                .start(Some(start))
                 .divider_key("effectControls.divider")
                 .show(ui, |ui, key, cell| {
                     if video_hint_row.as_ref() == Some(&key) && matches!(cell, Cell::Content) {

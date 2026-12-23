@@ -1429,3 +1429,71 @@ fn a_keyframe_a_trim_left_past_the_clip_can_be_clicked_and_dragged_in() {
         assert_eq!(dropped.keyframes[1 - index], keyed.keyframes[1 - index], "{edge}: the other keyframe stays");
     }
 }
+
+/// Clicks at `at` with no keyframe selected and gives the keyframes the click selects.
+fn picked_at(d: &mut Driver, at: egui::Pos2) -> Vec<filmcraft_ui_egui::state::KeyframeRef> {
+    d.harness.state_mut().ui.keyframe_selection.clear();
+    d.ok("ui.click", json!({"x": at.x, "y": at.y}));
+    d.frames(3);
+    d.harness.state().ui.keyframe_selection.clone()
+}
+
+/// The lanes show the picture's time. A Volume keyframe of its linked sound, a frame before the picture starts, shows
+/// beside the lane's start and takes a click there.
+#[test]
+fn a_keyframe_of_the_sound_before_its_picture_shows_and_takes_a_click() {
+    let (mut d, clip) = Driver::second_clip();
+    let (.., frame) = d.span(&clip);
+    d.exec("timeline.trim", json!({"clip": clip.id, "edge": "in", "mode": "regular", "delta": frame.0, "linked": false}));
+    let picture = d.item(&clip);
+    let sound = {
+        let seq = d.harness.state().session.active_sequence().unwrap();
+        seq.audio_tracks.iter().flat_map(|t| &t.items).find(|i| i.link.is_some() && i.link == picture.link).expect("linked sound").clone()
+    };
+    assert_eq!(sound.start, picture.start - frame, "premise: the sound starts a frame before the picture");
+    for time in [sound.start, picture.start + Tick::from_seconds_f64(1.0)] {
+        d.exec("effects.addKeyframe", json!({"clip": sound.id.0, "effect": "volume", "param": "level", "time": time.0}));
+    }
+    d.frames(3);
+
+    const KEYS: &str = "effectControls.volume.level.keyframe.";
+    const LANE: &str = "effectControls.volume.level.lane";
+    d.reveal(LANE);
+    let (marks, lane) = (parts_in_order(&mut d, KEYS, ""), d.rect(LANE));
+    // a keyframe the lane does not show is still listed, with the whole lane as its place
+    assert!(marks.len() == 2 && marks.iter().all(|(_, at)| at[2] < lane[2] / 2.0), "both keyframes show: {marks:?} in {lane:?}");
+    let whole = marks[1].1[2];
+    let past = lane[0] - (marks[0].1[0] + marks[0].1[2] - whole / 2.0);
+    assert!(past > 0.5 && past < whole / 2.0, "premise: its middle is {past} before the lane, a keyframe is {whole} wide");
+    let picked = picked_at(&mut d, center(marks[0].1));
+    let picked: Vec<_> = picked.iter().map(|key| (key.clip, key.time)).collect();
+    assert_eq!(picked, [(sound.id.0, sound.effect_time_at(sound.start))], "the click selects it");
+}
+
+/// A keyframe that a trim left a frame past either end of the clip shows its point in the open value graph too, and
+/// takes a click there.
+#[test]
+fn a_keyframe_a_trim_left_past_the_clip_shows_in_its_value_graph() {
+    for (edge, frames) in [("out", -2), ("in", 1)] {
+        let (mut d, clip) = Driver::second_clip();
+        d.scale_ramp(&clip, 1.0, false);
+        let (_, last, frame) = d.span(&clip);
+        let on_last = d.item(&clip).moving_source_time_at(last);
+        d.set_last_scale_key(&clip, on_last);
+        d.exec("timeline.trim", json!({"clip": clip.id, "edge": edge, "mode": "regular", "delta": frame.0 * frames}));
+        d.frames(3);
+        let (it, index) = (d.item(&clip), usize::from(edge == "out"));
+        let key = d.parameter(&clip, "motion", "scale").keyframes[index].time;
+        let left_at = it.timeline_time_of(key);
+        assert_eq!(left_at, if index == 1 { it.end() + frame } else { it.start - frame }, "premise: {edge}: a frame past the clip");
+
+        d.reveal("effectControls.motion.scale.graphs");
+        d.click("effectControls.motion.scale.graphs");
+        d.reveal("effectControls.scale.graph");
+        let points = parts_in_order(&mut d, "effectControls.scale.graph.keyframe.", "");
+        let plot = d.rect("effectControls.scale.graph");
+        assert!(points.len() == 2 && points.iter().all(|(_, at)| at[2] < plot[2] / 2.0), "{edge}: both points show: {points:?} in {plot:?}");
+        let picked: Vec<Tick> = picked_at(&mut d, center(points[index].1)).iter().map(|key| key.time).collect();
+        assert_eq!(picked, [key], "{edge}: the click selects it");
+    }
+}
