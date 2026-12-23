@@ -106,6 +106,10 @@ fn collect(d: &mut Driver, screen: &str, seen: &mut BTreeMap<String, Seen>) {
 }
 
 fn exempt(key: &str, name: &str) -> bool {
+    // a single clip on the Timeline; what is inside it, such as `timeline.clip.7.volume`, is still a control
+    if key.strip_prefix("timeline.clip.").is_some_and(|id| id.parse::<u64>().is_ok()) {
+        return true;
+    }
     PLAIN_NAMES.contains(&name) || EXEMPT.iter().any(|(start, end, _)| key.starts_with(start) && key.ends_with(end))
 }
 
