@@ -14,6 +14,8 @@ use std::cell::Cell;
 
 thread_local! {
     static PENDING: Cell<bool> = const { Cell::new(false) };
+    /// A source answered with a stand-in picture since the last [`take_stand_in`].
+    static STAND_IN: Cell<bool> = const { Cell::new(false) };
     /// Bytes the last deferral reported available, when its reader counts them.
     static AVAILABLE: Cell<Option<u64>> = const { Cell::new(None) };
     /// First unavailable chunk the last deferral requested, when its reader reports ranges.
@@ -35,6 +37,18 @@ pub fn is_set() -> bool {
 /// Return and clear the flag.
 pub fn take() -> bool {
     PENDING.with(|p| p.replace(false))
+}
+
+/// Record that a source answered on this thread with a stand-in (the unreadable slate) as if it
+/// were the frame asked for: what is measured on it must not be kept. It is not a deferral:
+/// [`is_set`] and [`take`] do not see it.
+pub fn mark_stand_in() {
+    STAND_IN.with(|s| s.set(true));
+}
+
+/// Return and clear the stand-in mark.
+pub fn take_stand_in() -> bool {
+    STAND_IN.with(|s| s.replace(false))
 }
 
 /// Bytes the last deferral on this thread reported available, when its reader counts them: a

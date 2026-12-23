@@ -210,14 +210,22 @@ pub fn auto_reframe(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
                     let id = (t * fps).round() as i64;
                     let cached = centroid_cache().lock().ok().and_then(|c| c.get(&(key, id)).copied());
                     let c = cached.or_else(|| {
-                        let f = env.source_frame(id as f64 / fps - cx.seconds, (160.0 / env.source_size().0.max(1) as f32).min(1.0))?;
+                        let marked = filmcraft_media::pending::take_stand_in();
+                        let f = env.source_frame(id as f64 / fps - cx.seconds, (160.0 / env.source_size().0.max(1) as f32).min(1.0));
+                        let stand_in = filmcraft_media::pending::take_stand_in();
+                        // a caller's own mark stays for it
+                        if marked || stand_in {
+                            filmcraft_media::pending::mark_stand_in();
+                        }
+                        let f = f?;
                         // a stopped job (and media still loading) leaves a nested sequence's picture empty or half
                         // drawn: its centroid is not the subject's, and the cache would hand it to the export
                         if filmcraft_media::cancel::cancelled() || filmcraft_media::pending::is_set() {
                             return None;
                         }
                         let c = saliency_centroid(&f);
-                        if let Ok(mut m) = centroid_cache().lock() {
+                        // nor is that of a source's slate, which a later read replaces
+                        if !stand_in && let Ok(mut m) = centroid_cache().lock() {
                             if m.len() > 100_000 {
                                 m.clear();
                             }

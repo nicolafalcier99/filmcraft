@@ -2757,3 +2757,85 @@ fn saved_camera_blur_and_edge_feather_without_the_field_keep_their_old_zero() {
         assert!(max_diff(&run(id, &fresh, &img, &cx()), &img) > 1e-3, "{id}: a new instance changes the picture");
     }
 }
+
+/// A position measured on the slate a source answered with is not kept: once the source reads,
+/// Auto Reframe frames as if it had never failed.
+#[test]
+fn auto_reframe_keeps_no_position_measured_on_a_stand_in() {
+    struct StandIn {
+        clip: ClipEnv,
+        slate: ClipEnv,
+        failing: std::sync::atomic::AtomicBool,
+    }
+    impl FxEnv for StandIn {
+        fn frame(&self, dt: f64, upto: &EffectInstance) -> Option<Image> {
+            self.clip.frame(dt, upto)
+        }
+        fn source_frame(&self, dt: f64, scale: f32) -> Option<Image> {
+            if self.failing.load(std::sync::atomic::Ordering::Relaxed) {
+                filmcraft_media::pending::mark_stand_in();
+                return self.slate.source_frame(dt, scale);
+            }
+            self.clip.source_frame(dt, scale)
+        }
+        fn track(&self, index: usize) -> Option<Image> {
+            self.clip.track(index)
+        }
+        fn layer_to_output(&self) -> Affine {
+            self.clip.layer_to_output()
+        }
+        fn clip_seconds(&self) -> f64 {
+            self.clip.clip_seconds()
+        }
+        fn clip_offset(&self) -> f64 {
+            self.clip.clip_offset()
+        }
+        fn frame_rate(&self) -> f64 {
+            self.clip.frame_rate()
+        }
+        fn media_timecode(&self) -> String {
+            self.clip.media_timecode()
+        }
+        fn file_name(&self) -> String {
+            self.clip.file_name()
+        }
+        fn sequence_name(&self) -> String {
+            self.clip.sequence_name()
+        }
+        fn sequence_size(&self) -> (u32, u32) {
+            self.clip.sequence_size()
+        }
+        fn source_size(&self) -> (u32, u32) {
+            self.clip.source_size()
+        }
+        fn clip_key(&self) -> u64 {
+            self.clip.clip_key()
+        }
+    }
+    fn right(x: f64, y: f64, _t: f64) -> [f32; 3] {
+        if (x - 130.0).hypot(y - 45.0) < 8.0 { [0.8; 3] } else { [0.2; 3] }
+    }
+    fn left(x: f64, y: f64, _t: f64) -> [f32; 3] {
+        if (x - 30.0).hypot(y - 45.0) < 8.0 { [0.8; 3] } else { [0.2; 3] }
+    }
+    let env = |key, failing| {
+        let of = |pic| ClipEnv { w: 160, h: 90, fps: 24.0, secs: 1.0, now: 0.5, key, seq: (160, 90), pic };
+        StandIn { clip: of(right), slate: of(left), failing: std::sync::atomic::AtomicBool::new(failing) }
+    };
+    let mut e = inst("auto_reframe");
+    set(&mut e, "aspect", ParamValue::Choice(2));
+    let framed = |env: &StandIn| {
+        let mut img = env.clip.render(0.5, 1.0);
+        crate::effects::apply(&mut img, &e, &FxCtx { seconds: 0.5, env: Some(env), ..cx() });
+        img
+    };
+    let _ = filmcraft_media::pending::take_stand_in();
+    let failed_once = env(0x57A1D, true);
+    let slated = framed(&failed_once);
+    assert!(filmcraft_media::pending::take_stand_in(), "a caller's mark is left for it");
+    failed_once.failing.store(false, std::sync::atomic::Ordering::Relaxed);
+    let read = framed(&failed_once);
+    let never_failed = framed(&env(0x57A1E, false));
+    assert!(max_diff(&slated, &never_failed) > 0.1, "the premise: the stand-in frames elsewhere");
+    assert!(max_diff(&read, &never_failed) < 1e-6);
+}
