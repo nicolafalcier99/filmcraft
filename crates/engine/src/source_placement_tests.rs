@@ -621,3 +621,55 @@ fn a_back_timed_edit_with_sound_between_frames_does_not_pass_the_out() {
         }
     }
 }
+
+/// A source longer than the room before a lone Out is held at the sequence start and runs past the Out as a whole:
+/// the sound is not cut to the Out while the picture goes on.
+#[test]
+fn a_back_timed_edit_held_at_the_sequence_start_keeps_its_sound() {
+    for command in ["source.insert", "source.overwrite"] {
+        for (out, split) in [(9, false), (46, false), (20, true), (46, true)] {
+            let mut s = Session::default();
+            s.execute("file.newSequence", json!({"name": "Test"})).unwrap();
+            let bars = s.execute("file.newBarsAndTone", json!({"seconds": 20.0})).unwrap()["item"].as_u64().unwrap();
+            s.execute("source.open", json!({"item": bars})).unwrap();
+            let r = s.sequence_rate();
+            s.execute("project.setMarks", json!({"item": bars, "in": r.tick_of(48).0, "out": r.tick_of(95).0})).unwrap();
+            if split {
+                s.execute("markers.markSplitAudioIn", json!({"target": "source", "time": r.tick_of(46).0})).unwrap();
+            }
+            s.execute("markers.markOut", json!({"frame": out, "target": "program"})).unwrap();
+            s.execute(command, json!({})).unwrap();
+            let q = s.active_sequence().unwrap();
+            let (v, a) = (&q.video_tracks[0].items[0], &q.audio_tracks[0].items[0]);
+            assert_eq!(a.end(), v.end(), "{command}, Out {out}, split {split}: the sound covers the picture");
+            assert!(a.duration >= v.duration, "{command}, Out {out}, split {split}");
+        }
+    }
+}
+
+/// A source at another rate than the sequence has a picture that is no whole number of its frames: with the sound In
+/// split off, the picture still ends with the Out frame.
+#[test]
+fn a_back_timed_split_edit_of_another_rate_ends_its_picture_on_the_out() {
+    for command in ["source.insert", "source.overwrite"] {
+        for audio_in in [119, 122] {
+            let mut s = Session::default();
+            s.execute("file.newSequence", json!({"name": "Test", "fps": 24.0})).unwrap();
+            let item = s.execute("file.newOfflineFile", json!({"name": "Fast", "seconds": 10, "fps": 60, "video": true, "audio": true})).unwrap()["item"]
+                .as_u64()
+                .unwrap();
+            s.execute("source.open", json!({"item": item})).unwrap();
+            let rate = s.project.item_rate(ItemId(item));
+            s.execute("project.setMarks", json!({"item": item, "in": rate.tick_of(120).0, "out": rate.tick_of(240).0})).unwrap();
+            s.execute("markers.markSplitAudioIn", json!({"target": "source", "time": rate.tick_of(audio_in).0})).unwrap();
+            s.execute("markers.markOut", json!({"frame": 300, "target": "program"})).unwrap();
+            let q = s.active_sequence().unwrap();
+            let end = marked_end(q.mark_out, q.settings.frame_rate).unwrap();
+            s.execute(command, json!({})).unwrap();
+            let q = s.active_sequence().unwrap();
+            let (v, a) = (&q.video_tracks[0].items[0], &q.audio_tracks[0].items[0]);
+            assert_eq!(v.end(), end, "{command}, Audio In {audio_in}");
+            assert!(a.end() <= end && end - a.end() < s.sequence_rate().frame_duration(), "{command}, Audio In {audio_in}: {:?}", a.end());
+        }
+    }
+}

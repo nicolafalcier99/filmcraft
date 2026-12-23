@@ -2511,27 +2511,34 @@ fn edit_at_source(s: &mut Session, insert: bool) -> Result<Value> {
     // A picture starts on a frame, also when the split Ins stand between frames of the sequence (sound marked in
     // Audio Time Units). The sound keeps its offset from the picture, and neither starts before the sequence, nor,
     // with split Ins, before where the edit goes: an Insert would cut there, inside the frame before. A back-timed
-    // edit is placed from its end: only the sequence start holds it, and its sound, cut by a frame where need be, does
-    // not pass the Out.
+    // edit is placed from its end: only the sequence start holds it.
     if placed[0].is_some() {
         let rate = s.sequence_rate();
+        let fd = rate.frame_duration();
+        let length = |d: Tick| rate.snap_nearest(d).max(fd);
         let offset = ar.start - vr.start;
         vat = rate.snap_nearest(vat);
         let back_timed = mark_in.is_none() && mark_out.is_some();
+        let out_end = marked_end(mark_out, rate).filter(|_| back_timed && !as_clips);
+        // a picture that ends no earlier than the sound is counted back from the Out itself: counted back from the
+        // sound's rounded length, it can fall a frame short
+        if let Some(end) = out_end
+            && vr.end() >= ar.end()
+        {
+            vat = (end - length(vr.duration)).max(Tick::ZERO);
+        }
         let floor = if back_timed || offset == Tick::ZERO { Tick::ZERO } else { at };
         if placed[1].is_some() && !as_clips && vat + offset < floor {
             // the first frame that leaves room for the sound before the picture
             vat = rate.tick_of(rate.frame_at(floor - offset - Tick(1)).saturating_add(1));
         }
         aat = vat + offset;
-        // back-timed, a sound whose length rounds past the end of the Out frame is rounded down: moving the edit
-        // would take the picture off the Out
-        if back_timed
-            && !as_clips
-            && let Some(end) = marked_end(mark_out, rate)
-        {
-            let fd = rate.frame_duration();
-            if aat + rate.snap_nearest(ar.duration).max(fd) > end {
+        // A sound that passes the Out by part of a frame is rounded down: moving the edit would take the picture off
+        // the Out. An edit too long for the room before the Out is held at the sequence start and runs past it as a
+        // whole, so its sound stays as long as it is.
+        if let Some(end) = out_end {
+            let over = aat + length(ar.duration) - end;
+            if over > Tick::ZERO && over < fd && vat + length(vr.duration) <= end {
                 ar.duration = ar.duration.min(rate.tick_of(rate.frame_at(end - aat)).max(fd));
             }
         }
