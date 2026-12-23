@@ -421,6 +421,10 @@ pub struct ExportSettings {
     /// Generated names must claim each file at creation, including numbered stills and MXF audio.
     #[serde(skip)]
     pub exclusive_output: bool,
+    /// The frames are shown between those a GPU compositor draws (render previews in the Program monitor): read
+    /// video as it does ([`filmcraft_render::plan::render_whole_frame`]), also without a GPU renderer.
+    #[serde(skip)]
+    pub beside_planned_frames: bool,
 }
 
 /// Colour description of the encoded stream (ITU-T H.273 code points).
@@ -528,6 +532,7 @@ impl Default for ExportSettings {
             sink: None,
             output_file: None,
             exclusive_output: false,
+            beside_planned_frames: false,
         }
     }
 }

@@ -354,10 +354,13 @@ file ──► codecs (MP4/MOV, MKV, audio)        demux + decode, GOP-aware see
   a key shows through another has the same colours whichever of the two draws it. A frame the CPU
   renders whole between planned ones, such as one under a wipe, reads it the same way
   (`plan::render_whole_frame`), in the Program monitor and in an export that has a GPU renderer, so
-  a clip does not change where the wipe starts or ends. The nearest chroma sample is still taken
-  where no frame is planned (an HDR or wide-gamut sequence, a monitor or an export without a GPU
-  renderer, the scopes and everything else that calls `render_sequence` itself), and for a track
-  read as a matte or a map. The common standard effects run on the GPU too
+  a clip does not change where the wipe starts or ends. Render previews are rendered on the CPU the
+  same way (`ExportSettings::beside_planned_frames`), so a clip does not change at the ends of a
+  rendered part either. The nearest chroma sample is still taken where no frame is planned (an HDR
+  or wide-gamut sequence and its previews, a monitor or an export without a GPU renderer, the scopes
+  and everything else that calls `render_sequence` itself), and for a track read as a matte or a
+  map. In a monitor without a GPU renderer a rendered part can therefore differ a little at colour
+  edges from the live frames beside it. The common standard effects run on the GPU too
   (`render::gpufx`, `gpu::fx`): Brightness & Contrast, ProcAmp, Tint, Black & White, Color
   Balance, Leave Color, Change to Color, Color Pass, Color Replace, Channel Mix, ASC CDL, Gamma
   Correction, Levels, Extract, Invert, Posterize, Alpha Adjust, Gaussian Blur and Directional Blur

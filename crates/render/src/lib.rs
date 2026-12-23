@@ -96,8 +96,8 @@ pub struct RenderOptions {
     /// Read the subsampled chroma of video clips as the GPU compositor's shader does, bilinearly
     /// ([`VideoFrame::with_full_chroma`]), instead of taking the nearest sample. For what the CPU
     /// draws among pictures the shader reads: a layer of a GPU plan ([`plan`]) and a whole frame
-    /// between planned ones ([`plan::render_whole_frame`]), nested sequences included. A track read
-    /// as a matte or a map takes the nearest sample in either.
+    /// between planned ones, those of render previews too ([`plan::render_whole_frame`]), nested
+    /// sequences included. A track read as a matte or a map takes the nearest sample in either.
     pub smooth_chroma: bool,
 }
 

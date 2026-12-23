@@ -59,10 +59,9 @@ const SHUTTER_VERSION: u32 = 7;
 /// 2: Ultra Key suppresses spill at its soft edge only, and the keys keep values above white.
 const KEYER_VERSION: u32 = 2;
 
-/// Bump when the pictures of video that the CPU decodes for the GPU compositor, or in a frame it
-/// renders whole between those the compositor draws, change. It goes only into the hash of a segment
-/// that may show such video ([`cpu_may_decode`], [`cpu_may_render_whole`]). 2: its chroma is filtered as
-/// the GPU's shader does ([`crate::RenderOptions::smooth_chroma`]).
+/// Bump when previews read the video of files in another way. It goes only into the hash of a segment that shows some
+/// ([`shows_file`]), and not in an HDR / wide-gamut sequence, whose previews read it as before. 2: subsampled chroma is
+/// filtered as the GPU compositor's shader does ([`crate::plan::render_whole_frame`]), an untouched clip's too.
 const CPU_VIDEO_VERSION: u32 = 2;
 
 /// Multiple of the frame duration a frame may take before a segment is marked red. Playback
@@ -225,8 +224,8 @@ pub fn video_segments(project: &Project, seq_id: ItemId) -> Vec<Segment> {
         if absolute {
             h.json(&("absolute", fa));
         }
-        if cpu_may_render_whole(project, seq, &layers) && layers.iter().flat_map(Layer::items).any(|it| is_file(project, it)) {
-            h.json(&("cpu frame", CPU_VIDEO_VERSION));
+        if seq.settings.color.is_plain() && layers.iter().flat_map(Layer::items).any(|it| shows_file(project, it.item, 0)) {
+            h.json(&("cpu video", CPU_VIDEO_VERSION));
         }
         let cost_ms = estimate_cost(project, seq, &layers, fa..fb, &loads);
         let budget = rate.frame_duration().seconds() * 1000.0 * REALTIME_BUDGET;
@@ -398,42 +397,16 @@ fn hash_item(h: &mut Fnv128, project: &Project, it: &TrackItem, origin: Tick, ki
     if kind == TrackKind::Video && it.effects.iter().any(crate::is_keyer) {
         h.json(&("keyer", KEYER_VERSION));
     }
-    // the CPU draws every clip of a nested sequence when something is done to the nest: all of them count
-    if kind == TrackKind::Video && (depth > 0 && is_file(project, it) || cpu_may_decode(project, it)) {
-        h.json(&("cpu video", CPU_VIDEO_VERSION));
-    }
     hash_source(h, project, it.item, kind, depth);
 }
 
-/// Whether `it` shows a media file, whose chroma can be subsampled.
-fn is_file(project: &Project, it: &TrackItem) -> bool {
-    project.resolve_media(it.item).is_some_and(|(_, media, _)| matches!(media.media, filmcraft_project::MediaRef::File { .. }))
-}
-
-/// Whether the CPU may render the frames that show `layers` whole ([`crate::plan::render_whole_frame`]): under a
-/// transition the compositor does not draw, or with an adjustment layer. Which of those the GPU runs after all depends
-/// on the device and on the effects' values, so every one counts. An HDR / wide-gamut sequence has no other frames.
-fn cpu_may_render_whole(project: &Project, seq: &Sequence, layers: &[Layer]) -> bool {
-    let on_gpu = |id: &str| crate::plan::simple_transition(id) || crate::plan::gpu_transition(id);
-    seq.settings.color.is_plain()
-        && layers.iter().any(|l| matches!(l, Layer::Transition(_, x, ..) if !on_gpu(&x.effect.effect)) || l.items().any(|it| crate::is_adjustment(project, it)))
-}
-
-/// Whether the GPU compositor may get the picture of `it`, a clip of the sequence itself, from the CPU ([`crate::plan`])
-/// and it is a file's: with a standard effect or an opacity mask, between two source frames, under Motion's shutter, or
-/// of log footage. Some of these the GPU draws after all, depending on the effect's values: those count too.
-fn cpu_may_decode(project: &Project, it: &TrackItem) -> bool {
-    let Some((_, media, _)) = project.resolve_media(it.item) else { return false };
-    let log = || {
-        let space = media.interpret.color_space.or_else(|| media.info.video.as_ref().map(|v| filmcraft_color::ColorSpace::from_info(&v.color)));
-        space.is_some_and(filmcraft_color::ColorSpace::is_log)
-    };
-    matches!(media.media, filmcraft_project::MediaRef::File { .. })
-        && (crate::standard_effects(it).any(|e| e.enabled)
-            || it.has_opacity_masks()
-            || it.time_interpolation != filmcraft_project::TimeInterpolation::FrameSampling
-            || crate::motion_blur::blurs(it)
-            || log())
+/// Whether `id` shows a media file, whose chroma can be subsampled: itself, or in any track of a nested sequence.
+fn shows_file(project: &Project, id: ItemId, depth: u32) -> bool {
+    if let Some(nested) = project.sequence(id) {
+        // as deep as `hash_source` follows them
+        return depth <= 8 && nested.video_tracks.iter().flat_map(|t| &t.items).any(|it| shows_file(project, it.item, depth + 1));
+    }
+    project.resolve_media(id).is_some_and(|(_, media, _)| matches!(media.media, filmcraft_project::MediaRef::File { .. }))
 }
 
 fn hash_source(h: &mut Fnv128, project: &Project, id: ItemId, kind: TrackKind, depth: u32) {

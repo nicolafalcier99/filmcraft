@@ -257,7 +257,7 @@ fn cpu_frame(img: crate::Image) -> Arc<VideoFrame> {
     Arc::new(VideoFrame::rgba_f32(img.w as u32, img.h as u32, img.px))
 }
 
-pub(crate) fn simple_transition(id: &str) -> bool {
+fn simple_transition(id: &str) -> bool {
     matches!(id, "cross_dissolve" | "dip_to_black" | "dip_to_white")
 }
 
@@ -320,8 +320,8 @@ pub fn plan_frame(project: &Project, seq_id: ItemId, t: Tick, opts: RenderOption
 }
 
 /// The frame at `t` rendered whole on the CPU, for a sequence whose other frames a GPU compositor
-/// draws: it reads the video as they do ([`RenderOptions::smooth_chroma`]), so that a clip keeps its
-/// colours from one to the next. An HDR / wide-gamut sequence has no planned frames
+/// draws, those of a render preview too: it reads the video as they do
+/// ([`RenderOptions::smooth_chroma`]), so that a clip keeps its colours from one to the next. An HDR / wide-gamut sequence has no planned frames
 /// ([`is_cpu_frame`]) and is rendered as `opts` says.
 pub fn render_whole_frame(project: &Project, seq_id: ItemId, t: Tick, opts: RenderOptions, sources: &dyn SourceProvider) -> crate::Image {
     let planned = project.sequence(seq_id).is_some_and(|seq| seq.settings.color.is_plain());
