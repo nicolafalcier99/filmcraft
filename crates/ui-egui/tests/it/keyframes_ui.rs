@@ -1096,6 +1096,15 @@ fn the_effect_controls_ruler_keeps_the_playhead_on_the_clip() {
 
     d.drag_zoom_handle(1.0, 0.4);
     let from = center(d.rect("effectControls.ruler"));
+    // held at the lanes' end, short of the room beside them, the ruler scrolls the lanes
+    let lane = d.rect("effectControls.motion.scale.lane");
+    let edge = egui::pos2((lane[0] + lane[2]) as f32 - 2.0, from.y);
+    let (_, before) = d.zoomed();
+    d.press_drag(from, edge, egui::Modifiers::NONE);
+    d.frames(20);
+    let (_, after) = d.zoomed();
+    d.release(edge, egui::Modifiers::NONE);
+    assert!(after > before + 0.01, "the lanes end at {before} of the clip, then at {after}");
     let far = from + egui::vec2(900.0, 0.0);
     d.press_drag(from, far, egui::Modifiers::NONE);
     d.frames(90);

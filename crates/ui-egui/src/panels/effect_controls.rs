@@ -398,7 +398,7 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
             let rtl = ui.layout().prefer_right_to_left();
             // at the left and at the right: the bar stands at the end of the rows
             let (left, right) = if rtl { (half_key + bar, half_key) } else { (half_key, half_key + bar) };
-            let before = list + if rtl { right } else { left };
+            let (before, after) = if rtl { (list + right, left) } else { (list + left, right) };
             let area = zoom::KeyframeArea::new(*clip, range, ui.available_width() - list - left - right);
             let shown = area.view(app);
             let mut view = shown;
@@ -409,6 +409,7 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
                 .strip()
                 .follow(FollowMode::None, false, lane_playhead)
                 .header_extent(before)
+                .trailing_extent(after)
                 .overlay(&overlay);
             let mut lanes_rect = Rect::NOTHING;
             strip.show(ui, |ui, _| {
