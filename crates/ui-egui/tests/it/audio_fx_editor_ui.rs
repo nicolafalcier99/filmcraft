@@ -358,3 +358,42 @@ fn escape_during_an_insert_drag_in_a_touch_pass_records_nothing() {
     let keys = session.active_sequence().unwrap().audio_tracks[0].lane_keyframes("fx.0.cutoff");
     assert!(keys.is_empty(), "the cancelled drag wrote no automation: {keys:?}");
 }
+
+/// Of two equalizers, the one whose editor is open moves below the other: the window goes on showing and changing it,
+/// also after Undo puts it back.
+#[test]
+fn an_open_editor_stays_with_its_equalizer_when_that_moves() {
+    let mut d = Driver::demo();
+    let clip = d.audio_clip_with("parametric_eq");
+    d.click("effectControls.effect.parametric_eq.edit");
+    d.frames(3);
+    d.exec("effects.apply", json!({"clips": [clip], "effect": "parametric_eq"}));
+    d.frames(2);
+    let effects = |d: &mut Driver| d.app().session.active_sequence().unwrap().find_item(filmcraft_project::ClipId(clip)).unwrap().1.effects.clone();
+    let places: Vec<usize> = effects(&mut d).iter().enumerate().filter(|(_, e)| e.effect == "parametric_eq").map(|(i, _)| i).collect();
+    let (first, second) = (places[0], places[1]);
+    for (effect, gain) in [(first, -3.0), (second, 5.0)] {
+        d.exec("effects.setParam", json!({"clip": clip, "effect": effect, "param": "master_gain", "value": gain}));
+    }
+    d.frames(2);
+    // the gain that tells each equalizer apart, and whether its high-pass band is on, at the two places
+    let state = |d: &mut Driver| {
+        let effects = effects(d);
+        [first, second].map(|i| {
+            let value = |id: &str| effects[i].param(id).map(|p| p.value.clone());
+            (value("master_gain").and_then(|v| v.as_f64()), value("hp_on").and_then(|v| v.as_bool()).unwrap_or(false))
+        })
+    };
+    d.exec("effects.reorder", json!({"clip": clip, "from": first, "to": second}));
+    d.frames(3);
+    d.click("fxEditor.parametric_eq.toggle.hp_on");
+    d.frames(2);
+    assert_eq!(state(&mut d), [(Some(5.0), false), (Some(-3.0), true)], "the moved one changed");
+    d.exec("edit.undo", json!({}));
+    d.frames(2);
+    d.exec("edit.undo", json!({}));
+    d.frames(3);
+    d.click("fxEditor.parametric_eq.toggle.hp_on");
+    d.frames(2);
+    assert_eq!(state(&mut d), [(Some(-3.0), true), (Some(5.0), false)], "and it is still the one after Undo");
+}

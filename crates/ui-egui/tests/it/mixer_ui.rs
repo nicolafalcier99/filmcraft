@@ -498,6 +498,19 @@ fn the_ducking_slot_says_what_it_listens_to_and_its_menu_changes_it() {
     // a muted track is not heard (as `mixer.inspect` says with `active: false`): the slot says so too
     d.exec("mixer.setStrip", json!({"strip": "A1", "muted": true}));
     assert_eq!(described(&mut d, "No track to listen to: A1 (muted)"), 1, "all listened tracks muted");
+    // and its row in Listen To says so in its text; the row of a heard track does not
+    d.click(&slot_key);
+    d.click(&format!("{slot_key}.listen"));
+    let row = |d: &mut Driver, track: &str| {
+        let e = d.find_element(&format!("{slot_key}.listen.{track}")).unwrap_or_else(|| panic!("a row for {track}"));
+        e["label"].as_str().unwrap_or_default().to_string()
+    };
+    let (muted, heard) = (row(&mut d, "A1"), row(&mut d, "A3"));
+    assert!(muted.starts_with("A1 ") && muted.ends_with("(muted)"), "the row of the muted track says so: {muted}");
+    assert!(heard.starts_with("A3 ") && !heard.contains("muted"), "the row of a heard track does not: {heard}");
+    d.ok("ui.key", json!({"key": "Escape"}));
+    d.ok("ui.key", json!({"key": "Escape"}));
+    d.frames(3);
     d.exec("mixer.setStrip", json!({"strip": "A1", "muted": false}));
     assert_eq!(described(&mut d, "Listens to A1"), 1, "heard again");
     assert_eq!(described(&mut d, "muted"), 0);
@@ -629,4 +642,21 @@ fn cmd_on_two_mixer_switches_sets_them_and_every_strip_between() {
     press(&mut d, "timeline.track.A1.muted");
     press(&mut d, "mixer.A2.mute");
     assert_eq!(on(&mut d, "muted"), "001", "{}", on(&mut d, "muted"));
+}
+
+/// Cmd-click on a submix's M or S sets that switch: a submix is not in the Timeline's range of tracks.
+#[test]
+fn cmd_on_a_submix_switch_sets_that_switch_alone() {
+    let mut d = Driver::demo();
+    d.ok("ui.set", json!({"workspace": "Audio"}));
+    d.exec("mixer.addSubmix", json!({"name": "Reverb"}));
+    d.frames(3);
+    for (id, field) in [("mixer.S1.mute", "muted"), ("mixer.S1.solo", "solo")] {
+        assert_eq!(d.strip("S1")[field], false, "premise: {field}");
+        let [x, y, w, h] = d.expect_rect(id);
+        d.ok("ui.click", json!({"x": x + w / 2.0, "y": y + h * 0.3, "modifiers": {"command": true}}));
+        d.frames(4);
+        assert_eq!(d.strip("S1")[field], true, "{id}");
+        assert_eq!(d.strip("A1")[field], false, "no track takes it: {field}");
+    }
 }

@@ -605,3 +605,17 @@ fn export_cube_goes_through_the_host_and_refuses_a_masked_lumetri() {
     assert!(s.execute("lumetri.exportCube", json!({"path": other})).is_err());
     assert!(files.read_file(other).is_err());
 }
+
+/// A refused command takes back its edits, and a saved project stays saved.
+#[test]
+fn a_refused_apply_match_leaves_a_saved_project_clean() {
+    let mut s = demo();
+    pick_clip(&mut s);
+    let path = tmp("refused-match.fcproj");
+    s.execute("file.saveAs", json!({"path": path})).unwrap();
+    assert!(!s.is_dirty());
+    let inside = s.playhead();
+    assert!(s.execute("lumetri.applyMatch", json!({"referenceTime": inside.0})).is_err());
+    assert!(!s.is_dirty());
+    let _ = std::fs::remove_file(path);
+}

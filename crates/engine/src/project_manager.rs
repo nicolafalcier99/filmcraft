@@ -12,6 +12,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use filmcraft_media::MediaKind;
@@ -323,7 +324,7 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
 struct JobEnv<'a> {
     project_path: &'a str,
     pr: &'a Preset,
-    prog: &'a filmcraft_export::Progress,
+    prog: &'a Arc<filmcraft_export::Progress>,
     services: &'a dyn crate::Services,
     media: &'a crate::MediaPool,
 }
@@ -363,6 +364,10 @@ fn execute(
             *behind.entry(why).or_default() += 1;
         }
         match w.range {
+            None if filmcraft_link::watch::is_link_file(Path::new(&w.src_path)) => {
+                bytes += collect_link(&w.src_path, &w.out, &mut notes)?;
+                prog.done.fetch_add(1, Ordering::Relaxed);
+            }
             None => {
                 bytes += std::fs::copy(&w.src_path, &w.out).map_err(|e| format!("copying {}: {e}", w.src_path))?;
                 prog.done.fetch_add(1, Ordering::Relaxed);
@@ -384,7 +389,11 @@ fn execute(
                 }
             }
         }
-        let record = crate::media_pool::read_record(&w.out, services, Identify::IfReadable).ok();
+        let mut record = crate::media_pool::read_record(&w.out, services, Identify::IfReadable).ok();
+        // a Craft Link file is recorded with its project's stamp folded in, as an import records it
+        if let (Some(record), Some(stamp)) = (&mut record, crate::media_watch::link_stamp(&w.out)) {
+            record.stamp = Some(stamp);
+        }
         // A proxy listed by a read of its original goes along only while the source stayed that
         // file across the copy and the copy is that file; its copy then records the original's
         // copy as what it was made from.
@@ -430,6 +439,25 @@ fn execute(
     prog.done.fetch_add(1, Ordering::Relaxed);
     let warnings = behind.into_iter().map(|(why, n)| format!("{n} proxy file{} left behind: {why}", if n == 1 { "" } else { "s" })).chain(notes).collect();
     Ok((bytes + data.len() as u64, warnings))
+}
+
+/// Collect the Craft Link file at `from` to `to`, and answer the bytes written. A link file names
+/// its project from its own folder, so a plain copy would name a place beside the new one: the
+/// copy is written anew for where it is, leading to the same project, which is not collected (said
+/// in `notes`). A file that can't be read as a link is copied as it is.
+fn collect_link(from: &str, to: &str, notes: &mut Vec<String>) -> std::result::Result<u64, String> {
+    let copying = |e: &dyn std::fmt::Display| format!("copying {from}: {e}");
+    let link = match craft_link::LinkFile::read(Path::new(from)) {
+        Ok(link) => link,
+        Err(e) => {
+            notes.push(format!("{from} is copied as it is: {e}"));
+            return std::fs::copy(from, to).map_err(|e| copying(&e));
+        }
+    };
+    let project = link.project_path(Path::new(from));
+    craft_link::LinkFile::new_for(link.app, &project, Path::new(to), &link.target, &link.name).write(Path::new(to)).map_err(|e| copying(&e))?;
+    notes.push(format!("the {} project {} was not collected: the copied link still leads to it", link.app.display_name(), project.display()));
+    std::fs::metadata(to).map(|m| m.len()).map_err(|e| copying(&e))
 }
 
 fn estimate_bytes(m: &filmcraft_project::MediaClip, dur: Tick, pr: &Preset) -> u64 {

@@ -2117,3 +2117,102 @@ fn an_overwrite_trim_goes_over_the_clips_beside_it() {
     assert_eq!(fx.spans(v1), vec![(0, 20), (24, 6)], "shorter: a gap, the others stay where they are");
     fx.seq.check().unwrap();
 }
+
+/// An overwrite that would leave less than a frame of the clip beside it takes that clip whole: a remnant shorter than
+/// a frame could not be trimmed again. Sound, which a trim leaves between frames.
+#[test]
+fn an_overwrite_trim_leaves_no_clip_shorter_than_a_frame() {
+    let mut fx = Fx::new();
+    let a1 = fx.a(0);
+    let a = fx.put(a1, 0, 10, 40);
+    let b = fx.put(a1, 10, 10, 40);
+    let mut n = fx.next;
+    let half = Tick(f(1).0 / 2);
+    let d = trim(&mut fx.seq, b, Edge::In, TrimMode::Overwrite, -(f(10) - half), &mut Fx::ctx(&mut n)).unwrap();
+    assert_eq!(d, -(f(10) - half));
+    assert!(fx.seq.find_item(a).is_none(), "half a frame of the clip before is no clip");
+    let mut n = fx.next;
+    trim(&mut fx.seq, b, Edge::In, TrimMode::Overwrite, -half, &mut Fx::ctx(&mut n)).unwrap();
+    fx.seq.check().unwrap();
+    // the same on the other side
+    let c = fx.put(a1, 20, 10, 40);
+    let mut n = fx.next;
+    let d = trim(&mut fx.seq, b, Edge::Out, TrimMode::Overwrite, f(10) - half, &mut Fx::ctx(&mut n)).unwrap();
+    assert_eq!(d, f(10) - half);
+    assert!(fx.seq.find_item(c).is_none(), "half a frame of the clip after is no clip");
+    fx.seq.check().unwrap();
+}
+
+/// Sound cut between frames can be shorter than a frame. With no media before its start and no room there, its In edge
+/// has nowhere to go: the limits cross, and the trim leaves it as it is instead of panicking.
+#[test]
+fn an_in_trim_of_sound_shorter_than_a_frame_with_no_head_moves_nothing() {
+    for mode in [TrimMode::Regular, TrimMode::Overwrite, TrimMode::Ripple, TrimMode::InPlace] {
+        let mut fx = Fx::new();
+        let a1 = fx.a(0);
+        let a = fx.put(a1, 0, 10, 0);
+        let half = Tick(f(1).0 / 2);
+        fx.seq.find_item_mut(a).unwrap().1.duration = half;
+        let before = fx.seq.clone();
+        for by in [-f(3), f(3)] {
+            let mut n = fx.next;
+            let d = clamp_trim(&fx.seq, a, Edge::In, mode, by, &Fx::ctx(&mut n)).unwrap();
+            assert!(d <= Tick::ZERO, "{mode:?}: it has nothing to give, {d:?}");
+        }
+        let mut n = fx.next;
+        let d = trim(&mut fx.seq, a, Edge::In, mode, f(3), &mut Fx::ctx(&mut n)).unwrap();
+        assert_eq!((d, &fx.seq), (Tick::ZERO, &before), "{mode:?}");
+    }
+}
+
+#[test]
+fn a_ripple_of_sound_stopped_between_frames_keeps_later_pictures_on_frames() {
+    for grouped in [true, false] {
+        let mut fx = Fx::new();
+        let (v, a) = (fx.v(0), fx.a(0));
+        let sound = fx.put(a, 0, 20, 0);
+        let picture = fx.put(v, 20, 10, 0);
+        // the sound's media ends 5.4 frames after its Out point
+        let tail = Tick(f(1).0 * 54 / 10);
+        fx.seq.find_item_mut(sound).unwrap().1.source_in = f(1000) - f(20) - tail;
+        let mut n = fx.next;
+        let mut ctx = Fx::ctx(&mut n);
+        let d = if grouped {
+            ripple_trim_group(&mut fx.seq, &[sound], Edge::Out, f(10), &mut ctx).unwrap()
+        } else {
+            trim(&mut fx.seq, sound, Edge::Out, TrimMode::Ripple, f(10), &mut ctx).unwrap()
+        };
+        let start = fx.seq.find_item(picture).unwrap().1.start;
+        assert_eq!(R.snap(start), start, "grouped={grouped}");
+        assert!(d > Tick::ZERO && d <= tail, "grouped={grouped}: {d:?}");
+        assert_eq!(start, f(20) + d, "grouped={grouped}");
+    }
+}
+
+/// A group rate stretch of a linked pair whose sound was trimmed apart gives both one speed, keeps
+/// the picture on frames and each clip its media.
+#[test]
+fn a_group_rate_stretch_gives_a_split_linked_pair_one_speed() {
+    for (edge, from_sound) in [(Edge::Out, false), (Edge::Out, true), (Edge::In, false), (Edge::In, true)] {
+        let mut fx = Fx::new();
+        let (v1, a1) = (fx.v(0), fx.a(0));
+        let pic = fx.put(v1, 100, 33, 0);
+        let snd = fx.put(a1, 100, 50, 0);
+        for clip in [pic, snd] {
+            fx.seq.find_item_mut(clip).unwrap().1.link = Some(1);
+        }
+        let (lead, half) = if from_sound { (snd, 25) } else { (pic, 16) };
+        let delta = if edge == Edge::Out { f(-half) } else { f(half) };
+        let mut n = fx.next;
+        rate_stretch_group(&mut fx.seq, &[pic, snd], lead, edge, delta, &mut Fx::ctx(&mut n)).unwrap();
+        let (p, a) = (fx.seq.find_item(pic).unwrap().1.clone(), fx.seq.find_item(snd).unwrap().1.clone());
+        let what = format!("{edge:?} from the {}", if from_sound { "sound" } else { "picture" });
+        assert!((p.speed - a.speed).abs() < 1e-12, "{what}: picture {} sound {}", p.speed, a.speed);
+        assert_eq!((R.snap(p.start), R.snap(p.end())), (p.start, p.end()), "{what}: the picture is on frames");
+        for (it, media) in [(&p, f(33)), (&a, f(50))] {
+            assert!(it.duration < media, "{what}: stretched shorter");
+            assert!((it.duration.0 as f64 * it.speed - media.0 as f64).abs() <= 2.0, "{what}: the media is kept");
+        }
+        fx.seq.check().unwrap();
+    }
+}

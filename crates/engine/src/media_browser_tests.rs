@@ -1105,3 +1105,27 @@ fn a_drop_frame_files_media_duration_counts_drop_frame() {
     let e = media_browser::Entry { name: "df.mov".into(), path: "/df.mov".into(), is_dir: false, kind: "video", size: None, modified: None, numbered: false };
     assert_eq!(media_browser::column_text(&e, "Media Duration", Some(&info)), "00;01;10;00");
 }
+
+/// A Craft Link file and a numbered still are told from the other files before they are read;
+/// `skipImported` asks about them too.
+#[test]
+fn skip_imported_leaves_out_a_held_craft_link_and_numbered_still() {
+    for path in ["/home/me/Movies/shot.craftlink", "/home/me/Movies/shot_0001.png"] {
+        let mut s = session();
+        s.prefs.media.import_image_sequences = true;
+        let first = s.execute("file.import", json!({"paths": ["/home/me/Movies/b-roll.wav"]})).unwrap();
+        let held = filmcraft_project::ItemId(first["items"][0].as_u64().unwrap());
+        // the item stands for `path`
+        s.edit("setup", |p, _| {
+            if let Some(filmcraft_project::ItemKind::Media(m)) = p.item_mut(held).map(|i| &mut i.kind) {
+                m.media = filmcraft_project::MediaRef::File { path: path.into() };
+            }
+            Ok(())
+        })
+        .unwrap();
+        let n = s.project.items.len();
+        let r = s.execute("file.import", json!({"paths": [path], "skipImported": true})).unwrap();
+        assert_eq!(s.project.items.len(), n, "{path}: {r}");
+        assert_eq!(r["alreadyImported"][0]["item"].as_u64(), Some(held.0), "{path}: {r}");
+    }
+}

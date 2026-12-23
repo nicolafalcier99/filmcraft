@@ -12,7 +12,7 @@ use std::sync::Arc;
 use craft::behavior::DockSide;
 use craft::behavior::dock::{Action, Layout, Node, Permissions};
 use craft::host::target::WindowKind;
-use craft::ui::contract::{Bind, BodyCx, Tracked};
+use craft::ui::contract::{Bind, BodyCx, Revision, Tracked};
 use craft::ui::docking::{
     DividerKind, DockCommands, DockConfig, DockEvent, DockPanels, DockScene, DockSizes, DockTo, DragUnit, FloatSpace, HeaderPlace, HidePanels, PanelKey,
     PanelSpec, PanelSpecs, SourceKind, actions, move_actions,
@@ -48,6 +48,16 @@ const PANEL_COMMANDS: [&str; 9] = [
     "window.panel.minimize",
     "window.panel.layout",
 ];
+
+/// The workspace the dock area shows while the frame of `panel`, in a dock's column, is maximized across the width: a
+/// copy of `dock_live` at revision `of` with that column expanded and `width` wide. It is kept from pass to pass,
+/// because the dock area reads every spec again for a workspace it has not seen.
+pub(crate) struct WidenedColumn {
+    of: Revision,
+    panel: PanelKind,
+    width: f32,
+    pub(crate) workspace: Arc<dock::Workspace>,
+}
 
 /// The panels' specs the dock area reads: each panel's tab title and the kind of OS window it
 /// floats in. While no sequence is open the Timeline's tab says so.
@@ -104,7 +114,7 @@ pub(crate) fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, param
 }
 
 /// The panel named by `params[key]`, if given.
-fn panel_param(params: &Value, key: &str) -> Result<Option<PanelKind>, String> {
+pub(crate) fn panel_param(params: &Value, key: &str) -> Result<Option<PanelKind>, String> {
     match params.get(key) {
         None | Some(Value::Null) => Ok(None),
         Some(value) => value.as_str().and_then(PanelKind::from_name).map(Some).ok_or_else(|| format!("unknown {key} panel")),
@@ -282,6 +292,10 @@ impl FilmcraftApp {
     fn apply_dock_all(&mut self, actions: Vec<Action<PanelKind>>) -> Result<(), String> {
         let mut layout = self.ui.dock.clone();
         let mut relocating = false;
+        // Collapsing the column of a widened frame to icons ends the width maximize, which would show it expanded.
+        let widened = self.ui.keys.maximized.filter(|_| self.ui.keys.maximized_width);
+        let widened_column = widened.map(|panel| layout.dock_column_panels(panel)).unwrap_or_default();
+        let collapsing = actions.iter().any(|action| matches!(action, Action::SetIconic { panel, iconic: true, .. } if widened_column.contains(panel)));
         let mut closed_floating = self.ui.closed_floating.clone();
         for action in &actions {
             relocating |= matches!(action, Action::Move { .. } | Action::Float { .. } | Action::MoveGroup { .. } | Action::MoveWindow { .. });
@@ -312,7 +326,7 @@ impl FilmcraftApp {
         // The live workspace takes the same actions, so its floating windows keep their ids.
         let _ = Arc::make_mut(&mut self.dock_live).apply_all(actions, false, |_| Permissions::ALL);
         self.sync_live();
-        if relocating || self.ui.keys.maximized.is_some_and(|panel| !self.ui.dock.is_docked(panel)) {
+        if relocating || collapsing || self.ui.keys.maximized.is_some_and(|panel| !self.ui.dock.is_docked(panel)) {
             self.ui.keys.unmaximize();
         }
         Ok(())
@@ -332,6 +346,37 @@ impl FilmcraftApp {
                     .map(|item| (id.0, item.name.clone()))
             })
             .collect()
+    }
+
+    /// The workspace the dock area shows: the live one, or with the frame of `widened`, in a dock's column, maximized
+    /// across the width, a copy. A column has a width of its own and leaves the rest empty: the copy shows it expanded
+    /// and `width` wide, so the layout keeps the width it had and whether it was collapsed to icons.
+    fn shown_workspace(&mut self, widened: Option<PanelKind>, width: f32) -> Arc<dock::Workspace> {
+        let Some(panel) = widened else {
+            self.dock_widened = None;
+            return Arc::clone(&self.dock_live);
+        };
+        let of = self.dock_live.revision();
+        if let Some(kept) = self.dock_widened.as_ref().filter(|kept| kept.of == of && kept.panel == panel && kept.width == width) {
+            return Arc::clone(&kept.workspace);
+        }
+        let mut copy = (*self.dock_live).clone();
+        if let Err(error) = copy.apply_all(vec![Action::set_iconic(panel, false), Action::resize_column(panel, width)], false, |_| Permissions::ALL) {
+            log::warn!("could not widen the column of the maximized frame: {error}");
+        }
+        let workspace = Arc::new(copy);
+        self.dock_widened = Some(WidenedColumn { of, panel, width, workspace: Arc::clone(&workspace) });
+        workspace
+    }
+
+    /// Whether `panel` is in front in the layout, or in a column collapsed to icons that a width maximize shows expanded.
+    pub(crate) fn is_in_front(&self, panel: PanelKind) -> bool {
+        let keys = &self.ui.keys;
+        self.ui.dock.is_visible(panel)
+            || self
+                .dock_widened
+                .as_ref()
+                .is_some_and(|widened| keys.maximized_width && keys.maximized == Some(widened.panel) && widened.workspace.layout().is_visible(panel))
     }
 
     pub(crate) fn dock_area(&mut self, ui: &mut egui::Ui, body: Rect) {
@@ -377,7 +422,8 @@ impl FilmcraftApp {
             }
         }
         let width_keep = std::mem::replace(&mut self.dock_width_keep, Tracked::new(BTreeSet::new()));
-        let workspace = Arc::clone(&self.dock_live);
+        let widened_column = widened.map(|panel| self.ui.dock.dock_column_panels(panel)).unwrap_or_default();
+        let workspace = self.shown_workspace(widened.filter(|_| !widened_column.is_empty()), body.width());
         let specs = std::mem::replace(&mut self.dock_specs, Tracked::new(FilmSpecs::default()));
         // FilmCraft's window is all groups: drops on all four window edges, Ctrl/Cmd-drag undocks,
         // a release over no target cancels, and a floating window's title bar only moves it. The
@@ -406,7 +452,7 @@ impl FilmcraftApp {
         let focus = self.dock_focus_pass;
         let raise = self.dock_raise_pass;
         let focused = self.ui.focused;
-        let mut panels = FilmPanels { app: self, open, active, seq_events: Vec::new() };
+        let mut panels = FilmPanels { app: self, open, active, seq_events: Vec::new(), side_presses: (false, false) };
         let mut area = DockArea::new(DOCK_KEY, Bind::given(workspace), &specs, &mut panels, config).current_panel(focused);
         match (maximized, widened) {
             (_, Some(_)) => area = area.hide(HidePanels::Except(&width_keep)),
@@ -420,10 +466,11 @@ impl FilmcraftApp {
             area = area.raise(panel);
         }
         let output = area.show(&mut child);
-        let FilmPanels { seq_events, .. } = panels;
+        let FilmPanels { seq_events, side_presses, .. } = panels;
         // Keys pressed in a floating window that nothing there took are the app's: the dock hands
         // them over (a window runs no app input hook of its own), so run them as the main window's.
         self.run_forwarded_keys(&ctx, output.window_events);
+        self.forward_side_buttons(&ctx, side_presses);
         self.dock_specs = specs;
         self.dock_width_keep = width_keep;
         self.dock_id = Some(output.response.id);
@@ -499,8 +546,12 @@ impl FilmcraftApp {
         // already in front: they ask for no new focus, or the request would repeat every pass.
         // A body's requests are the app's own and do.
         let focus = self.dock_focus;
-        let taken = output.actions.len();
-        for (index, action) in output.actions.into_iter().chain(output.requested).enumerate() {
+        let mut actions = output.actions;
+        // The edge of a widened column has nothing to give the width to: a drag of it would only change, unseen, the
+        // width the column has in the layout.
+        actions.retain(|action| !matches!(action, Action::ResizeColumn { panel, .. } if widened_column.contains(panel)));
+        let taken = actions.len();
+        for (index, action) in actions.into_iter().chain(output.requested).enumerate() {
             for action in self.close_keeping_timeline(action) {
                 if let Err(error) = self.dock_command(&ctx, action) {
                     self.ui.status = error;
@@ -572,8 +623,7 @@ impl FilmcraftApp {
         self.dock_forwarded_keys_frame = Some(frame);
         let platform = craft::keymap::egui::platform(ctx);
         let mut layout = craft::keymap::Layout::new();
-        // as in the main window (`framework::before_input`)
-        layout.set_separate_numpad(true);
+        layout.set_separate_numpad(crate::framework::SEPARATE_NUMPAD);
         for window in windows {
             for event in window.events {
                 let egui::Event::Key { pressed: true, repeat, .. } = &event else { continue };
@@ -588,6 +638,23 @@ impl FilmcraftApp {
             }
         }
     }
+
+    /// The mouse's Back and Forward pressed in a floating window, for the next logic pass, once a frame.
+    fn forward_side_buttons(&mut self, ctx: &egui::Context, pressed: (bool, bool)) {
+        if pressed == (false, false) || self.control_input_only || self.dialog_holds_input() {
+            return;
+        }
+        let (id, frame) = (egui::Id::unique("filmcraft-side-buttons-frame"), ctx.cumulative_frame_nr());
+        if ctx.data(|data| data.get_temp::<u64>(id)) == Some(frame) {
+            return;
+        }
+        ctx.data_mut(|data| data.insert_temp(id, frame));
+        let fired = self.side_button_commands(ctx, pressed);
+        if !fired.is_empty() {
+            self.fired.extend(fired);
+            ctx.request_repaint();
+        }
+    }
 }
 
 /// FilmCraft's side of the dock area for one pass.
@@ -599,6 +666,8 @@ struct FilmPanels<'a> {
     active: Option<u64>,
     /// What the sequence tabs reported this pass.
     seq_events: Vec<DocumentTabsEvent<u64>>,
+    /// Back and Forward pressed in a floating window's own OS window this pass.
+    side_presses: (bool, bool),
 }
 
 impl FilmPanels<'_> {
@@ -633,6 +702,11 @@ impl FilmPanels<'_> {
 impl DockPanels<PanelKind> for FilmPanels<'_> {
     fn body(&mut self, panel: &PanelKind, ui: &mut egui::Ui, _cx: &mut BodyCx<'_>) {
         crate::framework::app_style(ui);
+        // The main window's presses are read by the logic pass; a window of its own has its own input.
+        if ui.ctx().viewport_id() != egui::ViewportId::ROOT {
+            let (back, forward) = FilmcraftApp::side_button_presses(ui.ctx());
+            self.side_presses = (self.side_presses.0 || back, self.side_presses.1 || forward);
+        }
         let rect = ui.max_rect();
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).id_salt(("panel", panel.id())));
         child.set_clip_rect(rect.intersect(ui.clip_rect()));

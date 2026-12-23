@@ -15,6 +15,7 @@
 //!   ([`filmcraft_engine::render::render_sequence_rgba8`]), every alpha 255 ([`Alpha::Opaque`]).
 
 use craft_link::{Alpha, FrameData, LinkError, Stamp};
+use filmcraft_engine::media_pool::PoolProvider;
 use filmcraft_engine::project::{ItemId, Project, Sequence};
 use filmcraft_engine::render::{RenderOptions, SourceProvider};
 
@@ -34,7 +35,18 @@ pub fn frame(loaded: &mut Loaded, target: &str, frame: i64, max_side: u32, trans
     let project: &Project = &session.project;
     // full-resolution media, never proxies: what Export Frame and an export of the sequence read
     let sources = session.media.full_res_provider(session.project.clone(), session.services.clone());
-    render_frame(project, id, &sources, loaded.stamp, Ask { frame, max_side, transparent })
+    render_watched(project, id, sources, loaded.stamp, Ask { frame, max_side, transparent })
+}
+
+/// [`render_frame`] from the pool, failing when a linked composition could not be read: the
+/// renderer draws nothing for it, and the other application would keep that picture as right.
+fn render_watched(project: &Project, id: ItemId, sources: PoolProvider, stamp: Stamp, ask: Ask) -> Result<FrameData, LinkError> {
+    let sources = sources.stop_on_failed_links(Default::default());
+    let rendered = render_frame(project, id, &sources, stamp, ask);
+    match sources.link_failure() {
+        Some(why) => Err(LinkError::Remote(format!("FilmCraft: {why}"))),
+        None => rendered,
+    }
 }
 
 /// The picture a request asks for.
@@ -155,6 +167,8 @@ fn frame_data(stamp: Stamp, size: (usize, usize), alpha: Alpha, rgba: Vec<u8>, m
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use filmcraft_engine::project::{ItemKind, Label, MediaClip, MediaRef, SequenceSettings, TrackKind};
     use filmcraft_engine::render::SourceMap;
     use filmcraft_engine::time::{FrameRate, TICKS_PER_SECOND, Tick, TimeRange};
@@ -304,5 +318,40 @@ mod tests {
         let small = ask(&p, seq, &map, 0, 64, true);
         assert!(small.width <= 64 && small.width > small.height && small.height >= 1, "{}x{}", small.width, small.height);
         assert_eq!(small.rgba.len(), (small.width * small.height * 4) as usize);
+    }
+
+    /// A linked composition that no longer answers.
+    struct Gone(filmcraft_media::MediaInfo);
+
+    impl MediaSource for Gone {
+        fn info(&self) -> &filmcraft_media::MediaInfo {
+            &self.0
+        }
+        fn video_frame(&self, _: filmcraft_media::FrameRequest) -> filmcraft_media::Result<Arc<filmcraft_frame::VideoFrame>> {
+            Err(filmcraft_media::MediaError::Offline("the application is gone".into()))
+        }
+        fn audio(&self, _: i64, _: usize, _: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+            Err(filmcraft_media::MediaError::Offline("the application is gone".into()))
+        }
+    }
+
+    /// `p` with item `id` a linked composition that no longer answers, and the pool's provider.
+    fn gone(mut p: Project, id: ItemId) -> (Arc<Project>, filmcraft_engine::media_pool::PoolProvider) {
+        let media = p.item_mut(id).unwrap().as_media_mut().unwrap();
+        media.media = MediaRef::File { path: "/nowhere/intro.craftlink".into() };
+        let pool = Arc::new(filmcraft_engine::media_pool::MediaPool::default());
+        pool.insert(id, Arc::new(Gone(media.info.clone())));
+        let p = Arc::new(p);
+        let sources = pool.full_res_provider(p.clone(), Arc::new(filmcraft_engine::FsServices));
+        (p, sources)
+    }
+
+    #[test]
+    fn a_frame_without_its_linked_composition_is_an_error() {
+        let (p, seq, _) = a_gap_then_red();
+        let id = p.sequence(seq).unwrap().video_tracks[0].items[0].item;
+        let (p, sources) = gone(p, id);
+        let e = render_watched(&p, seq, sources, STAMP, Ask { frame: 24, max_side: 0, transparent: false }).unwrap_err();
+        assert!(e.to_string().contains("linked composition red"), "{e}");
     }
 }

@@ -54,6 +54,18 @@ fn a_tool_over_the_keys_shows_its_own_gestures_and_keeps_a_yes_or_no_job() {
 }
 
 #[test]
+fn the_rate_stretch_tool_says_which_key_stretches_picture_or_sound_only() {
+    let mut d = Driver::demo();
+    // clicking a clip with Option would say the same words: give that key another job here
+    d.exec("prefs.set", json!({"key": "mouse.click.alt", "value": "select"}));
+    d.open_shortcuts();
+    d.press("shortcuts.mouse.tool.tool.rateStretch");
+    assert!(!d.says("Picture or sound only"));
+    d.press("shortcuts.mod.Alt");
+    assert!(d.says("Picture or sound only"));
+}
+
+#[test]
 fn picking_a_tool_or_a_key_leaves_show_naming_an_area() {
     let mut d = Driver::demo();
     d.open_shortcuts();

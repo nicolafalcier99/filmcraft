@@ -182,43 +182,113 @@ fn lifted_card(t: &Tx, angle: f32, lift: f32, edge: f32, eye: [f32; 3]) -> Optio
             scale = scale.max((u / center[0] - 1.).abs()).max((v / center[1] - 1.).abs());
         }
     };
-    let distance = |x: f32, y: f32| (dx * x + dy * y - edge) * lift.signum();
+    for (x, y) in side_points(t, (dx, dy), edge, lift.signum()) {
+        cover(x, y);
+    }
+    Some(tilted.scale_about(center, scale).translate(offset))
+}
+
+/// The corners of the part of the frame on one side of the seam: where `(dx·x + dy·y − edge) × sign` is not negative.
+fn side_points(t: &Tx, (dx, dy): (f32, f32), edge: f32, sign: f32) -> Vec<(f32, f32)> {
+    let distance = |x: f32, y: f32| (dx * x + dy * y - edge) * sign;
     let corners = [(0., 0.), (t.wf, 0.), (t.wf, t.hf), (0., t.hf), (0., 0.)];
+    let mut points = Vec::new();
     for pair in corners.windows(2) {
         let (x, y) = pair[0];
         let (u, v) = pair[1];
         let (a, b) = (distance(x, y), distance(u, v));
         if a >= 0. {
-            cover(x, y);
+            points.push((x, y));
         }
         if (a >= 0.) != (b >= 0.) {
             let k = a / (a - b);
-            cover(x + k * (u - x), y + k * (v - y));
+            points.push((x + k * (u - x), y + k * (v - y)));
         }
     }
-    Some(tilted.scale_about(center, scale).translate(offset))
+    points
+}
+
+/// Perspective Plateau Wipe at one time: the seam and the two lifted cards.
+struct Plateau {
+    /// The seam's unit normal, and its place along it.
+    dx: f32,
+    dy: f32,
+    edge: f32,
+    /// From the frame's centre to the seam's place at either end of the transition.
+    extent: f32,
+    /// Each side's card, the edge that bounds the side and the sign of its distances ([`side_points`]): A, then B.
+    sides: [(Option<Card>, f32, f32); 2],
+}
+
+fn plateau_eye(t: &Tx) -> [f32; 3] {
+    eye(t.wf, t.hf, focal_for(t.wf, t.hf, 0.95))
+}
+
+fn plateau_feather(t: &Tx) -> f32 {
+    t.frac("wipe_feather").clamp(0., 1.) * t.wf.min(t.hf) * 0.5
+}
+
+fn plateau_at(t: &Tx, eye: [f32; 3], p: f32) -> Plateau {
+    let angle = t.num("lift_angle") + if t.flag("reverse_angle") { 180.0 } else { 0.0 };
+    let theta = angle + t.num("animate_angle") * p;
+    let (dx, dy) = angle_dir(theta);
+    let feather = plateau_feather(t);
+    let extent = (t.wf * dx.abs() + t.hf * dy.abs()) * 0.5 + feather + 0.5;
+    let edge = 0.5 * (t.wf * dx + t.hf * dy) + (2. * p - 1.) * extent;
+    let strength = 4. * p * (1. - p);
+    let (edge_a, edge_b) = (edge - feather.max(0.5), edge + feather.max(0.5));
+    let a = lifted_card(t, theta, strength * t.frac("lift_a").clamp(0., 1.), edge_a, eye);
+    let b = lifted_card(t, theta, -strength * t.frac("lift_b").clamp(0., 1.), edge_b, eye);
+    Plateau { dx, dy, edge, extent, sides: [(a, edge_a, 1.), (b, edge_b, -1.)] }
+}
+
+/// Where the eye sees the point (u, v) of a card's picture.
+fn on_screen(card: Card, eye: [f32; 3], u: f32, v: f32) -> (f32, f32) {
+    let world: [f32; 3] = std::array::from_fn(|i| card.origin[i] + u * card.ex[i] + v * card.ey[i]);
+    let k = -eye[2] / (world[2] - eye[2]).max(1e-3);
+    (eye[0] + (world[0] - eye[0]) * k, eye[1] + (world[1] - eye[1]) * k)
+}
+
+/// Perspective Plateau Wipe's blur: the samples of the way the seam goes, and what shows of each lifted card at the
+/// frame's time, out to the corners of its side of the frame.
+pub(super) fn plateau_blur(t: &Tx) -> (f32, usize) {
+    if !t.flag("blur_enabled") {
+        return (0.0, 1);
+    }
+    let eye = plateau_eye(t);
+    let now = plateau_at(t, eye, t.p);
+    // the points of each card's picture that show now
+    let shown = now.sides.map(|(card, edge, sign)| {
+        let corners = side_points(t, (now.dx, now.dy), edge, sign).into_iter();
+        corners.filter_map(|(x, y)| card.map_or(Some((x, y)), |c| c.hit(eye, x, y).map(|(u, v, _, _)| (u, v)))).collect::<Vec<_>>()
+    });
+    super::shutter_along(t, 0.10, |p| {
+        let at = plateau_at(t, eye, p);
+        let reach = t.wf.hypot(t.hf) * 0.5;
+        let out = at.extent * (2. * p - 1.);
+        let mut points: Vec<(f32, f32)> =
+            [-reach, 0., reach].map(|along| (t.wf * 0.5 + out * at.dx - along * at.dy, t.hf * 0.5 + out * at.dy + along * at.dx)).to_vec();
+        for (((card, edge, sign), (held, ..)), uv) in at.sides.into_iter().zip(now.sides).zip(&shown) {
+            // a side that is out of the frame has no card to cover it: its jump to the flat one is not a move
+            let card = if side_points(t, (at.dx, at.dy), edge, sign).is_empty() { held } else { card };
+            points.extend(uv.iter().map(|&(u, v)| card.map_or((u, v), |c| on_screen(c, eye, u, v))));
+        }
+        points
+    })
 }
 
 /// A broad moving seam with independent projection on either side. Prepare
 /// the card transforms once per shutter sample, outside the pixel loop.
 fn plateau(t: &Tx) -> Image {
-    let eye = eye(t.wf, t.hf, focal_for(t.wf, t.hf, 0.95));
-    let angle = t.num("lift_angle") + if t.flag("reverse_angle") { 180.0 } else { 0.0 };
-    let turn = t.num("animate_angle");
-    let feather = t.frac("wipe_feather").clamp(0., 1.) * t.wf.min(t.hf) * 0.5;
+    let eye = plateau_eye(t);
+    let feather = plateau_feather(t);
     let tint = t.color("tint");
     let colorize = if feather > 0. { t.frac("colorize").clamp(0., 1.) } else { 0. };
-    let (sh, n) = if t.flag("blur_enabled") { super::shutter(t, 0.10) } else { (0., 1) };
+    let (sh, n) = plateau_blur(t);
     let samples: Vec<_> = (0..n)
         .map(|i| {
             let p = (t.p + ((i as f32 + 0.5) / n as f32 - 0.5) * sh).clamp(0., 1.);
-            let theta = angle + turn * p;
-            let (dx, dy) = angle_dir(theta);
-            let extent = (t.wf * dx.abs() + t.hf * dy.abs()) * 0.5 + feather + 0.5;
-            let edge = 0.5 * (t.wf * dx + t.hf * dy) + (2. * p - 1.) * extent;
-            let strength = 4. * p * (1. - p);
-            let a = lifted_card(t, theta, strength * t.frac("lift_a").clamp(0., 1.), edge - feather.max(0.5), eye);
-            let b = lifted_card(t, theta, -strength * t.frac("lift_b").clamp(0., 1.), edge + feather.max(0.5), eye);
+            let Plateau { dx, dy, edge, sides: [(a, ..), (b, ..)], .. } = plateau_at(t, eye, p);
             (dx, dy, edge, a, b)
         })
         .collect();

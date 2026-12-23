@@ -425,6 +425,38 @@ fn an_audio_segment_too_long_for_a_wav_fails_the_job() {
     let _ = std::fs::remove_dir_all(s.previews.dir().unwrap());
 }
 
+/// A linked composition whose sound does not read.
+struct Silent(filmcraft_media::MediaInfo);
+
+impl filmcraft_media::MediaSource for Silent {
+    fn info(&self) -> &filmcraft_media::MediaInfo {
+        &self.0
+    }
+    fn video_frame(&self, _: filmcraft_media::FrameRequest) -> filmcraft_media::Result<Arc<filmcraft_frame::VideoFrame>> {
+        Err(filmcraft_media::MediaError::NoStream("video"))
+    }
+    fn audio(&self, _: i64, _: usize, _: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+        Err(filmcraft_media::MediaError::Offline("the application is gone".into()))
+    }
+}
+
+#[test]
+fn an_audio_preview_without_its_linked_composition_is_not_kept() {
+    let (mut s, _) = session("audio-link-fails");
+    let tone = s.project.items.values().find(|i| i.name == "Tone").unwrap().id;
+    let info = s.project.item(tone).unwrap().as_media().unwrap().info.clone();
+    let mut p = (*s.project).clone();
+    p.item_mut(tone).unwrap().as_media_mut().unwrap().media = filmcraft_project::MediaRef::File { path: "/nowhere/tone.craftlink".into() };
+    s.project = Arc::new(p);
+    s.media.insert(tone, Arc::new(Silent(info)));
+    let v = s.execute("sequence.renderAudio", json!({"wait": true})).unwrap();
+    let e = job_error(&s, &v);
+    assert!(e.contains("linked composition Tone"), "{e}");
+    let dir = s.previews.dir().unwrap();
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "no preview and no part file");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// A preview folder that cannot be written ends the job with the OS error and leaves no preview.
 #[cfg(unix)]
 #[test]

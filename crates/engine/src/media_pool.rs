@@ -35,7 +35,7 @@
 //! - Paths that came from a document (the project file, a template, an interchange file) are
 //!   opened through [`crate::doc_path`] ([`MediaPool::follow`]); a refused one renders as missing.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -269,6 +269,9 @@ pub struct MediaPool {
     use_proxies: AtomicBool,
     /// Per item: video frames that failed in a row in the monitors (see [`Self::monitor_source`]).
     failures: Arc<Mutex<HashMap<ItemId, u32>>>,
+    /// Per linked composition's item: its failed frames in the monitors and how often it read
+    /// again after one, which is part of its [`Self::picture_key`].
+    recoveries: Arc<Mutex<HashMap<ItemId, LinkRecovery>>>,
     /// Openers tried before the built-in ones (MP4/MOV + codecs register here).
     pub openers: RwLock<Vec<Opener>>,
     /// Openers that need the file's own path, tried before every other one (a Craft Link file
@@ -289,6 +292,7 @@ impl Default for MediaPool {
             offline: Arc::new(RwLock::new(HashMap::new())),
             use_proxies: AtomicBool::new(false),
             failures: Arc::default(),
+            recoveries: Arc::default(),
             openers: RwLock::new(filmcraft_codecs::openers()),
             path_openers: RwLock::new(vec![filmcraft_link::source::open_link_path]),
             stored: RwLock::default(),
@@ -486,8 +490,20 @@ impl MediaPool {
     ///   Previews, which it does reach;
     /// - the proxy the pool reads instead while proxies are on ([`proxy_in_use`]). A stale proxy
     ///   is not read, so it is left out, and its going stale moves the key even when no source
-    ///   changes (an undo that brings back a record of the proxy the file no longer matches).
+    ///   changes (an undo that brings back a record of the proxy the file no longer matches);
+    /// - for a linked composition, how often it has read again after a failure, so pictures made
+    ///   while it could not be read are asked for again ([`Self::monitor_source`]).
     pub fn picture_key(&self, p: &Arc<Project>, item: ItemId) -> Option<u64> {
+        let (owner, _, _) = p.resolve_media(item)?;
+        let mut h = DefaultHasher::new();
+        self.content_key(p, item)?.hash(&mut h);
+        self.recoveries_of(owner).hash(&mut h);
+        Some(h.finish())
+    }
+
+    /// [`Self::picture_key`] without the recoveries of a linked composition: it moves with what
+    /// is read, not with a failed picture reading again. For what is made of the item's sound.
+    pub fn content_key(&self, p: &Arc<Project>, item: ItemId) -> Option<u64> {
         let (owner, m, _) = p.resolve_media(item)?;
         let mut h = DefaultHasher::new();
         owner.hash(&mut h);
@@ -735,16 +751,41 @@ impl MediaPool {
         self.use_proxies.store(on, Ordering::Relaxed);
     }
 
-    /// `src` (item `item`) as the monitors show it: once [`DAMAGED_AFTER`] of its video frames in a
+    /// How often linked compositions have read again in the monitors after a failure, all of them
+    /// together: part of [`crate::Session::render_revision`], as a sequence picture can show any.
+    pub fn link_recoveries(&self) -> u64 {
+        let recoveries = self.recoveries.lock().unwrap_or_else(PoisonError::into_inner);
+        recoveries.values().fold(0, |sum, r| sum.wrapping_add(r.count))
+    }
+
+    /// How often the linked composition of media item `item` (not a subclip of it) has read again
+    /// in the monitors after a failure.
+    pub fn recoveries_of(&self, item: ItemId) -> u64 {
+        self.recoveries.lock().unwrap_or_else(PoisonError::into_inner).get(&item).map_or(0, |r| r.count)
+    }
+
+    /// `src` (item `item` of `p`) as the monitors show it: once [`DAMAGED_AFTER`] of its video frames in a
     /// row fail to decode or read (a damaged file), its failing frames show the unreadable slate
     /// instead of nothing, until a frame decodes again (#626, follow-up to #762). Only for preview:
     /// exports and other renders use the pool's sources directly, so they never contain the slate.
-    pub fn monitor_source(&self, item: ItemId, src: SharedSource) -> SharedSource {
+    ///
+    /// A linked composition shows the slate from its first failed frame: a picture without it
+    /// would be cached as right and not asked for again. When it reads again, its picture key
+    /// moves ([`Self::picture_key`]); the source stays open. A frame that keeps failing while
+    /// others read moves the key less and less often, so a standing picture comes to rest.
+    pub fn monitor_source(&self, p: &Project, item: ItemId, src: SharedSource) -> SharedSource {
+        // a linked composition read from its link, not from a proxy file
+        let link = p.resolve_media(item).and_then(|(owner, m, _)| {
+            let linked = matches!(&m.media, MediaRef::File { path } if filmcraft_link::watch::is_link_file(std::path::Path::new(path)));
+            (linked && proxy_in_use(m, self.use_proxies()).is_none()).then_some(owner)
+        });
         Arc::new(DamagedAsSlate {
             slate: SlateSource::new(src.info().clone(), &src.info().name, OfflineReason::Unreadable),
             inner: src,
-            item,
+            item: link.unwrap_or(item),
+            generation: self.generation(link.unwrap_or(item)),
             failures: self.failures.clone(),
+            recoveries: link.map(|_| self.recoveries.clone()),
         })
     }
 
@@ -786,13 +827,19 @@ impl MediaPool {
 
     /// Open `input`, the file `path` as the host gives it.
     pub(crate) fn open_input(&self, path: &str, input: Input) -> Result<SharedSource, MediaError> {
+        self.open_input_whole_if(path, input, &mut |_| true)
+    }
+
+    /// [`Self::open_input`], asking `whole`, with the length in bytes, before a file no streaming reader takes is read whole:
+    /// it is refused when the answer is no.
+    pub(crate) fn open_input_whole_if(&self, path: &str, input: Input, whole: &mut dyn FnMut(u64) -> bool) -> Result<SharedSource, MediaError> {
         if let Some(src) = self.open_by_path(&input.file) {
             return src;
         }
         match input.bytes {
             Bytes::Reader(r) => {
                 let openers = self.openers.read().unwrap_or_else(PoisonError::into_inner).clone();
-                filmcraft_media::reader::open_reader(&file_name(path), r, &filmcraft_codecs::reader_openers(), &openers)
+                filmcraft_media::reader::open_reader_whole_if(&file_name(path), r, &filmcraft_codecs::reader_openers(), &openers, whole)
             }
             Bytes::Whole(bytes) => self.open_bytes(&file_name(path), bytes),
         }
@@ -1144,12 +1191,12 @@ impl MediaPool {
 
     /// A render-side provider bound to a project snapshot (proxies when enabled).
     pub fn provider(self: &Arc<Self>, project: Arc<Project>, services: Arc<dyn Services>) -> PoolProvider {
-        PoolProvider { pool: self.clone(), as_of: self.last_change(), project, services, full_res: false, used: None, own: None }
+        PoolProvider { pool: self.clone(), as_of: self.last_change(), project, services, full_res: false, used: None, own: None, links: None }
     }
 
     /// A provider that always reads full-resolution media (export).
     pub fn full_res_provider(self: &Arc<Self>, project: Arc<Project>, services: Arc<dyn Services>) -> PoolProvider {
-        PoolProvider { pool: self.clone(), as_of: self.last_change(), project, services, full_res: true, used: None, own: None }
+        PoolProvider { pool: self.clone(), as_of: self.last_change(), project, services, full_res: true, used: None, own: None, links: None }
     }
 }
 
@@ -1179,6 +1226,120 @@ pub struct PoolProvider {
     used: Option<Mutex<BTreeMap<ItemId, Option<OfflineStatus>>>>,
     /// Per media item, its own copy or None to share the pool's source ([`PoolProvider::own_sources`]).
     own: Option<Mutex<HashMap<ItemId, Option<OwnCopy>>>>,
+    /// Where a failed read of a linked composition is kept ([`PoolProvider::stop_on_failed_links`]).
+    links: Option<Arc<LinkWatch>>,
+}
+
+/// What a job that stops on a failed read of a linked composition watches with, and the sources it
+/// has wrapped to do so. A wrapper is kept while the pool hands out the same source: the mixer
+/// goes on with a clip's effects only for the very source it read before. A caller whose jobs go
+/// on from each other (the link helper's blocks of sound) keeps one and [`LinkWatch::restart`]s it.
+#[derive(Default)]
+pub struct LinkWatch {
+    job: Arc<LinkJob>,
+    /// Per media item: (the source handed out, its wrapper).
+    wrapped: Mutex<HashMap<ItemId, (SharedSource, SharedSource)>>,
+}
+
+/// The first failed read of a linked composition by a job, which stops it: the renderer draws
+/// nothing for a frame or a stretch of sound it couldn't read, so the job would go on and report
+/// a file with the composition missing as made.
+/// Apart from [`LinkWatch`], which holds the wrappers that hold this.
+#[derive(Default)]
+struct LinkJob {
+    progress: Arc<filmcraft_export::Progress>,
+    failed: Mutex<Option<String>>,
+}
+
+impl LinkWatch {
+    /// A watch for the job `progress` counts, whose cancel flag a failed read sets.
+    pub(crate) fn new(progress: Arc<filmcraft_export::Progress>) -> Self {
+        Self { job: Arc::new(LinkJob { progress, failed: Mutex::new(None) }), wrapped: Mutex::default() }
+    }
+
+    /// Forget a failure, for the next job.
+    pub fn restart(&self) {
+        *self.job.failed.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        self.job.progress.cancel.store(false, Ordering::Relaxed);
+    }
+
+    /// Why the job was stopped, if it was.
+    pub(crate) fn failure(&self) -> Option<String> {
+        self.job.failed.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    /// `source`, of the linked composition `name`, watched. For a job that reads it without a
+    /// [`PoolProvider`]; a slate stays as it is.
+    pub(crate) fn wrap(&self, source: SharedSource, name: &str) -> SharedSource {
+        if source.is_offline_slate() {
+            return source;
+        }
+        Arc::new(WatchedLink { inner: source, name: name.to_string(), job: self.job.clone() })
+    }
+
+    /// [`Self::wrap`] of `media`'s source, the same wrapper as long as the source is the same.
+    fn kept(&self, media: ItemId, source: SharedSource, name: &str) -> SharedSource {
+        let mut wrapped = self.wrapped.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((inner, kept)) = wrapped.get(&media)
+            && Arc::ptr_eq(inner, &source)
+        {
+            return kept.clone();
+        }
+        let kept = self.wrap(source.clone(), name);
+        wrapped.insert(media, (source, kept.clone()));
+        kept
+    }
+}
+
+/// A linked composition's source as a job that [`LinkWatch`]es it reads it.
+struct WatchedLink {
+    inner: SharedSource,
+    name: String,
+    job: Arc<LinkJob>,
+}
+
+impl WatchedLink {
+    /// `read`, kept when it failed: not data still on its way, and not after the job was
+    /// cancelled.
+    fn keep<T>(&self, read: filmcraft_media::Result<T>) -> filmcraft_media::Result<T> {
+        if let Err(e @ (MediaError::Io(_) | MediaError::Decode(_) | MediaError::Offline(_))) = &read
+            && !filmcraft_media::pending::is_set()
+        {
+            let mut failed = self.job.failed.lock().unwrap_or_else(PoisonError::into_inner);
+            if failed.is_none() && !self.job.progress.cancel.load(Ordering::Relaxed) {
+                *failed = Some(format!("the linked composition {} could not be read: {e}", self.name));
+                self.job.progress.cancel.store(true, Ordering::Relaxed);
+            }
+        }
+        read
+    }
+}
+
+impl MediaSource for WatchedLink {
+    fn info(&self) -> &MediaInfo {
+        self.inner.info()
+    }
+    fn video_frame(&self, req: FrameRequest) -> filmcraft_media::Result<Arc<VideoFrame>> {
+        self.keep(self.inner.video_frame(req))
+    }
+    fn video_frame_unturned(&self, req: FrameRequest) -> filmcraft_media::Result<(Arc<VideoFrame>, u8)> {
+        self.keep(self.inner.video_frame_unturned(req))
+    }
+    fn audio(&self, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<AudioBuffer> {
+        self.keep(self.inner.audio(start, frames, sample_rate))
+    }
+    fn audio_stream(&self, stream: usize, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<AudioBuffer> {
+        self.keep(self.inner.audio_stream(stream, start, frames, sample_rate))
+    }
+    fn audio_info(&self) -> Option<&filmcraft_media::AudioStreamInfo> {
+        self.inner.audio_info()
+    }
+    fn is_offline_slate(&self) -> bool {
+        self.inner.is_offline_slate()
+    }
+    fn still_orientation(&self) -> image::metadata::Orientation {
+        self.inner.still_orientation()
+    }
 }
 
 impl PoolProvider {
@@ -1188,6 +1349,37 @@ impl PoolProvider {
     pub fn own_sources(mut self) -> Self {
         self.own = self.full_res.then(Mutex::default);
         self
+    }
+
+    /// This provider, for the job `progress` counts: the first frame or sound of a linked
+    /// composition it fails to read sets the job's cancel flag and is kept
+    /// ([`PoolProvider::link_failure`]). A link that is offline when first asked for shows its
+    /// slate and is reported as offline, as any media is.
+    pub fn stop_on_failed_links(self, progress: Arc<filmcraft_export::Progress>) -> Self {
+        self.watch_links(Arc::new(LinkWatch::new(progress)))
+    }
+
+    /// [`Self::stop_on_failed_links`] with a watch the caller keeps.
+    pub fn watch_links(mut self, watch: Arc<LinkWatch>) -> Self {
+        self.links = Some(watch);
+        self
+    }
+
+    /// Why this provider stopped its job ([`PoolProvider::stop_on_failed_links`]), if it did.
+    pub fn link_failure(&self) -> Option<String> {
+        self.links.as_ref()?.failure()
+    }
+
+    /// `source`, `media`'s, watched when it reads a linked composition.
+    fn watched(&self, media: ItemId, source: SharedSource) -> SharedSource {
+        let Some(watch) = &self.links else { return source };
+        let Some(item) = self.project.item(media) else { return source };
+        let linked =
+            item.as_media().is_some_and(|m| matches!(&m.media, MediaRef::File { path } if filmcraft_link::watch::is_link_file(std::path::Path::new(path))));
+        if !linked || source.is_offline_slate() {
+            return source;
+        }
+        watch.kept(media, source, &item.name)
     }
 
     /// This provider, remembering the items it is asked for so [`PoolProvider::offline_used`] can
@@ -1266,7 +1458,10 @@ impl filmcraft_render::SourceProvider for PoolProvider {
                 *seen = self.pool.offline_status(media);
             }
         }
-        src
+        match media {
+            Some(media) => src.map(|src| self.watched(media, src)),
+            None => src,
+        }
     }
 }
 
@@ -1477,15 +1672,101 @@ impl MediaSource for UnsupportedAsSlate {
 /// in a row (an eighth of a second at 24 fps) mean the file itself is damaged.
 pub const DAMAGED_AFTER: u32 = 3;
 
-/// See [`MediaPool::monitor_source`]. Counts `Decode` / `Io` failures per item; a successful frame
+/// The most failed frames of a linked composition remembered one by one; past it, a failure
+/// counts as that of a frame already known.
+const FAILED_FRAMES: usize = 4096;
+
+/// What the monitors know of the failed frames of one linked composition. A counted recovery asks
+/// for every failed frame again, so one that fails for good beside frames that read would move the
+/// picture key without end: each time such a retry fails, the next recovery waits for twice as
+/// many good frames.
+#[derive(Default)]
+struct LinkRecovery {
+    /// How often it has read again: part of its picture key, and never lowered.
+    count: u64,
+    /// The item's generation the rest is of.
+    generation: u64,
+    /// The frames (time and scale) that failed and have not decoded since.
+    failed: HashSet<(filmcraft_time::Tick, u32)>,
+    /// A frame failed since the last counted recovery.
+    unanswered: bool,
+    /// A recovery was counted and no frame has failed again since.
+    counted: bool,
+    /// How often a known frame failed again after a counted recovery.
+    retries: u32,
+    /// Good frames still to pass over before the next recovery counts.
+    wait: u64,
+}
+
+impl LinkRecovery {
+    /// Bring the marks to `generation`; false when it is that of a source the pool let go of.
+    fn at(&mut self, generation: u64) -> bool {
+        if generation > self.generation {
+            *self = LinkRecovery { count: self.count, generation, ..LinkRecovery::default() };
+        }
+        generation == self.generation
+    }
+
+    fn fail(&mut self, frame: (filmcraft_time::Tick, u32)) {
+        let known = self.failed.contains(&frame) || self.failed.len() >= FAILED_FRAMES;
+        if !known {
+            self.failed.insert(frame);
+        }
+        if known && self.counted {
+            self.counted = false;
+            self.retries = (self.retries + 1).min(32);
+            self.wait = 1 << self.retries;
+        }
+        self.unanswered = true;
+    }
+
+    fn decode(&mut self, frame: (filmcraft_time::Tick, u32)) {
+        // a failed frame that decodes counts at once; another one only when the wait is over
+        let own = self.failed.remove(&frame);
+        if !own && self.failed.is_empty() {
+            return;
+        }
+        if !own && self.wait > 0 {
+            self.wait -= 1;
+        } else if self.unanswered {
+            self.count = self.count.wrapping_add(1);
+            self.unanswered = false;
+            self.counted = true;
+        }
+        if self.failed.is_empty() {
+            (self.unanswered, self.counted, self.retries, self.wait) = (false, false, 0, 0);
+        }
+    }
+}
+
+/// See [`MediaPool::monitor_source`]. Counts `Decode` / `Io` / `Offline` failures per item (a
+/// linked composition whose application can't be started any more answers `Offline`); a successful frame
 /// resets the count. Data still on its way (the web build's pending reads, see
 /// [`filmcraft_media::pending`]) neither counts nor resets, and cancellation, absent video and
-/// unsupported frames (already the slate, #762) pass through.
+/// unsupported frames (already the slate, #762) pass through. A linked composition is slated at
+/// its first failure and counts its recoveries.
 struct DamagedAsSlate {
     inner: SharedSource,
     slate: SlateSource,
     item: ItemId,
+    /// The item's generation when this wrapper was made.
+    generation: u64,
     failures: Arc<Mutex<HashMap<ItemId, u32>>>,
+    /// [`MediaPool::recoveries`], for a linked composition only.
+    recoveries: Option<Arc<Mutex<HashMap<ItemId, LinkRecovery>>>>,
+}
+
+impl DamagedAsSlate {
+    /// The frame `req` decoded: the count of failures starts over.
+    fn decoded(&self, req: FrameRequest) {
+        self.failures.lock().unwrap_or_else(PoisonError::into_inner).remove(&self.item);
+        if let Some(recoveries) = &self.recoveries
+            && let Some(marks) = recoveries.lock().unwrap_or_else(PoisonError::into_inner).get_mut(&self.item)
+            && marks.at(self.generation)
+        {
+            marks.decode((req.time, req.scale.to_bits()));
+        }
+    }
 }
 
 impl MediaSource for DamagedAsSlate {
@@ -1493,18 +1774,26 @@ impl MediaSource for DamagedAsSlate {
         self.inner.info()
     }
     fn video_frame(&self, req: FrameRequest) -> filmcraft_media::Result<Arc<VideoFrame>> {
-        let r = self.inner.video_frame(req);
-        let mut failures = self.failures.lock().unwrap_or_else(PoisonError::into_inner);
-        match r {
+        match self.inner.video_frame(req) {
             Ok(f) => {
-                failures.remove(&self.item);
+                self.decoded(req);
                 Ok(f)
             }
-            Err(MediaError::Decode(_) | MediaError::Io(_)) if !filmcraft_media::pending::is_set() => {
+            r @ Err(MediaError::Decode(_) | MediaError::Io(_) | MediaError::Offline(_)) if !filmcraft_media::pending::is_set() => {
+                let mut failures = self.failures.lock().unwrap_or_else(PoisonError::into_inner);
                 let n = failures.entry(self.item).or_insert(0);
                 *n = n.saturating_add(1);
-                if *n >= DAMAGED_AFTER {
+                if *n >= DAMAGED_AFTER || self.recoveries.is_some() {
                     drop(failures);
+                    if let Some(recoveries) = &self.recoveries {
+                        let mut recoveries = recoveries.lock().unwrap_or_else(PoisonError::into_inner);
+                        let marks = recoveries.entry(self.item).or_default();
+                        if marks.at(self.generation) {
+                            marks.fail((req.time, req.scale.to_bits()));
+                        }
+                    }
+                    // what is measured on the slate is not the picture's
+                    filmcraft_media::pending::mark_stand_in();
                     return self.slate.video_frame(req);
                 }
                 r
@@ -1517,7 +1806,7 @@ impl MediaSource for DamagedAsSlate {
     fn video_frame_unturned(&self, req: FrameRequest) -> filmcraft_media::Result<(Arc<VideoFrame>, u8)> {
         match self.inner.video_frame_unturned(req) {
             Ok(f) => {
-                self.failures.lock().unwrap_or_else(PoisonError::into_inner).remove(&self.item);
+                self.decoded(req);
                 Ok(f)
             }
             // failures are counted (and the slate drawn) as for any frame
@@ -1814,6 +2103,9 @@ mod tests {
     const LOADING: u8 = 3;
     const CANCELLED: u8 = 4;
     const NO_VIDEO: u8 = 5;
+    const GONE: u8 = 6;
+    /// The frame at time zero fails as [`GONE`]; every other one reads.
+    const FIRST_GONE: u8 = 7;
     impl Flaky {
         fn set(&self, mode: u8) {
             self.1.store(mode, Ordering::Relaxed);
@@ -1823,8 +2115,13 @@ mod tests {
         fn info(&self) -> &MediaInfo {
             &self.0
         }
-        fn video_frame(&self, _: FrameRequest) -> filmcraft_media::Result<Arc<VideoFrame>> {
-            Err(match self.1.load(Ordering::Relaxed) {
+        fn video_frame(&self, req: FrameRequest) -> filmcraft_media::Result<Arc<VideoFrame>> {
+            let mode = match self.1.load(Ordering::Relaxed) {
+                FIRST_GONE if req.time == filmcraft_time::Tick(0) => GONE,
+                FIRST_GONE => OK,
+                mode => mode,
+            };
+            Err(match mode {
                 OK => return Ok(Arc::new(VideoFrame::rgba8(2, 2, vec![7; 16]))),
                 DAMAGED => MediaError::Decode("damaged slice".into()),
                 IO => MediaError::Io("short read".into()),
@@ -1834,6 +2131,7 @@ mod tests {
                     MediaError::Decode("still decoding".into())
                 }
                 CANCELLED => MediaError::Cancelled,
+                GONE => MediaError::Offline("the application is gone".into()),
                 _ => MediaError::NoStream("video"),
             })
         }
@@ -1863,8 +2161,8 @@ mod tests {
     fn monitors_show_the_slate_for_persistently_failing_frames_only() {
         let (pool, item, src) = flaky();
         let name = src.info().name.clone();
-        let mon = pool.monitor_source(item, src.clone());
-        for mode in [DAMAGED, IO] {
+        let mon = pool.monitor_source(&Project::new("p"), item, src.clone());
+        for mode in [DAMAGED, IO, GONE] {
             src.set(mode);
             for _ in 1..DAMAGED_AFTER {
                 assert!(frame(&mon).is_err(), "a transient failure stays as it was");
@@ -1892,7 +2190,7 @@ mod tests {
     #[test]
     fn still_decoding_frames_never_show_the_slate() {
         let (pool, item, src) = flaky();
-        let mon = pool.monitor_source(item, src.clone());
+        let mon = pool.monitor_source(&Project::new("p"), item, src.clone());
         src.set(LOADING);
         for _ in 0..DAMAGED_AFTER * 4 {
             assert!(frame(&mon).is_err());
@@ -1904,6 +2202,130 @@ mod tests {
         assert!(frame(&mon).is_err());
     }
 
+    /// A project whose one item is a linked composition, read by `flaky`'s source.
+    fn linked() -> (Arc<MediaPool>, Arc<Project>, ItemId, Arc<Flaky>) {
+        let (pool, _, src) = flaky();
+        let mut project = Project::new("links");
+        let item = project.add_item(
+            "Intro",
+            filmcraft_project::Label::Iris,
+            ItemKind::Media(Box::new(MediaClip {
+                media: MediaRef::File { path: "/nowhere/intro.craftlink".into() },
+                info: src.info().clone(),
+                interpret: Default::default(),
+                mark_in: None,
+                mark_out: None,
+                markers: vec![],
+                offline: false,
+                proxy: None,
+                proxy_made_from: None,
+                identity: None,
+                last_read: None,
+            })),
+            None,
+        );
+        pool.insert(item, src.clone());
+        (Arc::new(pool), Arc::new(project), item, src)
+    }
+
+    /// The mixer goes on with a clip's effects only for the source it read before.
+    #[test]
+    fn a_watched_link_keeps_one_source_while_the_pool_does() {
+        use filmcraft_render::SourceProvider;
+        let (pool, project, item, _) = linked();
+        let watched = pool.full_res_provider(project, Arc::new(crate::FsServices)).stop_on_failed_links(Default::default());
+        let first = watched.source(item).unwrap();
+        assert!(!Arc::ptr_eq(&first, &pool.cached(item).unwrap()), "watched");
+        assert!(Arc::ptr_eq(&first, &watched.source(item).unwrap()));
+        pool.insert(item, flaky().2);
+        assert!(!Arc::ptr_eq(&first, &watched.source(item).unwrap()), "another source is wrapped anew");
+    }
+
+    /// A linked composition is slated at once, and its pictures are asked for again when it reads.
+    #[test]
+    fn a_linked_composition_is_slated_at_once_and_keyed_anew_when_it_reads_again() {
+        let (pool, project, item, src) = linked();
+        let name = src.info().name.clone();
+        let mon = pool.monitor_source(&project, item, pool.cached(item).unwrap());
+        let key = pool.picture_key(&project, item);
+        src.set(GONE);
+        assert!(is_slate(&frame(&mon), &name));
+        assert_eq!(pool.picture_key(&project, item), key);
+        src.set(OK);
+        assert!(frame(&mon).is_ok());
+        let recovered = pool.picture_key(&project, item);
+        assert_ne!(recovered, key);
+        assert!(frame(&mon).is_ok());
+        assert_eq!(pool.picture_key(&project, item), recovered, "once per recovery");
+    }
+
+    /// A frame that keeps failing beside frames that read comes to rest: a monitor asks again
+    /// only when the key moved, and it stops moving.
+    #[test]
+    fn a_frame_that_keeps_failing_stops_moving_the_keys() {
+        for good in [1, 5] {
+            let (pool, project, item, src) = linked();
+            let session = crate::Session { media: pool.clone(), ..Default::default() };
+            let mon = pool.monitor_source(&project, item, pool.cached(item).unwrap());
+            src.set(FIRST_GONE);
+            let at = |time: i64| mon.video_frame(FrameRequest { time: filmcraft_time::Tick(time), scale: 1.0 });
+            let start = pool.picture_key(&project, item);
+            let ask = || {
+                let _ = at(0);
+                for time in 1..=good {
+                    assert!(at(time).is_ok());
+                }
+                (pool.picture_key(&project, item), session.render_revision())
+            };
+            let mut shown = ask();
+            assert_ne!(shown.0, start, "the first recovery moves the key at once");
+            let mut rounds = 0;
+            loop {
+                let now = ask();
+                if now == shown {
+                    break;
+                }
+                shown = now;
+                rounds += 1;
+                assert!(rounds < 20, "{good} good frames: the key never comes to rest");
+            }
+            // the failed frame reads at last: that counts whatever the wait
+            src.set(OK);
+            assert!(at(0).is_ok());
+            assert!(session.render_revision() > shown.1);
+        }
+    }
+
+    /// The slate is marked, so nothing measured on it is kept; a picture that reads is not.
+    #[test]
+    fn the_slate_of_a_failed_frame_is_marked_as_a_stand_in() {
+        let (pool, project, item, src) = linked();
+        let mon = pool.monitor_source(&project, item, pool.cached(item).unwrap());
+        let _ = filmcraft_media::pending::take_stand_in();
+        src.set(GONE);
+        let _ = frame(&mon);
+        assert!(filmcraft_media::pending::take_stand_in());
+        assert!(!filmcraft_media::pending::is_set(), "it is not data on its way");
+        src.set(OK);
+        assert!(frame(&mon).is_ok());
+        assert!(!filmcraft_media::pending::take_stand_in());
+    }
+
+    /// A sequence picture drawn with the slate is made anew once the composition reads again.
+    #[test]
+    fn a_linked_composition_reading_again_moves_the_render_revision() {
+        let (pool, project, item, src) = linked();
+        let session = crate::Session { media: pool.clone(), ..Default::default() };
+        let mon = pool.monitor_source(&project, item, pool.cached(item).unwrap());
+        let before = session.render_revision();
+        src.set(GONE);
+        let _ = frame(&mon);
+        assert_eq!(session.render_revision(), before, "not while it fails");
+        src.set(OK);
+        assert!(frame(&mon).is_ok());
+        assert!(session.render_revision() > before);
+    }
+
     /// Exports read the pool's own sources: a damaged file never burns the slate into them,
     /// however often the monitors have shown it.
     #[test]
@@ -1911,7 +2333,7 @@ mod tests {
         let (pool, item, src) = flaky();
         let name = src.info().name.clone();
         pool.insert(item, src.clone());
-        let mon = pool.monitor_source(item, pool.cached(item).unwrap());
+        let mon = pool.monitor_source(&Project::new("p"), item, pool.cached(item).unwrap());
         src.set(DAMAGED);
         for _ in 0..DAMAGED_AFTER {
             let _ = frame(&mon);

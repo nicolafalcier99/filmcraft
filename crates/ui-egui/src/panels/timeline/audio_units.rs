@@ -3,7 +3,7 @@
 //! While the switch is on ([`Extras::audio_between_frames`]), the clips of an audio track are dragged on the audio
 //! samples of the sequence instead of its frames ([`grid`]). A picture can only start and end on a frame, so an edit
 //! that takes more than audio clips is brought back to frames before it is shown or applied ([`held`]): the preview of
-//! a drag and its commit read the same edit.
+//! a drag and its commit read the same edit. A linked picture on a locked track is not taken.
 //!
 //! [`Extras::audio_between_frames`]: crate::panels::menu_commands::Extras::audio_between_frames
 
@@ -48,7 +48,7 @@ pub(super) fn held(app: &FilmcraftApp, edit: &ClipEdit) -> ClipEdit {
         // the time the first carried clip lands at goes on a frame, not only the distance: a clip that starts between
         // frames would otherwise open the gap, and cut the pictures, between them
         let named: Vec<ClipId> = clips.iter().map(|clip| ClipId(clip.0)).collect();
-        let carried = carried_move(app, seq, &named, *delta, *track_delta, *copy);
+        let carried = carried_move(app, seq, &named, *delta, *track_delta, *copy, true);
         let first = carried.clips.iter().filter_map(|(clip, _)| seq.find_item(*clip)).map(|(_, item)| item.start).min();
         if (*delta != Tick::ZERO || *track_delta != 0)
             && let Some(first) = first
@@ -62,12 +62,17 @@ pub(super) fn held(app: &FilmcraftApp, edit: &ClipEdit) -> ClipEdit {
         clips.iter().all(|clip| seq.find_item(*clip).and_then(|(track, _)| seq.track(track)).is_some_and(|track| track.kind == TrackKind::Audio))
     };
     let with_links = |clips: &[ClipId]| filmcraft_engine::commands::with_links(&app.session, clips);
+    // as the engine: a clip on a locked track stays where it is, so a locked picture holds its sound to no frame
+    let open_audio_only = |clips: &[ClipId]| {
+        let locked = |clip: &ClipId| seq.find_item(*clip).and_then(|(track, _)| seq.track(track)).is_some_and(|track| track.locked);
+        audio_only(&clips.iter().copied().filter(|clip| !locked(clip)).collect::<Vec<_>>())
+    };
     match &mut edit {
         // switch on or off: an audio edge left between frames while the switch was on is still a snap target once it is
         // off, and a picture snapped onto it would land between frames
         ClipEdit::Move { clips, delta, track_delta, copy, .. } => {
             let named: Vec<ClipId> = clips.iter().map(|clip| ClipId(clip.0)).collect();
-            let carried: Vec<ClipId> = carried_move(app, seq, &named, *delta, *track_delta, *copy).clips.iter().map(|(clip, _)| *clip).collect();
+            let carried: Vec<ClipId> = carried_move(app, seq, &named, *delta, *track_delta, *copy, false).clips.iter().map(|(clip, _)| *clip).collect();
             let all_tracks = matches!(app.ui.tool, Tool::TrackSelectForward | Tool::TrackSelectBackward);
             if all_tracks || !audio_only(&carried) {
                 *delta = rate.snap_nearest(*delta);
@@ -77,21 +82,21 @@ pub(super) fn held(app: &FilmcraftApp, edit: &ClipEdit) -> ClipEdit {
         _ if !between_frames => {}
         ClipEdit::Trim { clip, kind, delta, linked, .. } => {
             let taken = if *linked { with_links(&[ClipId(clip.0)]) } else { vec![ClipId(clip.0)] };
-            if matches!(kind, TrimKind::Ripple) || !audio_only(&taken) {
+            if matches!(kind, TrimKind::Ripple) || !open_audio_only(&taken) {
                 *delta = rate.snap_nearest(*delta);
             }
         }
         ClipEdit::Roll { left, right, delta, .. } => {
-            if !audio_only(&with_links(&[ClipId(left.0), ClipId(right.0)])) {
+            if !open_audio_only(&with_links(&[ClipId(left.0), ClipId(right.0)])) {
                 *delta = rate.snap_nearest(*delta);
             }
         }
         ClipEdit::Slip { clip, delta, .. } | ClipEdit::Slide { clip, delta, .. } => {
-            if !audio_only(&with_links(&[ClipId(clip.0)])) {
+            if !open_audio_only(&with_links(&[ClipId(clip.0)])) {
                 *delta = rate.snap_nearest(*delta);
             }
         }
-        ClipEdit::Cut { clip, at, all_tracks, .. } if *all_tracks || !audio_only(&with_links(&[ClipId(clip.0)])) => {
+        ClipEdit::Cut { clip, at, all_tracks, .. } if *all_tracks || !open_audio_only(&with_links(&[ClipId(clip.0)])) => {
             *at = rate.snap_nearest(*at);
         }
         _ => {}
@@ -178,6 +183,20 @@ mod tests {
             ClipEdit::Move { clips: vec![FwClip(linked.id.0)], delta: fine, origin_track: None, track_delta: 0, new_track: false, copy: false, insert: false },
         ] {
             assert!(on_frames(&app, delta_of(&held(&app, &edit))), "{edit:?} is on frames");
+        }
+    }
+
+    #[test]
+    fn a_locked_picture_does_not_hold_its_sound_to_frames() {
+        let (mut app, _, linked) = demo();
+        let fine = fine(&app);
+        app.session.execute("timeline.setTrack", serde_json::json!({"track": "V1", "locked": true})).unwrap();
+        for edit in [
+            trim(&linked, TrimKind::Trim, -fine, true),
+            ClipEdit::Slip { clip: FwClip(linked.id.0), delta: fine },
+            ClipEdit::Cut { clip: FwClip(linked.id.0), at: linked.start + fine, all_tracks: false },
+        ] {
+            assert_eq!(delta_of(&held(&app, &edit)), delta_of(&edit), "{edit:?} stays between frames");
         }
     }
 

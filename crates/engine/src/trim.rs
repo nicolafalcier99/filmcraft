@@ -256,8 +256,11 @@ fn trim_all_raw(s: &mut Session, delta_for: &dyn Fn(&Sequence, &EditPoint) -> Op
         let group = linked_points(s, *ep);
         // The group moves by one delta: read it from a picture edge, which stays on frames, so
         // an audio edge between frames keeps its offset instead of moving the picture off them.
-        let picture = |e: &&EditPoint| seq.find_item(e.clip).is_some_and(|(t, _)| seq.track(t).is_some_and(|tr| tr.kind != TrackKind::Audio));
-        let basis = Some(ep).filter(picture).or_else(|| group.iter().find(picture)).unwrap_or(ep);
+        // A locked clip stays where it is, so it is not read: neither its place nor its frames count.
+        let open = |e: &&EditPoint| seq.find_item(e.clip).is_some_and(|(t, _)| seq.track(t).is_some_and(|tr| !tr.locked));
+        let picture = |e: &&EditPoint| open(e) && seq.find_item(e.clip).is_some_and(|(t, _)| seq.track(t).is_some_and(|tr| tr.kind != TrackKind::Audio));
+        let basis =
+            Some(ep).filter(picture).or_else(|| group.iter().find(picture)).or_else(|| Some(ep).filter(open)).or_else(|| group.iter().find(open)).unwrap_or(ep);
         let Some(delta) = delta_for(seq, basis) else { continue };
         let (id, params) = match ep.kind {
             TrimKind::Roll => {
@@ -306,7 +309,9 @@ pub fn extend_to_playhead(s: &mut Session) -> Result<Value> {
 /// both do in an empty sequence). Nothing is cut, so they refuse with "no empty space on that side of
 /// the playhead to close", changing nothing, if a clip or caption on a track that would move lies
 /// inside that range. That includes a playhead on a clip's edge, where the nearest edit on the clip's
-/// side is its far end: Q at a clip's end or W at its start would delete it. The lift variants
+/// side is its far end: Q at a clip's end or W at its start would delete it. Where a picture would
+/// move and a sound bounds the gap between two frames, only the whole frames of the gap close; with
+/// none left they refuse the same way. The lift variants
 /// (⌥Q/⌥W) have nothing to lift on empty space and still need a clip under the playhead.
 pub fn to_playhead(s: &mut Session, p: &Value) -> Result<Value> {
     let next = p.get("side").and_then(Value::as_str) == Some("next");

@@ -608,3 +608,33 @@ fn auto_save_of_an_old_schema_project_keeps_the_original() {
     s.shutdown();
     let _ = std::fs::remove_dir_all(&d);
 }
+
+#[test]
+fn a_recovered_old_schema_project_keeps_the_original() {
+    let d = temp_dir("old-schema-recover");
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../format/tests/fixtures/v1-edit.fcproj");
+    let original = std::fs::read(&fixture).unwrap();
+    let path = d.join("old.fcproj");
+    std::fs::copy(&fixture, &path).unwrap();
+    let p = path.to_string_lossy().to_string();
+    let mut a = Session::default();
+    start(&mut a, &d);
+    a.execute("file.open", json!({"path": p})).unwrap();
+    a.execute("file.newBin", json!({"name": "Selects"})).unwrap();
+    let rev = a.revision;
+    wait_for("journal", || journaled(&mut a) == rev);
+    a.persistence.take().unwrap().simulate_crash();
+
+    let mut s = Session::default();
+    start(&mut s, &d);
+    s.execute("prefs.set", json!({"key": "autoSave.saveCurrentProject", "value": true})).unwrap();
+    s.execute("file.recover", json!({})).unwrap();
+    s.execute("file.autoSaveNow", json!({})).unwrap();
+    s.poll_persistence();
+    assert_eq!(std::fs::read(&path).unwrap(), original, "Auto Save leaves the old-schema file alone");
+    let r = s.execute("file.save", json!({})).unwrap();
+    let backup = r["backup"].as_str().expect("the first save keeps a backup").to_string();
+    assert_eq!(std::fs::read(&backup).unwrap(), original, "the backup holds the original file");
+    s.shutdown();
+    let _ = std::fs::remove_dir_all(&d);
+}

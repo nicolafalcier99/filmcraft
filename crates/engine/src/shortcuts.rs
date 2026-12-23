@@ -381,12 +381,20 @@ struct LegacyBinding {
     panel: Option<String>,
 }
 
+/// Commands whose id changed, as (old, new): saved key sets and the mouse's buttons may still name the old one.
+const RENAMED_COMMANDS: &[(&str, &str)] = &[("view.boostQuietAudioWaveforms", "view.boostQuietWaveforms")];
+
+/// `id` under the name the command has today.
+pub(crate) fn current_id(id: &str) -> &str {
+    RENAMED_COMMANDS.iter().find(|(old, _)| *old == id).map_or(id, |(_, new)| *new)
+}
+
 /// The id today of the command an earlier version's file, saved set or script calls `id`.
 pub fn legacy_id(id: &str) -> &str {
+    let id = current_id(id);
     match id {
         "projectPanel.thumbnailLarger" => "mediaBin.zoom_in",
         "projectPanel.thumbnailSmaller" => "mediaBin.zoom_out",
-        "view.boostQuietAudioWaveforms" => "view.boostQuietWaveforms",
         _ => id,
     }
 }
@@ -1029,7 +1037,7 @@ impl Shortcuts {
         self.unreadable = None;
         let Some(path) = self.profiles_path() else { return };
         match std::fs::read(&path) {
-            Ok(bytes) => match serde_json::from_slice::<Profiles>(&bytes) {
+            Ok(bytes) => match serde_json::from_slice(&bytes) {
                 Ok(p) => self.adopt(p, true),
                 Err(e) => {
                     log::warn!("{}: {e}", path.display());

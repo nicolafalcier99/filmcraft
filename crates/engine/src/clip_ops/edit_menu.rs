@@ -301,7 +301,9 @@ pub(super) fn paste_attributes(s: &mut Session, p: &Value) -> Result<Value> {
     let scale = bool_p(p, "scaleTimes").unwrap_or(true);
     let src_v = s.state.clipboard.iter().find(|c| c.0 == TrackKind::Video).map(|c| c.2.clone());
     let src_a = s.state.clipboard.iter().find(|c| c.0 == TrackKind::Audio).map(|c| c.2.clone());
-    let targets = with_links(s, &clips_p(s, p));
+    let picked = with_links(s, &clips_p(s, p));
+    let targets = crate::commands::unlocked_effect_targets(s, &picked)?;
+    let skipped = picked.len() - targets.len();
     let (frame, sizes) = clip_sizes(s, &targets)?;
     // a paste that brings Motion's switch looks like its source; one that brings only its keyframes makes a new move
     let brings_moves_only = |(def, part): &(&filmcraft_project::EffectDef, Part)| match part {
@@ -353,7 +355,7 @@ pub(super) fn paste_attributes(s: &mut Session, p: &Value) -> Result<Value> {
         }
         Ok(n)
     })?;
-    Ok(json!({"clips": n}))
+    Ok(json!({"clips": n, "skippedLocked": skipped}))
 }
 
 /// `effects.copy`: the effect selected in Effect Controls, or the one named, becomes what Paste pastes.
@@ -424,7 +426,8 @@ fn put_effect_on_clipboard(s: &mut Session, cmd: &str, clip: ClipId, index: usiz
 /// Effect Controls where it is that one, else the clip's first of that kind), its keyframes at the same distance from
 /// the clip's start. A clip without it gets it added, when it is an effect that can be added. Only the selected clips
 /// (and their linked ones) are pasted on: an effect selected on some other clip does not make that clip a target.
-/// When none of them can take the effect the paste is refused, so no undo step is left that undoes nothing.
+/// When none of them can take the effect the paste is refused, so no undo step is left that undoes nothing. Clips on
+/// locked tracks are left alone, and an effect Essential Sound manages is never the one pasted over.
 pub(crate) fn paste_effect(s: &mut Session) -> Result<Value> {
     const CMD: &str = "edit.paste";
     let Some(copy) = s.state.effect_clipboard.clone() else { return Err(bad(CMD, "no effect was copied")) };
@@ -434,20 +437,26 @@ pub(crate) fn paste_effect(s: &mut Session) -> Result<Value> {
         return Err(bad(CMD, "select the clip to paste the copied effect on"));
     }
     let id = copy.effect.effect.clone();
+    let q = s.active_sequence().ok_or(EngineError::NoSequence)?;
+    let fitting: Vec<ClipId> =
+        targets.into_iter().filter(|c| q.find_item(*c).is_some_and(|(tid, _)| q.track(tid).map(|t| t.kind).unwrap_or_default() == copy.kind)).collect();
+    let open = crate::commands::unlocked_effect_targets(s, &fitting)?;
+    let skipped = fitting.len() - open.len();
     let n = s.edit_sequence("Paste Effect", |q, _, _| {
-        let (mut n, mut of_kind, mut took) = (0, false, false);
-        for c in &targets {
-            let Some((tid, _)) = q.find_item(*c) else { continue };
-            if q.track(tid).map(|t| t.kind).unwrap_or_default() != copy.kind {
-                continue;
-            }
-            of_kind = true;
+        let (mut n, mut took) = (0, false);
+        for c in &open {
             let Some((_, dst)) = q.find_item_mut(*c) else { continue };
             let before = dst.clone();
             let mut e = copy.effect.clone();
+            // the copy is the clip's own effect, as one saved in a preset is
+            e.essential = false;
             retime_effect(&mut e, &copy.from, &before, false);
-            let over = chosen.as_ref().filter(|sel| sel.clip == *c && sel.effect == id).and_then(|sel| sel.index(&before.effects));
-            match over.or_else(|| before.effects.iter().position(|x| x.effect == id)) {
+            let over = chosen
+                .as_ref()
+                .filter(|sel| sel.clip == *c && sel.effect == id)
+                .and_then(|sel| sel.index(&before.effects))
+                .filter(|i| before.effects.get(*i).is_some_and(|x| !x.essential));
+            match over.or_else(|| before.effects.iter().position(|x| x.effect == id && !x.essential)) {
                 Some(index) => dst.effects[index] = e,
                 None if is_attribute_effect(&e) => dst.effects.push(e),
                 None => continue,
@@ -461,7 +470,7 @@ pub(crate) fn paste_effect(s: &mut Session) -> Result<Value> {
             let kind = if copy.kind == TrackKind::Audio { "audio" } else { "video" };
             return Err(bad(
                 CMD,
-                if of_kind {
+                if !open.is_empty() {
                     "the selected clips do not have the copied effect, and it cannot be added to a clip".to_string()
                 } else {
                     format!("the copied effect is for {kind} clips: select one")
@@ -470,12 +479,14 @@ pub(crate) fn paste_effect(s: &mut Session) -> Result<Value> {
         }
         Ok(n)
     })?;
-    Ok(json!({"effect": id, "clips": n}))
+    Ok(json!({"effect": id, "clips": n, "skippedLocked": skipped}))
 }
 
 pub(super) fn remove_attributes(s: &mut Session, p: &Value) -> Result<Value> {
     let sel = attr_sel("edit.removeAttributes", p)?;
-    let targets = with_links(s, &crate::commands::target_clips_p(s, p, "edit.removeAttributes")?.unwrap_or_else(|| s.state.selection.clone()));
+    let picked = with_links(s, &crate::commands::target_clips_p(s, p, "edit.removeAttributes")?.unwrap_or_else(|| s.state.selection.clone()));
+    let targets = crate::commands::unlocked_effect_targets(s, &picked)?;
+    let skipped = picked.len() - targets.len();
     let (frame, sizes) = clip_sizes(s, &targets)?;
     let n = s.edit_sequence("Remove Attributes", |q, _, _| {
         let mut n = 0;
@@ -498,5 +509,5 @@ pub(super) fn remove_attributes(s: &mut Session, p: &Value) -> Result<Value> {
         }
         Ok(n)
     })?;
-    Ok(json!({"clips": n}))
+    Ok(json!({"clips": n, "skippedLocked": skipped}))
 }

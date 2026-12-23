@@ -372,9 +372,10 @@ pub struct MediaPrefs {
     /// "Find media": which saved path of a media file a project tries first when it opens,
     /// `relativeFirst` | `savedLocationFirst` ([`crate::doc_path::FindMedia`], #5568).
     pub find_media: String,
-    /// "Add version number to export file names": an export whose file the app names itself takes
-    /// the next free version ending (`G08_r2.mov`), as `versionNumber: true` does
-    /// ([`crate::export_tools`]).
+    /// "Add version number to export file names": `file.exportMedia`, `export.quick`,
+    /// `export.queue.add` and `export.resolve`, where the app names the file itself, take the next
+    /// free version ending (`G08_r2.mov`), as with `versionNumber: true` ([`crate::export_tools`]).
+    /// `export.queue.addBin` does not follow it: a bin export has its own rule for a free name.
     pub export_version_number: bool,
 }
 
@@ -563,6 +564,18 @@ impl Preferences {
             && map.get("mouse").is_some_and(|section| serde_json::from_value::<settings::MousePrefs>(section.clone()).is_err())
         {
             map.remove("mouse");
+        }
+        // the same for Craft Link
+        if let Some(map) = v.as_object_mut()
+            && map.get("craftLink").is_some_and(|section| serde_json::from_value::<crate::craft_link_settings::CraftLinkPrefs>(section.clone()).is_err())
+        {
+            map.remove("craftLink");
+        }
+        // a mouse button keeps its command when the command is renamed
+        for button in ["/mouse/back", "/mouse/forward"] {
+            if let Some(Value::String(command)) = v.pointer_mut(button) {
+                *command = crate::shortcuts::current_id(command).to_string();
+            }
         }
         // a Level Speech section or preset of a hand-edited file that is not one is dropped, not the whole file
         if let Some(map) = v.as_object_mut()

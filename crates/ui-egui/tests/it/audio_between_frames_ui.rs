@@ -356,3 +356,36 @@ fn a_double_click_on_the_value_graph_adds_a_key_that_follows_the_switch() {
         }
     }
 }
+
+/// With the switch on, linked sound still trims by whole frames: a pull that ends between two frames shows the frame the
+/// release puts the edges on.
+#[test]
+fn a_linked_trim_previews_the_frame_it_lands_on() {
+    let mut d = Driver::demo();
+    let (_, video, audio) = d.clips();
+    d.exec(COMMAND, json!({"on": true}));
+    d.ok("ui.set", json!({"timeline": {"pps": PPS, "scroll": (d.span(audio).1.seconds() - 1.0).max(0.0)}}));
+    d.frames(3);
+    let before = [d.span(video).1, d.span(audio).1];
+    let (x, y) = d.out_edge(audio);
+    let from = pos2(x - 3.0, y);
+    let to = pos2(from.x - d.frame_points(2.7), y);
+    let push = |d: &mut Driver, event: egui::Event| {
+        d.harness.input_mut().events.push(event);
+        d.frames(1);
+    };
+    let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    push(&mut d, egui::Event::PointerMoved(from));
+    push(&mut d, button(from, true));
+    for step in 1..=12 {
+        push(&mut d, egui::Event::PointerMoved(from + (to - from) * (step as f32 / 12.0)));
+    }
+    // the preview names the grabbed clip's delta
+    let shown = d.harness.state().tl.preview.delta(ClipId(audio));
+    push(&mut d, button(to, false));
+    d.frames(3);
+    let after = [d.span(video).1, d.span(audio).1];
+    assert!(after[1] < before[1], "premise: the drag trimmed the pair");
+    assert_eq!(after[0], after[1], "the picture and its sound end together");
+    assert_eq!(shown, Some(after[1] - before[1]), "what was shown is what the release did");
+}

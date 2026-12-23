@@ -63,6 +63,12 @@ fn gestures(wheel_scrolls_time: bool) -> Vec<MouseGesture> {
             .of_setting("end")
             .jobs([("same", tl!("Ripple trim")), ("inPlace", tl!("Ripple trim")), ("ripple", tl!("Ripple trim")), ("oneSide", tl!("Picture or sound only"))])
             .read_only(),
+        // the key of "Picture or sound only" at a clip's end holds for the Rate Stretch drag too
+        MouseGesture::new("stretchEnd", tl!("Drag a clip's end"), tl!("Change speed"))
+            .tools(ids(&[RateStretch]))
+            .of_setting("end")
+            .jobs([("same", tl!("Change speed")), ("inPlace", tl!("Change speed")), ("ripple", tl!("Change speed")), ("oneSide", tl!("Picture or sound only"))])
+            .read_only(),
         MouseGesture::new("roll", tl!("Drag a cut"), tl!("Roll")).tools(ids(&[Rolling])),
         MouseGesture::new("stretchSelection", tl!("Drag a clip's end"), tl!("Change speed"))
             .tools(ids(&[RateStretch]))

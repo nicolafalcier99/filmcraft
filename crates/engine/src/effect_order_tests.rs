@@ -122,3 +122,77 @@ fn moves_that_would_break_the_fixed_effects_or_do_nothing_are_refused() {
     s.execute("effects.reorder", json!({"clip": c.0, "from": crop, "to": blur})).unwrap();
     assert!(index_of(&s, c, "crop") > index_of(&s, c, "gaussian_blur"), "a move down works");
 }
+
+/// Of two blurs, each with a mask, the selected mask stays on its own blur when either one moves past the other.
+#[test]
+fn the_selected_mask_follows_its_effect() {
+    let mut s = demo();
+    let c = first_clip(&s).id;
+    for _ in 0..2 {
+        s.execute("effects.apply", json!({"clips": [c.0], "effect": "gaussian_blur"})).unwrap();
+    }
+    let places: Vec<usize> = ids(&s, c).iter().enumerate().filter(|(_, e)| *e == "gaussian_blur").map(|(i, _)| i).collect();
+    let (upper, lower) = (places[0], places[1]);
+    for (effect, value) in [(upper, 7.0), (lower, 9.0)] {
+        s.execute("effects.setParam", json!({"clip": c.0, "effect": effect, "param": "blurriness", "value": value})).unwrap();
+        s.execute("masks.add", json!({"clip": c.0, "effect": effect, "shape": "ellipse"})).unwrap();
+    }
+    let selected = |s: &Session| {
+        let mask = s.state.selected_mask.expect("a mask is selected");
+        s.active_sequence().unwrap().find_item(c).unwrap().1.effects[mask.effect].param("blurriness").unwrap().value.as_f64()
+    };
+    assert_eq!(selected(&s), Some(9.0), "premise: the mask added last is selected");
+    // the selected mask's effect moves up, then the other one does
+    for (from, to) in [(lower, upper), (lower, upper), (upper, lower)] {
+        s.execute("effects.reorder", json!({"clip": c.0, "from": from, "to": to})).unwrap();
+        assert_eq!(selected(&s), Some(9.0), "{from} -> {to}");
+    }
+}
+
+/// Undo and Redo of a move take the selected mask, or the selected effect, and a running mask track with their effect,
+/// also between two effects of the same kind.
+#[test]
+fn undo_and_redo_of_a_move_take_the_selections_and_a_running_track_along() {
+    for select_mask in [true, false] {
+        let mut s = demo();
+        let clip = first_clip(&s);
+        let c = clip.id;
+        for _ in 0..2 {
+            s.execute("effects.apply", json!({"clips": [c.0], "effect": "gaussian_blur"})).unwrap();
+        }
+        let places: Vec<usize> = ids(&s, c).iter().enumerate().filter(|(_, e)| *e == "gaussian_blur").map(|(i, _)| i).collect();
+        let (upper, lower) = (places[0], places[1]);
+        for (effect, value) in [(upper, 7.0), (lower, 9.0)] {
+            s.execute("effects.setParam", json!({"clip": c.0, "effect": effect, "param": "blurriness", "value": value})).unwrap();
+            s.execute("masks.add", json!({"clip": c.0, "effect": effect, "shape": "ellipse"})).unwrap();
+        }
+        if select_mask {
+            s.execute("masks.select", json!({"clip": c.0, "effect": upper, "mask": 0})).unwrap();
+        } else {
+            s.execute("effects.select", json!({"clip": c.0, "effect": upper})).unwrap();
+        }
+        s.execute("playhead.set", json!({"time": clip.start.0})).unwrap();
+        s.execute("masks.track", json!({"clip": c.0, "effect": upper, "mask": 0})).unwrap();
+        s.execute("effects.reorder", json!({"clip": c.0, "from": upper, "to": lower})).unwrap();
+
+        // the blur each of them names
+        let check = |s: &Session, when: &str| {
+            let effects = &s.active_sequence().unwrap().find_item(c).unwrap().1.effects;
+            let blur = |i: usize| effects[i].param("blurriness").unwrap().value.as_f64();
+            if select_mask {
+                assert_eq!(blur(s.state.selected_mask.expect("a mask is selected").effect), Some(7.0), "selected mask {when}");
+            } else {
+                let selected = s.state.selected_effect.as_ref().and_then(|sel| sel.index(effects)).expect("still selected");
+                assert_eq!(blur(selected), Some(7.0), "selected effect {when}");
+            }
+            assert_eq!(blur(s.mask_jobs[0].target.effect), Some(7.0), "running track {when}");
+        };
+        check(&s, "after the move");
+        // not `edit.undo`: a command first writes what the track has found, as its own undo step
+        s.undo().unwrap();
+        check(&s, "after Undo");
+        s.redo().unwrap();
+        check(&s, "after Redo");
+        crate::masks::discard_jobs(&mut s);
+    }
+}

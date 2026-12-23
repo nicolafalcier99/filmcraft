@@ -295,8 +295,9 @@ pub(super) fn run_actions(app: &mut FilmcraftApp, actions: Vec<(String, Value)>)
                 if then_edit && let (Some(c), Some(l)) = (r["clip"].as_u64(), r["layer"].as_u64()) {
                     app.ui.focused = crate::dock::PanelKind::Program;
                     super::session::start(app, c, l as usize, craft::text::ui::editor::TextSelection::caret_at(0));
+                    let made = app.session.undo_mark();
                     if let Some(edit) = &mut app.ui.gfx_edit {
-                        edit.created = Some(mark);
+                        edit.created = Some(crate::state::MadeLayer { before: mark, made, after: made });
                     }
                 }
             }

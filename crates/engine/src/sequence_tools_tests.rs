@@ -1184,3 +1184,144 @@ fn reveal_nested_and_join_through_edits_are_enabled_only_when_they_can_act() {
     s.execute("sequence.joinThroughEdits", json!({})).unwrap();
     assert!(!s.is_enabled("sequence.joinThroughEdits"), "all joined");
 }
+
+#[test]
+fn a_paste_insert_of_sound_between_frames_moves_markers_with_the_pictures() {
+    let (mut s, item) = fresh();
+    let sound = place(&mut s, item, "V1", 0, 0, 48)[1];
+    let picture = place(&mut s, item, "V1", 100, 0, 48)[0];
+    let length = Tick(s.sequence_rate().frame_duration().0 * 104 / 10);
+    s.edit_sequence("setup", |q, _, _| {
+        q.video_tracks[0].items.retain(|i| i.id.0 == picture);
+        q.audio_tracks[0].items.retain(|i| i.id.0 == sound);
+        for i in q.video_tracks[0].items.iter_mut().chain(q.audio_tracks[0].items.iter_mut()) {
+            i.link = None;
+        }
+        q.audio_tracks[0].items[0].duration = length;
+        Ok(())
+    })
+    .unwrap();
+    s.execute("markers.add", json!({"frame": 100})).unwrap();
+    s.execute("markers.rippleSequenceMarkers", json!({})).unwrap();
+    s.execute("timeline.select", json!({"clips": [sound]})).unwrap();
+    s.execute("edit.copy", json!({})).unwrap();
+    s.execute("playhead.set", json!({"frame": 20})).unwrap();
+    s.execute("edit.pasteInsert", json!({})).unwrap();
+    let q = s.active_sequence().unwrap();
+    let start = q.video_tracks[0].items[0].start;
+    assert!(start > f(&s, 100), "the picture moved right");
+    assert_eq!(q.markers[0].start, start, "the marker stays on the picture");
+}
+
+/// A split Audio In marked between two frames in the Source leaves the inserted picture on frames,
+/// and the sound keeps exactly the offset marked. A split Video In lands on a frame of the source.
+#[test]
+fn a_split_audio_in_between_frames_leaves_the_picture_on_frames() {
+    // a third and two thirds of a frame: the sound's offset rounds to either side
+    for thirds in [1, 2] {
+        let (mut s, bars) = fresh();
+        s.execute("source.open", json!({"item": bars})).unwrap();
+        let r = s.sequence_rate();
+        let source_rate = s.project.item(ItemId(bars)).unwrap().frame_rate();
+        s.execute("project.setMarks", json!({"item": bars, "in": r.tick_of(48).0, "out": r.tick_of(95).0})).unwrap();
+        s.execute("markers.markSplitVideoIn", json!({"target": "source", "time": (source_rate.tick_of(48) + Tick(777)).0})).unwrap();
+        assert_eq!(s.project.item(ItemId(bars)).unwrap().split.video_in, Some(source_rate.tick_of(48)));
+        let audio_in = r.tick_of(35) + Tick(r.frame_duration().0 * thirds / 3);
+        s.execute("markers.markSplitAudioIn", json!({"target": "source", "time": audio_in.0})).unwrap();
+        s.execute("playhead.set", json!({"frame": 0})).unwrap();
+        s.execute("source.overwrite", json!({})).unwrap();
+        let q = s.active_sequence().unwrap();
+        let (v, a) = (&q.video_tracks[0].items[0], &q.audio_tracks[0].items[0]);
+        assert_eq!((r.snap(v.start), r.snap(v.end())), (v.start, v.end()), "{thirds}: the picture is on frames");
+        assert_eq!(v.start - a.start, v.source_in - a.source_in, "{thirds}: the sound offset is exact");
+        assert!(a.start >= Tick::ZERO && a.start < r.tick_of(1), "{thirds}: the edit starts at the playhead's frame");
+    }
+}
+
+/// In Audio Time Units the range ends where Out is marked, for Mark Split Audio Out as for Mark Out.
+#[test]
+fn mark_out_and_mark_split_audio_out_on_one_sample_give_the_same_end() {
+    let mut s = demo();
+    let item = s.project.items.values().find(|i| i.has_audio() && !i.has_video() && i.as_media().is_some()).unwrap().id;
+    s.execute("source.open", json!({"item": item.0})).unwrap();
+    let grid = crate::clip_ops::source_sample_grid(&s, item).expect("a sound-only source counts in samples");
+    let rate = crate::clip_ops::source_view(&s, item).unwrap().rate;
+    let at = grid.snap(rate.tick_of(30) + Tick(rate.frame_duration().0 / 3));
+    s.execute("markers.markOut", json!({"target": "source", "time": at.0})).unwrap();
+    let full = crate::clip_ops::source_view(&s, item).unwrap().selected_range();
+    assert_eq!(full.end(), at);
+    s.execute("markers.markSplitAudioOut", json!({"target": "source", "time": at.0})).unwrap();
+    let (_, sound) = crate::sequence_tools::split_source_ranges(&s, item, full).unwrap();
+    assert_eq!(sound.end(), at);
+    s.execute("source.setPlayhead", json!({"time": 0})).unwrap();
+    s.execute("markers.goToSplitAudioOut", json!({"target": "source"})).unwrap();
+    assert_eq!(s.state.source_playhead, at, "Go to Split goes where the Out was marked");
+}
+
+/// Insert and Overwrite the Source clip, each into the sequence as it is now; returns where the placed pictures take
+/// their source from, and checks that each picture stands on sequence frames.
+fn insert_and_overwrite(s: &mut Session) -> Vec<Option<Tick>> {
+    ["source.insert", "source.overwrite"]
+        .into_iter()
+        .map(|edit| {
+            s.execute("playhead.set", json!({"frame": 0})).unwrap();
+            let placed = s.execute(edit, json!({})).unwrap();
+            let ids: Vec<u64> = placed["clips"].as_array().unwrap().iter().filter_map(|c| c.as_u64()).collect();
+            let q = s.active_sequence().unwrap();
+            let rate = q.settings.frame_rate;
+            let picture = q.video_tracks.iter().flat_map(|t| &t.items).find(|i| ids.contains(&i.id.0)).map(|v| {
+                assert_eq!((rate.snap(v.start), rate.snap(v.end())), (v.start, v.end()), "{edit}: the picture is on frames");
+                v.source_in
+            });
+            s.execute("edit.undo", json!({})).unwrap();
+            picture
+        })
+        .collect()
+}
+
+/// A Video Out marked at the end of a clip that ends between two frames, in Audio Time Units.
+#[test]
+fn a_split_video_out_at_an_end_between_frames_places() {
+    let (mut s, bars) = fresh();
+    let length = s.sequence_rate().frame_duration() * 1006 / 10;
+    std::sync::Arc::make_mut(&mut s.project).item_mut(ItemId(bars)).and_then(|i| i.as_media_mut()).unwrap().info.duration = length;
+    s.execute("prefs.set", json!({"key":"audio.timeUnitsInSource","value":true})).unwrap();
+    s.execute("source.open", json!({"item": bars})).unwrap();
+    s.execute("source.setPlayhead", json!({"time": length.0})).unwrap();
+    s.execute("markers.markSplitVideoOut", json!({"target": "source"})).unwrap();
+    insert_and_overwrite(&mut s);
+}
+
+/// A split Audio Out stored on the last, part frame of a sound, as a project can hold it.
+#[test]
+fn a_split_audio_out_stored_on_a_last_part_frame_places() {
+    let mut s = demo();
+    let item = s.project.items.values().find(|i| i.has_audio() && !i.has_video() && i.as_media().is_some()).unwrap().id;
+    s.execute("source.open", json!({"item": item.0})).unwrap();
+    let rate = crate::clip_ops::source_view(&s, item).unwrap().rate;
+    let it = std::sync::Arc::make_mut(&mut s.project).item_mut(item).unwrap();
+    it.as_media_mut().unwrap().info.duration = rate.tick_of(100) + rate.frame_duration() / 2;
+    it.split.audio_out = Some(rate.tick_of(100));
+    let view = crate::clip_ops::source_view(&s, item).unwrap();
+    let (_, sound) = crate::sequence_tools::split_source_ranges(&s, item, view.selected_range()).unwrap();
+    assert_eq!(sound.end(), view.end, "the sound is cut where the source ends");
+    insert_and_overwrite(&mut s);
+    // a stored Out whose frame begins past the end is still refused
+    std::sync::Arc::make_mut(&mut s.project).item_mut(item).unwrap().split.audio_out = Some(rate.tick_of(101));
+    assert!(crate::sequence_tools::split_source_ranges(&s, item, view.selected_range()).is_err());
+}
+
+/// A Video In marked at the start of a subclip that starts between two frames of its movie.
+#[test]
+fn a_split_video_in_at_a_start_between_frames_takes_the_next_frame() {
+    let (mut s, media, subclip, _) = crate::media_test_util::subclip_chain(10, 90);
+    let rate = s.project.item_rate(media);
+    let start = rate.tick_of(10) + rate.frame_duration() * 4 / 10;
+    let kind = &mut std::sync::Arc::make_mut(&mut s.project).item_mut(subclip).unwrap().kind;
+    let filmcraft_project::ItemKind::Subclip { range, restrict_trims, .. } = kind else { panic!("a subclip") };
+    (*range, *restrict_trims) = (TimeRange::from_bounds(start, rate.tick_of(90)), true);
+    s.execute("source.open", json!({"item": subclip.0})).unwrap();
+    s.execute("markers.markSplitVideoIn", json!({"target": "source", "time": start.0})).unwrap();
+    assert_eq!(s.project.item(subclip).unwrap().split.video_in, Some(rate.tick_of(11)));
+    assert_eq!(insert_and_overwrite(&mut s), [Some(rate.tick_of(11)); 2]);
+}

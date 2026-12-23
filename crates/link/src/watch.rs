@@ -44,25 +44,6 @@ pub fn combined_stamp(link_file: &Path) -> Option<(u64, SystemTime)> {
     Some(fold(own, project))
 }
 
-/// Have the other application's helper read the project `link_file` names as it is now, and wait
-/// for it: call this on a worker thread, never on the interface's. The media watcher calls it for
-/// a link file whose stamp moved before the refresh opens the link on the interface's thread, so
-/// that open is answered from a project the helper holds already, where the helper's reading of a
-/// large project anew (seconds) would hold the window. Nothing is returned and nothing fails here:
-/// a link file that can't be read, an application that isn't found and a project that won't open
-/// are told by the open that follows.
-pub fn warm(link_file: &Path) {
-    if !is_link_file(link_file) {
-        return;
-    }
-    let Ok(link) = LinkFile::read(link_file) else { return };
-    let project = link.project_path(link_file);
-    if let Ok(client) = craft_link::client::shared(link.app) {
-        // the answer (the project's targets) is the refresh's to take; an error is its to tell
-        let _ = client.open(&project);
-    }
-}
-
 /// The size and modification time of the regular file at `path`.
 fn size_and_time(path: &Path) -> Option<(u64, SystemTime)> {
     let meta = std::fs::metadata(path).ok()?;

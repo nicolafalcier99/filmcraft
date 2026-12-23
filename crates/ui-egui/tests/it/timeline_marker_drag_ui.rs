@@ -185,6 +185,44 @@ fn a_drag_on_a_program_monitor_flag_moves_the_marker() {
     assert_eq!(marker(&d, id).start, before.start, "one undo step");
 }
 
+/// A sound-only source counts its bar in samples, while a marker's length is told in the clip's frames.
+#[test]
+fn a_range_marker_keeps_its_length_in_a_source_that_counts_samples() {
+    let mut d = Driver::demo();
+    d.exec("source.open", json!({"item": 11}));
+    let view = |d: &Driver| filmcraft_engine::clip_ops::source_view(&d.harness.state().session, filmcraft_project::ItemId(11)).unwrap();
+    let rate = view(&d).rate;
+    let second = rate.frame_at(Tick(filmcraft_time::TICKS_PER_SECOND));
+    let id =
+        d.exec("markers.add", json!({"target": "source", "time": 2 * filmcraft_time::TICKS_PER_SECOND, "durationFrames": second}))["marker"].as_u64().unwrap();
+    // a length between two frames, as an imported marker may have
+    let between = rate.tick_of(second) + Tick(1);
+    let project = std::sync::Arc::make_mut(&mut d.harness.state_mut().session.project);
+    match &mut project.item_mut(filmcraft_project::ItemId(11)).unwrap().kind {
+        filmcraft_project::ItemKind::Media(m) => m.markers.iter_mut().for_each(|m| m.duration = between),
+        _ => panic!("item 11 is media"),
+    }
+    d.harness.state_mut().ui.source.time_zoom = Some([0.0, 0.3]);
+    d.frames(3);
+    let marker = |d: &Driver| view(d).markers.iter().find(|m| m.id.0 == id).unwrap().clone();
+    let before = marker(&d);
+
+    let (x, y) = d.centre(&format!("source.marker.{id}"));
+    d.ok("ui.drag", json!({"from": {"x": x, "y": y}, "to": {"x": x + 80.0, "y": y}, "steps": 10}));
+    d.frames(3);
+    let moved = marker(&d);
+    assert!(moved.start > before.start, "moved right: {:?} -> {:?}", before.start, moved.start);
+    assert_eq!(moved.duration, between, "a move keeps the length");
+
+    let (x, y) = d.centre(&format!("source.markerEnd.{id}"));
+    d.ok("ui.drag", json!({"from": {"x": x, "y": y}, "to": {"x": x + 60.0, "y": y}, "steps": 10}));
+    d.frames(3);
+    let stretched = marker(&d);
+    assert!(stretched.duration > between, "the end moved: {:?}", stretched.duration);
+    assert!(stretched.start + stretched.duration < view(&d).end, "and by the drag, not by a sample count read as frames");
+    assert_eq!(stretched.start, moved.start);
+}
+
 #[test]
 fn a_drag_on_a_source_monitor_flag_moves_the_clip_marker() {
     let mut d = Driver::demo();

@@ -106,3 +106,26 @@ fn ripple_delete_head_ripples_sequence_markers() {
     let markers: Vec<(String, Tick)> = q.markers.iter().map(|m| (m.name.clone(), m.start)).collect();
     assert_eq!(markers, vec![("before".to_string(), f(&s, 30)), ("after".to_string(), f(&s, 108))], "the 12-frame head closes");
 }
+
+/// A linked sound that ends between two frames stops the head short of the playhead: the pictures
+/// stay on frames and the markers move by as much as the clips.
+#[test]
+fn ripple_delete_head_stopped_by_a_shorter_sound_keeps_frames_and_markers() {
+    let mut s = Session::default();
+    let [(pic1, snd1), (pic2, _), ..] = four_clips(&mut s);
+    let frame = s.sequence_rate().frame_duration();
+    s.edit_sequence("setup", |q, _, _| {
+        q.audio_tracks[0].items.iter_mut().filter(|i| i.id == snd1).for_each(|i| i.duration = Tick(frame.0 * 304 / 10));
+        Ok(())
+    })
+    .unwrap();
+    s.execute("markers.add", json!({"frame": 100})).unwrap();
+    s.execute("markers.rippleSequenceMarkers", json!({})).unwrap();
+    s.set_playhead(f(&s, 40));
+    s.state.selection = vec![pic1];
+    s.execute("edit.rippleDeleteHead", json!({})).unwrap();
+    let start = range(&s, pic2).0;
+    assert_eq!(s.sequence_rate().snap(start), start);
+    let marker = s.active_sequence().unwrap().markers[0].start;
+    assert_eq!(f(&s, 100) - marker, f(&s, 48) - start, "the marker moved by as much as the clips");
+}

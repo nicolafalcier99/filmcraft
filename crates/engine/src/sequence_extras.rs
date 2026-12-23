@@ -213,7 +213,17 @@ fn apply_at_edges(s: &mut Session, edges: Vec<(TrackKind, ClipId, &'static str)>
     }
     let ids = s.edit_sequence(label, |q, ctx, _| {
         let mut ids = Vec::new();
-        for (track, tr) in planned {
+        let frame = q.settings.frame_rate.sane().frame_duration();
+        for (track, mut tr) in planned {
+            // planned against the unchanged sequence: size it again beside the ones added before it,
+            // so two on a short clip share it
+            if let Some(on) = q.track(track) {
+                tr = edit::transitions::fit(on, &tr, frame);
+            }
+            if tr.duration < frame {
+                errors.push("no room for a transition at this cut: the clip(s) around it are shorter than a frame".into());
+                continue;
+            }
             match edit::add_transition(q, track, tr, ctx) {
                 Ok(id) => ids.push(json!(id.0)),
                 Err(e) => errors.push(e.to_string()),
@@ -238,7 +248,8 @@ pub fn mix_peak_db(s: &Session) -> Result<f64> {
     let q = s.project.sequence(seq_id).ok_or(EngineError::NoSequence)?;
     let sr = q.settings.sample_rate.max(1);
     let total = q.duration().to_units_floor(sr as i64);
-    let provider = s.media.full_res_provider(s.project.clone(), s.services.clone());
+    // a linked composition that stops answering is mixed as silence: no peak without it
+    let provider = s.media.full_res_provider(s.project.clone(), s.services.clone()).stop_on_failed_links(Default::default());
     let mut peak = 0f32;
     let mut pos = 0i64;
     while pos < total {
@@ -246,6 +257,9 @@ pub fn mix_peak_db(s: &Session) -> Result<f64> {
         let b = filmcraft_render::audio::mix_sequence(&s.project, q, pos, n, &provider);
         peak = b.peaks().into_iter().fold(peak, f32::max);
         pos += n as i64;
+    }
+    if let Some(why) = provider.link_failure() {
+        return Err(EngineError::Other(why));
     }
     Ok(if peak > 0.0 { 20.0 * (peak as f64).log10() } else { f64::NEG_INFINITY })
 }
@@ -263,18 +277,22 @@ fn normalize_mix(s: &mut Session, p: &Value) -> Result<Value> {
     if !first.is_finite() {
         return Err(EngineError::Other("the mix is silent: nothing to normalize".into()));
     }
-    let mut peak = first;
-    for _ in 0..3 {
-        let delta = target - peak;
-        if delta.abs() < 0.01 {
-            break;
+    // a measurement that fails after a move of the fader takes the move back
+    let peak = s.one_undo_step_or_none("Normalize Mix Track", |s| {
+        let mut peak = first;
+        for _ in 0..3 {
+            let delta = target - peak;
+            if delta.abs() < 0.01 {
+                break;
+            }
+            s.edit_sequence("Normalize Mix Track", |q, _, _| {
+                q.master_volume_db = (q.master_volume_db + delta).clamp(-96.0, 48.0);
+                Ok(())
+            })?;
+            peak = mix_peak_db(s)?;
         }
-        s.edit_sequence("Normalize Mix Track", |q, _, _| {
-            q.master_volume_db = (q.master_volume_db + delta).clamp(-96.0, 48.0);
-            Ok(())
-        })?;
-        peak = mix_peak_db(s)?;
-    }
+        Ok(peak)
+    })?;
     let after = s.active_sequence().map(|q| q.master_volume_db).unwrap_or(0.0);
     Ok(json!({"peakBeforeDb": first, "peakDb": peak, "gainDb": after - before, "masterVolumeDb": after}))
 }

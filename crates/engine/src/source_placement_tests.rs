@@ -547,3 +547,46 @@ fn program_out_alone_back_times_by_the_channels_placed() {
         }
     }
 }
+
+/// With a split Audio In before the picture, the edit still starts in the frame it was asked for: the sound does not
+/// reach into the frame before, where an Insert would cut the clip there and an Overwrite take part of its sound.
+#[test]
+fn a_split_audio_in_leaves_the_clip_before_the_edit_whole() {
+    for command in ["source.insert", "source.overwrite"] {
+        // the sound leads by two thirds and by a third of a frame: its offset rounds to either side
+        for thirds in [1, 2] {
+            let mut s = setup();
+            let bars = s.execute("file.newBarsAndTone", json!({"seconds": 20.0})).unwrap()["item"].as_u64().unwrap();
+            let r = s.sequence_rate();
+            s.execute("timeline.place", json!({"item": bars, "track": "V1", "audioTrack": "A1", "time": 0, "sourceIn": 0, "duration": r.tick_of(100).0}))
+                .unwrap();
+            s.execute("source.open", json!({"item": bars})).unwrap();
+            s.execute("project.setMarks", json!({"item": bars, "in": r.tick_of(48).0, "out": r.tick_of(95).0})).unwrap();
+            let audio_in = r.tick_of(47) + Tick(r.frame_duration().0 * thirds / 3);
+            s.execute("markers.markSplitAudioIn", json!({"target": "source", "time": audio_in.0})).unwrap();
+            s.execute("playhead.set", json!({"frame": 100})).unwrap();
+            s.execute(command, json!({})).unwrap();
+            let q = s.active_sequence().unwrap();
+            let (video, sound) = (&q.video_tracks[0].items, &q.audio_tracks[0].items);
+            assert_eq!((video.len(), sound.len()), (2, 2), "{command} {thirds}: no extra piece");
+            for before in [&video[0], &sound[0]] {
+                assert_eq!((before.start, before.duration), (Tick::ZERO, r.tick_of(100)), "{command} {thirds}: the clip before keeps its length");
+            }
+            assert!(sound[1].start >= r.tick_of(100) && sound[1].start < r.tick_of(101), "{command} {thirds}: {:?}", sound[1].start);
+        }
+    }
+}
+
+/// A frame number lands in that frame also where the Source monitor counts in samples and the frame starts between
+/// two of them.
+#[test]
+fn a_source_frame_number_lands_in_that_frame_when_counting_samples() {
+    let mut s = setup();
+    let item = s.execute("file.newOfflineFile", json!({"name": "Tone", "video": false, "audio": true, "sampleRate": 44100, "seconds": 10})).unwrap()["item"]
+        .as_u64()
+        .unwrap();
+    s.execute("source.open", json!({"item": item})).unwrap();
+    s.execute("source.setPlayhead", json!({"frame": 1})).unwrap();
+    let rate = clip_ops::source_view(&s, ItemId(item)).unwrap().rate;
+    assert_eq!(rate.frame_at(s.state.source_playhead), 1);
+}

@@ -437,6 +437,8 @@ fn dimmed(opacity: f32) -> bool {
 /// each batch is spread over the way the picture goes from one sample to the next at the batch's time
 /// ([`crate::transitions::smear`]), so a fast move is one smear and a fine pattern averages out. Each batch on its own:
 /// a move that lasts far less than the shutter (a flash, a jump at a held keyframe) spreads only the batch around it.
+///
+/// A cancelled frame job stops between a few samples and comes back unfinished, for its caller to throw away.
 pub(crate) fn blurred(src: &Image, (w, h): (usize, usize), n: usize, placed: impl Fn(f64) -> (Affine, f32) + Sync) -> Image {
     /// Samples spread together.
     const BATCH: usize = 8;
@@ -445,7 +447,9 @@ pub(crate) fn blurred(src: &Image, (w, h): (usize, usize), n: usize, placed: imp
     let warps = crate::image::Warps::new(src, (w, h), &samples);
     let mut sum = Image::new(w, h);
     if n < crate::transitions::MAX_BLUR_SAMPLES {
-        warps.add_to(&mut sum, 0..n);
+        if !add_unless_cancelled(&warps, &mut sum, 0..n) {
+            return sum;
+        }
     } else {
         // how the picture goes from one sample to the next around a time, `None` where it cannot be placed back
         let step_at = |mid: f64| {
@@ -457,8 +461,13 @@ pub(crate) fn blurred(src: &Image, (w, h): (usize, usize), n: usize, placed: imp
         let batches: Vec<(usize, Option<Affine>)> = (0..n).step_by(BATCH).map(|first| (first, step_at((at(first) + at(end(first) - 1)) / 2.0))).collect();
         // batches in a row with the same step are spread in one go: spreading is by far the slowest part
         for run in batches.chunk_by(|a, b| same_step(a.1.as_ref(), b.1.as_ref(), w, h)) {
+            if filmcraft_media::cancel::cancelled() {
+                return sum;
+            }
             let mut batch = Image::new(w, h);
-            warps.add_to(&mut batch, run[0].0..end(run[run.len() - 1].0));
+            if !add_unless_cancelled(&warps, &mut batch, run[0].0..end(run[run.len() - 1].0)) || filmcraft_media::cancel::cancelled() {
+                return sum;
+            }
             let spread = match run[0].1 {
                 Some(step) => crate::transitions::smear(&batch, |x, y| {
                     let p = Vec2::new(f64::from(x), f64::from(y));
@@ -473,6 +482,21 @@ pub(crate) fn blurred(src: &Image, (w, h): (usize, usize), n: usize, placed: imp
     let inv = 1.0 / n as f32;
     sum.px.par_iter_mut().for_each(|v| *v *= inv);
     sum
+}
+
+/// Adds the samples `which` to `sum`, in their order and a few at a time. `false` when the frame job was cancelled on
+/// the way. The flag is this thread's own, so it is asked here and not on the pool's.
+fn add_unless_cancelled(warps: &crate::image::Warps, sum: &mut Image, which: std::ops::Range<usize>) -> bool {
+    /// Samples added between two looks at the flag.
+    const CHUNK: usize = 16;
+    let end = which.end;
+    for first in which.step_by(CHUNK) {
+        if filmcraft_media::cancel::cancelled() {
+            return false;
+        }
+        warps.add_to(sum, first..first.saturating_add(CHUNK).min(end));
+    }
+    true
 }
 
 /// Whether two steps move every pixel of a `w` × `h` canvas alike, as far as an eye can tell.

@@ -180,6 +180,10 @@ leaves the other side of the keyframe alone.
 `effects.linkCoordinates` (`{"clip": id, "effect": n, "param": "position"}`) puts them back on one set; where the two had
 differently shaped curves, the move between keyframes is the nearest one curve can make.
 
+`edit.paste` of a copied effect, `edit.pasteAttributes` and `edit.removeAttributes` leave clips on locked tracks as
+they are and count them in `skippedLocked`; with only locked clips to change, the command is refused and leaves no
+undo step. A pasted effect never replaces one that Essential Sound manages.
+
 `motion` has two parameters a clip stores only once they are set: `motion_blur` (bool, off) and `shutter_angle`
 (0 to 360, 180). With the setting `timeline.motionBlurOnKeyframes` on (the default), the edit that makes a
 clip's Motion or a Transform effect move also turns its blur on, at `timeline.motionBlurAngle`; a blur that was
@@ -301,9 +305,9 @@ progress and stop it:
   with `jobs.cancel` (`export.queue.list` lists the Export Queue only, not direct exports, #1544). Other exports (`file.exportFrame`, interchange formats, …) finish quickly and
   ignore the token.
 - An image sequence (PNG, TIFF, DPX, ... stills) never writes the path it is given: `a.png` becomes
-  `a000.png`, `a001.png` and so on. `file.exportMedia`, `export.quick` and the job's `result` then
-  name the first still as `path`, the name `file.import` takes for the sequence, and the two commands
-  add `lastPath`, the last still, and `basePath`, the name the stills are numbered from (a cancelled
+  `a000.png`, `a001.png` and so on. `file.exportMedia`, `export.quick`, `export.resolve` and the job's
+  `result` then name the first still as `path`, the name `file.import` takes for the sequence, and the
+  three commands add `lastPath`, the last still, and `basePath`, the name the stills are numbered from (a cancelled
   long export's clean-up removes only the stills numbered from `basePath` with the digits of
   `lastPath`, up to it). `filmcraft-cli export` prints the first and the last.
 - Version Number: `file.exportMedia`, `export.quick`, `export.queue.add` and `export.resolve` take
@@ -311,20 +315,37 @@ progress and stop it:
   `G08_r2.mov`): one more than the highest version of that name in the output folder, where the
   plain name counts as version 1, and never a name that is taken (a file, a queued export, or an
   export this session started), for every file the export writes: the file, its caption file
-  (`captionSidecar`) and the channel files of an OP-Atom MXF. A queued export with an automatic
-  number fails and leaves the file as it is when one of its files was made while it waited; on
-  disk it also makes its own file only where none is, so one made as the export opens it is kept
-  too. That holds until the export has made its file; a retry after that writes its files again,
-  over whatever is there by then. In the browser only the check before the export starts is made.
-  A retried versioned export whose file another queued export holds since is refused, not renamed
-  (the new name would lose its version ending). A number from 1 to 9999 is used as it is; on a file that is there
-  the result's `warnings` say `replaces the existing file <name>`. A name that already ends in a
-  version ending (`_r2`, `-v3`) keeps one ending: its number is replaced. The result names the
+  (`captionSidecar`) and the channel files of an OP-Atom MXF. An output folder that is there and
+  cannot be listed is an error, as its highest version is not known. A queued export with an automatic
+  number fails and leaves the file as it is when one of its files was made while it waited, also
+  one made as the export opens it: it makes its files only where none is. That holds until the
+  export has made its file; a retry after that writes its files again, over whatever is there by
+  then. One that fails or is cancelled before it wrote anything leaves no empty file, and its retry makes the
+  file only where none is again. An export started at once with an automatic number makes its files on disk only where none
+  is, too, and removes the caption file it wrote when it fails or is cancelled. The browser cannot add a file only if it is new in its project storage (`/opfs`): a queued
+  export with an automatic number that the app names itself goes to `/exports` instead, as a bin
+  export does, and a `path` under `/opfs` is refused when it is added. A retried versioned export is refused, not renamed
+  (the new name would lose its version ending), when one of its files is taken since: another queued export holds it,
+  an export this session gave that name with an automatic number, or a running export writes it. A retry of a typed
+  number whose encode never started says `replaces the existing file <name>` in its `warnings` for each of its files
+  that is there by then, as it replaces it. A number from 1 to 9999 is used as it is, except that
+  `export.queue.add` refuses it when another queued export writes one of its files; `export.resolve` does not
+  look at the queue for such a number. For each file the
+  export writes that is there (the file, its caption file, an OP-Atom channel file) the result's
+  `warnings` say `replaces the existing file <name>`. A name that already ends in a
+  version ending (`_r2`, `-v3`) keeps one ending: its number is replaced. For `true` such a name counts as
+  that version even when its file is not there (`G08_r2.mov` becomes `G08_r3.mov`), and then only files
+  with the same letter count: beside `G08_r7.mov`, `G08_v2.mov` becomes `G08_v3.mov`. For a plain name both
+  letters count. Files with another extension are never counted. Of several items one `export.queue.add` numbers
+  (several `ranges`, or several `sequences` with one file `path`), each after the first gets its place in front of the
+  version ending: in an empty folder the second of `clip.wav` is `clip_2_r1.wav`, and with `versionNumber: 7` the second of `clip_r2.wav`
+  is `clip_2_r7.wav`. Without a version number an ending in the name is part of it (`clip_r2_2.wav`). The result names the
   final `path` and its `versionNumber`; `export.resolve` answers both without writing or taking
   the number. An image sequence with `versionNumber` is refused. Settings ▸ Media ▸ "Add version
   number to export file names" (`media.exportVersionNumber`) switches the automatic number on
   where the app names the file itself (no `path`, or a `path` that is only a folder);
-  `versionNumber: false` always wins. The setting is the open app's: a headless `filmcraft-cli` reads no
+  `versionNumber: false` always wins. `export.queue.addBin` does not follow the setting: it keeps its own
+  rule for a free name. The setting is the open app's: a headless `filmcraft-cli` reads no
   Settings, so there the parameter asks for a version, or `filmcraft-cli export --version-number` (the next
   free one) and `--version-number=N`.
 - `file.exportMedia`, `export.quick`, `export.resolve` and `export.queue.add` also return `warnings` (an array of
@@ -333,7 +354,7 @@ progress and stop it:
   The export still succeeds, including with `wait: true` over MCP or the bridge. Explicit custom,
   work-area and entire-sequence ranges are unchanged and do not warn. Queue additions collect
   warnings from the newly added ranges. `filmcraft-cli export` (including `--queue`)
-  also prints the warning on stderr and suggests `--range entire`; the warning does not change
+  also prints the warnings on stderr and suggests `--range entire` with this one; a warning does not change
   the exit status. Frame counts here use the sequence rate, even when the export rate differs.
 - A finished export's `result` (`file.exportMedia` with `wait: true`, its job in `jobs.list`, each
   finished item of `export.queue.list` and `export.queue.add`) names the video encoder that ran in `encoder`: `"NVENC"` or `"VideoToolbox"`, or `"software"` for
@@ -385,6 +406,18 @@ Unrenderable and empty bins return an error. For media clips and subclips,
 ```sh
 filmcraft-cli --project cuts.fcproj exec export.queue.addBin bin=14 path=renders preset="Apple ProRes 422 HQ" start=true wait=true
 ```
+
+### Craft Link commands
+
+A linked item is an EffectCraft composition used as media, with no render in between ([craft-link.md](craft-link.md) has
+the parameters and answers):
+
+- `link.status` says whether EffectCraft was found and answers; `link.listTargets` (`project`) lists the compositions of
+  an `.ecproj`.
+- `link.importComposition` links compositions into the bin; `link.refresh` opens every linked item again.
+- `link.editOriginal` opens a linked item's project in EffectCraft (`dryRun` only says what it would open).
+- `link.replaceWithComposition` turns the selected clips into one linked composition.
+- `link.copySequence` writes the `.craftlink` files of sequences, for EffectCraft to use as footage.
 
 ## 2. Control channel
 
@@ -463,6 +496,30 @@ Notes:
 - `timeline.move` takes linked partners along while Linked Selection is on: moving a picture
   clip moves its sound by the same offset (pass `"linked": false` to move only the listed clips).
   It returns `{"moved": [ids]}`, every clip that moved.
+- `timeline.trim` stops at the clip beside the edge. With `"overwrite": true` it goes over that clip,
+  as dragging an edge in the Timeline does: the clip gives up what the edge covers, and is removed
+  when it is covered whole or would keep less than a frame. `"clips": [ids]` trims a set by the same
+  amount; no clip of the set grows over another, and linked partners in it move together or stay as
+  they are, except that a clip on a locked track stays while its partners move. A clip that runs out
+  of media stops the whole set, unless it or a linked partner is stopped first by another clip of
+  the set or of `keep`: then the others go on. The set is taken as
+  given, with `clip`: linked partners are not added to it, and `linked` is not read. `"keep": [ids]`
+  names clips that are not trimmed, not even as linked partners or in `clips`, and never gone over:
+  the edge stops where one begins, or for a picture less than a frame before it where that is between
+  two frames. The Timeline sends the selected clips that the drag does not trim.
+  A `clips` or `keep` that is not an array of ids of clips in the active sequence is an error, as is
+  a `keep` with `clip` in it. `keep` is read only when the trim overwrites, and `clips`
+  when it overwrites or trims in place: a ripple or a plain trim ignores both, and only `clip` and
+  its linked partners are trimmed (`"mode": "ripple"` and `"mode": "inPlace"` win over
+  `"overwrite"`). The reply's `delta` is how far the edge of `clip` moved,
+  which can differ from what was asked: less where the edge stops, or more where a clip shorter than
+  a frame grows to one. A trim that shortens moves nothing when one of its clips is already shorter
+  than a frame.
+- `timeline.trim` with `"mode": "inPlace"` moves no other clip, and the edge named stays where it
+  is on the Timeline while the other end of the clip moves instead. `"edge": "in"` takes media away
+  at the head: the clip keeps its start and the gap opens after it. `"edge": "out"` takes it away at
+  the tail: the clip keeps its end and the gap opens before it. Dragged the other way the clip grows
+  from that other end, up to the clip beside it. `"clips": [ids]` trims that set by the same amount.
 - Without a window, `filmcraft-cli run script.jsonl` (lines of `{"id":"…","params":{…}}`) runs the
   same commands headlessly. See §2b for the rest of the CLI.
 
@@ -526,8 +583,8 @@ in the UI and markers outside In/Out, sorted by start then id. The UTF-8 CSV has
 records; quotes, commas and embedded newlines are escaped. Columns are Sequence, Marker ID, Name,
 Comment, Kind, Color, Start Timecode, End Timecode, Duration Frames, Start Ticks, Duration Ticks,
 Frame Rate (exact numerator/denominator), Author, and URL. Custom colors use canonical `#RRGGBB`;
-preset Color uses the user's display label from Settings ▸ Labels. Timecodes include the sequence's start timecode and
-drop-frame setting; End is exclusive, and a point marker's End equals Start. Duration Frames is
+a preset Color is the marker color's name (Red, Orange, …, Pink), whatever Settings ▸ Labels
+calls the clip label. Timecodes include the sequence's start timecode and drop-frame setting; End is exclusive, and a point marker's End equals Start. Duration Frames is
 rounded down; tick columns preserve sub-frame timing (254016000000 ticks per second).
 An empty sequence writes just the header. User text starting with a spreadsheet formula character
 (`=`, `+`, `-`, `@`, including after whitespace) gets a leading apostrophe in the exported cell.
@@ -634,10 +691,10 @@ its color: it adds at the playhead of the active sequence, or to the Source clip
 `time`, `name`, `comment`, `author` and `durationFrames`, and is one Undo step. A `color`
 other than `null` is an error (`null` is the same as leaving it out); use `markers.add` to
 choose any color. Through `engine.execute` they always add a marker. From a key, a button or
-the menu, on a frame that already has a marker, they open that marker's Edit Marker dialog
-instead, as Add Marker does. The menu items, `shortcuts.list` and
-`shortcuts.get` use the label names from Settings ▸ Labels; the Edit ▸ Keyboard Shortcuts dialog
-names the built-in color (its command names come from the shortcut catalogue).
+the menu, on a frame (in a Source that counts in audio samples, on a sample) that already has a
+marker, they open that marker's Edit Marker dialog instead, as Add Marker does. The menu items, `shortcuts.list`,
+`shortcuts.get` and the Edit ▸ Keyboard Shortcuts dialog name the marker colors by these names;
+Settings ▸ Labels names clip labels, not marker colors.
 `markers.add` keeps its own key and its Green default.
 
 ### Marker authors and custom colors

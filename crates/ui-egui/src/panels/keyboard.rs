@@ -44,7 +44,7 @@ use craft::ui::runtime::focus::{FocusTarget, request as request_focus};
 #[serde(default)]
 pub struct KeysState {
     /// The maximized frame (Maximize or Restore Frame); None = the normal layout. The dock shows it as the
-    /// `DockArea` prop `maximized`.
+    /// `DockArea` prop `maximized`, or with `maximized_width` by hiding the panels beside it.
     pub maximized: Option<PanelKind>,
     /// The maximized frame takes the whole width of the window only (Maximize or Restore Active Frame Width): the
     /// panels above and below it stay, the ones beside it step aside. False while `maximized` is not set.
@@ -173,11 +173,10 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
             let reply = toggle_maximize(app, app.ui.focused);
             Ok(layout_moved(app, ctx, reply))
         }
-        "window.maximizeFrameWidth" => {
-            let p = params.get("panel").and_then(Value::as_str).and_then(PanelKind::from_name).unwrap_or(app.ui.focused);
-            let reply = set_maximized(app, p, true);
-            Ok(layout_moved(app, ctx, reply))
-        }
+        "window.maximizeFrameWidth" => crate::dock_ui::panel_param(params, "panel").map(|panel| {
+            let reply = set_maximized(app, panel.unwrap_or(app.ui.focused), true);
+            layout_moved(app, ctx, reply)
+        }),
         "window.maximizeFrameUnderCursor" => {
             let p =
                 params.get("panel").and_then(Value::as_str).and_then(PanelKind::from_name).or_else(|| panel_under_pointer(app, ctx)).unwrap_or(app.ui.focused);
@@ -720,9 +719,9 @@ fn layout_moved(app: &mut FilmcraftApp, ctx: &egui::Context, reply: Value) -> Va
     reply
 }
 
-/// Maximize `p`, or restore the layout when a panel is maximized (also the panel menu's Maximize /
-/// Restore Frame). Only a docked panel maximizes; a maximized panel that has since been closed or
-/// floated counts as restored.
+/// Maximize `p` whole, or restore the layout when a frame is maximized whole; a frame maximized across the width
+/// gives way to `p` whole (also the panel menu's Maximize / Restore Frame). Only a docked panel maximizes; a
+/// maximized panel that has since been closed or floated counts as restored.
 pub(crate) fn toggle_maximize(app: &mut FilmcraftApp, p: PanelKind) -> Value {
     set_maximized(app, p, false)
 }
@@ -757,6 +756,11 @@ fn visible_panels(app: &FilmcraftApp) -> Vec<PanelKind> {
     use crate::dock::LayoutExt as _;
     let mut v = app.ui.dock.visible_panels();
     v.retain(|p| !matches!(p, PanelKind::Tools | PanelKind::AudioMeters));
+    // the panels beside a frame widened across the window are not on screen
+    if let Some(wide) = app.ui.keys.maximized.filter(|_| app.ui.keys.maximized_width) {
+        let beside = app.ui.dock.panels_beside(wide);
+        v.retain(|p| !beside.contains(p));
+    }
     v
 }
 

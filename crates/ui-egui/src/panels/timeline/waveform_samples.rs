@@ -13,8 +13,8 @@ use filmcraft_render::clip_sound::ClipSound;
 use filmcraft_time::Tick;
 
 use super::effect_waves::Shown;
-use super::waveforms::{Lane, Repaint};
-use super::{FilmcraftApp, ItemId, PeakKey};
+use super::waveforms::{Lane, ListKey, Repaint};
+use super::{FilmcraftApp, ItemId};
 
 /// The samples show once a column covers less than this many seconds: half a peak.
 pub(super) const CLOSE: f64 = 128.0 / 48_000.0;
@@ -30,8 +30,8 @@ const STALE: u64 = 8;
 /// What the samples are of.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Stream {
-    /// An audio stream of an item.
-    Item(PeakKey),
+    /// An audio stream of an item, and the channels of it that are read when not all.
+    Item(ListKey),
     /// The sound of a clip of the item after its audio effects, counted from the clip's start.
     Clip(ClipId, ItemId),
 }
@@ -39,7 +39,7 @@ enum Stream {
 impl Stream {
     fn item(self) -> ItemId {
         match self {
-            Stream::Item((item, _)) | Stream::Clip(_, item) => item,
+            Stream::Item(((item, _), _)) | Stream::Clip(_, item) => item,
         }
     }
 }
@@ -117,9 +117,11 @@ impl SampleCache {
         self.shown.retain(|key, _| key.0.item() != item);
     }
 
-    /// The samples of audio stream `stream` of `item`, reading in the background those of `seconds` (media time) that
-    /// are not here yet. `ctx` is what a finished read wakes. `None` for an item without that stream.
-    pub(super) fn request(&self, app: &FilmcraftApp, ctx: &egui::Context, item: ItemId, stream: usize, seconds: RangeInclusive<f64>) -> Option<Samples<'_>> {
+    /// The samples of the audio stream of an item `key` names, of its picked channels alone when it names some, reading
+    /// in the background those of `seconds` (media time) that are not here yet. `ctx` is what a finished read wakes.
+    /// `None` for an item without that stream.
+    pub(super) fn request(&self, app: &FilmcraftApp, ctx: &egui::Context, key: ListKey, seconds: RangeInclusive<f64>) -> Option<Samples<'_>> {
+        let ((item, stream), picked) = key;
         let project = &app.session.project;
         let sequence = project.sequence(item);
         let (stream, content, rate, duration) = match sequence {
@@ -130,7 +132,7 @@ impl SampleCache {
                 (stream, app.tl.peaks.source_generation(app, item), media.info.audio_streams.get(stream)?.sample_rate, media.info.duration)
             }
         };
-        let samples = Samples { cache: self, stream: Stream::Item((item, stream)), content, rate: f64::from(rate.max(1)) };
+        let samples = Samples { cache: self, stream: Stream::Item(((item, stream), picked)), content, rate: f64::from(rate.max(1)) };
         self.fetch(ctx, samples, duration, seconds, |start| -> Option<BlockJob> {
             if sequence.is_some() {
                 let project = project.clone();
@@ -141,7 +143,13 @@ impl SampleCache {
                 }));
             }
             let src = app.session.source(item)?;
-            Some(Box::new(move || src.audio_stream(stream, start, FRAMES, rate).map(|buf| buf.channels).ok()))
+            Some(Box::new(move || {
+                let channels = src.audio_stream(stream, start, FRAMES, rate).ok()?.channels;
+                Some(match picked {
+                    Some(picked) => picked.of_buffer(&channels).into_iter().map(<[f32]>::to_vec).collect(),
+                    None => channels,
+                })
+            }))
         })?;
         Some(samples)
     }
@@ -239,7 +247,7 @@ impl Samples<'_> {
 mod tests {
     use super::*;
 
-    const STREAM: Stream = Stream::Item((ItemId(3), 0));
+    const STREAM: Stream = Stream::Item(((ItemId(3), 0), None));
 
     /// A cache holding `blocks` blocks of a mono or stereo sound at 48 kHz, sample `i` of channel `c` being
     /// `sound(c, i)`.

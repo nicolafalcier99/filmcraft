@@ -398,3 +398,35 @@ fn holding_option_or_control_over_a_dragged_project_item_keeps_one_stream() {
         assert_eq!(d.tracks_holding(item), placed.iter().map(|s| s.to_string()).collect::<BTreeSet<_>>(), "{held:?}: the drop lands the streams previewed");
     }
 }
+
+/// A sound whose length is not a whole number of frames ends on the last frame inside its media, so two of them
+/// dropped together are shown as long and as far apart as they are placed.
+#[test]
+fn several_dragged_sounds_preview_the_frames_the_drop_places() {
+    let mut d = Driver::demo_at(30.0);
+    // 30.6 frames of the sequence each
+    let items: Vec<u64> = ["One", "Two"]
+        .iter()
+        .map(|name| {
+            let params = json!({"name": name, "video": false, "audio": true, "fps": 100, "seconds": 1.02});
+            d.ok("engine.execute", json!({"command": "file.newOfflineFile", "params": params}))["item"].as_u64().expect("a sound")
+        })
+        .collect();
+    d.ok("ui.panel.show", json!({"panel": "Project"}));
+    d.ok("engine.execute", json!({"command": "project.view.set", "params": {"view": "list"}}));
+    d.frames(4);
+    let pps = 200.0;
+    let time = &mut d.harness.state_mut().ui.timeline.time;
+    (time.points_per_second, time.start) = (pps, filmcraft_time::Tick::ZERO);
+    d.ok("engine.execute", json!({"command": "project.select", "params": {"items": items}}));
+    d.frames(3);
+    let from = d.rect(&format!("project.item.{}", items[0])).center();
+    let (boxes, placed) = d.drag_selection_to_a1(from, "drop-preview-of-two-sounds-between-frames");
+
+    let px = |ticks: i64| (ticks as f64 * pps / filmcraft_time::TICKS_PER_SECOND as f64) as f32;
+    for (shown, clip) in boxes.iter().zip(&placed) {
+        assert!((shown.width() - px(clip.1)).abs() < 1.5, "as long as the placed clip: {} shown, {} placed", shown.width(), px(clip.1));
+    }
+    let (shown, real) = (boxes[1].min.x - boxes[0].min.x, px(placed[1].0 - placed[0].0));
+    assert!((shown - real).abs() < 1.5, "as far apart as the placed clips: {shown} px shown, {real} px placed");
+}

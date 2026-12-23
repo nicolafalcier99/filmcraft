@@ -112,4 +112,22 @@ mod tests {
         file["mouse"] = json!({"end": {"shift": "fly"}});
         assert_eq!(Preferences::from_value(file), kept);
     }
+
+    #[test]
+    fn a_broken_craft_link_section_costs_no_other_setting() {
+        let mut kept = Preferences::default();
+        kept.trim.large_trim_offset = 9;
+        let mut file = kept.to_value();
+        file["craftLink"] = json!({"effectcraftPath": 7});
+        assert_eq!(Preferences::from_value(file), kept);
+    }
+
+    #[test]
+    fn a_button_given_a_renamed_command_keeps_it() {
+        let mut file = Preferences::default().to_value();
+        file["mouse"]["back"] = json!("view.boostQuietAudioWaveforms");
+        file["mouse"]["forward"] = json!("edit.undo");
+        let p = Preferences::from_value(file);
+        assert_eq!((p.mouse.back.as_str(), p.mouse.forward.as_str()), ("view.boostQuietWaveforms", "edit.undo"));
+    }
 }

@@ -41,6 +41,7 @@ use filmcraft_time::Tick;
 use serde_json::{Value, json};
 
 use crate::commands::{CommandSpec, always, bad, has_selection, has_seq, item_p, slip_together, time_p, with_links};
+use crate::rolls::RollLimits;
 use crate::{EngineError, Result, Session};
 
 type Run = fn(&mut Session, &Value) -> Result<Value>;
@@ -205,7 +206,10 @@ fn extend_edit(s: &mut Session, next: bool) -> Result<Value> {
         for (l, r, d) in &ops {
             match (l, r) {
                 (Some(l), Some(r)) => {
-                    edit::roll(q, *l, *r, *d, ctx)?;
+                    // as `timeline.roll` limits it: media that ends between two frames stops a
+                    // picture cut on the frame inside it
+                    let d = RollLimits::new(q, false).clamp(&[(*l, *r)], *d, ctx)?;
+                    edit::roll(q, *l, *r, d, ctx)?;
                 }
                 (Some(l), None) => {
                     edit::trim(q, *l, edit::Edge::Out, edit::TrimMode::Regular, *d, ctx)?;
@@ -228,8 +232,16 @@ fn nudge_time(s: &mut Session, frames: i64) -> Result<Value> {
     let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
     let items: Vec<(ClipId, TrackId, Tick)> = clips.iter().filter_map(|c| seq.find_item(*c).map(|(t, i)| (*c, t, i.start))).collect();
     let min_start = items.iter().map(|m| m.2).min().unwrap_or_default();
-    // never past the sequence start
-    let d = d.max(-min_start);
+    // never past the sequence start; a sound between two frames that stops there must not take a
+    // picture off them
+    let asked = d;
+    let mut d = d.max(-min_start);
+    let picture = items.iter().find(|m| seq.track(m.1).is_some_and(|t| t.kind != TrackKind::Audio));
+    if d != asked
+        && let Some(&(_, _, at)) = picture
+    {
+        d = edit::whole_frames_from(s.sequence_rate(), at, d);
+    }
     if d == Tick::ZERO {
         return Ok(json!({"delta": 0}));
     }
@@ -673,9 +685,10 @@ fn export_frame(s: &mut Session, p: &Value) -> Result<Value> {
             candidate.ok_or_else(|| bad("file.exportFrame", "choose a path: all default still names already exist"))?
         }
     };
-    let provider = s.media.full_res_provider(s.project.clone(), s.services.clone());
+    // a linked composition that stops answering draws nothing: fail instead of writing the rest
+    let pool = s.media.full_res_provider(s.project.clone(), s.services.clone()).stop_on_failed_links(Default::default());
     // a written picture: from exact decoders only, like an export's
-    let provider = filmcraft_render::ExactSources(&provider);
+    let provider = filmcraft_render::ExactSources(&pool);
     // On the web a frame can still be decoding (WebCodecs) or its bytes loading (Blob reads): the
     // render then leaves that clip out, so saving it would pass a blank or partial picture off as
     // the requested frame (#228). Report it instead and write nothing; a later call succeeds.
@@ -686,6 +699,9 @@ fn export_frame(s: &mut Session, p: &Value) -> Result<Value> {
         let opts = filmcraft_render::RenderOptions { scale: 1.0, captions: true, ..Default::default() };
         Some(filmcraft_render::render_sequence(&s.project, target.item, target.time, opts, &provider))
     };
+    if let Some(why) = pool.link_failure() {
+        return Err(EngineError::Other(why));
+    }
     if filmcraft_media::pending::take() {
         return Err(EngineError::Other("the frame is still loading; export it again in a moment".into()));
     }

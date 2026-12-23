@@ -587,6 +587,8 @@ pub(crate) struct LinkMedia {
     dialog: RelinkDialog<u64>,
     /// Items the user left offline in this dialog; their rows are not listed.
     skipped: Vec<u64>,
+    /// The item the dialog started on, listed first.
+    first: Option<u64>,
     located: Located,
     /// The open Script-marks question.
     review: Option<DialogId>,
@@ -647,7 +649,7 @@ fn link_words(rows: usize) -> RelinkWords {
 }
 
 impl LinkMedia {
-    fn new(rows: Vec<RelinkRow<u64>>, skipped: Vec<u64>, app: &FilmcraftApp) -> Self {
+    fn new(rows: Vec<RelinkRow<u64>>, skipped: Vec<u64>, first: Option<u64>, app: &FilmcraftApp) -> Self {
         let options = RelinkOptions::default()
             .flow(RelinkFlow::Host)
             .app_criterion(RelinkCriterion::new("fileName", tl!("File Name"), true))
@@ -666,7 +668,7 @@ impl LinkMedia {
             .hint("mediaStart", tl!("The file must start at the same timecode."))
             .hint("metadata", tl!("Picture size, frame rate and number of audio channels must be the same."))
             .hint("alignTimecode", tl!("If the new file starts at another timecode, your clips keep showing the same timecode."))
-            .hint("relinkOthers", tl!("After one file is linked, also links the others that moved with it. With File Name unticked, renamed ones too, when a file's size shows it is theirs."))
+            .hint("relinkOthers", tl!("After one file is linked, also links the others that moved with it. With File Name unticked, renamed ones too, when the code made at import shows a file is theirs."))
             .hint("exactName", tl!("Only files with exactly the old name are searched. Unticked, names that contain it are listed too. Does nothing while File Name is unticked."))
             .search_line(RelinkSearchLine::Single)
             .rows_shown(LINK_ROWS)
@@ -677,7 +679,7 @@ impl LinkMedia {
         let preview = FileThumbSource::new(Arc::new(FramePreview { media: Arc::clone(&app.session.media), services: Arc::clone(&app.session.services) }), None);
         let counted = rows.len();
         let dialog = RelinkDialog::new(rows, Arc::new(EngineReads), options).automation_key(LINK_KEY).words(link_words(counted)).preview(preview);
-        LinkMedia { dialog, skipped, located: Located::default(), review: None, counted }
+        LinkMedia { dialog, skipped, first, located: Located::default(), review: None, counted }
     }
 
     /// The match properties and options the search and the relink take.
@@ -826,9 +828,10 @@ struct Update {
     answered: bool,
 }
 
-/// The missing items that are listed: all but the ones left offline in the dialog.
-fn missing_rows(app: &FilmcraftApp, skipped: &[u64]) -> Vec<RelinkRow<u64>> {
-    app.session
+/// The missing items that are listed: all but the ones left offline in the dialog, `first` before the others.
+fn missing_rows(app: &FilmcraftApp, skipped: &[u64], first: Option<u64>) -> Vec<RelinkRow<u64>> {
+    let mut rows: Vec<_> = app
+        .session
         .offline
         .missing
         .iter()
@@ -842,18 +845,26 @@ fn missing_rows(app: &FilmcraftApp, skipped: &[u64]) -> Vec<RelinkRow<u64>> {
             let status = if media.offline { tl!("Offline") } else { tl!("Missing") };
             Some(RelinkRow::new(link, item.name.clone(), status).status_tone(Tone::Bad))
         })
-        .collect()
+        .collect();
+    // a stable sort: the others keep their order
+    rows.sort_by_key(|row| Some(row.link.key) != first);
+    rows
 }
 
 /// Opens Link Media on the window's host when it has rows to list; one at a time. `skipped` are the missing items that
 /// are offline already and not listed. Returns whether it had rows: with none there is nothing to link, and a dialog
 /// opened empty would only close itself on the next pass.
 pub(crate) fn open_link_media(app: &mut FilmcraftApp, ctx: &egui::Context, skipped: Vec<u64>) -> bool {
-    let rows = missing_rows(app, &skipped);
+    // It starts on the first selected clip that is listed: the clicked one, from the Project panel's item menu (#2352).
+    // That clip is listed first: the dialog starts on its first row, and its table does not scroll to a row selected
+    // for it.
+    let listed = missing_rows(app, &skipped, None);
+    let first = app.session.state.project_selection.iter().map(|id| id.0).find(|id| listed.iter().any(|row| row.link.key == *id));
+    let rows = missing_rows(app, &skipped, first);
     if rows.is_empty() {
         return false;
     }
-    let dialog = LinkMedia::new(rows, skipped, app);
+    let dialog = LinkMedia::new(rows, skipped, first, app);
     // An open dialog stays as it is.
     let _ = super::dialogs::host(ctx).with(|h| h.open_unless_open_in(ctx, dialog).ok());
     true
@@ -889,7 +900,7 @@ pub(crate) fn poll_link_media(app: &mut FilmcraftApp, ctx: &egui::Context) {
         app.session.offline.prompt = false;
         return;
     }
-    let Some(skipped) = host.with(|h| h.get::<LinkMedia>().map(|d| d.skipped.clone())) else {
+    let Some((skipped, first)) = host.with(|h| h.get::<LinkMedia>().map(|d| (d.skipped.clone(), d.first))) else {
         if app.session.offline.prompt {
             // Asked on open: list only the newly missing files, not the ones already offline.
             let s = &app.session;
@@ -901,7 +912,7 @@ pub(crate) fn poll_link_media(app: &mut FilmcraftApp, ctx: &egui::Context) {
         }
         return;
     };
-    let rows = missing_rows(app, &skipped);
+    let rows = missing_rows(app, &skipped, first);
     if rows.is_empty() {
         host.with(|h| h.close_by_id(dialog_id(LINK_KEY)));
         app.session.offline.prompt = false;
@@ -984,6 +995,10 @@ fn run_link_request(app: &mut FilmcraftApp, request: RelinkRequest<u64>, mut par
         }
         RelinkRequest::Locate { key, .. } => {
             params["item"] = json!(key);
+            // a file picked by hand brings the others back from beside it, not from the folder typed for a search
+            if let Some(p) = params.as_object_mut() {
+                p.remove("folder");
+            }
             locate(app, params, slot);
             Update::default()
         }
@@ -1016,6 +1031,10 @@ fn reload(app: &mut FilmcraftApp) -> Update {
 /// button (Nick, 2026-12-16): when one is back, run `media.reloadMissing`. A slow or absent drive never holds up the
 /// window, and a project with nothing missing starts no thread.
 pub(crate) fn poll_missing_media(app: &mut FilmcraftApp, ctx: &egui::Context) {
+    // the web build has no files to look at, and no thread to look with
+    if cfg!(target_arch = "wasm32") {
+        return;
+    }
     let focused = ctx.input(|i| i.focused);
     let came_to_front = focused && !app.missing_watch.focused;
     app.missing_watch.focused = focused;
@@ -1043,7 +1062,7 @@ pub(crate) fn poll_missing_media(app: &mut FilmcraftApp, ctx: &egui::Context) {
     if paths.is_empty() {
         return;
     }
-    let now = std::time::Instant::now();
+    let now = web_time::Instant::now();
     if came_to_front || app.missing_watch.last.is_none_or(|last| now.duration_since(last) >= MISSING_LOOK_EVERY) {
         app.missing_watch.last = Some(now);
         let (tx, rx) = std::sync::mpsc::channel();
@@ -1064,7 +1083,7 @@ const MISSING_LOOK_EVERY: std::time::Duration = std::time::Duration::from_secs(2
 #[derive(Default)]
 pub(crate) struct MissingWatch {
     look: Option<std::sync::mpsc::Receiver<bool>>,
-    last: Option<std::time::Instant>,
+    last: Option<web_time::Instant>,
     focused: bool,
 }
 
@@ -1093,7 +1112,8 @@ fn search(app: &mut FilmcraftApp, params: Value) -> Update {
                 .unwrap_or_default();
             let selected = candidates.iter().position(|c| c.ok);
             let message = if !candidates.is_empty() {
-                String::new()
+                // files left out because there were too many to open
+                v["results"][0]["error"].as_str().unwrap_or_default().to_owned()
             } else if by_name {
                 tl!("Nothing found with that name.").into()
             } else {
@@ -1101,7 +1121,8 @@ fn search(app: &mut FilmcraftApp, params: Value) -> Update {
             };
             Update { found: Some((candidates, selected)), message: Some(message), ..Update::default() }
         }
-        Err(e) => Update { message: Some(e.to_string()), ..Update::default() },
+        // the files listed are those of the search before: Link would take one of them
+        Err(e) => Update { clear: true, message: Some(e.to_string()), ..Update::default() },
     }
 }
 

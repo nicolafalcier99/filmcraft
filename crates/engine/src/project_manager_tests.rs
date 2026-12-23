@@ -72,6 +72,30 @@ fn collect_files_copies_used_media_and_opens() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// A link file names its project from its own folder: the collected one is written for its new folder.
+#[test]
+fn a_collected_link_file_leads_to_the_same_project() {
+    let root = tmp_dir("pm-collect-link");
+    let (mut s, items, _) = project(&root);
+    let effects = root.join("Graphics").join("intro.ecproj");
+    let link = root.join("Media").join("intro.craftlink");
+    std::fs::create_dir_all(root.join("Graphics")).unwrap();
+    std::fs::write(&effects, b"{}").unwrap();
+    craft_link::LinkFile::new_for(craft_link::App::Effectcraft, &effects, &link, "1", "Intro").write(&link).unwrap();
+    let mut p = (*s.project).clone();
+    p.item_mut(items[1]).and_then(|i| i.as_media_mut()).unwrap().media = MediaRef::File { path: link.to_string_lossy().into_owned() };
+    s.project = std::sync::Arc::new(p);
+    let dest = root.join("Deeper").join("Collected");
+    s.execute("file.projectManager", json!({"destination": dest.to_string_lossy(), "wait": true})).unwrap();
+    let jobs = s.execute("jobs.list", json!({})).unwrap();
+    assert!(jobs[0]["result"].get("error").is_none(), "{jobs}");
+    assert!(jobs[0]["result"]["warnings"].to_string().contains("intro.ecproj"), "the project stays behind, and is said to: {jobs}");
+    let copy = dest.join("intro.craftlink");
+    let led = craft_link::LinkFile::read(&copy).unwrap().project_path(&copy);
+    assert_eq!(std::fs::canonicalize(&led).unwrap(), std::fs::canonicalize(&effects).unwrap());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 #[test]
 fn project_manager_keeps_media_used_only_by_script_takes() {
     let root = tmp_dir("pm-script-only-media");

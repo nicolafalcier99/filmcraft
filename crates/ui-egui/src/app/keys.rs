@@ -2,7 +2,7 @@
 //! interface runs reaches `menus::invoke_with_paste` from here, once per frame. The rules a key press adds on top
 //! apply to `FireSource::Key` only.
 
-use craft::keymap::{Chord, Key, Mods};
+use craft::keymap::{Active, Chord, CommandRef, Key, Lookup, Mods};
 use craft::ui::runtime::commands::{FirePhase, FireSource, Fired};
 use serde_json::{Value, json};
 
@@ -34,24 +34,34 @@ impl FilmcraftApp {
 
     /// Runs the command the user gave the mouse's Back or Forward button, wherever the pointer is; a button without
     /// one walks folders in the panels that show them (`panels::folder_walk`). A dialog that is up gets the press.
+    /// A press in a floating window arrives through the dock (`dock_ui`).
     fn run_side_buttons(&mut self, ctx: &egui::Context) {
-        let pressed = ctx.input(|i| (i.pointer.button_pressed(egui::PointerButton::Extra1), i.pointer.button_pressed(egui::PointerButton::Extra2)));
+        for fired in self.side_button_commands(ctx, Self::side_button_presses(ctx)) {
+            self.run_fired(ctx, fired);
+        }
+    }
+
+    /// Whether Back and Forward were pressed in the window `ctx` is showing.
+    pub(crate) fn side_button_presses(ctx: &egui::Context) -> (bool, bool) {
+        ctx.input(|i| (i.pointer.button_pressed(egui::PointerButton::Extra1), i.pointer.button_pressed(egui::PointerButton::Extra2)))
+    }
+
+    /// The presses of the buttons that have a command, as key presses of those commands, so the rules of the panel in
+    /// focus hold for them too ([`Self::apply_key_rules`]). While a text field of this window holds the keyboard, the
+    /// presses that are the field's ([`text_field_takes`]) are left out.
+    pub(crate) fn side_button_commands(&self, ctx: &egui::Context, pressed: (bool, bool)) -> Vec<Fired> {
         if pressed == (false, false) || self.dialog.is_some() || crate::panels::dialogs::host(ctx).with(|host| host.shows_modal()) {
-            return;
+            return Vec::new();
         }
         let mouse = &self.session.prefs.mouse;
-        let given = [(pressed.0, mouse.back.clone()), (pressed.1, mouse.forward.clone())];
-        for (_, command) in given.into_iter().filter(|(pressed, command)| *pressed && !command.is_empty()) {
-            // the framework's two edit commands go by the app's names, as for a key
-            let id = match command.as_str() {
-                "edit.delete" => "edit.clear",
-                "edit.select_all" => "edit.selectAll",
-                other => other,
-            };
-            if let Err(e) = menus::invoke(self, ctx, id, json!({})) {
-                self.ui.status = e;
-            }
-        }
+        let time = ctx.input(|i| i.time);
+        let typing = ctx.text_edit_focused();
+        [(pressed.0, &mouse.back), (pressed.1, &mouse.forward)]
+            .into_iter()
+            .filter(|(pressed, command)| *pressed && !command.is_empty())
+            .filter(|(_, command)| !(typing && text_field_takes(ctx, command)))
+            .map(|(_, command)| Fired::new(CommandRef::new(command.as_str()), FireSource::Key, FirePhase::Press, time))
+            .collect()
     }
 
     /// Runs one fired command through the route chain, after the rules of its source.
@@ -65,12 +75,20 @@ impl FilmcraftApp {
             other => other.to_string(),
         };
         // The framework takes the bare and Shift number keys for a canvas tool's opacity (`toolOpacity.*`), which
-        // FilmCraft's tools have none of: run what FilmCraft's own keymap has on that key.
+        // FilmCraft's tools have none of: run what FilmCraft's own keymap has on that key for the panel in focus, else
+        // for the application. With neither (none, or only another panel's), the key does nothing.
         let id = match opacity_chord(&id).filter(|_| fired.source == FireSource::Key) {
             Some(chord) => {
-                let holders = self.session.shortcuts.keymap().holders(&chord);
-                let bound = holders.into_iter().find(|command| !command.id.starts_with("toolOpacity."));
-                bound.map_or(id, |command| command.id.to_string())
+                let active = Active::panel(self.ui.focused.context_name());
+                let own = |command: &CommandRef| !command.id.starts_with("toolOpacity.");
+                let found = match self.session.shortcuts.keymap().lookup_where(&chord, false, &active, &[], &own) {
+                    Lookup::Run(command) => Some(command.id.to_string()),
+                    // tools that share the key: the first of them
+                    Lookup::Cycle(commands) => commands.first().map(|command| command.id.to_string()),
+                    _ => None,
+                };
+                let Some(found) = found else { return };
+                found
             }
             None => id,
         };
@@ -234,6 +252,18 @@ impl FilmcraftApp {
     }
 }
 
+/// Whether the side button's `command` is one a focused text field takes from the keys, and so from the button too.
+/// Paste asks the platform for the clipboard, which reaches the field as ⌘V's does; Clear and Ripple Delete do nothing
+/// there, rather than edit the sequence behind the field.
+fn text_field_takes(ctx: &egui::Context, command: &str) -> bool {
+    match command {
+        "edit.paste" => ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste),
+        "edit.clear" | "edit.delete" | "edit.rippleDelete" => {}
+        _ => return false,
+    }
+    true
+}
+
 /// Whether `events` hold a Cut clipboard event and no Delete key press: Windows' Shift+Delete, which the framework reads
 /// as the chord's press.
 pub(super) fn is_cut_chord(events: &[egui::Event]) -> bool {
@@ -377,5 +407,30 @@ mod tests {
             press(&mut app, &ctx, "edit.rippleDelete", if cut { FirePhase::Press } else { FirePhase::Repeat });
             assert!(present(&app, clip), "cut: {cut}");
         }
+    }
+
+    /// A digit reaches the app as the framework's tool opacity command: what runs is what the panel in focus has on
+    /// that key, else the application's, never another panel's.
+    #[test]
+    fn a_digit_runs_the_command_of_the_focused_panel() {
+        let ctx = egui::Context::default();
+        for (app_wide, in_panel) in [("tool.ripple", "tool.razor"), ("tool.razor", "tool.ripple")] {
+            let mut app = demo_app();
+            app.session.execute("shortcuts.set", json!({"command": app_wide, "keys": "5"})).unwrap();
+            app.session.execute("shortcuts.set", json!({"command": in_panel, "keys": "5", "panel": "Timeline"})).unwrap();
+            let tool = |app: &FilmcraftApp| app.ui.tool.command_id();
+            app.ui.focused = crate::dock::PanelKind::Program;
+            press(&mut app, &ctx, "toolOpacity.opacity_five", FirePhase::Press);
+            assert_eq!(tool(&app), app_wide);
+            app.ui.focused = crate::dock::PanelKind::Timeline;
+            press(&mut app, &ctx, "toolOpacity.opacity_five", FirePhase::Press);
+            assert_eq!(tool(&app), in_panel);
+        }
+        // a digit with no command runs nothing and says nothing
+        let mut app = demo_app();
+        app.session.execute("shortcuts.clear", json!({"command": "multicam.selectCamera7", "panel": "Application"})).unwrap();
+        app.ui.status = "as it was".into();
+        press(&mut app, &ctx, "toolOpacity.opacity_seven", FirePhase::Press);
+        assert_eq!(app.ui.status, "as it was");
     }
 }

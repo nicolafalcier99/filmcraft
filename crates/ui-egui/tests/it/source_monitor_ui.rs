@@ -74,6 +74,37 @@ fn key_wheels() -> [(egui::Modifiers, egui::MouseWheelUnit); 4] {
     [(ctrl, Line), (ctrl, Point), (egui::Modifiers::ALT, Line), (egui::Modifiers::ALT, Point)]
 }
 
+/// A sound-only source counts in samples: its Out can be dragged to a few milliseconds, inside the first frame.
+#[test]
+fn the_source_out_can_be_dragged_into_the_first_frame_of_a_sound_only_clip() {
+    let mut h = harness(11);
+    h.state_mut().ui.source.time_zoom = Some([0.0, 0.01]);
+    let item = filmcraft_project::ItemId(11);
+    let rate = filmcraft_engine::clip_ops::source_view(&h.state().session, item).unwrap().rate;
+    // the Out handle with the range ending at 100 ms, then at 200 ms: the points of 100 ms
+    let mut handle = |end: f64| {
+        let out = Tick::from_seconds_f64(end).0 - rate.frame_duration().0;
+        h.state_mut().session.execute("project.setMarks", json!({"item":11,"out":out})).unwrap();
+        settle(&mut h);
+        rect(&h, "source.range.out").center()
+    };
+    let near = handle(0.1);
+    let from = handle(0.2);
+    let to = from - egui::vec2((from.x - near.x) * 1.9, 0.0);
+    h.input_mut().events.push(egui::Event::PointerMoved(from));
+    step(&mut h);
+    h.input_mut().events.push(egui::Event::PointerButton { pos: from, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+    step(&mut h);
+    for k in 1..=8 {
+        h.input_mut().events.push(egui::Event::PointerMoved(from.lerp(to, k as f32 / 8.0)));
+        step(&mut h);
+    }
+    h.input_mut().events.push(egui::Event::PointerButton { pos: to, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+    settle(&mut h);
+    let end = filmcraft_engine::clip_ops::source_view(&h.state().session, item).unwrap().selected_range().end();
+    assert!(end > Tick::ZERO && end < rate.frame_duration(), "the range ends where it was dropped, not on a frame: {end:?}");
+}
+
 #[test]
 fn another_clip_opens_in_the_source_monitor_shown_whole() {
     let mut h = harness(5);

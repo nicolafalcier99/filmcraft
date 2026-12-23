@@ -551,8 +551,8 @@ fn an_option_drag_of_an_audio_edge_trims_over_the_next_clip_and_adds_no_keyframe
 }
 
 /// Dragging an edge of one of several selected clips changes that edge of all of them by the same amount. A selected clip
-/// never grows over another selected one; it stops there and the others go on. A clip that runs out of media stops
-/// them all.
+/// never grows over another selected one; it stops there and the others go on. A clip that runs out of media before
+/// that stops them all.
 #[test]
 fn an_edge_drag_changes_every_selected_clip() {
     let (mut d, clips) = Driver::three_clips();
@@ -588,8 +588,14 @@ fn an_edge_drag_changes_every_selected_clip() {
     d.exec("timeline.place", json!({"item": item, "track": "A2", "time": 0, "sourceIn": ticks(2.0), "duration": ticks(4.0), "video": false}));
     let second = d.exec("sequence.inspect", json!({}))["audio"][1]["items"][0]["clip"].as_u64().unwrap();
     let was = (d.item(second).end().0, d.item(clips[2]).end().0);
-    d.exec("timeline.trim", json!({"clip": second, "edge": "out", "delta": ticks(10_000.0), "overwrite": true, "clips": [clips[0], second, clips[2]]}));
-    assert_eq!(d.item(second).end().0 - was.0, d.item(clips[2]).end().0 - was.1, "all stop where one runs out");
+    let r = d.exec("timeline.trim", json!({"clip": second, "edge": "out", "delta": ticks(10_000.0), "overwrite": true, "clips": [clips[0], second, clips[2]]}));
+    let delta = r["delta"].as_i64().unwrap();
+    assert!(delta > 0, "the clips got longer");
+    assert_eq!((d.item(second).end().0 - was.0, d.item(clips[2]).end().0 - was.1), (delta, delta), "all stop where one runs out");
+    let session = &d.harness.state().session;
+    let trimmed = d.item(second);
+    let media = filmcraft_engine::media_duration(&session.project, &session.media, trimmed.item).unwrap();
+    assert_eq!(trimmed.source_out(), media, "at the end of the media of the second clip");
 }
 
 /// The waveform of an imported file is kept in the media cache, so the next start shows it without reading the sound.
@@ -682,7 +688,7 @@ fn a_shift_drag_moves_a_trimmed_off_keyframe_beside_the_playhead() {
 
 /// The Level field is typed into as a plain number, in Properties and in Effect Controls: the edit starts without
 /// " dB", so a sum typed after the number is worked out (-6 and "+2" give -4), and the unit is back once the value is
-/// entered.
+/// entered. The value a screen reader reads keeps the unit through the edit.
 #[test]
 fn the_level_field_is_typed_as_a_plain_number_that_takes_a_sum() {
     for (panel, field) in [("Properties", "properties.volume.level.value"), ("EffectControls", "effectControls.volume.level")] {
@@ -700,7 +706,7 @@ fn the_level_field_is_typed_as_a_plain_number_that_takes_a_sum() {
         assert!(d.harness.ctx.text_edit_focused(), "{panel}: the click starts an edit");
         let editing = shown(&mut d);
         assert!(editing.contains("-6"), "{panel}: the edit starts from the number: {editing}");
-        assert!(!editing.contains("dB"), "{panel}: and without its unit: {editing}");
+        assert_eq!(editing.matches("dB").count(), 1, "{panel}: the value read while editing names its unit once: {editing}");
         d.ok("ui.key", json!({"key": "End"}));
         d.ok("ui.type", json!({"text": "+2"}));
         d.ok("ui.key", json!({"key": "Enter"}));
@@ -711,7 +717,8 @@ fn the_level_field_is_typed_as_a_plain_number_that_takes_a_sum() {
 }
 
 /// An angle in Effect Controls is typed as a plain number, as the other number fields are: the edit starts without the
-/// degree sign, so a sum typed after the number is worked out (30 and "+2" give 32).
+/// degree sign, so a sum typed after the number is worked out (30 and "+2" give 32). The value a screen reader reads keeps
+/// the unit through the edit.
 #[test]
 fn an_angle_in_effect_controls_is_typed_as_a_plain_number_that_takes_a_sum() {
     const FIELD: &str = "effectControls.motion.rotation";
@@ -727,7 +734,7 @@ fn an_angle_in_effect_controls_is_typed_as_a_plain_number_that_takes_a_sum() {
     d.frames(2);
     assert!(d.harness.ctx.text_edit_focused(), "the click starts an edit");
     let editing = shown(&mut d);
-    assert!(editing.contains("30") && !editing.contains('°'), "the edit starts from the number, without its unit: {editing}");
+    assert!(editing.contains("30") && editing.matches('°').count() == 1, "the value read while editing names its unit once: {editing}");
     d.ok("ui.key", json!({"key": "End"}));
     d.ok("ui.type", json!({"text": "+2"}));
     d.ok("ui.key", json!({"key": "Enter"}));
@@ -827,4 +834,38 @@ fn a_shift_drag_leaves_a_selected_clip_on_a_locked_track_alone() {
     let by = after[0] - before[0];
     assert!(by < -1.0 && (after[2] - before[2] - by).abs() < 1e-6, "the unlocked clips move together: {before:?} to {after:?}");
     assert_eq!(after[1], before[1], "the locked track's clip stays");
+}
+
+/// A volume drag whose lane goes away under the pointer ends with no event. Shift pressed afterwards takes nothing back:
+/// the edits made since, and their undo steps, are still there.
+#[test]
+fn shift_after_a_volume_drag_that_lost_its_lane_keeps_the_later_edits() {
+    let (mut d, clips) = Driver::three_clips();
+    let active = |d: &Driver| d.harness.state().session.state.active_sequence.expect("a sequence").0;
+    let first = active(&d);
+    d.exec("file.newSequence", json!({"name": "Other"}));
+    let other = active(&d);
+    d.exec("sequence.open", json!({"item": first}));
+    d.exec("timeline.select", json!({"clips": clips}));
+    d.ok("ui.set", json!({"tool": "Selection", "timeline": {"pps": 60.0, "scroll": 0.0}}));
+    d.frames(3);
+
+    let (body, line) = (d.rect(&format!("timeline.clip.{}", clips[0])), d.rect(&format!("timeline.clip.{}.volume", clips[0])));
+    let (x, y) = (body[0] + body[2] * 0.75, centre(line).1);
+    d.ok("ui.drag", json!({"from": {"x": x, "y": y}, "to": {"x": x, "y": y + 10.0}, "steps": 6, "hold": true}));
+    d.frames(3);
+    d.exec("sequence.open", json!({"item": other}));
+    d.frames(3);
+    d.ok("ui.release", json!({}));
+    d.frames(3);
+    d.exec("sequence.open", json!({"item": first}));
+    d.exec("effects.setParam", json!({"clip": clips[1], "effect": "volume", "param": "level", "value": -9.0}));
+    d.frames(3);
+    let levels = |d: &Driver| clips.map(|c| d.level(c).0);
+    let (before, undo) = (levels(&d), d.harness.state().session.history.undo.len());
+
+    d.harness.input_mut().events.push(egui::Event::ModifiersChanged(egui::Modifiers::SHIFT));
+    d.frames(3);
+    assert_eq!(levels(&d), before, "the edit made after the drag is still there");
+    assert_eq!(d.harness.state().session.history.undo.len(), undo, "and so is the history");
 }

@@ -324,6 +324,50 @@ fn link_media_large_lists_and_long_paths_keep_actions_on_screen() {
     }
 }
 
+/// #2352: Link Media opened on a clip far down the missing list shows that clip's row: its table scrolls after six rows
+/// and does not scroll to a selection it is given, so the clip is listed first, and stays there while the list is kept
+/// current. The other clips keep their order.
+#[test]
+fn link_media_shows_the_row_it_starts_on_in_a_long_list() {
+    let mut s = Session::default();
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    let mut p = (*s.project).clone();
+    let template = p.items.values().find_map(|i| i.as_media()).unwrap().clone();
+    for n in 0..9 {
+        let mut media = template.clone();
+        media.media = MediaRef::File { path: format!("/missing/clip-{n}.mov") };
+        media.offline = true;
+        p.add_item(&format!("Missing clip {n}"), Label::Iris, ItemKind::Media(Box::new(media)), None);
+    }
+    s.project = Arc::new(p);
+    let mut d = Driver::new(s);
+    let shown = |d: &mut Driver| -> (Vec<u64>, usize) {
+        let inspect = d.ok("ui.inspect", json!({}));
+        let link = inspect["dialogs"].as_array().unwrap().iter().find(|dialog| dialog["key"] == "linkMedia").expect("Link Media is open");
+        let rows = link["fields"]["rows"].as_array().unwrap().iter().map(|row| row["item"].as_u64().unwrap()).collect();
+        (rows, link["fields"]["row"].as_u64().expect("a row is selected") as usize)
+    };
+    d.exec("project.select", json!({"items": []}));
+    d.ok("ui.menu.invoke", json!({"id": "media.linkMedia"}));
+    d.frames(3);
+    let (listed, row) = shown(&mut d);
+    assert_eq!((listed.len(), row), (9, 0), "with nothing selected it starts on the first row");
+    d.click("linkMedia.cancel");
+    let last = listed[8];
+    d.exec("project.select", json!({"items": [last]}));
+    d.ok("ui.menu.invoke", json!({"id": "media.linkMedia"}));
+    let expected: Vec<u64> = std::iter::once(last).chain(listed[..8].iter().copied()).collect();
+    for frames in [3, 20] {
+        d.frames(frames);
+        let (rows, row) = shown(&mut d);
+        assert_eq!(rows[row], last, "it starts on the selected clip");
+        assert!(row < 6, "row {row} is below the six rows shown");
+        assert_eq!(rows, expected, "the other clips keep their order");
+        // another selection in the Project panel does not reorder the open dialog
+        d.exec("project.select", json!({"items": [listed[4]]}));
+    }
+}
+
 #[test]
 fn link_media_dialog_relinks_moved_media() {
     let root = tmp_dir("link");
@@ -337,6 +381,28 @@ fn link_media_dialog_relinks_moved_media() {
     assert_eq!(rows.len(), 2, "{rows:?}");
     assert!(!d.ids("linkMedia.locate").is_empty() && !d.ids("linkMedia.offlineAll").is_empty());
     d.snapshot("media-link-dialog");
+    // opened with a clip selected (as from its item menu): the dialog starts on that clip (#2392 review)
+    let fields = |d: &mut Driver| {
+        let inspect = d.ok("ui.inspect", json!({}));
+        inspect["dialogs"].as_array().unwrap().iter().find(|dialog| dialog["key"] == "linkMedia").expect("Link Media is open")["fields"].clone()
+    };
+    let second = fields(&mut d)["rows"][1]["item"].as_u64().unwrap();
+    d.click("linkMedia.cancel");
+    d.exec("project.select", json!({"items": [second]}));
+    d.ok("ui.menu.invoke", json!({"id": "media.linkMedia"}));
+    d.frames(3);
+    let selected = |d: &mut Driver| {
+        let fields = fields(d);
+        fields["rows"][fields["row"].as_u64().expect("a row is selected") as usize]["item"].as_u64().unwrap()
+    };
+    assert_eq!(selected(&mut d), second);
+    // the first selected item is not missing media, so not listed: the dialog starts on the first one that is
+    d.click("linkMedia.cancel");
+    let sequence = d.app().session.state.active_sequence.unwrap().0;
+    d.exec("project.select", json!({"items": [sequence, second]}));
+    d.ok("ui.menu.invoke", json!({"id": "media.linkMedia"}));
+    d.frames(3);
+    assert_eq!(selected(&mut d), second, "the selected clip that is listed");
     // search the moved folder for the selected clip
     let folder = root.join("Moved").to_string_lossy().into_owned();
     let dialog = d.dialog_id("linkMedia").expect("Link Media is open");
@@ -366,8 +432,11 @@ fn link_media_finds_renamed_files_with_file_name_unticked() {
     let root = tmp_dir("link-renamed");
     let path = moved_project(&root);
     let media = root.join("Moved").join("Media");
+    // the other file is not beside the one picked: only the folder searched leads to it
+    let other = root.join("Moved").join("Other");
+    std::fs::create_dir_all(&other).unwrap();
     std::fs::rename(media.join("Harbour.mov"), media.join("Morning take.mov")).unwrap();
-    std::fs::rename(media.join("Night.mov"), media.join("Evening take.mov")).unwrap();
+    std::fs::rename(media.join("Night.mov"), other.join("Evening take.mov")).unwrap();
     let mut s = Session::default();
     s.execute("file.open", json!({"path": path})).unwrap();
     let mut d = Driver::new(s);
@@ -386,6 +455,36 @@ fn link_media_finds_renamed_files_with_file_name_unticked() {
     let st = d.exec("media.status", json!({}));
     let online = st.as_array().unwrap().iter().filter(|m| m["status"] == "online").count();
     assert_eq!(online, 2, "the other renamed file is linked with it: {st}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A search that is refused leaves none of the candidates of the search before it: Link would take one of them.
+#[test]
+fn a_refused_search_clears_the_candidates_of_the_one_before() {
+    let root = tmp_dir("link-refused");
+    let path = moved_project(&root);
+    let crowded = root.join("Crowded");
+    std::fs::create_dir_all(&crowded).unwrap();
+    for n in 0..=2000 {
+        std::fs::write(crowded.join(format!("other {n}.mov")), b"x").unwrap();
+    }
+    let mut s = Session::default();
+    s.execute("file.open", json!({"path": path})).unwrap();
+    let mut d = Driver::new(s);
+    d.frames(6);
+    let dialog = d.dialog_id("linkMedia").expect("Link Media is open");
+    let candidates =
+        |d: &mut Driver| d.ids("linkMedia.candidate.").into_iter().filter(|id| id["linkMedia.candidate.".len()..].bytes().all(|b| b.is_ascii_digit())).count();
+    d.ok("ui.dialog.set", json!({"dialog": dialog, "field": "folder", "value": root.join("Moved").to_string_lossy()}));
+    d.click("linkMedia.search");
+    assert_eq!(candidates(&mut d), 1);
+    d.click("linkMedia.match.fileName");
+    d.click("linkMedia.match.clipId");
+    d.ok("ui.dialog.set", json!({"dialog": dialog, "field": "folder", "value": crowded.to_string_lossy()}));
+    d.click("linkMedia.search");
+    assert_eq!(candidates(&mut d), 0);
+    let shown = d.ok("ui.inspect", json!({})).to_string();
+    assert!(shown.contains("choose a smaller folder"), "{shown}");
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -669,6 +768,75 @@ fn a_browser_locate_asks_the_script_marks_question() {
 }
 
 #[test]
+fn item_menu_acts_on_the_whole_selection() {
+    // #2352: Make Offline… on one of two selected clips takes both
+    let root = tmp_dir("item-menu");
+    let paths: Vec<String> = [("a.mov", DemoScene::OceanSunset), ("b.mov", DemoScene::CityNight)]
+        .into_iter()
+        .map(|(name, scene)| {
+            let p = root.join(name);
+            make_movie(&p, scene, 64, 36, 6);
+            p.to_string_lossy().into_owned()
+        })
+        .collect();
+    let mut s = Session::default();
+    let ids = s.execute("file.import", json!({"paths": paths})).unwrap();
+    let items: Vec<u64> = ids["items"].as_array().unwrap().iter().map(|v| v.as_u64().unwrap()).collect();
+    assert_eq!(items.len(), 2, "{ids}");
+    let mut d = Driver::new(s);
+    d.ok("ui.panel.show", json!({"panel": "Project"}));
+    d.frames(4);
+    let offline = |d: &mut Driver| -> Vec<bool> {
+        let project = &d.app().session.project;
+        items.iter().map(|&i| project.item(filmcraft_engine::project::ItemId(i)).and_then(|i| i.as_media()).unwrap().offline).collect()
+    };
+    let make_offline_from = |d: &mut Driver, item: u64| {
+        d.ok("ui.click", json!({"id": format!("project.item.{item}"), "button": "right"}));
+        d.frames(3);
+        d.click("project.itemMenu.makeOffline");
+        d.frames(3);
+        d.click("makeOffline.ok");
+        d.frames(3);
+    };
+    // an item outside the selection: the menu acts on that item alone
+    d.exec("project.select", json!({"items": [items[0]]}));
+    make_offline_from(&mut d, items[1]);
+    assert_eq!(offline(&mut d), [false, true]);
+    d.exec("edit.undo", json!({}));
+    d.exec("project.select", json!({"items": items}));
+    make_offline_from(&mut d, items[1]);
+    assert_eq!(offline(&mut d), [true, true]);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// #2352: Make Offline… from the item menu of a clip selected together with a sequence counts the clip alone: a sequence
+/// has no media to take offline.
+#[test]
+fn item_menu_make_offline_counts_only_the_file_clips() {
+    let root = tmp_dir("item-menu-count");
+    let path = root.join("a.mov");
+    make_movie(&path, DemoScene::OceanSunset, 64, 36, 2);
+    let mut s = Session::default();
+    let r = s.execute("file.import", json!({"paths": [path.to_string_lossy()]})).unwrap();
+    let clip = r["items"][0].as_u64().unwrap();
+    s.execute("file.newSequence", json!({"fps": 24, "width": 64, "height": 36})).unwrap();
+    let sequence = s.state.active_sequence.unwrap().0;
+    let mut d = Driver::new(s);
+    d.ok("ui.panel.show", json!({"panel": "Project"}));
+    d.exec("project.select", json!({"items": [clip, sequence]}));
+    d.frames(4);
+    d.ok("ui.click", json!({"id": format!("project.item.{clip}"), "button": "right"}));
+    d.frames(3);
+    d.click("project.itemMenu.makeOffline");
+    d.frames(3);
+    assert!(d.dialog_id("makeOffline").is_some(), "Make Offline is open");
+    let texts: Vec<String> = crate::support::painted_texts(&d.harness).iter().map(|t| t.galley.text().to_string()).collect();
+    let line = texts.iter().find(|t| t.contains("selected clip(s) offline")).unwrap_or_else(|| panic!("the count line is shown: {texts:?}"));
+    assert!(line.starts_with("Make 1 selected"), "the sequence is not counted: {line}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
 fn offline_badges_proxy_toggle_and_dialogs() {
     let root = tmp_dir("badges");
     let path = moved_project(&root);
@@ -856,9 +1024,44 @@ fn link_media_search_without_folder_asks_for_one() {
 fn locate_relinks_instead_of_importing() {
     let root = tmp_dir("locate");
     let path = moved_project(&root);
+    let (mut d, files) = locating(&path, root.join("Moved/Media/Harbour.mov"));
+    let items = d.app().session.project.items.len();
+    d.click("linkMedia.locate");
+    d.frames(4);
+    let requests = files.requests();
+    assert_eq!(requests.len(), 1, "Locate files one pick: {requests:?}");
+    assert_eq!(requests[0].purpose, "relink", "Locate never requests an import");
+    assert_eq!(d.app().session.project.items.len(), items, "no new project item");
+    let st = d.exec("media.status", json!({}));
+    assert!(st.as_array().unwrap().iter().all(|m| m["status"] == "online"), "{st}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A file located by hand brings the other renamed files back from beside it only, not from the folder typed for a search.
+#[test]
+fn locate_leaves_the_search_folder_alone() {
+    let root = tmp_dir("locate-folder");
+    let path = moved_project(&root);
+    let (media, other) = (root.join("Moved/Media"), root.join("Moved/Other"));
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::rename(media.join("Harbour.mov"), media.join("Morning take.mov")).unwrap();
+    std::fs::rename(media.join("Night.mov"), other.join("Evening take.mov")).unwrap();
+    let (mut d, _) = locating(&path, media.join("Morning take.mov"));
+    let dialog = d.dialog_id("linkMedia").expect("Link Media is open");
+    d.ok("ui.dialog.set", json!({"dialog": dialog, "field": "folder", "value": root.join("Moved").to_string_lossy()}));
+    d.click("linkMedia.match.fileName");
+    d.click("linkMedia.locate");
+    d.frames(4);
+    let st = d.exec("media.status", json!({}));
+    let online = st.as_array().unwrap().iter().filter(|m| m["status"] == "online").count();
+    assert_eq!(online, 1, "only the file picked: {st}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The project at `path` open in the app, where a file dialog answers with `file`.
+fn locating(path: &str, file: PathBuf) -> (Driver, Arc<craft::host::ScriptedFiles>) {
     let mut s = Session::default();
     s.execute("file.open", json!({"path": path})).unwrap();
-    let file = root.join("Moved/Media/Harbour.mov");
     let files = Arc::new(craft::host::ScriptedFiles::answering([craft::host::Picked::Paths(vec![file])]));
     let (tx, rx) = std::sync::mpsc::channel();
     let app = FilmcraftApp::new(s, &egui::Context::default()).with_control(rx);
@@ -871,16 +1074,7 @@ fn locate_relinks_instead_of_importing() {
     });
     let mut d = crate::support::start(Driver::from_parts(harness, tx));
     d.frames(6);
-    let items = d.app().session.project.items.len();
-    d.click("linkMedia.locate");
-    d.frames(4);
-    let requests = files.requests();
-    assert_eq!(requests.len(), 1, "Locate files one pick: {requests:?}");
-    assert_eq!(requests[0].purpose, "relink", "Locate never requests an import");
-    assert_eq!(d.app().session.project.items.len(), items, "no new project item");
-    let st = d.exec("media.status", json!({}));
-    assert!(st.as_array().unwrap().iter().all(|m| m["status"] == "online"), "{st}");
-    let _ = std::fs::remove_dir_all(&root);
+    (d, files)
 }
 
 /// [`make_movie`]'s ProRes file with its sample entry retyped `icod`: an Apple Intermediate Codec

@@ -7,7 +7,7 @@
 
 use craft::behavior::GestureId;
 use craft::timeline::ValueKey;
-use filmcraft_project::{ClipId, Param, ParamKind, ParamValue, TrackItem};
+use filmcraft_project::{ClipId, ItemId, Param, ParamKind, ParamValue, TrackItem};
 use filmcraft_time::{FrameRate, Tick};
 
 use super::mixer::{FADER_RANGE, FADER_SCALE};
@@ -102,6 +102,9 @@ type Level = (Option<Tick>, f64);
 pub(crate) struct VolumesDrag {
     /// The gesture.
     pub id: GestureId,
+    /// The document (`Session::document_epoch`) and sequence it began in.
+    pub document: u64,
+    pub sequence: Option<ItemId>,
     /// The clip whose line is dragged.
     pub lead: ClipId,
     /// The level (dB) under the pointer when it began.
@@ -146,7 +149,8 @@ impl VolumesDrag {
             [(_, (None, level))] => *level,
             _ => from,
         };
-        Some(VolumesDrag { id, lead: clip, from, levels, at: from, together: false, taken: false, limits: (down, up) })
+        let (document, sequence) = (session.document_epoch, session.state.active_sequence);
+        Some(VolumesDrag { id, document, sequence, lead: clip, from, levels, at: from, together: false, taken: false, limits: (down, up) })
     }
 
     /// What the levels change by (dB) with the pointer at `to` dB: the same for all, so it ends where the first of them

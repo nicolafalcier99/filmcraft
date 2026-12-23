@@ -435,7 +435,10 @@ Mix:  bus sum → pre-fader inserts → fader → meter → post-fader inserts �
 - **Model** (`project::mixer`). Every audio track, submix and the Mix has a `MixerStrip`. Static
   values stay in `Track::volume_db`, `pan`, `muted` and the send/effect parameters; automation is
   keyframes in sequence ticks: lanes `volume`, `pan`, `mute` (hold), `send.<i>.level` in
-  `MixerStrip::lanes`, and insert parameters (`fx.<slot>.<param>`) in the effect's own keyframes.
+  `MixerStrip::lanes`, and insert parameters (`fx.<slot>.<param>`) in the effect's own keyframes. An
+  insert parameter that is not `animatable` (choices, switches except the Mute effect's, fixed
+  numbers, all of Ducking) takes no automation; keyframes it still has from an older file go when the
+  setting is set.
   Up to 5 inserts (`EffectInstance::post_fader` picks the side) and 5 sends per strip. Submixes feed
   the Mix or a submix after them (no feedback). All fields have serde defaults, so older projects
   load unchanged.
@@ -444,7 +447,8 @@ Mix:  bus sum → pre-fader inserts → fader → meter → post-fader inserts �
   requests (export batches and device callbacks give identical samples). Inserts that report
   latency delay their strip; each route into a bus gets a compensation delay and the graph is read
   ahead by its total latency. Graph state (DSP, delay lines) is cached per structure and continued by
-  sequential readers; other requests start fresh with a pre-roll (effect tails, ≤ 3 s). Tracks run
+  sequential readers; other requests start fresh with a pre-roll (effect tails, ≤ 3 s). With a Ducking
+  a render continues a state only while what the Ducking listens to is unchanged. Tracks run
   in parallel (rayon), buses in order. Mono tracks pan with the −3 dB constant-power law; stereo
   tracks and sends use balance. Solo keeps soloed and solo-safe strips plus everything feeding them
   or fed by them. 24 tracks × (EQ + Dynamics + Studio Reverb) + a compressed submix renders at
@@ -516,7 +520,7 @@ stereo / mono track ──5.1 panner───┼─► 5.1 submix / 5.1 Mix ─�
 
 ### 5.1.2 Voice-over recording
 
-**Voice-over recording** (`engine::voiceover`, `audio.voiceover.*`). The record point R is the playhead, or the In point when In/Out are set (punch-in; punch-out P at the end of the Out frame, one frame after the Out mark). Playback starts the pre-roll before it (C = max(0, R − pre-roll)) and the input is captured from C. When the UI's audio clock really starts, `audio.voiceover.sync` restarts the capture there. `audio.voiceover.stop` keeps the audio from R to min(stop, P), writes a mono 32-bit float WAV `<Name> <n>.wav` (Scratch Disks ▸ Captured, else next to the project, else the data or temporary directory), imports it and overwrites it onto the record track at R as one undo step. The record track is the given one, else the record-armed one, else the first targeted one. Input goes through the `AudioInput` trait: cpal in the desktop app (`apps/filmcraft/src/audio_in.rs`, on its own thread), and `SyntheticInput` headless, which produces exactly the samples the timeline asks for so recordings land sample-accurately. Voice-Over Record Settings (Source, Input channel, Name, Countdown Sound Cues, Pre-/Post-roll) are preferences (`voiceOver`). The track header's microphone records or stops, and a right-click opens the settings dialog. Countdown beeps (1 kHz, 100 ms, each whole second of pre-roll and at R) are mixed into playback, an overlay counts down, and playback stops at P + post-roll. A take records anywhere, also on the empty timeline past the end of the sequence: starting it never returns the playhead to the beginning, and playback keeps going past the end until the take is stopped.
+**Voice-over recording** (`engine::voiceover`, `audio.voiceover.*`). The record point R is the playhead, or the In point when In/Out are set (punch-in; punch-out P at the end of the Out frame, one frame after the Out mark). Playback starts the pre-roll before it (C = max(0, R − pre-roll)) and the input is captured from C. When the UI's audio clock really starts, `audio.voiceover.sync` restarts the capture there. `audio.voiceover.stop` keeps the audio from R to min(stop, P), writes a mono 32-bit float WAV `<Name> <n>.wav` (Scratch Disks ▸ Captured, else next to the project, else the data or temporary directory), imports it and overwrites it onto the record track at R as one undo step. The record track is the given one, else the record-armed one, else the first targeted one. Input goes through the `AudioInput` trait: cpal in the desktop app (`apps/filmcraft/src/audio_in.rs`, on its own thread), and `SyntheticInput` headless, which produces exactly the samples the timeline asks for so recordings land sample-accurately. Voice-Over Record Settings (Source, Input channel, Name, Countdown Sound Cues, Pre-/Post-roll) are preferences (`voiceOver`). The track header's microphone records or stops, and a right-click opens the settings dialog. Countdown beeps (1 kHz, 100 ms, each whole second of pre-roll and at R) are mixed into playback, an overlay counts down, and playback stops at P + post-roll. A take records anywhere, also on the empty timeline past the end of the sequence: starting it never returns the playhead to the beginning, and playback keeps going past the end until the take is stopped. Loop does not apply while a take records, and if the output pauses, stalls or is lost, the timeline runs on by the wall clock with the microphone.
 
 ### 5.1.2a Text to Speech (narrations)
 

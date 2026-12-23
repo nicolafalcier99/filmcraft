@@ -591,7 +591,11 @@ fn make_subsequence(s: &mut Session, p: &Value) -> Result<Value> {
     if items.is_empty() {
         return Err(EngineError::Other("there are no clips between In and Out on the targeted tracks".into()));
     }
-    let offset = range.map(|r| r.start).unwrap_or_else(|| items.iter().map(|i| i.2.start).min().unwrap_or_default());
+    // from a selection, a sound that starts between two frames must not take the pictures off them
+    let offset = range.map(|r| r.start).unwrap_or_else(|| {
+        let first = items.iter().map(|i| i.2.start).min().unwrap_or_default();
+        crate::commands::clipboard_origin(&q, first, items.iter().any(|i| i.0 == TrackKind::Video))
+    });
     let name = match str_p(p, "name") {
         Some(n) => n.to_string(),
         None => (1..)
@@ -747,7 +751,6 @@ pub(crate) fn place_sequence_clips(s: &mut Session, placement: crate::commands::
             dest.insert((is_audio, lane), id);
         }
         let placements: Vec<(TrackId, TrackItem)> = placed.into_iter().filter_map(|(k, lane, it)| Some((*dest.get(&(audio(k), lane))?, it))).collect();
-        let span = placements.iter().map(|x| x.1.start).min().zip(placements.iter().map(|x| x.1.end()).max());
         let snapshot = std::sync::Arc::new(p.clone());
         let snap = snapshot.clone();
         let durations = move |id: ItemId| crate::media_duration(&snapshot, &media, id);
@@ -756,6 +759,8 @@ pub(crate) fn place_sequence_clips(s: &mut Session, placement: crate::commands::
         let seq = p.sequence_mut(seq_id).ok_or(EngineError::NoSequence)?;
         let min = seq.settings.frame_rate.frame_duration();
         let mut ctx = edit::EditCtx { next_id: &mut next, media_duration: &durations, media_start: &starts, min_duration: min };
+        // the gap an insert opens, which the markers move by as the clips do
+        let (gap_at, gap) = edit::insert_gap(seq, &placements);
         let new = if insert { edit::insert(seq, placements, &mut ctx)? } else { edit::overwrite(seq, placements, &mut ctx)? };
         for (kind, lane, t) in transitions {
             if let Some(tr) = dest.get(&(audio(kind), lane)).and_then(|id| seq.track_mut(*id)) {
@@ -766,11 +771,8 @@ pub(crate) fn place_sequence_clips(s: &mut Session, placement: crate::commands::
             tr.sort();
         }
         seq.check().map_err(EngineError::Other)?;
-        if insert
-            && st.ripple_sequence_markers
-            && let Some((a, b)) = span
-        {
-            ripple_markers(&mut seq.markers, a, b - a);
+        if insert && st.ripple_sequence_markers {
+            ripple_markers(&mut seq.markers, gap_at, gap);
         }
         p.next_id = next;
         st.selection = new.clone();
@@ -1006,24 +1008,31 @@ impl Side {
             Side::AudioOut => "Audio Out",
         }
     }
-    /// Set this split point; a split point of the same channel on the wrong side of it is cleared.
-    fn set(self, m: &mut SplitMarks, t: Tick) {
+    fn is_out(self) -> bool {
+        matches!(self, Side::VideoOut | Side::AudioOut)
+    }
+    /// Set this split point, marked at `t`; a split point of the same channel on the wrong side of it is cleared.
+    /// A stored Out stands `back` before where it was marked ([`source_out_back`]; zero on the sequence side).
+    fn set(self, m: &mut SplitMarks, t: Tick, back: Tick) {
+        // an Out stored at `o` keeps the In at `t` when the range does not end before it begins
+        let out_keeps = |o: Tick| if back == Tick::ZERO { o >= t } else { o + back > t };
+        let in_keeps = |i: Tick| if back == Tick::ZERO { i <= t } else { i < t };
         match self {
             Side::VideoIn => {
                 m.video_in = Some(t);
-                m.video_out = m.video_out.filter(|o| *o >= t);
+                m.video_out = m.video_out.filter(|o| out_keeps(*o));
             }
             Side::VideoOut => {
-                m.video_out = Some(t);
-                m.video_in = m.video_in.filter(|i| *i <= t);
+                m.video_out = Some(t - back);
+                m.video_in = m.video_in.filter(|i| in_keeps(*i));
             }
             Side::AudioIn => {
                 m.audio_in = Some(t);
-                m.audio_out = m.audio_out.filter(|o| *o >= t);
+                m.audio_out = m.audio_out.filter(|o| out_keeps(*o));
             }
             Side::AudioOut => {
-                m.audio_out = Some(t);
-                m.audio_in = m.audio_in.filter(|i| *i <= t);
+                m.audio_out = Some(t - back);
+                m.audio_in = m.audio_in.filter(|i| in_keeps(*i));
             }
         }
     }
@@ -1054,14 +1063,57 @@ fn source_marks(s: &Session, item: ItemId) -> (Option<Tick>, Option<Tick>) {
     }
 }
 
+/// How far before its marked place a Source Out is stored. A stored Out is the start of the last frame in the range;
+/// in Audio Time Units the range ends where Out is marked, so it is stored one frame before that, as Mark Out does.
+fn source_out_back(s: &Session, item: ItemId) -> Tick {
+    if crate::clip_ops::source_sample_grid(s, item).is_none() {
+        return Tick::ZERO;
+    }
+    crate::clip_ops::source_view(s, item).map_or(Tick::ZERO, |v| v.rate.frame_duration())
+}
+
+/// The frame of the Source a picture split point asked for at `t` stands on: the nearest one, kept to the frames the
+/// Source monitor shows (`view`) when `t` is among them, as the source can start or end between two frames. An Out is
+/// marked `back` past the frame it is stored on ([`source_out_back`]). A `t` outside the view is left for the edit
+/// to refuse.
+fn source_picture_point(side: Side, t: Tick, view: &crate::clip_ops::SourceView, back: Tick) -> Tick {
+    let rate = view.rate;
+    let near = rate.snap_nearest(t);
+    if !view.contains(t) {
+        return near;
+    }
+    // the frame on the other side of `t`
+    let other = if near <= t { rate.tick_of(rate.frame_at(t).saturating_add(1)) } else { rate.snap(t) };
+    if !side.is_out() {
+        return [near, other].into_iter().find(|f| view.contains(*f)).unwrap_or(view.start);
+    }
+    // not past the last frame that begins inside the view
+    let last = rate.snap(Tick(view.end.0.saturating_sub(1))) + back;
+    let point = near.min(last);
+    if point >= view.start {
+        point
+    } else if other >= view.start && other <= last {
+        other
+    } else {
+        view.start
+    }
+}
+
 fn mark_split(s: &mut Session, p: &Value, side: Side) -> Result<Value> {
     let label = format!("Mark Split {}", side.label());
     if str_p(p, "target") == Some("source") {
         let item = s.state.source_item.ok_or_else(|| EngineError::Other("no clip in the Source monitor".into()))?;
-        let t = source_mark_time(s, p, item);
+        let mut t = source_mark_time(s, p, item);
+        let back = source_out_back(s, item);
+        // a picture split point lands on a frame of the source
+        if matches!(side, Side::VideoIn | Side::VideoOut)
+            && let Some(view) = crate::clip_ops::source_view(s, item)
+        {
+            t = source_picture_point(side, t, &view, back);
+        }
         let split = s.edit(&label, |pr, _| {
             let it = pr.item_mut(item).ok_or_else(|| EngineError::Other("no such item".into()))?;
-            side.set(&mut it.split, t);
+            side.set(&mut it.split, t, back);
             Ok(it.split)
         })?;
         return Ok(serde_json::to_value(split).unwrap_or_default());
@@ -1069,7 +1121,7 @@ fn mark_split(s: &mut Session, p: &Value, side: Side) -> Result<Value> {
     s.active_sequence().ok_or(EngineError::NoSequence)?;
     let t = side.land(time_p(s, p, "").unwrap_or(s.playhead()), s.sequence_rate());
     let split = s.edit_sequence(&label, |q, _, _| {
-        side.set(&mut q.split, t);
+        side.set(&mut q.split, t, Tick::ZERO);
         Ok(q.split)
     })?;
     Ok(serde_json::to_value(split).unwrap_or_default())
@@ -1082,6 +1134,11 @@ fn go_to_split(s: &mut Session, p: &Value, side: Side) -> Result<Value> {
         let (mi, mo) = source_marks(s, item);
         let split = s.project.item(item).map(|i| i.split).unwrap_or_default();
         let t = side.get(&split, mi, mo).ok_or_else(none)?;
+        let back = if side.is_out() { source_out_back(s, item) } else { Tick::ZERO };
+        if back != Tick::ZERO {
+            // back to where it was marked, kept on the Source ruler as Go to Out keeps it
+            return s.execute("source.setPlayhead", json!({"time": (t + back).0}));
+        }
         s.state.source_playhead = t;
         return Ok(json!({"time": t.0}));
     }
@@ -1104,10 +1161,18 @@ pub(crate) fn split_source_ranges(s: &Session, item: ItemId, full: TimeRange) ->
     // points were set: past what the Source monitor shows there is no frame of the item to place.
     // A subclip that doesn't restrict trims shows its movie, so the bound is the Source ruler, not
     // the ordinary In/Out.
-    if let Some(view) = crate::clip_ops::source_view(s, item)
-        && [sp.video_in, sp.video_out, sp.audio_in, sp.audio_out].into_iter().flatten().any(|t| !view.contains(t))
-    {
-        return Err(EngineError::Other("a split point is outside the Source clip".into()));
+    // where a range that a split Out ends is cut off
+    let mut cut = None;
+    if let Some(view) = crate::clip_ops::source_view(s, item) {
+        // an Out stored one frame before its marked place is shown when the range it ends is. Its last frame may
+        // begin in the view and run past it, where the source ends between two frames.
+        let back = source_out_back(s, item);
+        cut = (back != Tick::ZERO).then_some(view.end);
+        let out_shown = |o: Tick| if back == Tick::ZERO { view.contains(o) } else { o + back > view.start && o < view.end };
+        let ins = [sp.video_in, sp.audio_in].into_iter().flatten().all(|t| view.contains(t));
+        if !(ins && [sp.video_out, sp.audio_out].into_iter().flatten().all(out_shown)) {
+            return Err(EngineError::Other("a split point is outside the Source clip".into()));
+        }
     }
     // an Out point takes in its whole frame: a subclip's is a frame of the media its chain ends in
     let rate = s.project.item_rate(item);
@@ -1115,6 +1180,10 @@ pub(crate) fn split_source_ranges(s: &Session, item: ItemId, full: TimeRange) ->
     let range = |i: Option<Tick>, o: Option<Tick>| {
         let a = i.unwrap_or(full.start);
         let b = marked_end(o, rate).unwrap_or(full.end());
+        let b = match (o, cut) {
+            (Some(_), Some(end)) => b.min(end),
+            _ => b,
+        };
         TimeRange::from_bounds(a, b.max(a + fd))
     };
     Ok((range(sp.video_in, sp.video_out), range(sp.audio_in, sp.audio_out)))

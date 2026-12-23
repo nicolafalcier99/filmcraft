@@ -3,9 +3,10 @@ use std::collections::HashSet;
 use filmcraft_project::{AudioChannels, BinId, ItemKind, ProjectItem, TrackKind, resolve_auto_points};
 
 use super::{
-    Arc, EngineError, ExportSettings, Format, ItemId, Path, PathBuf, PendingExport, Project, QueueClaims, QueueItem, Result, Session, Tick, TimeRange, Value,
-    VersionAsk, Versioned, bad, default_export_dir, enqueue, expand_home, file_name, file_safe, json, output_files, queue_list_json, queue_path_key,
-    range_param, sequence_files, settings_from_params, sidecar_path, version_ask, version_taken, with_version,
+    Arc, EngineError, ExportSettings, Format, ItemId, Named, Path, PathBuf, PendingExport, Project, QueueClaims, QueueItem, REPLACES_WARNING, Result, Session,
+    Tick, TimeRange, Value, VersionAsk, Versioned, bad, caption_sidecar, default_export_dir, enqueue, expand_home, file_name, file_safe, json,
+    only_new_default_dir, output_files, queue_list_json, queue_path_key, range_param, running_export_writes, sequence_files, settings_from_params, version_ask,
+    version_taken, with_version,
 };
 use crate::commands::{audio_placement_specs, default_seq_settings_for};
 
@@ -30,11 +31,8 @@ pub(super) fn queue_add_bin(s: &mut Session, params: &Value) -> Result<Value> {
     }
     let (preset, settings) = settings_from_params(s, params, COMMAND)?;
     let dir = match params.get("path") {
-        None | Some(Value::Null) => {
-            let dir = default_export_dir(s);
-            // The browser's project storage cannot create files exclusively; its downloads folder can.
-            if cfg!(target_arch = "wasm32") && !s.services.exclusive_writes(&dir.to_string_lossy()) { PathBuf::from("/exports") } else { dir }
-        }
+        // The browser's project storage cannot create files exclusively; its downloads folder can.
+        None | Some(Value::Null) => only_new_default_dir(s, default_export_dir(s)),
         Some(path) => path
             .as_str()
             .filter(|p| !p.trim().is_empty())
@@ -73,10 +71,15 @@ pub(super) fn queue_add_bin(s: &mut Session, params: &Value) -> Result<Value> {
         let version = match ask {
             Some(ask) => {
                 settings.path = dir.join(format!("{}.{}", file_safe(&item.name), settings.extension())).to_string_lossy().into_owned();
-                let version = with_version(s, ask, COMMAND, &settings, &claims, true)?;
-                if version.warning.is_some() {
-                    let name = file_name(&version.path);
+                // the sequence made for a clip is only in `project`
+                let version = with_version(s, params, COMMAND, ask, Named { project: &project, seq: sequence, settings: &settings }, &claims, true)?;
+                if let Some(held) = version.warnings.first() {
+                    let name = held.trim_start_matches(REPLACES_WARNING);
                     return Err(bad(COMMAND, format!("{name} is there already and a bin export replaces no file; choose another number")));
+                }
+                if claims.is_reserved(&project, sequence, &settings, &version.path) {
+                    let name = file_name(&version.path);
+                    return Err(bad(COMMAND, format!("another queued export writes {name}; choose another number")));
                 }
                 settings.path.clone_from(&version.path);
                 claims.add(&project, sequence, &settings);
@@ -87,7 +90,7 @@ pub(super) fn queue_add_bin(s: &mut Session, params: &Value) -> Result<Value> {
                 None
             }
         };
-        items.push((PendingExport { sequence, settings, source_item }, version));
+        items.push(PendingExport { sequence, settings, source_item, version });
     }
     if items.is_empty() {
         let details = skipped.iter().map(|item| item["reason"].as_str().unwrap_or_default()).collect::<Vec<_>>().join(", ");
@@ -208,29 +211,47 @@ pub(super) fn retry_path(s: &Session, item: &QueueItem) -> Result<String> {
 /// [`retry_path`] for an item with a version number: `None` while every file of its name is free, else the next number.
 pub(super) fn retry_version(s: &Session, item: &QueueItem) -> Result<Option<Versioned>> {
     let claims = QueueClaims::of(s, Some(item.id));
-    let free = |file: &String| !version_taken(s, file) && !claims.holds_file(&queue_path_key(file));
-    if output_files(&item.settings, &item.settings.path).iter().all(free) {
+    let free = |file: &String| {
+        let key = queue_path_key(file);
+        !running_export_writes(s, &key)
+            && !version_taken(s, file)
+            && !claims.holds_file(&key)
+            && !s.export_queue.given.iter().any(|(given, holder)| *given == key && *holder != Some(item.id))
+    };
+    if output_files(&item.project, item.sequence, &item.settings, &item.settings.path).iter().all(free) {
         return Ok(None);
     }
-    with_version(s, VersionAsk::Automatic, "export.queue.retry", &item.settings, &claims, true).map(Some)
+    let cmd = "export.queue.retry";
+    let named = Named { project: &item.project, seq: item.sequence, settings: &item.settings };
+    with_version(s, &Value::Null, cmd, VersionAsk::Automatic, named, &claims, true).map(Some)
+}
+
+/// The outputs the queue's bin exports hold, each with its item. A cancelled or failed one holds
+/// its output too, for a retry.
+pub(super) struct Reservations(Vec<(u64, OutputFiles)>);
+
+impl Reservations {
+    pub(super) fn of(s: &Session) -> Self {
+        let reserved = s.export_queue.items.iter().filter(|item| item.settings.exclusive_output);
+        Self(reserved.map(|item| (item.id, OutputFiles::new(&item.project, item.sequence, &item.settings))).collect())
+    }
+
+    /// The bin export whose output an export of `sequence` with `settings` would write to.
+    pub(super) fn holder(&self, project: &Project, sequence: ItemId, settings: &ExportSettings) -> Option<u64> {
+        if self.0.is_empty() {
+            return None;
+        }
+        let output = OutputFiles::new(project, sequence, settings);
+        self.0.iter().find(|(_, other)| output.overlaps(other)).map(|(id, _)| *id)
+    }
 }
 
 /// An explicitly named queue export may overwrite its output as usual. Reject it if a bin job
 /// already owns the same output in this queue, including files derived from the given base name.
 pub(super) fn check_output_reservations(s: &Session, project: &Project, items: &[PendingExport]) -> Result<()> {
-    let reserved: Vec<_> = s
-        .export_queue
-        .items
-        .iter()
-        .filter(|item| item.settings.exclusive_output)
-        .map(|item| (item.id, OutputFiles::new(&item.project, item.sequence, &item.settings)))
-        .collect();
-    if reserved.is_empty() {
-        return Ok(());
-    }
+    let reserved = Reservations::of(s);
     for item in items {
-        let output = OutputFiles::new(project, item.sequence, &item.settings);
-        if let Some((id, _)) = reserved.iter().find(|(_, other)| output.overlaps(other)) {
+        if let Some(id) = reserved.holder(project, item.sequence, &item.settings) {
             return Err(bad(
                 "export.queue.add",
                 format!("{} overlaps output reserved by bin export {id}; choose another name or directory", item.settings.path),
@@ -264,7 +285,7 @@ impl OutputFiles {
             names.push(file_name(&settings.path).to_lowercase());
             None
         };
-        if let Some(sidecar) = caption_sidecar(project, sequence, settings) {
+        if let Some(sidecar) = caption_sidecar(project, sequence, settings, &settings.path) {
             names.push(file_name(&sidecar).to_lowercase());
         }
         Self { directory, names, stills }
@@ -280,13 +301,6 @@ impl OutputFiles {
                 || other.names.iter().any(|name| self.contains(name))
                 || self.stills.as_ref().zip(other.stills.as_ref()).is_some_and(|(a, b)| a.contains(&b.first) || b.contains(&a.first)))
     }
-}
-
-/// The caption sidecar an export of `sequence` writes beside its output, if any.
-pub(super) fn caption_sidecar(project: &Project, sequence: ItemId, settings: &ExportSettings) -> Option<String> {
-    let kind = settings.caption_sidecar.as_deref()?;
-    let format = filmcraft_captions::Format::from_name(kind)?;
-    project.sequence(sequence).is_some_and(|sequence| !sequence.caption_tracks.is_empty()).then(|| sidecar_path(&settings.path, kind, format))
 }
 
 /// Numbered stills form a contiguous range with a fixed-width number inside each filename.
@@ -387,7 +401,7 @@ fn output_stems(path: &str, settings: &ExportSettings) -> Vec<String> {
     paths.iter().filter_map(|path| Path::new(path).file_stem().map(|stem| stem.to_string_lossy().to_lowercase())).collect()
 }
 
-fn opatom_audio_paths(path: &str, settings: &ExportSettings) -> Vec<String> {
+pub(super) fn opatom_audio_paths(path: &str, settings: &ExportSettings) -> Vec<String> {
     if settings.format == Format::MxfOpAtom && settings.has_audio() {
         let channels = settings.resolve(1, 1, Default::default(), 48_000).channels as usize;
         filmcraft_export::opatom_audio_paths(path, channels)
@@ -398,7 +412,7 @@ fn opatom_audio_paths(path: &str, settings: &ExportSettings) -> Vec<String> {
 
 /// Resolve existing symlinks before normalizing the tail, even when the output folder has
 /// not yet been created.
-fn normalized_dir(path: &Path) -> PathBuf {
+pub(super) fn normalized_dir(path: &Path) -> PathBuf {
     use std::path::Component;
 
     let path = if path.as_os_str().is_empty() { Path::new(".") } else { path };

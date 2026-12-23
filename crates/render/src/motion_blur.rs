@@ -213,11 +213,19 @@ impl<'a> Shutter<'a> {
         // border as wide keeps the smear even up to the frame's edge.
         const WIDEST: f64 = 256.0;
         let gap = self.travel / (self.samples - 1) as f64;
-        let border = if gap > 1.0 && self.samples >= crate::transitions::MAX_BLUR_SAMPLES { (gap / 2.0).ceil().min(WIDEST) as usize + 1 } else { 0 };
+        let wanted = if gap > 1.0 && self.samples >= crate::transitions::MAX_BLUR_SAMPLES { (gap / 2.0).ceil().min(WIDEST) as usize + 1 } else { 0 };
+        // A bordered canvas over the largest picture would come back empty: the clip is drawn without the border then.
+        let border = if bordered_fits(w, h, wanted) { wanted } else { 0 };
         let out = Affine::translate(border as f64, border as f64);
         let sum = blurred(src, (w + 2 * border, h + 2 * border), self.samples, |k| (out.then_apply(&placed(k)), 1.0));
         if border == 0 { sum } else { cut(&sum, border, w, h) }
     }
+}
+
+/// Whether a `w` × `h` canvas inside a border is a picture that can be made.
+pub(crate) fn bordered_fits(w: usize, h: usize, border: usize) -> bool {
+    let side = |v: usize| v.saturating_add(border.saturating_mul(2));
+    side(w).checked_mul(side(h)).is_some_and(|px| px <= Image::MAX_PIXELS)
 }
 
 /// The most output pixels one source pixel covers under `m`.

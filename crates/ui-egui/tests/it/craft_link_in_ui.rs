@@ -140,17 +140,25 @@ impl Driver {
 
     /// `path` on the clipboard as a copied file (a `text/uri-list` line, as Finder and Copy as Craft Link write it).
     fn copy_file(&mut self, path: &Path) {
-        let text = path.to_string_lossy().replace('\\', "/");
-        let text = if text.starts_with('/') { text } else { format!("/{text}") };
-        let mut uri = String::from("file://");
-        for &byte in text.as_bytes() {
-            if byte.is_ascii_alphanumeric() || b"/-._~:".contains(&byte) {
-                uri.push(char::from(byte));
-            } else {
-                uri.push_str(&format!("%{byte:02X}"));
+        self.copy_files(&[path]);
+    }
+
+    /// [`Self::copy_file`] of several files.
+    fn copy_files(&mut self, paths: &[&Path]) {
+        let mut uri = String::new();
+        for path in paths {
+            let text = path.to_string_lossy().replace('\\', "/");
+            let text = if text.starts_with('/') { text } else { format!("/{text}") };
+            uri.push_str("file://");
+            for &byte in text.as_bytes() {
+                if byte.is_ascii_alphanumeric() || b"/-._~:".contains(&byte) {
+                    uri.push(char::from(byte));
+                } else {
+                    uri.push_str(&format!("%{byte:02X}"));
+                }
             }
+            uri.push_str("\r\n");
         }
-        uri.push_str("\r\n");
         self.clipboard.lock().unwrap().write(&[Flavor::new(URI_LIST, uri.into_bytes())]).unwrap();
     }
 
@@ -185,9 +193,16 @@ impl Driver {
 
     /// Drops `path` at `at` as the OS does: hover first, then one frame carries the file.
     fn drop_file(&mut self, at: egui::Pos2, path: &Path) {
+        self.drop_files(at, &[path]);
+    }
+
+    /// [`Self::drop_file`] of several files.
+    fn drop_files(&mut self, at: egui::Pos2, paths: &[&Path]) {
         self.harness.input_mut().events.push(egui::Event::PointerMoved(at));
         self.frames(1);
-        self.harness.input_mut().dropped_files.push(Arc::new(OsFile(path.to_path_buf())));
+        for path in paths {
+            self.harness.input_mut().dropped_files.push(Arc::new(OsFile(path.to_path_buf())));
+        }
         self.frames(1);
         self.harness.input_mut().dropped_files.clear();
         self.frames(2);
@@ -392,4 +407,37 @@ fn an_effectcraft_project_dropped_on_the_empty_timeline_makes_a_sequence() {
     };
     assert_eq!((width, height), (64, 36), "the sequence takes the composition's size: {status}");
     assert_eq!(d.linked_starts(), vec![0], "the composition is in it: {status}");
+}
+
+/// Of several EffectCraft projects dropped on a row, on the empty Timeline or pasted, one opens the form and the status
+/// line says how many were left out.
+#[test]
+fn further_effectcraft_projects_are_said_to_be_left_out() {
+    if !helper_ready("several projects") {
+        return;
+    }
+    let (first, second) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let projects = [project_and_link(first.path()).0, project_and_link(second.path()).0];
+    let projects = [projects[0].as_path(), projects[1].as_path()];
+    for way in ["row", "empty", "paste"] {
+        let mut d = if way == "empty" { Driver::on(Session::default(), builder()) } else { Driver::new() };
+        match way {
+            "row" => {
+                d.app().session.prefs.timeline.drop_import_to_timeline = true;
+                let at = d.point_on_row("timeline.track.V1.target", 240.0);
+                d.drop_files(at, &projects);
+            }
+            "empty" => {
+                let at = crate::support::egui_rect(d.expect_rect("panel.Timeline")).center();
+                d.drop_files(at, &projects);
+            }
+            _ => {
+                d.ok("ui.set", json!({"focused": "Timeline"}));
+                d.copy_files(&projects);
+                d.paste();
+            }
+        }
+        let status = d.app().ui.status.clone();
+        assert!(status.contains("1 more left out"), "{way}: {status}");
+    }
 }

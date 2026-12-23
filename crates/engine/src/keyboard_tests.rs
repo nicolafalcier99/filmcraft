@@ -492,3 +492,59 @@ fn keyboard_slide_keeps_linked_partners_aligned_at_a_neighbour_limit() {
     s.execute("timeline.slideRight", json!({})).unwrap();
     assert_eq!((clip(&s, v).start, clip(&s, a).start), (Tick(fr.0 * 2), Tick(fr.0 * 2)));
 }
+
+/// Two adjacent 48-frame pictures with their linked sounds in a new sequence.
+fn two_clips() -> Session {
+    let mut s = demo();
+    s.execute("file.newSequence", json!({"name": "Keys", "video": 1, "audio": 1})).unwrap();
+    let rate = s.sequence_rate();
+    let item = s.project.items.values().find(|i| i.has_video() && i.has_audio() && i.as_media().is_some()).unwrap().id;
+    for n in 0..2 {
+        s.execute("timeline.place", json!({"item": item.0, "frame": 48 * n, "sourceIn": rate.tick_of(48).0, "duration": rate.tick_of(48).0})).unwrap();
+    }
+    s
+}
+
+#[test]
+fn extend_edit_stops_a_picture_cut_on_the_frame_inside_the_media() {
+    let mut s = two_clips();
+    let rate = s.sequence_rate();
+    // the second picture has 5.4 frames of media before its In point
+    let short = rate.tick_of(48) - Tick(rate.frame_duration().0 * 54 / 10);
+    s.edit_sequence("setup", |q, _, _| {
+        q.video_tracks[0].items[1].source_in -= short;
+        Ok(())
+    })
+    .unwrap();
+    target_v1(&mut s);
+    s.set_playhead(rate.tick_of(38));
+    s.execute("trim.extendNextEdit", json!({})).unwrap();
+    let cut = s.active_sequence().unwrap().video_tracks[0].items[1].start;
+    assert!(cut < rate.tick_of(48), "the cut moved");
+    assert_eq!(rate.snap(cut), cut);
+}
+
+#[test]
+fn a_nudge_stopped_by_a_sound_between_frames_keeps_pictures_on_frames() {
+    let mut s = two_clips();
+    let rate = s.sequence_rate();
+    let sound_at = rate.tick_of(10) + Tick(rate.frame_duration().0 * 4 / 10);
+    s.edit_sequence("setup", |q, _, _| {
+        q.video_tracks[0].items.truncate(1);
+        q.audio_tracks[0].items.truncate(1);
+        let v = &mut q.video_tracks[0].items[0];
+        (v.start, v.link) = (rate.tick_of(12), None);
+        let a = &mut q.audio_tracks[0].items[0];
+        (a.start, a.link) = (sound_at, None);
+        Ok(())
+    })
+    .unwrap();
+    let q = s.active_sequence().unwrap();
+    s.state.selection = vec![q.video_tracks[0].items[0].id, q.audio_tracks[0].items[0].id];
+    for _ in 0..3 {
+        s.execute("timeline.nudgeLeft5", json!({})).unwrap();
+    }
+    let start = s.active_sequence().unwrap().video_tracks[0].items[0].start;
+    assert!(start < rate.tick_of(12), "the clips moved");
+    assert_eq!(rate.snap(start), start);
+}

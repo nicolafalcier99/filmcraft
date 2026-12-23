@@ -968,3 +968,24 @@ fn premiere_marker_shortcuts_leave_saved_windows_bindings_alone() {
     }
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// A key on a command that has since been renamed stays on it, in the saved sets and in an imported one.
+#[test]
+fn a_saved_key_of_a_renamed_command_runs_it_under_its_new_name() {
+    let dir = temp_dir("renamed");
+    let mut s = Session::default();
+    s.shortcuts.set_dir(&dir);
+    let command = |id: &str| CommandInfo::new(id, "Boost Quiet Audio Waveforms", &["View"], None);
+    s.shortcuts.register_external(vec![command("view.boostQuietAudioWaveforms")]);
+    s.execute("shortcuts.set", json!({"command": "view.boostQuietAudioWaveforms", "keys": "Cmd+Alt+Shift+9"})).unwrap();
+    s.execute("shortcuts.savePreset", json!({"name": "Old"})).unwrap();
+
+    let mut t = Shortcuts::new();
+    t.set_dir(&dir);
+    t.register_external(vec![command("view.boostQuietWaveforms")]);
+    assert_eq!(t.primary("view.boostQuietWaveforms"), Some(norm("Cmd+Alt+Shift+9")));
+    let saved = std::fs::read_to_string(dir.join("Keyboard Shortcuts").join("profiles.json")).unwrap();
+    let (text, _) = t.set_text(&saved).unwrap();
+    assert!(!text.contains("view.boostQuietAudioWaveforms"));
+    let _ = std::fs::remove_dir_all(&dir);
+}

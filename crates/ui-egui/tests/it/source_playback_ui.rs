@@ -3,7 +3,9 @@ use std::sync::{Arc, Mutex};
 
 use crate::support::demo_session;
 use filmcraft_engine::Session;
-use filmcraft_time::Tick;
+use filmcraft_engine::clip_ops::{source_sample_grid, source_view};
+use filmcraft_project::ItemId;
+use filmcraft_time::{FrameRate, Tick};
 use filmcraft_ui_egui::{AudioOut, FilmcraftApp, dock::PanelKind, menus};
 use serde_json::json;
 
@@ -198,7 +200,7 @@ fn a_single_frame_source_range_starts_at_the_marked_last_frame() {
     const START: f64 = 10_000.0;
     h.input_mut().time = Some(START);
     h.step();
-    let v = filmcraft_engine::clip_ops::source_view(&h.state().session, filmcraft_engine::project::ItemId(5)).unwrap();
+    let v = source_view(&h.state().session, ItemId(5)).unwrap();
     let last = v.rate.snap(v.end - v.rate.frame_duration());
     h.state_mut().session.execute("project.setMarks", json!({"item":5,"in":last.0,"out":last.0})).unwrap();
     h.state_mut().play_source_range(false, false).unwrap();
@@ -303,4 +305,55 @@ fn a_sequence_without_sound_plays_in_the_source_monitor_without_starting_the_out
     assert!(!h.state().source_playback.clock.audio_clock);
     assert!(fill.lock().unwrap().is_none(), "no sound, so no output stream");
     h.state_mut().stop_source();
+}
+
+/// A Source that counts in audio samples, where a frame can start between two of them: the arrow keys still go one
+/// frame at a time, and Play at the end starts over.
+#[test]
+fn stepping_a_source_counted_in_samples_reaches_every_frame_and_play_at_the_end_starts_over() {
+    // a 44.1 kHz sound alone at 23.976 fps, and a picture at 29.97 fps with Audio Time Units on
+    for (item, sample_rate, rate, units) in [(11, Some(44_100), FrameRate::FPS_23_976, false), (5, None, FrameRate::FPS_29_97, true)] {
+        let mut app = app(item);
+        let project = Arc::make_mut(&mut app.session.project);
+        let media = project.item_mut(ItemId(item)).and_then(|i| i.as_media_mut()).unwrap();
+        media.interpret.frame_rate = Some(rate);
+        if let Some(sample_rate) = sample_rate {
+            media.info.audio_streams[0].sample_rate = sample_rate;
+        }
+        app.session.execute("prefs.set", json!({"key":"audio.timeUnitsInSource","value":units})).unwrap();
+        assert!(source_sample_grid(&app.session, ItemId(item)).is_some(), "setup: {item} counts in samples");
+        app.session.execute("source.setPlayhead", json!({"time":0})).unwrap();
+        app.ui.focused = PanelKind::Source;
+        let ctx = egui::Context::default();
+        let frame = |app: &FilmcraftApp| rate.frame_at(app.session.state.source_playhead);
+        for n in 1..=12 {
+            menus::invoke(&mut app, &ctx, "playhead.stepForward", json!({})).unwrap();
+            assert_eq!(frame(&app), n, "item {item}: forward");
+        }
+        for n in (0..12).rev() {
+            menus::invoke(&mut app, &ctx, "playhead.stepBack", json!({})).unwrap();
+            assert_eq!(frame(&app), n, "item {item}: back");
+        }
+        assert_eq!(app.session.state.source_playhead, Tick::ZERO);
+
+        // played to the end, the playhead rests on the last frame, and Play starts again
+        let view = source_view(&app.session, ItemId(item)).unwrap();
+        let near_end = view.end - rate.frame_duration() * 3;
+        app.session.execute("source.setPlayhead", json!({"time":near_end.0})).unwrap();
+        let mut h = crate::support::harness().with_step_dt(0.25).with_size(egui::vec2(1280.0, 800.0)).build_eframe(move |cc| {
+            filmcraft_ui_egui::framework::install_headless(&cc.egui_ctx);
+            app
+        });
+        h.step();
+        h.state_mut().play_source().unwrap();
+        for _ in 0..16 {
+            h.step();
+        }
+        assert!(!h.state().source_playback.clock.playing, "item {item}: stopped at the end");
+        let rest = h.state().session.state.source_playhead;
+        assert_eq!(rate.frame_at(rest), rate.frame_at(view.end - rate.frame_duration()), "item {item}: rests on the last frame");
+        h.state_mut().play_source().unwrap();
+        assert_eq!(h.state().session.state.source_playhead, Tick::ZERO, "item {item}: starts over");
+        h.state_mut().stop_source();
+    }
 }

@@ -398,14 +398,11 @@ fn inserts(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &mut Ctx<'_>, id: Trac
                 if ducking.is_some() {
                     // one check row per other audio track; a click sends the whole new list (an empty one is allowed)
                     Menu::submenu_row_keyed(ui, tl!("Listen To"), format!("{slot_key}.listen"), !audio.is_empty(), None, |ui, _| {
-                        for (r, t, name, _) in &audio {
+                        for (r, t, name, muted) in &audio {
                             let on = listened.contains(t);
-                            if MenuItem::new(craft::keymap::mnemonic::literal(&format!("{r} {name}")))
-                                .check(on)
-                                .automation_key(format!("{slot_key}.listen.{r}"))
-                                .show(ui)
-                                .ran
-                            {
+                            let track = format!("{r} {name}");
+                            let label = if *muted { tlf!("{track} (muted)", track) } else { track };
+                            if MenuItem::new(craft::keymap::mnemonic::literal(&label)).check(on).automation_key(format!("{slot_key}.listen.{r}")).show(ui).ran {
                                 let next: Vec<u64> = listened.iter().filter(|x| *x != t).chain((!on).then_some(t)).map(|x| x.0).collect();
                                 cx.cmd("mixer.setDucking", json!({"strip": id.0, "listen": next}));
                             }
@@ -604,7 +601,7 @@ fn strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &mut Ctx<'_>, id: TrackI
                 let range = ui.input(|i| i.modifiers.command);
                 let mut state = state.borrow_mut();
                 let (_, cx) = &mut *state;
-                if range && !(cx.recording && tr.mixer.mode.writes()) {
+                if range && !seq.submix_tracks.iter().any(|t| t.id == id) && !(cx.recording && tr.mixer.mode.writes()) {
                     cx.acts.apply(move |app| crate::panels::timeline::switch_range(app, id.0, TrackSwitch::Muted, value));
                 } else {
                     mute_click(cx, &tr, id, value);
@@ -622,7 +619,7 @@ fn strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &mut Ctx<'_>, id: TrackI
                 let range = ui.input(|i| i.modifiers.command);
                 let mut state = state.borrow_mut();
                 let cx = &mut state.1;
-                if range {
+                if range && !seq.submix_tracks.iter().any(|t| t.id == id) {
                     cx.acts.apply(move |app| crate::panels::timeline::switch_range(app, id.0, TrackSwitch::Solo, value));
                 } else {
                     cx.cmd("mixer.setStrip", json!({"strip": id.0, "solo": value}));

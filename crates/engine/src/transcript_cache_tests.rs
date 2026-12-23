@@ -14,9 +14,9 @@ use filmcraft_project::{ItemId, Transcript, Word};
 use filmcraft_time::Tick;
 
 /// A recogniser that counts its runs and hears "Hello there." in any audio.
-struct Counting {
-    id: String,
-    runs: AtomicUsize,
+pub(crate) struct Counting {
+    pub(crate) id: String,
+    pub(crate) runs: AtomicUsize,
 }
 
 impl Transcriber for Counting {
@@ -60,7 +60,7 @@ fn generate(s: &mut Session, item: ItemId, extra: Value) -> Value {
 }
 
 /// The cached transcript files.
-fn entries(cache: &Path) -> Vec<PathBuf> {
+pub(crate) fn entries(cache: &Path) -> Vec<PathBuf> {
     let dir = crate::transcript_cache::dir(&cache.join(crate::settings::CUSTOM_CACHE_FOLDER));
     let mut v: Vec<_> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).collect();
     v.sort();

@@ -78,6 +78,54 @@ impl<K: Clone + Eq + std::hash::Hash + Send + 'static, R: Send + 'static> Lane<K
     }
 }
 
+/// The channels of its source a clip plays, when they are not all of them: its waveform averages these alone. At most
+/// six, in order, each once; the places left over hold [`u16::MAX`], which is no channel's index.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) struct Picked([u16; 6]);
+
+impl Picked {
+    /// What `it` plays of a source of `available` channels on a track of `width` channels, by the mixer's rule; `None`
+    /// when that is every channel of the source.
+    fn of(it: &TrackItem, available: usize, width: usize) -> Option<Self> {
+        let played = filmcraft_render::audio::played_channels(it, available, width);
+        if played.is_empty() || played.iter().copied().eq(0..available) {
+            return None;
+        }
+        let mut list = [u16::MAX; 6];
+        for (slot, channel) in list.iter_mut().zip(played) {
+            *slot = u16::try_from(channel).unwrap_or(u16::MAX);
+        }
+        Some(Picked(list))
+    }
+
+    pub(super) fn channels(self) -> impl Iterator<Item = usize> {
+        self.0.into_iter().filter(|c| *c != u16::MAX).map(usize::from)
+    }
+
+    /// The picked channels of a buffer that was read, by the mixer's rule
+    /// ([`filmcraft_render::audio::source_pair`]): one the buffer does not have (a proxy with
+    /// fewer channels than its original) is its channel 0, and each is taken once.
+    pub(super) fn of_buffer(self, buffer: &[Vec<f32>]) -> Vec<&[f32]> {
+        let mut list: Vec<usize> = self.channels().map(|c| if c < buffer.len() { c } else { 0 }).collect();
+        list.sort_unstable();
+        list.dedup();
+        list.into_iter().filter_map(|c| buffer.get(c).map(Vec::as_slice)).collect()
+    }
+}
+
+/// [`Picked::of`] the clip `it`; `None` for a nested sequence too, whose mix is heard as it is.
+pub(super) fn picked(app: &FilmcraftApp, it: &TrackItem, width: usize) -> Option<Picked> {
+    let project = &app.session.project;
+    if project.sequence(it.item).is_some() {
+        return None;
+    }
+    let (_, media, _) = project.resolve_media(it.item)?;
+    Picked::of(it, media.info.audio_streams.get(it.audio_stream)?.channels as usize, width)
+}
+
+/// What one peak list is of: an audio stream of an item, and the channels averaged when they are not all of it.
+pub(super) type ListKey = (PeakKey, Option<Picked>);
+
 /// One cached peak list with the largest peak in it, found once when the list arrives: scanning the whole list per clip
 /// per frame cost more than drawing. `identity` is the media source the list was scanned from (None for a nested
 /// sequence's mix, whose `made_from` content key binds it instead, and for a clip's sound after its effects).
@@ -87,13 +135,15 @@ pub(super) struct Peaks {
     coarse: Vec<(f32, f32)>,
     max: f32,
     identity: Option<ScanIdentity>,
+    /// The channels averaged, when not all of the source's.
+    picked: Option<Picked>,
 }
 
 impl Peaks {
     pub(super) fn new(list: Vec<(f32, f32)>) -> Self {
         let max = list.iter().fold(0f32, |m, (a, b)| m.max(a.abs()).max(b.abs()));
         let coarse = list.chunks(COARSE).map(|peaks| peaks.iter().fold((0.0, 0.0), |(l, h): (f32, f32), (lo, hi)| (l.min(*lo), h.max(*hi)))).collect();
-        Peaks { list: Arc::new(list), coarse, max, identity: None }
+        Peaks { list: Arc::new(list), coarse, max, identity: None, picked: None }
     }
 
     /// The memory its lists take.
@@ -121,7 +171,7 @@ struct Made {
 }
 
 /// The effective source a waveform scan reads: the file supplying its audio (from the one lookup that opened the
-/// source, so a proxy that opened late is never paired with the original's samples), the pool's picture key (its
+/// source, so a proxy that opened late is never paired with the original's samples), the pool's content key (its
 /// generation and the clip's content, which move when the pool replaces a source or the item is relinked), and the
 /// item's records of its file and proxy. A relink to another file changes it even at the same duration and size, so
 /// a scan deferred on the old file never resumes into the new one.
@@ -167,7 +217,8 @@ impl ScanIdentity {
 
 /// [`ScanIdentity`] of `item`, whose audio the lookup that opened its source named `audio`.
 fn scan_identity(app: &FilmcraftApp, item: ItemId, audio: String) -> ScanIdentity {
-    let picture = app.session.media.picture_key(&app.session.project, item).unwrap_or(0);
+    // without the recoveries of a linked composition: a picture that reads again leaves its sound as it was
+    let picture = app.session.media.content_key(&app.session.project, item).unwrap_or(0);
     match app.session.project.resolve_media(item) {
         Some((root, m, _)) => ScanIdentity {
             audio,
@@ -201,7 +252,7 @@ fn scan_identity(app: &FilmcraftApp, item: ItemId, audio: String) -> ScanIdentit
 /// The cached waveform peaks of the Timeline's clips.
 #[derive(Default)]
 pub struct PeakCache {
-    shown: HashMap<PeakKey, Peaks>,
+    shown: HashMap<ListKey, Peaks>,
     /// The content key each nested sequence's shown peaks were mixed from.
     made_from: HashMap<ItemId, u64>,
     /// The content key of each nested sequence's sound, with the session revision it was worked out for: working it
@@ -210,17 +261,23 @@ pub struct PeakCache {
     /// Media keys whose scan failed (a missing stream, a corrupt packet) and the source it
     /// failed on: settled for that source until `forget` so a permanently failing source is
     /// not rescanned every pass, without settling the item for a source it was relinked to.
-    failed: HashMap<PeakKey, Option<ScanIdentity>>,
+    failed: HashMap<ListKey, Option<ScanIdentity>>,
+    /// What each key's last job was sent at, besides the source: a nested sequence's content key (0 for media), and
+    /// how often a linked composition had read again. A failed one is tried again when this moves.
+    tried: Mutex<HashMap<ListKey, (u64, u64)>>,
     /// Media keys whose scan deferred because data is still loading: the source deferred on,
     /// the peaks made so far and the next unread sample, retained privately so the retry
     /// resumes there instead of restarting at sample zero (which, past the reader's cache,
     /// may never complete). Never shown; dropped on completion, failure, `forget`, or when
     /// the item's effective source changes (a relink must not splice the old prefix onto the
     /// new file).
-    partial: HashMap<PeakKey, (ScanIdentity, usize, Vec<(f32, f32)>)>,
-    lane: Lane<PeakKey, PeakJobResult>,
+    partial: HashMap<ListKey, (ScanIdentity, usize, Vec<(f32, f32)>)>,
+    lane: Lane<ListKey, PeakJobResult>,
     /// The items whose sound is read again whatever the media cache holds (Generate Audio Waveform).
     anew: HashSet<ItemId>,
+    /// The keys of those items whose sound has been read again since: their later reads take the media cache, which
+    /// that read filled.
+    read_anew: HashSet<ListKey>,
     /// The waveform colour found for each clip colour ([`ink`]): the search is the same for every clip of a label.
     inks: Mutex<HashMap<Color32, Color32>>,
     /// The samples of the sounds shown at a close zoom.
@@ -230,9 +287,9 @@ pub struct PeakCache {
 }
 
 impl PeakCache {
-    /// The cached peak list of `key`.
+    /// The cached peak list of `key`, of every channel of the stream.
     pub fn get(&self, key: PeakKey) -> Option<Arc<Vec<(f32, f32)>>> {
-        self.shown.get(&key).map(|p| p.list.clone())
+        self.shown.get(&(key, None)).map(|p| p.list.clone())
     }
 
     /// The peaks on show of `clip` after its audio effects, `None` while its source's stand for it.
@@ -253,33 +310,51 @@ impl PeakCache {
     /// Whether a media scan for `key` failed and settled on this source: no further job is
     /// submitted for it until `forget` (the user's regeneration) clears the settlement, or
     /// the item's effective source changes.
-    fn scan_settled(&self, key: PeakKey, identity: &ScanIdentity) -> bool {
+    fn scan_settled(&self, key: ListKey, identity: &ScanIdentity) -> bool {
         self.failed.get(&key).is_some_and(|bound| bound.as_ref() == Some(identity))
+    }
+
+    /// Whether a read of `key` may take its peaks from the media cache: not while the read Generate Audio Waveform
+    /// asked for is still to be made.
+    fn reuses(&self, key: ListKey) -> bool {
+        !self.anew.contains(&key.0.0) || self.read_anew.contains(&key)
+    }
+
+    /// Takes the finished jobs into the cache, those of the keys `keep` names; the others' results are dropped.
+    fn take_finished(&mut self, keep: impl Fn(ListKey) -> bool) {
+        let PeakCache { shown, made_from, failed, partial, lane, anew, read_anew, .. } = self;
+        let Some(queue) = lane.existing() else { return };
+        while let Some(done) = queue.try_recv() {
+            if keep(done.key) {
+                // a read that failed or waits for its data has not read the sound anew
+                if anew.contains(&done.key.0.0) && matches!(done.result, PeakJobResult::Made(_)) {
+                    read_anew.insert(done.key);
+                }
+                take(shown, made_from, failed, partial, done.key, done.result);
+            }
+        }
     }
 
     /// Drops one item's peaks and samples, and the jobs still making them: those waiting or running, and those that
     /// finished but were not taken yet, which the next pump would otherwise put back on show. Its peaks are then made
     /// from its sound, not from the media cache.
     pub fn forget(&mut self, item: ItemId) {
-        let PeakCache { shown, made_from, seen, failed, partial, lane, anew, samples, effects, .. } = self;
-        anew.insert(item);
-        samples.forget(item);
-        effects.forget(item);
-        if let Some(queue) = lane.existing() {
-            queue.reprioritize(|key, priority| (key.0 != item).then_some(priority));
-            while let Some(done) = queue.try_recv() {
-                if done.key.0 != item {
-                    take(shown, made_from, failed, partial, done.key, done.result);
-                }
-            }
+        self.anew.insert(item);
+        self.read_anew.retain(|key| key.0.0 != item);
+        self.samples.forget(item);
+        self.effects.forget(item);
+        if let Some(queue) = self.lane.existing() {
+            queue.reprioritize(|key, priority| (key.0.0 != item).then_some(priority));
         }
-        shown.retain(|key, _| key.0 != item);
+        self.take_finished(|key| key.0.0 != item);
+        let PeakCache { shown, made_from, seen, failed, partial, .. } = self;
+        shown.retain(|key, _| key.0.0 != item);
         made_from.remove(&item);
         seen.get_mut().unwrap_or_else(|e| e.into_inner()).remove(&item);
         // Jobs drained above may have recorded failures for other items; this item's own
         // failure settles are dropped so Generate Audio Waveform retries it.
-        failed.retain(|key, _| key.0 != item);
-        partial.retain(|key, _| key.0 != item);
+        failed.retain(|key, _| key.0.0 != item);
+        partial.retain(|key, _| key.0.0 != item);
     }
 
     /// Drops every cached peak list. Jobs still running finish into the dropped queue and are discarded.
@@ -290,15 +365,15 @@ impl PeakCache {
     /// The peaks of audio stream `stream` of `item`, submitting the job that makes them when none shows or runs. `ctx`
     /// is what a finished job wakes.
     pub(super) fn request(&self, app: &FilmcraftApp, ctx: Option<&egui::Context>, item: ItemId, stream: usize) -> Option<Arc<Vec<(f32, f32)>>> {
-        self.peaks_for(app, ctx, item, stream).map(|p| p.list.clone())
+        self.peaks_for(app, ctx, item, stream, None).map(|p| p.list.clone())
     }
 
-    /// [`request`](Self::request) with the list's largest peak, for the painter.
-    pub(super) fn peaks_for(&self, app: &FilmcraftApp, ctx: Option<&egui::Context>, item: ItemId, stream: usize) -> Option<&Peaks> {
+    /// [`request`](Self::request) with the list's largest peak, for the painter, of the channels `picked` alone.
+    pub(super) fn peaks_for(&self, app: &FilmcraftApp, ctx: Option<&egui::Context>, item: ItemId, stream: usize, picked: Option<Picked>) -> Option<&Peaks> {
         if app.session.project.sequence(item).is_some() {
             return self.request_sequence(app, ctx, item);
         }
-        let key = (item, stream);
+        let key = ((item, stream), picked);
         // The source and the identity of the file supplying its audio, from one lookup: shown
         // peaks, a settlement and a retained prefix bind to it, so relinking the item to
         // another file (same duration and size, say) shows none of the old file's peaks and
@@ -313,7 +388,9 @@ impl PeakCache {
         if have.is_some_and(|p| p.identity.as_ref() == Some(&identity)) {
             return have;
         }
-        if self.scan_settled(key, &identity) {
+        let at = (0, app.session.media.recoveries_of(identity.root));
+        let moved = self.tried.lock().unwrap_or_else(|e| e.into_inner()).get(&key).is_some_and(|tried| *tried != at);
+        if self.scan_settled(key, &identity) && !moved {
             return None;
         }
         // The same file read again after it changed on disk (or through a proxy): its list is made again, and until it is
@@ -328,10 +405,13 @@ impl PeakCache {
         let resume = retained_resume(&self.partial, key, &identity);
         // the offline slate's silence is not the file's sound
         let request = if src.is_offline_slate() { None } else { app.session.peak_request(item, stream, &src) };
-        let (reuse, services) = (!self.anew.contains(&item), app.session.services.clone());
+        self.tried.lock().unwrap_or_else(|e| e.into_inner()).insert(key, at);
+        let channels: Vec<u16> = picked.iter().flat_map(|p| p.channels()).filter_map(|c| u16::try_from(c).ok()).collect();
+        let request = request.map(|request| peak_cache::Request { channels, ..request });
+        let (reuse, services) = (self.reuses(key), app.session.services.clone());
         queue.submit(key, Priority::VISIBLE, move |_| {
             let _wake = wake;
-            let read = || source_peaks_outcome_from(&*src, stream, dur, resume);
+            let read = || first_peaks(&*src, stream, picked, dur, MAX_PEAKS, resume);
             match cached_peaks(request.as_ref(), reuse, &*services, read_whole(dur, MAX_PEAKS), read) {
                 ScanResult::Made(list) => PeakJobResult::Made(Made { list, from: None, identity: Some(identity) }),
                 ScanResult::Retry { peaks, next } => PeakJobResult::Retry { identity, peaks, next },
@@ -375,7 +455,7 @@ impl PeakCache {
     /// whenever the sequence's sound changes; until the new ones are ready the old ones stay on show.
     fn request_sequence(&self, app: &FilmcraftApp, ctx: Option<&egui::Context>, item: ItemId) -> Option<&Peaks> {
         let content = self.sequence_content(app, item);
-        let key = (item, 0);
+        let key = ((item, 0), None);
         let have = self.shown.get(&key);
         if have.is_some() && self.made_from.get(&item) == Some(&content) {
             return have;
@@ -384,8 +464,18 @@ impl PeakCache {
         if queue.contains(&key) {
             return have;
         }
+        // a mix that failed is made again when the sequence's sound changes or a linked composition reads again
+        let at = (content, app.session.media.link_recoveries());
+        {
+            let mut tried = self.tried.lock().unwrap_or_else(|e| e.into_inner());
+            if self.failed.get(&key) == Some(&None) && tried.get(&key) == Some(&at) {
+                return have;
+            }
+            tried.insert(key, at);
+        }
         let project = app.session.project.clone();
-        let provider = app.session.media.provider(project.clone(), app.session.services.clone());
+        // a failed read of a linked composition is heard as silence: watched, so that it is not drawn as such
+        let provider = app.session.media.provider(project.clone(), app.session.services.clone()).stop_on_failed_links(Default::default());
         let wake = ctx.map(Repaint::of);
         queue.submit(key, Priority::VISIBLE, move |_| {
             let _wake = wake;
@@ -397,8 +487,8 @@ impl PeakCache {
                 (!buf.channels.is_empty()).then_some(buf.channels)
             });
             match list {
-                Some(list) => PeakJobResult::Made(Made { list, from: Some(content), identity: None }),
-                None => PeakJobResult::Failed { identity: None },
+                Some(list) if provider.link_failure().is_none() => PeakJobResult::Made(Made { list, from: Some(content), identity: None }),
+                _ => PeakJobResult::Failed { identity: None },
             }
         });
         have
@@ -407,14 +497,12 @@ impl PeakCache {
 
 /// Takes the finished peak jobs into the cache; once per pass before the Timeline is shown (`clips::pump`).
 pub(super) fn pump_peaks(app: &mut FilmcraftApp, ctx: &egui::Context) {
-    let PeakCache { shown, made_from, failed, partial, lane, .. } = &mut app.tl.peaks;
-    let Some(queue) = lane.ready(ctx) else { return };
+    let peaks = &mut app.tl.peaks;
+    let Some(_queue) = peaks.lane.ready(ctx) else { return };
     // without threads (wasm32) the queue runs nothing by itself: one job a pass
     #[cfg(target_arch = "wasm32")]
-    queue.run_inline(1);
-    while let Some(done) = queue.try_recv() {
-        take(shown, made_from, failed, partial, done.key, done.result);
-    }
+    _queue.run_inline(1);
+    peaks.take_finished(|_| true);
 }
 
 /// What a peak job ended with: peaks to cache; a retryable read that must not settle
@@ -431,8 +519,8 @@ enum PeakJobResult {
 /// The retained progress of `key` to resume a scan on `identity` from: only a prefix made
 /// from that very source. A prefix from another (the item was relinked since) is not resumed.
 fn retained_resume(
-    partial: &HashMap<PeakKey, (ScanIdentity, usize, Vec<(f32, f32)>)>,
-    key: PeakKey,
+    partial: &HashMap<ListKey, (ScanIdentity, usize, Vec<(f32, f32)>)>,
+    key: ListKey,
     identity: &ScanIdentity,
 ) -> Option<(usize, Vec<(f32, f32)>)> {
     partial.get(&key).filter(|(bound, _, _)| bound == identity).map(|(_, next, peaks)| (*next, peaks.clone()))
@@ -445,11 +533,11 @@ fn retained_resume(
 /// progress. A result queued before a relink keeps its old identity here: the next request
 /// for the item validates it against the current source and rescans rather than showing it.
 fn take(
-    shown: &mut HashMap<PeakKey, Peaks>,
+    shown: &mut HashMap<ListKey, Peaks>,
     made_from: &mut HashMap<ItemId, u64>,
-    failed: &mut HashMap<PeakKey, Option<ScanIdentity>>,
-    partial: &mut HashMap<PeakKey, (ScanIdentity, usize, Vec<(f32, f32)>)>,
-    key: PeakKey,
+    failed: &mut HashMap<ListKey, Option<ScanIdentity>>,
+    partial: &mut HashMap<ListKey, (ScanIdentity, usize, Vec<(f32, f32)>)>,
+    key: ListKey,
     made: PeakJobResult,
 ) {
     let made = match made {
@@ -466,9 +554,9 @@ fn take(
     };
     failed.remove(&key);
     partial.remove(&key);
-    shown.insert(key, Peaks { identity: made.identity, ..Peaks::new(made.list) });
+    shown.insert(key, Peaks { identity: made.identity, picked: key.1, ..Peaks::new(made.list) });
     if let Some(from) = made.from {
-        made_from.insert(key.0, from);
+        made_from.insert(key.0.0, from);
     }
 }
 
@@ -514,8 +602,8 @@ struct Waveform {
 }
 
 /// Paints the waveform of `it`, shown over `range` of the timeline, in the picture of `face`, inside `visible`: the lower
-/// part of the clip under the name band. One shape stands for every channel, at the clip's Volume, in a lighter tone of
-/// the clip's colour, one column a device pixel, drawn from the peaks of `sound` and at a close zoom from the
+/// part of the clip under the name band. One shape stands for every channel the clip plays, at the clip's Volume, in a lighter tone
+/// of the clip's colour, one column a device pixel, drawn from the peaks of `sound` and at a close zoom from the
 /// samples themselves, or from the clip's sound after its audio effects, as far as that goes. `preview`: a gesture shows
 /// the clip changed. Quiet sources keep their recorded level unless View ▸ Boost Quiet Audio Waveforms is enabled.
 pub(super) fn paint(
@@ -627,7 +715,8 @@ impl Waveform {
         }
         let at = |k: i64| it.source_time_at(self.time_at(it, k)).seconds();
         let (from, to) = (at(first), at(last + 1));
-        close(from, at(first + 1)).then(|| cache.request(app, ctx, it.item, it.audio_stream, from.min(to)..=from.max(to))).flatten()
+        let key = ((it.item, it.audio_stream), sound.peaks.picked);
+        close(from, at(first + 1)).then(|| cache.request(app, ctx, key, from.min(to)..=from.max(to))).flatten()
     }
 
     fn draw(self, it: &TrackItem, Sound { peaks, effects }: Sound<'_>, samples: Option<Samples<'_>>) -> Shape {
@@ -872,24 +961,33 @@ fn read_whole(dur: Tick, limit: usize) -> bool {
     dur.to_units_floor(48_000) <= limit.saturating_mul(256) as i64
 }
 
-/// Min/max peaks (one per 256 samples at 48 kHz) of audio stream `stream` of `src`, `dur` long, averaged
-/// over its channels, optionally resuming a deferred scan at `resume` (next unread sample and the peaks made for
-/// the samples before it). The peaks made so far are an incomplete prefix either way: `Retry`
-/// when a read deferred because data is still loading, `Failed` when it failed for any other
-/// reason. Any `filmcraft_media::pending` mark left by an earlier scan on this (reused) worker
-/// thread is consumed first, so only this scan's own reads can turn its failure into a retry;
-/// a mark this scan sets is left for the caller to consume.
+/// [`first_peaks`] of every channel, at most [`MAX_PEAKS`].
+#[cfg(test)]
 pub(super) fn source_peaks_outcome_from(
     src: &dyn filmcraft_media::MediaSource,
     stream: usize,
     dur: Tick,
     resume: Option<(usize, Vec<(f32, f32)>)>,
 ) -> ScanResult {
-    first_peaks(src, stream, dur, MAX_PEAKS, resume)
+    first_peaks(src, stream, None, dur, MAX_PEAKS, resume)
 }
 
-/// [`source_peaks_outcome_from`], at most `limit` peaks: a longer sound is not read to its end ([`read_whole`]).
-fn first_peaks(src: &dyn filmcraft_media::MediaSource, stream: usize, dur: Tick, limit: usize, resume: Option<(usize, Vec<(f32, f32)>)>) -> ScanResult {
+/// Min/max peaks (one per 256 samples at 48 kHz) of audio stream `stream` of `src`, `dur` long, averaged
+/// over its channels (or over those `picked` alone), optionally resuming a deferred scan at `resume` (next unread sample
+/// and the peaks made for the samples before it). At most `limit` peaks: a longer sound is not read to its end
+/// ([`read_whole`]). The peaks made so far are an incomplete prefix either way: `Retry`
+/// when a read deferred because data is still loading, `Failed` when it failed for any other
+/// reason. Any `filmcraft_media::pending` mark left by an earlier scan on this (reused) worker
+/// thread is consumed first, so only this scan's own reads can turn its failure into a retry;
+/// a mark this scan sets is left for the caller to consume.
+fn first_peaks(
+    src: &dyn filmcraft_media::MediaSource,
+    stream: usize,
+    picked: Option<Picked>,
+    dur: Tick,
+    limit: usize,
+    resume: Option<(usize, Vec<(f32, f32)>)>,
+) -> ScanResult {
     let _ = filmcraft_media::pending::take();
     let sr = 48_000u32;
     // clamp in i64 before narrowing, and saturate so the limit itself fits a 32-bit usize
@@ -905,8 +1003,12 @@ fn first_peaks(src: &dyn filmcraft_media::MediaSource, stream: usize, dur: Tick,
             Ok(buf) => {
                 let mut spans = Spans::default();
                 let frames = buf.channels.iter().map(Vec::len).max().unwrap_or(0);
+                let played: Vec<&[f32]> = match picked {
+                    Some(picked) => picked.of_buffer(&buf.channels),
+                    None => buf.channels.iter().map(Vec::as_slice).collect(),
+                };
                 for at in (0..frames).step_by(256) {
-                    for (c, samples) in buf.channels.iter().enumerate() {
+                    for (c, samples) in played.iter().enumerate() {
                         spans.take(c, samples.get(at..(at + 256).min(samples.len())).unwrap_or_default());
                     }
                     out.push(spans.finish());
@@ -956,6 +1058,76 @@ fn cached_peaks(
 pub(crate) fn request_peaks(app: &mut FilmcraftApp, ctx: &egui::Context, item: ItemId, stream: usize) -> Option<Arc<Vec<(f32, f32)>>> {
     pump_peaks(app, ctx);
     app.tl.peaks.request(app, Some(ctx), item, stream)
+}
+
+/// A linked composition that fails and reads again, for the tests of the waveforms.
+#[cfg(test)]
+pub(super) mod flaky_link {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use filmcraft_media::{FrameRequest, MediaError, MediaInfo, MediaSource};
+    use filmcraft_project::{ClipId, ItemKind, MediaRef};
+
+    use super::{FilmcraftApp, ItemId};
+
+    pub(crate) struct Link {
+        info: MediaInfo,
+        pub(crate) fail: AtomicBool,
+    }
+
+    impl MediaSource for Link {
+        fn info(&self) -> &MediaInfo {
+            &self.info
+        }
+        fn video_frame(&self, _: FrameRequest) -> filmcraft_media::Result<Arc<filmcraft_frame::VideoFrame>> {
+            if self.fail.load(Ordering::Relaxed) {
+                return Err(MediaError::Decode("gone".into()));
+            }
+            Ok(Arc::new(filmcraft_frame::VideoFrame::rgba8(2, 2, vec![0; 16])))
+        }
+        fn audio(&self, _: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+            if self.fail.load(Ordering::Relaxed) {
+                return Err(MediaError::Decode("gone".into()));
+            }
+            Ok(filmcraft_frame::AudioBuffer { sample_rate, channels: vec![vec![0.5; frames]; 2] })
+        }
+        fn audio_stream(&self, _: usize, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+            self.audio(start, frames, sample_rate)
+        }
+    }
+
+    /// The demo project with the media of its first audio clip made a linked composition read by a [`Link`].
+    pub(crate) fn demo(ctx: &egui::Context) -> (FilmcraftApp, ItemId, ClipId, Arc<Link>) {
+        craft::host::Host::builder(craft::host::AppInfo { id: "filmcraft", name: "FilmCraft", version: "0" })
+            .jobs(Arc::new(craft::host::InlineJobs))
+            .install(ctx);
+        let mut session = filmcraft_engine::Session::default();
+        session.execute("file.openDemoProject", serde_json::json!({})).unwrap();
+        let mut app = FilmcraftApp::new(session, ctx);
+        let clip = app.session.active_sequence().unwrap().audio_tracks.iter().flat_map(|t| &t.items).next().unwrap().clone();
+        let item = app.session.project.resolve_media(clip.item).unwrap().0;
+        let info = app.session.source(item).unwrap().info().clone();
+        if let Some(ItemKind::Media(m)) = Arc::make_mut(&mut app.session.project).items.get_mut(&item).map(|i| &mut i.kind) {
+            m.media = MediaRef::File { path: "/nowhere/intro.craftlink".into() };
+        }
+        let link = Arc::new(Link { info, fail: AtomicBool::new(false) });
+        app.session.media.insert(item, link.clone());
+        (app, item, clip.id, link)
+    }
+
+    /// A monitor's frame that fails and then reads: one recovery of `item`.
+    pub(crate) fn recover(app: &FilmcraftApp, item: ItemId, link: &Arc<Link>) {
+        let monitor = app.session.media.monitor_source(&app.session.project, item, link.clone());
+        let request = FrameRequest { time: filmcraft_time::Tick(0), scale: 1.0 };
+        let before = app.session.media.recoveries_of(item);
+        let failing = link.fail.swap(true, Ordering::Relaxed);
+        let _ = monitor.video_frame(request);
+        link.fail.store(false, Ordering::Relaxed);
+        let _ = monitor.video_frame(request);
+        link.fail.store(failing, Ordering::Relaxed);
+        assert!(app.session.media.recoveries_of(item) > before, "a recovery");
+    }
 }
 
 #[cfg(test)]
@@ -1118,7 +1290,7 @@ mod tests {
             _ => panic!("stream 1 reads"),
         };
         assert!(!first.is_empty() && first.len() == second.len());
-        let ScanResult::Made(cut) = first_peaks(&src, 0, Tick(TICKS_PER_SECOND), 4, None) else { panic!("stream 0 reads") };
+        let ScanResult::Made(cut) = first_peaks(&src, 0, None, Tick(TICKS_PER_SECOND), 4, None) else { panic!("stream 0 reads") };
         assert_eq!(cut, first[..4], "at most as many peaks as asked for");
         assert!(read_whole(Tick(TICKS_PER_SECOND), MAX_PEAKS) && !read_whole(Tick(TICKS_PER_SECOND), 4), "a sound over the limit is not read whole");
         assert!(first.iter().all(|&(_, hi)| (hi - 0.1).abs() < 1e-6), "stream 0 is the quiet one");
@@ -1141,6 +1313,57 @@ mod tests {
         }
         fn audio_stream(&self, _stream: usize, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
             self.audio(start, frames, sample_rate)
+        }
+    }
+
+    /// A clip that plays a channel the buffer does not have (channel 3 of a file whose proxy has two) is heard on
+    /// channel 0, and its waveform and samples show that channel.
+    #[test]
+    fn a_picked_channel_the_buffer_does_not_have_is_its_first() {
+        let src = Stereo(TwoStreams(one_second("proxy")), [0.25, 0.75]);
+        let picked = |c: u16| Some(Picked([c, u16::MAX, u16::MAX, u16::MAX, u16::MAX, u16::MAX]));
+        let peaks = |picked| match first_peaks(&src, 0, picked, Tick(TICKS_PER_SECOND), MAX_PEAKS, None) {
+            ScanResult::Made(list) => list,
+            _ => panic!("the scan reads"),
+        };
+        assert_eq!(peaks(picked(2)), peaks(picked(0)));
+        assert_ne!(peaks(picked(2)), peaks(picked(1)));
+        let buffer = vec![vec![0.25], vec![0.75]];
+        assert_eq!(picked(2).unwrap().of_buffer(&buffer), [&buffer[0][..]]);
+    }
+
+    /// Finishes the peak jobs that were sent.
+    fn finish_peaks(app: &mut FilmcraftApp, ctx: &egui::Context) {
+        while !app.tl.peaks.lane.idle() {
+            pump_peaks(app, ctx);
+            std::thread::yield_now();
+        }
+    }
+
+    /// The sound of a linked composition is read again after a recovery only where it had failed, for the item's own
+    /// peaks and for those of a sequence that plays it.
+    #[test]
+    fn a_recovery_reads_a_failed_sound_again_and_no_finished_one() {
+        for nest in [false, true] {
+            let ctx = egui::Context::default();
+            let (mut app, item, _, link) = flaky_link::demo(&ctx);
+            let of = if nest { app.session.state.active_sequence.unwrap() } else { item };
+            pump_peaks(&mut app, &ctx);
+            let shown = |app: &FilmcraftApp| app.tl.peaks.request(app, Some(&ctx), of, 0).is_some();
+            link.fail.store(true, std::sync::atomic::Ordering::Relaxed);
+            assert!(!shown(&app));
+            finish_peaks(&mut app, &ctx);
+            assert!(!shown(&app), "a failed read is not drawn as silence");
+            assert!(app.tl.peaks.lane.idle(), "nor tried again every pass");
+            link.fail.store(false, std::sync::atomic::Ordering::Relaxed);
+            flaky_link::recover(&app, item, &link);
+            assert!(!shown(&app));
+            assert!(!app.tl.peaks.lane.idle(), "tried again after the recovery");
+            finish_peaks(&mut app, &ctx);
+            assert!(shown(&app), "nest {nest}");
+            flaky_link::recover(&app, item, &link);
+            assert!(shown(&app));
+            assert!(app.tl.peaks.lane.idle(), "nest {nest}: finished peaks are not read again");
         }
     }
 
@@ -1233,6 +1456,7 @@ mod tests {
             identity: filmcraft_engine::relink::identity_of_reader(&*reader).unwrap(),
             stream: 0,
             duration: 48,
+            channels: Vec::new(),
         };
         // a read that ends with the whole sound, or breaks off after these peaks
         let peaks = |reuse: bool, level: f32, whole: bool| {
@@ -1369,7 +1593,7 @@ mod tests {
             chunks: chunks.clone(),
         });
         let mut cache = PeakCache::default();
-        let key = (ItemId(9), 0);
+        let key = ((ItemId(9), 0), None);
         let identity = ScanIdentity::for_test("bad.mkv");
         let dur = Tick(8 * TICKS_PER_SECOND);
         // three requests, as three repaints would make: only the first scans
@@ -1391,7 +1615,7 @@ mod tests {
             }
         }
         assert_eq!(chunks.load(std::sync::atomic::Ordering::SeqCst), 2, "one scan (two chunks), then settled: no rescan loop, no partial waveform cached");
-        assert!(cache.get(key).is_none());
+        assert!(cache.get(key.0).is_none());
         cache.forget(ItemId(9));
         assert!(!cache.scan_settled(key, &identity), "regeneration clears the settlement");
     }
@@ -1445,7 +1669,7 @@ mod tests {
             _ => panic!("first attempt defers"),
         };
         let (mut shown, mut made_from, mut failed, mut partial) = (HashMap::new(), HashMap::new(), HashMap::new(), HashMap::new());
-        let key = (ItemId(11), 0);
+        let key = ((ItemId(11), 0), None);
         let identity = ScanIdentity::for_test("web.wav");
         take(&mut shown, &mut made_from, &mut failed, &mut partial, key, PeakJobResult::Retry { identity: identity.clone(), peaks, next });
         assert!(!failed.contains_key(&key), "a pending read must not settle");
@@ -1468,7 +1692,7 @@ mod tests {
     #[test]
     fn a_failed_scan_settles_until_a_success_clears_it() {
         let (mut shown, mut made_from, mut failed, mut partial) = (HashMap::new(), HashMap::new(), HashMap::new(), HashMap::new());
-        let key = (ItemId(9), 0);
+        let key = ((ItemId(9), 0), None);
         let identity = ScanIdentity::for_test("bad.mkv");
         take(&mut shown, &mut made_from, &mut failed, &mut partial, key, PeakJobResult::Failed { identity: Some(identity.clone()) });
         assert!(failed.contains_key(&key), "the failure is recorded");
@@ -1497,22 +1721,48 @@ mod tests {
             .jobs(Arc::new(craft::host::InlineJobs))
             .install(&ctx);
         let mut cache = PeakCache::default();
-        let (old, other) = ((ItemId(7), 0), (ItemId(8), 0));
+        let (old, other) = (((ItemId(7), 0), None), ((ItemId(8), 0), None));
         {
             let queue = cache.lane.ready(&ctx).expect("a queue on the context's host");
             for key in [old, other] {
                 queue.submit(key, Priority::VISIBLE, |_| PeakJobResult::Made(Made { list: vec![(-0.5, 0.5)], from: None, identity: None }));
             }
         }
-        cache.forget(old.0);
+        cache.forget(old.0.0);
         let PeakCache { shown, made_from, failed, partial, lane, .. } = &mut cache;
         if let Some(queue) = lane.existing() {
             while let Some(done) = queue.try_recv() {
                 take(shown, made_from, failed, partial, done.key, done.result);
             }
         }
-        assert!(cache.get(old).is_none(), "the forgotten item's finished result is gone");
-        assert!(cache.get(other).is_some(), "another item's result is kept");
+        assert!(cache.get(old.0).is_none(), "the forgotten item's finished result is gone");
+        assert!(cache.get(other.0).is_some(), "another item's result is kept");
+    }
+
+    /// Generate Audio Waveform reads a sound anew once. When that read has made its peaks, later reads of it take the
+    /// media cache again; a read that only waits for its data, and a stream of the item not read yet, do not count.
+    #[test]
+    fn a_sound_read_anew_once_is_taken_from_the_media_cache_again() {
+        let ctx = egui::Context::default();
+        craft::host::Host::builder(craft::host::AppInfo { id: "filmcraft", name: "FilmCraft", version: "0" })
+            .jobs(Arc::new(craft::host::InlineJobs))
+            .install(&ctx);
+        let mut cache = PeakCache::default();
+        let (key, other_stream) = (((ItemId(7), 0), None), ((ItemId(7), 1), None));
+        let finish = |cache: &mut PeakCache, result: PeakJobResult| {
+            cache.lane.ready(&ctx).expect("a queue on the context's host").submit(key, Priority::VISIBLE, move |_| result);
+            cache.take_finished(|_| true);
+        };
+        assert!(cache.reuses(key), "an item nobody asked to read anew takes the media cache");
+        cache.forget(key.0.0);
+        assert!(!cache.reuses(key) && !cache.reuses(other_stream), "Generate Audio Waveform reads every stream of the item anew");
+        finish(&mut cache, PeakJobResult::Retry { identity: ScanIdentity::for_test("voice.wav"), peaks: Vec::new(), next: 0 });
+        assert!(!cache.reuses(key), "a read that waits for its data has not read the sound anew yet");
+        finish(&mut cache, PeakJobResult::Made(Made { list: vec![(-0.5, 0.5)], from: None, identity: None }));
+        assert!(cache.reuses(key), "the sound was read anew: the next read of it takes the media cache again");
+        assert!(!cache.reuses(other_stream), "a stream that was not read yet is still read anew");
+        cache.forget(key.0.0);
+        assert!(!cache.reuses(key), "asking again reads it again");
     }
 
     /// A deferral mark left by an earlier scan on this (reused) worker thread must not
@@ -1595,12 +1845,12 @@ mod tests {
             level: 0.25,
         });
         let mut cache = PeakCache::default();
-        let key = (ItemId(10), 0);
+        let key = ((ItemId(10), 0), None);
         let identity = ScanIdentity::for_test("web.wav");
         let dur = Tick(8 * TICKS_PER_SECOND);
         // requests as repaints would make them: the first defers at chunk 2, the next resumes and completes
         for _ in 0..3 {
-            if cache.scan_settled(key, &identity) || cache.get(key).is_some() {
+            if cache.scan_settled(key, &identity) || cache.get(key.0).is_some() {
                 continue;
             }
             let resume = retained_resume(&cache.partial, key, &identity);
@@ -1619,7 +1869,7 @@ mod tests {
         }
         // chunk reads: first chunk once, second chunk deferred once then served = 3, not 4 (no restart from zero)
         assert_eq!(chunks.load(std::sync::atomic::Ordering::SeqCst), 3, "the retry resumes at chunk 2 instead of rescanning from sample zero");
-        let peaks = cache.get(key).expect("a complete waveform after the deferral resolves");
+        let peaks = cache.get(key.0).expect("a complete waveform after the deferral resolves");
         assert_eq!(peaks.len(), 8 * 48_000 / 256, "the whole span, nothing lost");
         assert!(!cache.scan_settled(key, &identity));
         assert!(!cache.partial.contains_key(&key), "completion drops the retained progress");
@@ -1662,7 +1912,7 @@ mod tests {
         let old_identity = ScanIdentity::for_test("old.wav");
         let new_identity = ScanIdentity::for_test("new.wav");
         let mut cache = PeakCache::default();
-        let key = (ItemId(12), 0);
+        let key = ((ItemId(12), 0), None);
         let dur = Tick(8 * TICKS_PER_SECOND);
         // the item as successive passes see it: first on the old file, then relinked to the new one
         for (job_src, identity) in [(old_src.clone(), old_identity.clone()), (new_src.clone(), new_identity.clone())] {
@@ -1681,7 +1931,7 @@ mod tests {
         }
         assert_eq!(old_chunks.load(std::sync::atomic::Ordering::SeqCst), 2, "the old file was read up to its deferral, then left");
         assert_eq!(new_chunks.load(std::sync::atomic::Ordering::SeqCst), 2, "the new file was read from sample zero, both chunks");
-        let peaks = cache.get(key).expect("a complete waveform from the relinked source");
+        let peaks = cache.get(key.0).expect("a complete waveform from the relinked source");
         assert_eq!(peaks.len(), 8 * 48_000 / 256, "the whole span");
         assert!(peaks.iter().all(|&(_, hi)| hi == 0.75), "every peak is the new source's, none of the old file's retained prefix (0.25)");
         assert_eq!(cache.shown.get(&key).and_then(|p| p.identity.as_ref()), Some(&new_identity), "the shown peaks bind to the new source");

@@ -601,11 +601,12 @@ fn transcript_cache(s: &Session) -> Option<std::path::PathBuf> {
 /// is made when the file is imported, linked or reopened after a change (`media_watch`), when the
 /// media pool opens the source the audio is decoded from; a file that changed since then would be
 /// transcribed from the source of the old file. None also for items without a readable file
-/// (generators, offline or missing media) and items from older projects, which have no record.
+/// (generators, offline or missing media), for items from older projects, which have no record, and
+/// for a linked composition, whose Craft Link file stays as it is when the composition is saved.
 fn current_identity(s: &Session, item: ItemId) -> Option<filmcraft_project::MediaIdentity> {
     let ItemKind::Media(m) = &s.project.item(item)?.kind else { return None };
     let filmcraft_project::MediaRef::File { path } = &m.media else { return None };
-    if m.offline {
+    if m.offline || filmcraft_link::watch::is_link_file(std::path::Path::new(path)) {
         return None;
     }
     let file = s.media.follow(path).ok()?;

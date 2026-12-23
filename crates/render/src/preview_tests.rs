@@ -2,7 +2,9 @@
 
 use filmcraft_media::generators::GeneratorSource;
 use filmcraft_media::{DemoScene, Generator, MediaSource};
-use filmcraft_project::{ClipId, ItemId, ItemKind, Label, MediaClip, MediaRef, ParamValue, Project, SequenceSettings, TrackKind, find_effect};
+use filmcraft_project::{
+    ClipId, FileRecord, FileStamp, ItemId, ItemKind, Label, MediaClip, MediaRef, ParamValue, Project, SequenceSettings, TrackKind, find_effect,
+};
 use filmcraft_time::{FrameRate, TICKS_PER_SECOND, Tick, TimeRange};
 
 use crate::preview::{Need, Segment, audio_segments, effect_cost_ms, segment_at, video_segments};
@@ -670,14 +672,15 @@ fn a_hard_blurred_camera_shake_is_marked_for_its_samples() {
 }
 
 /// With Ducking listening to a voice track, an edit on the voice changes the hash of the music's segments far from
-/// it (the dip is worked out from the voice); without Ducking, or with it bypassed, the same edit leaves them alone.
+/// it (the dip is worked out from the voice), wherever the Ducking is: on the track, on a submix or on the Mix; without
+/// Ducking, or with it bypassed, the same edit leaves them alone.
 #[test]
 fn with_ducking_an_edit_on_the_voice_track_changes_the_music_segments_hash() {
     fn hash_at(p: &Project, seq: ItemId, sample: i64) -> String {
         audio_segments(p, seq).into_iter().find(|g| (g.first_sample..g.first_sample + g.samples).contains(&sample)).expect("a segment there").hash
     }
     let r = FrameRate::FPS_24;
-    for (ducked, on) in [(false, true), (true, true), (true, false)] {
+    for (ducked, on) in [("nowhere", true), ("track", true), ("track", false), ("submix", true), ("mix", true)] {
         let (mut p, _, ocean, inner) = setup();
         let settings = p.sequence(inner).unwrap().settings.clone();
         let seq = p.new_sequence("ducked", settings, 0, 2, None);
@@ -689,22 +692,27 @@ fn with_ducking_an_edit_on_the_voice_track_changes_the_music_segments_hash() {
         };
         let voice = clip(0, 0, 12);
         clip(1, 0, 72);
-        if ducked {
-            let q = p.sequence_mut(seq).unwrap();
-            let mut duck = find_effect("ducking").unwrap().instance();
-            filmcraft_project::mixer::set_ducking_listen(&mut duck, &[q.audio_tracks[0].id]);
-            duck.enabled = on;
-            q.audio_tracks[1].effects.push(duck);
+        let bus = filmcraft_project::TrackId(p.alloc_id());
+        let q = p.sequence_mut(seq).unwrap();
+        q.submix_tracks.push(filmcraft_project::Track::new(bus, TrackKind::Audio, "Bus".into()));
+        let mut duck = find_effect("ducking").unwrap().instance();
+        filmcraft_project::mixer::set_ducking_listen(&mut duck, &[q.audio_tracks[0].id]);
+        duck.enabled = on;
+        match ducked {
+            "track" => q.audio_tracks[1].effects.push(duck),
+            "submix" => q.submix_tracks[0].effects.push(duck),
+            "mix" => q.master_effects.push(duck),
+            _ => {}
         }
         // a sample of the music's segment far after the voice
         let far = 120_000;
         let before = hash_at(&p, seq, far);
         p.sequence_mut(seq).unwrap().find_item_mut(voice).unwrap().1.gain_db = -12.0;
         let after = hash_at(&p, seq, far);
-        if ducked && on {
-            assert_ne!(after, before, "with Ducking on, an edit on the voice track changes the music's preview");
+        if ducked != "nowhere" && on {
+            assert_ne!(after, before, "with Ducking on the {ducked}, an edit on the voice track changes the music's preview");
         } else {
-            assert_eq!(after, before, "without Ducking (ducked {ducked}, on {on}), an edit on the voice does not reach a far music segment");
+            assert_eq!(after, before, "without Ducking (on {ducked}, enabled {on}), an edit on the voice does not reach a far music segment");
         }
     }
 }
@@ -810,10 +818,62 @@ fn sound_rendered_with_the_old_exponential_fade_in_is_not_reused() {
     let before = [
         (Heard::OnTheTrack, "add90ec987f9f316e395bd2fca67038b", "f58b2534bee88b36035ee43f14eadb2d"),
         (Heard::InANest, "5eec1f7954401f9af8222ca3bda67b5c", "b2f80ef32cba42b603a1197c0fde90b6"),
-        (Heard::AsADuckingKey, "968253d648cbd9b58db11d79f98e6e5c", "dda694023cbfd7d0173eaa34baef48ea"),
+        (Heard::AsADuckingKey, "3247bebb1ea3ffacff72b2f402e6ca7d", "04d2e8e4485833d1c07b5013e4bef11f"),
     ];
     for (heard, fade_in, on_a_cut) in before {
         assert_ne!(hash_with_fade(heard, false), fade_in, "{heard:?}: a fade into the clip");
         assert_eq!(hash_with_fade(heard, true), on_a_cut, "{heard:?}: a fade over a cut");
+    }
+}
+
+/// The dip depends on how far a segment is from the voice, so with Ducking a music clip that only moves gets a new
+/// hash, and equal music at two distances does not share one rendered preview. Without Ducking both still share.
+#[test]
+fn with_ducking_the_music_segments_hash_depends_on_the_distance_to_the_voice() {
+    let r = FrameRate::FPS_24;
+    for ducked in [false, true] {
+        let (mut p, _, ocean, inner) = setup();
+        let settings = p.sequence(inner).unwrap().settings.clone();
+        let seq = p.new_sequence("ducked", settings, 0, 2, None);
+        // the voice at frames 0..12, the same piece of music at 24..36 and at 48..60
+        for (track, start_f) in [(0, 0), (1, 24), (1, 48)] {
+            let ti = p.make_track_item(ocean, TrackKind::Audio, r.tick_of(start_f), TimeRange::new(Tick::ZERO, r.tick_of(12)), r).unwrap();
+            p.sequence_mut(seq).unwrap().audio_tracks[track].items.push(ti);
+        }
+        if ducked {
+            let q = p.sequence_mut(seq).unwrap();
+            let mut duck = find_effect("ducking").unwrap().instance();
+            filmcraft_project::mixer::set_ducking_listen(&mut duck, &[q.audio_tracks[0].id]);
+            q.audio_tracks[1].effects.push(duck);
+        }
+        let hashes = |p: &Project| audio_segments(p, seq).into_iter().map(|g| g.hash).collect::<Vec<_>>();
+        let before = hashes(&p);
+        assert_eq!(before.len(), 3, "the voice and two pieces of music");
+        assert_eq!(before[1] != before[2], ducked, "two equal pieces at different distances (ducked {ducked})");
+        // move only the last piece
+        p.sequence_mut(seq).unwrap().audio_tracks[1].items[1].start = r.tick_of(72);
+        assert_eq!(hashes(&p)[2] != before[2], ducked, "a moved piece (ducked {ducked})");
+    }
+}
+
+/// A save in the other application moves only the stamp a linked composition was last read with: the link file and its
+/// identity stay. Any other file's stamp is not part of what its previews are rendered from.
+#[test]
+fn a_preview_of_a_linked_composition_follows_the_stamp_of_its_last_read() {
+    for (file, follows) in [("/p/Intro.craftlink", true), ("/p/Intro.CRAFTLINK", true), ("/p/Intro.mov", false)] {
+        let (mut p, _, ocean, seq) = setup();
+        let media = |p: &mut Project, stamp: Option<u64>| {
+            let m = p.item_mut(ocean).and_then(|i| i.as_media_mut()).unwrap();
+            m.media = MediaRef::File { path: file.into() };
+            m.last_read = stamp.map(|size| FileRecord { file: file.into(), stamp: Some(FileStamp { size, modified: 1 }), identity: None });
+        };
+        media(&mut p, Some(1));
+        place(&mut p, seq, 0, ocean, 0, 24);
+        let hashes = |p: &Project| video_segments(p, seq).into_iter().map(|g| g.hash).collect::<Vec<_>>();
+        let first = hashes(&p);
+        media(&mut p, Some(2));
+        assert_eq!(hashes(&p) != first, follows, "{file}: saved again");
+        media(&mut p, Some(1));
+        assert_eq!(hashes(&p), first, "{file}: the same read, the same previews");
     }
 }

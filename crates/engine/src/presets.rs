@@ -906,14 +906,23 @@ fn keep_clip_settings(new: &mut EffectInstance, old: &EffectInstance) {
 /// outside the span the preset animates and the settings the preset leaves alone), others are
 /// added at the end, like `effects.apply`.
 pub fn put_effects(it: &mut TrackItem, effects: Vec<EffectInstance>) {
+    put_effects_then(it, effects, |_| {});
+}
+
+/// [`put_effects`], with `finish` run on each effect once it holds what it keeps of the clip's: the
+/// commands resolve "auto" points there. Resolved earlier, a point the preset leaves alone would no
+/// longer look untouched and would replace the clip's own.
+fn put_effects_then(it: &mut TrackItem, effects: Vec<EffectInstance>, finish: impl Fn(&mut EffectInstance)) {
     for mut e in effects {
         let intrinsic = e.def().is_some_and(|d| d.intrinsic);
         if intrinsic && let Some(slot) = it.effects.iter_mut().find(|x| x.effect == e.effect) {
             merge_keyframes(&mut e, slot);
             keep_clip_settings(&mut e, slot);
+            finish(&mut e);
             *slot = e;
             continue;
         }
+        finish(&mut e);
         it.effects.push(e);
     }
 }
@@ -1061,14 +1070,13 @@ fn apply(s: &mut Session, p: &Value) -> Result<Value> {
             }
             for it in t.items.iter_mut().filter(|i| clips.contains(&i.id)) {
                 let size = sizes.iter().find(|(c, _)| *c == it.id).map(|x| x.1).unwrap_or(hd());
-                let mut fx: Vec<_> = instantiate(&preset, it, size, rate)
+                let fx: Vec<_> = instantiate(&preset, it, size, rate)
                     .into_iter()
                     .filter(|e| e.def().is_some_and(|d| (d.kind == filmcraft_project::EffectKind::Audio) == is_audio_track))
                     .collect();
-                resolve_new_points(&mut fx, frame, size);
                 if !fx.is_empty() {
                     let moved = crate::motion_blur::moving(it);
-                    put_effects(it, fx);
+                    put_effects_then(it, fx, |e| resolve_new_points(std::slice::from_mut(e), frame, size));
                     crate::motion_blur::switch_on_new_moves(it, &moved, blur_angle);
                     n += 1;
                 }
@@ -1131,7 +1139,6 @@ fn apply_effect(s: &mut Session, p: &Value) -> Result<Value> {
         .into_iter()
         .filter(|e| e.def().is_some_and(|d| (d.kind == filmcraft_project::EffectKind::Audio) == is_audio_track))
         .collect();
-    resolve_new_points(&mut effects, frame, size);
     let Some(pos) = effects.iter().position(|e| e.effect == effect) else {
         return Err(bad("presets.applyEffect", format!("the preset `{name}` has no {effect_name} effect")));
     };
@@ -1270,11 +1277,13 @@ fn apply_effect(s: &mut Session, p: &Value) -> Result<Value> {
         if replacement.def().is_some_and(|d| d.intrinsic) {
             keep_clip_settings(&mut replacement, &*slot);
         }
+        // only now: a point still "auto" is one neither the preset nor the clip's effect set
+        resolve_new_points(std::slice::from_mut(&mut replacement), frame, size);
         crate::motion_blur::keep_off_by_hand(&mut replacement, slot);
         crate::motion_blur::keep_on(&mut replacement, slot, blur_angle);
         *slot = replacement;
         slot.enabled = enabled;
-        put_effects(it, batch.collect());
+        put_effects_then(it, batch.collect(), |e| resolve_new_points(std::slice::from_mut(e), frame, size));
         crate::motion_blur::switch_on_new_moves(it, &moved, blur_angle);
         Ok(())
     })?;

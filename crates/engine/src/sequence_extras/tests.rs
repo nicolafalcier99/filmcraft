@@ -290,6 +290,53 @@ fn normalize_mix_track_hits_the_target_peak() {
     assert!(!s.is_enabled("sequence.normalizeMixTrack"));
 }
 
+/// A linked composition's sound that stops reading after `left` reads.
+struct DiesAfter {
+    inner: filmcraft_media::SharedSource,
+    left: std::sync::atomic::AtomicUsize,
+    reads: std::sync::atomic::AtomicUsize,
+}
+
+impl filmcraft_media::MediaSource for DiesAfter {
+    fn info(&self) -> &filmcraft_media::MediaInfo {
+        self.inner.info()
+    }
+    fn video_frame(&self, req: filmcraft_media::FrameRequest) -> filmcraft_media::Result<Arc<filmcraft_frame::VideoFrame>> {
+        self.inner.video_frame(req)
+    }
+    fn audio(&self, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+        use std::sync::atomic::Ordering::SeqCst;
+        self.reads.fetch_add(1, SeqCst);
+        if self.left.try_update(SeqCst, SeqCst, |n| n.checked_sub(1)).is_err() {
+            return Err(filmcraft_media::MediaError::Offline("the application is gone".into()));
+        }
+        self.inner.audio(start, frames, sample_rate)
+    }
+}
+
+#[test]
+fn normalize_mix_track_takes_the_fader_back_when_a_linked_composition_fails() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let mut s = demo();
+    let music = s.project.items.values().find(|i| i.name == "Ambient_Score.wav").unwrap().id;
+    let inner = s.media.full_res_source(&s.project, music, &*s.services).unwrap();
+    let mut p = (*s.project).clone();
+    p.item_mut(music).unwrap().as_media_mut().unwrap().media = filmcraft_project::MediaRef::File { path: "/nowhere/score.craftlink".into() };
+    s.project = Arc::new(p);
+    let source = Arc::new(DiesAfter { inner, left: usize::MAX.into(), reads: 0.into() });
+    s.media.insert(music, source.clone());
+    crate::sequence_extras::mix_peak_db(&s).unwrap();
+    let one_measurement = source.reads.load(SeqCst);
+    assert!(one_measurement > 0);
+    // the first measurement reads all of it, the one after the fader moved does not
+    source.left.store(one_measurement, SeqCst);
+    let (fader, undo) = (s.active_sequence().unwrap().master_volume_db, s.history.undo.len());
+    let e = s.execute("sequence.normalizeMixTrack", json!({"db": -3.0})).unwrap_err().to_string();
+    assert!(e.contains("linked composition Ambient_Score.wav"), "{e}");
+    assert_eq!(s.active_sequence().unwrap().master_volume_db, fader);
+    assert_eq!(s.history.undo.len(), undo);
+}
+
 #[test]
 fn transcribe_sequence_runs_transcript_generate_on_its_audio() {
     let mut s = demo();
@@ -459,4 +506,50 @@ fn cmd_d_on_an_adjustment_layer_fades_its_effects_in_and_out() {
         let k = (mf - m0) / (m1 - m0);
         assert!((0.25..0.75).contains(&k), "halfway through the dissolve the grade is about half on: {k:.3}");
     }
+}
+
+/// `count` adjacent pictures of `frames` frames each, in a new sequence.
+fn short_clips(count: i64, frames: i64) -> (Session, Vec<u64>) {
+    let mut s = Session::default();
+    s.execute("file.newSequence", json!({"name": "Short", "video": 1, "audio": 1})).unwrap();
+    let item = s.execute("file.newBarsAndTone", json!({"seconds": 20.0})).unwrap()["item"].as_u64().unwrap();
+    let rate = s.sequence_rate();
+    for n in 0..count {
+        s.execute("timeline.place", json!({"item": item, "frame": 100 + frames * n, "sourceIn": rate.tick_of(48).0, "duration": rate.tick_of(frames).0}))
+            .unwrap();
+    }
+    let clips = s.active_sequence().unwrap().video_tracks[0].items.iter().map(|c| c.id.0).collect();
+    (s, clips)
+}
+
+fn spans(s: &Session) -> Vec<(Tick, Tick)> {
+    s.active_sequence().unwrap().video_tracks[0].transitions.iter().map(|t| (t.start, t.duration)).collect()
+}
+
+#[test]
+fn transitions_added_together_share_a_short_clip() {
+    let (mut s, clips) = short_clips(1, 40);
+    s.execute("timeline.select", json!({"clips": clips})).unwrap();
+    s.execute("sequence.applyVideoTransition", json!({"frames": 30})).unwrap();
+    let half = s.sequence_rate().tick_of(20);
+    assert_eq!(spans(&s).iter().map(|x| x.1).collect::<Vec<_>>(), vec![half, half]);
+}
+
+#[test]
+fn transitions_added_together_to_a_row_of_short_clips_are_sized_as_one_at_a_time() {
+    // the middle one of three: a crossfade on each of its cuts, too long to share it
+    let (mut s, clips) = short_clips(3, 24);
+    for edge in ["in", "out"] {
+        s.execute("sequence.applyVideoTransition", json!({"clip": clips[1], "edge": edge, "frames": 30})).unwrap();
+    }
+    let one_at_a_time = spans(&s);
+    let (mut s, clips) = short_clips(3, 24);
+    s.execute("timeline.select", json!({"clips": [clips[1]]})).unwrap();
+    s.execute("sequence.applyVideoTransition", json!({"frames": 30})).unwrap();
+    assert_eq!(spans(&s), one_at_a_time);
+    let t = &s.active_sequence().unwrap().video_tracks[0];
+    let cut = t.items[2].start;
+    let last = t.transitions.iter().find(|x| x.to == Some(t.items[2].id)).expect("a crossfade on the second cut");
+    assert_eq!(cut - last.start, last.end() - cut, "centred");
+    assert!(t.transitions.windows(2).all(|w| w[0].end() <= w[1].start), "none cross");
 }

@@ -102,6 +102,10 @@ pub(crate) fn samples_for(pixels: f32) -> usize {
 /// less is left alone.
 pub fn smear(img: &Image, gap: impl Fn(f32, f32) -> (f32, f32) + Sync) -> Image {
     let mut out = img.clone();
+    // an empty picture, as one too large to allocate comes back, has no rows to cut it into
+    if img.w == 0 || img.h == 0 {
+        return out;
+    }
     out.px.par_chunks_mut(img.w * 4).enumerate().for_each(|(y, row)| {
         for (x, px) in row.chunks_mut(4).enumerate() {
             let (cx, cy) = (x as f32 + 0.5, y as f32 + 0.5);
@@ -215,7 +219,8 @@ pub(crate) fn blur_at(t: &Tx) -> (f32, usize) {
         "motion_camera" => motion::motion_camera_blur(t),
         // smeared once along its way, not drawn once a sample
         "roll_3d" => (0.0, 1),
-        "plateau_wipe" if !(filmcraft_project::vtransition::plateau_lift(t.e) && t.flag("blur_enabled")) => (0.0, 1),
+        "plateau_wipe" if filmcraft_project::vtransition::plateau_lift(t.e) => wipe::plateau_blur(t),
+        "plateau_wipe" => (0.0, 1),
         _ if t.e.def().is_some_and(|d| d.param("motion_blur").is_some()) => shutter(t, 0.1),
         _ => (0.0, 1),
     }

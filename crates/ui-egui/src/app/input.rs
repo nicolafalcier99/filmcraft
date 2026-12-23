@@ -164,13 +164,18 @@ impl FilmcraftApp {
         let (projects, rest): (Vec<String>, Vec<String>) = paths.into_iter().partition(|path| is_effectcraft_project(path));
         let Some(project) = projects.first() else { return rest };
         match crate::menus::invoke(self, ctx, CRAFT_LINK_IMPORT, json!({"project": project, "bin": bin.0})) {
-            Ok(_) if projects.len() > 1 => {
-                self.ui.status = tlf!("Craft Link takes one EffectCraft project at a time: {n} more left out", n = projects.len().saturating_sub(1));
-            }
-            Ok(_) => {}
+            Ok(_) => self.say_projects_left_out(projects.len()),
             Err(e) => self.ui.status = e,
         }
         rest
+    }
+
+    /// Craft Link takes one EffectCraft project at a time: of `projects` dropped, picked or pasted together, the status
+    /// line says how many were left out.
+    pub(crate) fn say_projects_left_out(&mut self, projects: usize) {
+        if projects > 1 {
+            self.ui.status = tlf!("Craft Link takes one EffectCraft project at a time: {n} more left out", n = projects.saturating_sub(1));
+        }
     }
 }
 

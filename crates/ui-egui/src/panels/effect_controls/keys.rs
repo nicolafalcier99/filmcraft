@@ -8,11 +8,15 @@ use craft::timeline::ui::{KeyEvents, KeyframeId, KeyframeInterpolation, Keyframe
 use craft::ui::contract::{Props as _, Show as _, ShowContainer as _};
 use craft::ui::display::Divider;
 use craft::ui::menu::{Menu, MenuItem};
-use filmcraft_project::{ClipId, EffectInstance, Interpolation, Param, Project, TrackItem};
+use filmcraft_engine::effect_order::reorder_between;
+use filmcraft_project::{ClipId, EffectInstance, Interpolation, ItemId, Param, Project, TrackItem};
 use filmcraft_time::{FrameRate, Tick};
 use serde_json::json;
 
-use crate::{FilmcraftApp, state::KeyframeRef};
+use crate::{
+    FilmcraftApp,
+    state::{KeyframeRef, UiState},
+};
 
 /// Marks and their corresponding project references, in lane order.
 #[derive(Clone, Debug, Default)]
@@ -106,6 +110,18 @@ fn keyframe_disabled(it: &TrackItem, k: &KeyframeRef, ph: Tick, rate: FrameRate)
 pub(crate) struct KeyMoves {
     current: Weak<Project>,
     steps: Vec<KeyMove>,
+    /// The last effect moved from Effect Controls, for what names an effect of its clip by its place.
+    pub(crate) moved_effect: Option<EffectMove>,
+}
+
+/// Effect `from` of `clip` took the place of effect `to`, in the edit after revision `revision`.
+pub(crate) struct EffectMove {
+    pub revision: u64,
+    pub clip: ClipId,
+    pub from: usize,
+    pub to: usize,
+    /// The clip's effects before the move.
+    pub before: Vec<EffectInstance>,
 }
 
 struct KeyMove {
@@ -116,54 +132,121 @@ struct KeyMove {
 }
 
 impl KeyMoves {
+    /// Puts `moved` in place of the selected keys after the edit just made, which gave those keys new references, so
+    /// that undoing and redoing that edit moves the selection along.
+    pub(super) fn record(&mut self, session: &filmcraft_engine::Session, selected: &mut Vec<KeyframeRef>, moved: Vec<KeyframeRef>) {
+        if moved != *selected
+            && let Some(step) = session.history.undo.last()
+        {
+            // Consecutive nudges can evict history without ever leaving restore's fast path.
+            self.discard_expired();
+            self.current = Arc::downgrade(&session.project);
+            self.steps.push(KeyMove { before: Arc::downgrade(&step.1), after: self.current.clone(), original: std::mem::take(selected), moved: moved.clone() });
+        }
+        *selected = moved;
+    }
+
     fn discard_expired(&mut self) {
         self.steps.retain(|m| m.before.strong_count() > 0 && m.after.strong_count() > 0);
     }
 
-    fn restore(&mut self, session: &filmcraft_engine::Session, selected: &mut Vec<KeyframeRef>) {
+    /// Takes the project as followed: what names an effect by its place is up to date with it.
+    pub(super) fn seen(&mut self, session: &filmcraft_engine::Session) {
+        self.current = Arc::downgrade(&session.project);
+    }
+
+    /// Follows the history steps made since the last call: the selected keys and the rows' kept states go with their
+    /// effects where a step changed their order.
+    pub(super) fn restore(&mut self, session: &filmcraft_engine::Session, ui: &mut UiState) {
         let current = Arc::as_ptr(&session.project);
-        if self.steps.is_empty() || self.current.as_ptr() == current {
+        if self.current.as_ptr() == current {
             return;
         }
         self.discard_expired();
-        let previous = std::mem::take(&mut self.current);
-        if self.steps.is_empty() {
-            return;
-        }
-        self.current = Arc::downgrade(&session.project);
-
-        // A History panel jump can cross several moves between frames. Undo pushes the
-        // snapshots it leaves onto redo in traversal order, and redo does the reverse.
-        // Start at the actual previous snapshot so an unrelated edit can't replay a move.
-        for stack in [&session.history.undo, &session.history.redo] {
-            let Some(index) = stack.iter().rposition(|s| Arc::as_ptr(&s.1) == previous.as_ptr()) else { continue };
-            let mut from = &stack[index].1;
-            for to in stack[index + 1..].iter().map(|s| &s.1).chain([&session.project]) {
-                self.remap(from, to, selected);
-                from = to;
+        // followed with no recorded moves too: keys selected after an effect moved still go with it through undo
+        let previous = std::mem::replace(&mut self.current, Arc::downgrade(&session.project));
+        let Some(states) = states_since(session, &previous) else { return };
+        for step in states.windows(2) {
+            if let [from, to] = step {
+                self.remap(session.state.active_sequence, from, to, ui);
             }
-            break;
         }
     }
 
-    fn remap(&self, from: &Arc<Project>, to: &Arc<Project>, selected: &mut Vec<KeyframeRef>) {
-        let (from, to) = (Arc::as_ptr(from), Arc::as_ptr(to));
+    fn remap(&self, seq: Option<ItemId>, from: &Arc<Project>, to: &Arc<Project>, ui: &mut UiState) {
+        if let Some(seq) = seq {
+            follow_rows(ui, |clip, effect| reorder_between(from, to, seq, ClipId(clip)).and_then(|(_, _, places)| places.get(effect).copied()));
+        }
+        let selected = &mut ui.keyframe_selection;
+        let (left, restored) = (Arc::as_ptr(from), Arc::as_ptr(to));
         for m in self.steps.iter().rev() {
-            if from == m.after.as_ptr() && to == m.before.as_ptr() && *selected == m.moved {
+            if left == m.after.as_ptr() && restored == m.before.as_ptr() && *selected == m.moved {
                 selected.clone_from(&m.original);
-                break;
+                return;
             }
-            if from == m.before.as_ptr() && to == m.after.as_ptr() && *selected == m.original {
+            if left == m.before.as_ptr() && restored == m.after.as_ptr() && *selected == m.original {
                 selected.clone_from(&m.moved);
-                break;
+                return;
+            }
+        }
+        // another selection than the recorded ones: its keys go with their effects where only the order changed
+        let Some(seq) = seq else { return };
+        for key in selected {
+            if let Some((_, _, places)) = reorder_between(from, to, seq, ClipId(key.clip))
+                && let Some(place) = places.get(key.effect)
+            {
+                key.effect = *place;
             }
         }
     }
 }
 
+/// The project states from `seen` to the current one, one history step apart, both ends included; `None` when `seen`
+/// has left the history.
+pub(crate) fn states_since<'a>(session: &'a filmcraft_engine::Session, seen: &Weak<Project>) -> Option<Vec<&'a Arc<Project>>> {
+    // A History panel jump can cross several steps between frames. Undo pushes the snapshots it leaves onto redo in
+    // traversal order, and redo does the reverse. Start at the actual previous snapshot so an unrelated edit can't
+    // replay a move.
+    for stack in [&session.history.undo, &session.history.redo] {
+        let Some(index) = stack.iter().rposition(|s| Arc::as_ptr(&s.1) == seen.as_ptr()) else { continue };
+        return Some(stack.iter().skip(index).map(|s| &s.1).chain([&session.project]).collect());
+    }
+    None
+}
+
+/// The closed effects, closed groups and masks, open graphs and graph ranges of Effect Controls name their effect by
+/// its index in the clip: `place` says where effect `index` of clip `clip` is now. Keys of other panels, which the same
+/// lists hold, are left as they are.
+pub(super) fn follow_rows(ui: &mut UiState, place: impl Fn(u64, usize) -> Option<usize>) {
+    let renamed = |key: &str| -> Option<String> {
+        let (kind, rest) = ["group:", "graph:", "mask:"].into_iter().find_map(|kind| Some((kind, key.strip_prefix(kind)?))).unwrap_or(("", key));
+        let (clip, rest) = rest.split_once(':')?;
+        let (index, tail) = rest.split_once(':').map_or((rest, None), |(index, tail)| (index, Some(tail)));
+        // an effect's own row is `clip:index`; every other key has a kind before and a name after
+        if kind.is_empty() != tail.is_none() {
+            return None;
+        }
+        let (clip, index) = (clip.parse::<u64>().ok()?, index.parse::<usize>().ok()?);
+        let to = place(clip, index).filter(|to| *to != index)?;
+        Some(match tail {
+            Some(tail) => format!("{kind}{clip}:{to}:{tail}"),
+            None => format!("{clip}:{to}"),
+        })
+    };
+    // each key is renamed once, so two effects can change places
+    for key in ui.collapsed_fx.iter_mut().chain(ui.expanded_fx.iter_mut()) {
+        if let Some(new) = renamed(key) {
+            *key = new;
+        }
+    }
+    let moves: Vec<(String, String)> = ui.graph_ranges.keys().filter_map(|key| Some((key.clone(), renamed(key)?))).collect();
+    let ranges: Vec<_> = moves.into_iter().filter_map(|(old, new)| Some((new, ui.graph_ranges.remove(&old)?))).collect();
+    ui.graph_ranges.extend(ranges);
+}
+
 /// Removes keys that no longer exist or cannot be selected on the displayed clips.
 pub(crate) fn prune(app: &mut FilmcraftApp, clips: &[ClipId]) {
-    app.key_moves.restore(&app.session, &mut app.ui.keyframe_selection);
+    app.key_moves.restore(&app.session, &mut app.ui);
     let ph = app.session.playhead();
     let rate = app.session.sequence_rate();
     let Some(seq) = app.session.active_sequence() else {
@@ -239,21 +322,11 @@ pub(crate) fn apply(app: &mut FilmcraftApp, keys: &KeyEvents, refs: &[KeyframeRe
         match app.session.execute("effects.moveKeyframes", params) {
             Ok(result) => {
                 if let Ok(selection) = serde_json::from_value::<Vec<KeyframeRef>>(result["keyframes"].clone()) {
-                    if !duplicate
-                        && selection != app.ui.keyframe_selection
-                        && let Some(step) = app.session.history.undo.last()
-                    {
-                        // Consecutive nudges can evict history without ever leaving restore's fast path.
-                        app.key_moves.discard_expired();
-                        app.key_moves.current = Arc::downgrade(&app.session.project);
-                        app.key_moves.steps.push(KeyMove {
-                            before: Arc::downgrade(&step.1),
-                            after: app.key_moves.current.clone(),
-                            original: std::mem::take(&mut app.ui.keyframe_selection),
-                            moved: selection.clone(),
-                        });
+                    if duplicate {
+                        app.ui.keyframe_selection = selection;
+                    } else {
+                        app.key_moves.record(&app.session, &mut app.ui.keyframe_selection, selection);
                     }
-                    app.ui.keyframe_selection = selection;
                 }
             }
             Err(e) => app.ui.status = e.to_string(),

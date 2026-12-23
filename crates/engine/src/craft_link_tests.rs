@@ -25,6 +25,7 @@ use serde_json::{Value, json};
 
 use crate::Session;
 use crate::media_test_util::tmp_dir;
+use crate::transcript_cache_tests::{Counting, entries};
 
 const FAKE_HELPER: &str = "fake_helper";
 
@@ -116,6 +117,42 @@ fn with_no_helper(name: &str) -> bool {
         Some(program) => run_in_child(name, &program),
         None => eprintln!("craft link: {name} skipped: no program that ends at once on this system"),
     }
+    false
+}
+
+/// [`with_fake_helper`] with a fake helper that dies when it is asked for a frame after `answered` of them and
+/// never starts again: a script that passes the requests on until then.
+#[cfg(unix)]
+fn with_dying_helper(name: &str, answered: u32) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    if std::env::var_os(CHILD_VARIABLE).is_some() {
+        return true;
+    }
+    let Some(real) = fake_helper_path() else {
+        eprintln!("craft link: {name} skipped: the fake helper is not built (cargo build -p craft-link --examples)");
+        return false;
+    };
+    let dir = tmp_dir("link-dying-helper");
+    let (script, dead) = (dir.join("dying_helper.sh"), dir.join("dead"));
+    let _ = std::fs::remove_file(&dead);
+    let text = format!(
+        r#"#!/bin/sh
+dead='{dead}'
+[ -e "$dead" ] && exit 1
+n=0
+while IFS= read -r line; do
+  case "$line" in
+    *'"op":"frame"'*) n=$((n+1)); [ "$n" -gt {answered} ] && {{ : > "$dead"; exit 1; }} ;;
+  esac
+  printf '%s\n' "$line"
+done | '{real}' "$@"
+"#,
+        dead = dead.display(),
+        real = real.display(),
+    );
+    std::fs::write(&script, text).unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    run_in_child(name, &script);
     false
 }
 
@@ -461,5 +498,186 @@ fn a_composition_renamed_in_effectcraft_renames_its_item_and_clips() {
         follows(&s);
         assert_eq!(s.revert_to(mark), 1);
         follows(&s);
+    });
+}
+
+/// The renderer draws nothing for a frame it can't read: an export must not report a file with the
+/// linked composition missing as made.
+#[cfg(unix)]
+#[test]
+fn an_export_fails_when_the_helper_of_a_linked_composition_dies_on_the_way() {
+    with_deadline(DEADLINE_SECS, || {
+        if !with_dying_helper("an_export_fails_when_the_helper_of_a_linked_composition_dies_on_the_way", 3) {
+            return;
+        }
+        let _end = EndHelper;
+        let (mut s, root, ecproj) = saved_session("link-export-dies");
+        placed_fake(&mut s, &ecproj);
+        let out = root.join("out.mp4");
+        let params = json!({"path": out.to_string_lossy(), "format": "h264", "range": "custom", "startSeconds": 0, "endSeconds": 1, "wait": true});
+        let e = s.execute("file.exportMedia", params).unwrap_err().to_string();
+        assert!(e.contains("linked composition Fake"), "the item and the reason: {e}");
+        let job = s.jobs.last().unwrap();
+        assert!(!job.progress.cancel.load(std::sync::atomic::Ordering::Relaxed), "it failed, nobody cancelled it: {e}");
+    });
+}
+
+/// The same for a single exported frame: no picture with the composition missing is written.
+#[cfg(unix)]
+#[test]
+fn an_exported_frame_is_not_written_when_the_helper_of_a_linked_composition_dies() {
+    with_deadline(DEADLINE_SECS, || {
+        if !with_dying_helper("an_exported_frame_is_not_written_when_the_helper_of_a_linked_composition_dies", 0) {
+            return;
+        }
+        let _end = EndHelper;
+        let (mut s, root, ecproj) = saved_session("link-frame-dies");
+        placed_fake(&mut s, &ecproj);
+        let out = root.join("frame.png");
+        let e = s.execute("file.exportFrame", json!({"path": out.to_string_lossy()})).unwrap_err().to_string();
+        assert!(e.contains("linked composition Fake"), "the item and the reason: {e}");
+        assert!(!out.exists(), "nothing written");
+    });
+}
+
+/// The same for a render preview: the segment stays unrendered.
+#[cfg(unix)]
+#[test]
+fn a_preview_is_not_kept_when_the_helper_of_a_linked_composition_dies() {
+    with_deadline(DEADLINE_SECS, || {
+        if !with_dying_helper("a_preview_is_not_kept_when_the_helper_of_a_linked_composition_dies", 0) {
+            return;
+        }
+        let _end = EndHelper;
+        let (mut s, root, ecproj) = saved_session("link-preview-dies");
+        placed_fake(&mut s, &ecproj);
+        let dir = root.join("previews");
+        s.previews.set_dir(Some(dir.clone()));
+        s.execute("sequence.renderInToOut", json!({"wait": true})).unwrap();
+        let job = s.jobs.last().unwrap().to_json();
+        assert!(job["result"]["error"].as_str().is_some_and(|e| e.contains("linked composition Fake")), "{job}");
+        assert!(!s.jobs.last().unwrap().progress.cancel.load(std::sync::atomic::Ordering::Relaxed), "{job}");
+        assert_eq!(s.previews.count(), 0);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "no part file");
+    });
+}
+
+/// The same for the video mixdown of an AAF export.
+#[cfg(unix)]
+#[test]
+fn an_aaf_mixdown_fails_when_the_helper_of_a_linked_composition_dies() {
+    with_deadline(DEADLINE_SECS, || {
+        if !with_dying_helper("an_aaf_mixdown_fails_when_the_helper_of_a_linked_composition_dies", 0) {
+            return;
+        }
+        let _end = EndHelper;
+        let (mut s, root, ecproj) = saved_session("link-mixdown-dies");
+        placed_fake(&mut s, &ecproj);
+        let out = root.join("mix.aaf");
+        let e = s.execute("file.exportAaf", json!({"path": out.to_string_lossy(), "mixdownVideo": true, "audio": "linked"})).unwrap_err().to_string();
+        assert!(e.contains("linked composition Fake"), "{e}");
+        assert!(!out.exists());
+        assert!(!root.join("mix Media").join("mix Video Mixdown.mov").exists());
+    });
+}
+
+/// The same for a proxy.
+#[cfg(unix)]
+#[test]
+fn a_proxy_is_not_made_when_the_helper_of_a_linked_composition_dies() {
+    with_deadline(DEADLINE_SECS, || {
+        if !with_dying_helper("a_proxy_is_not_made_when_the_helper_of_a_linked_composition_dies", 0) {
+            return;
+        }
+        let _end = EndHelper;
+        let (mut s, root, ecproj) = saved_session("link-proxy-dies");
+        let item = import_fake(&mut s, &ecproj);
+        let dest = root.join("proxies");
+        s.execute("media.createProxies", json!({"items": [item.0], "destination": dest.to_string_lossy(), "wait": true})).unwrap();
+        let job = s.jobs.last().unwrap().to_json();
+        assert!(job["result"]["error"].as_str().is_some_and(|e| e.contains("linked composition Fake")), "{job}");
+        assert!(!s.jobs.last().unwrap().progress.cancel.load(std::sync::atomic::Ordering::Relaxed), "{job}");
+        assert_eq!(std::fs::read_dir(&dest).unwrap().count(), 0, "no movie left");
+    });
+}
+
+/// The helper may be busy for a long while: the look's worker opens the changed link, and the
+/// interface's thread only takes what it opened.
+#[test]
+fn a_look_on_a_worker_thread_opens_a_changed_link_there() {
+    with_deadline(DEADLINE_SECS, || {
+        if !with_fake_helper("a_look_on_a_worker_thread_opens_a_changed_link_there") {
+            return;
+        }
+        let _end = EndHelper;
+        let (mut s, _, ecproj) = saved_session("link-worker-open");
+        let item = import_fake(&mut s, &ecproj);
+        refresh(&mut s);
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        let spec = craft_link::CreateSpec {
+            name: "Main Title".into(),
+            width: 64,
+            height: 36,
+            frame_rate: craft_link::Rate { num: 25, den: 1 },
+            frames: 50,
+            layers: Vec::new(),
+        };
+        std::fs::write(&ecproj, serde_json::to_vec(&spec).unwrap()).unwrap();
+        s.start_link_scan();
+        let slot = s.media_scan.clone().expect("a look began");
+        while slot.lock().unwrap().is_none() {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        // an open made from here on would find no project
+        std::fs::remove_file(&ecproj).unwrap();
+        s.poll_media_scan().expect("the look is over").unwrap();
+        assert_eq!(s.project.item(item).unwrap().name, "Main Title", "what the worker opened");
+    });
+}
+
+#[test]
+fn refreshing_a_linked_composition_keeps_a_start_set_by_hand() {
+    with_deadline(DEADLINE_SECS, || {
+        if !with_fake_helper("refreshing_a_linked_composition_keeps_a_start_set_by_hand") {
+            return;
+        }
+        let _end = EndHelper;
+        let (mut s, _, ecproj) = saved_session("link-timecode");
+        let item = import_fake(&mut s, &ecproj);
+        let start = |s: &Session| s.project.item(item).unwrap().as_media().unwrap().info.start_timecode;
+        let own = start(&s);
+        s.execute("clip.modifyTimecode", json!({"item": item.0, "timecode": "00:00:10:00"})).unwrap();
+        let by_hand = start(&s);
+        assert_ne!(by_hand, own, "premise");
+        let revision = s.media_revisions.get(&item).copied().unwrap_or(0);
+        s.execute("link.refresh", json!({})).unwrap();
+        assert_eq!(start(&s), by_hand);
+        assert!(s.media_revisions.get(&item).copied().unwrap_or(0) > revision, "a transcription under way is told");
+        s.execute("clip.modifyTimecode", json!({"item": item.0, "reset": true})).unwrap();
+        assert_eq!(start(&s), own, "Reset gives the composition's own");
+    });
+}
+
+/// The link file stays as it is when the composition is saved, so nothing kept on disk by the
+/// file could be told from what it was before the save.
+#[test]
+fn a_linked_composition_has_no_waveform_or_transcript_on_disk() {
+    with_deadline(DEADLINE_SECS, || {
+        if !with_fake_helper("a_linked_composition_has_no_waveform_or_transcript_on_disk") {
+            return;
+        }
+        let _end = EndHelper;
+        let (mut s, root, ecproj) = saved_session("link-no-disk-cache");
+        let cache = root.join("cache");
+        s.execute("prefs.set", json!({"key": "mediaCache.location", "value": cache.to_string_lossy()})).unwrap();
+        let item = import_fake(&mut s, &ecproj);
+        let source = s.media.source_for(&s.project, item, &*s.services).unwrap();
+        assert!(s.media_cache_dir().is_some(), "premise: there is a cache");
+        assert_eq!(s.peak_request(item, 0, &source), None);
+        let heard = std::sync::Arc::new(Counting { id: "whisper-base".into(), runs: Default::default() });
+        s.transcriber = Some(heard.clone());
+        s.execute("transcript.generate", json!({"items": [item.0]})).unwrap();
+        assert_eq!(heard.runs.load(std::sync::atomic::Ordering::SeqCst), 1, "premise: it was transcribed");
+        assert_eq!(entries(&cache), Vec::<PathBuf>::new());
     });
 }

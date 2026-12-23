@@ -127,7 +127,7 @@ pub fn transcode(
     range: Option<TimeRange>,
     out: &str,
     preset: &Preset,
-    progress: &Progress,
+    progress: &Arc<Progress>,
 ) -> std::result::Result<Report, String> {
     transcode_with_file(source, src, range, Dest { path: out, file: None }, preset, progress)
 }
@@ -144,7 +144,7 @@ fn transcode_with_file(
     range: Option<TimeRange>,
     dest: Dest<'_>,
     preset: &Preset,
-    progress: &Progress,
+    progress: &Arc<Progress>,
 ) -> std::result::Result<Report, String> {
     let Dest { path: out, file: output_file } = dest;
     let (clip, name) = (source.as_media().ok_or_else(|| format!("{}: not a media item", source.name))?, source.name.as_str());
@@ -250,8 +250,26 @@ fn transcode_with_file(
         ..Default::default()
     };
     let project = Arc::new(p);
+    // a linked composition that stops answering draws nothing: no movie without it is kept
+    let linked = matches!(&clip.media, MediaRef::File { path } if filmcraft_link::watch::is_link_file(Path::new(path)));
+    let watch = linked.then(|| crate::media_pool::LinkWatch::new(progress.clone()));
+    let src = match &watch {
+        Some(watch) => watch.wrap(src, name),
+        None => src,
+    };
     let provider = move |id: ItemId| (id == item).then(|| src.clone());
-    let mut report = filmcraft_export::export(&project, seq, &settings, &provider, progress).map_err(|e| e.to_string())?;
+    // a file the caller holds is its own to remove
+    let unheld = settings.output_file.is_none();
+    let exported = filmcraft_export::export(&project, seq, &settings, &provider, progress);
+    if let Some(why) = watch.and_then(|watch| watch.failure()) {
+        // the watch set the cancel flag to stop the exporter: nobody cancelled the job
+        progress.cancel.store(false, std::sync::atomic::Ordering::Relaxed);
+        if unheld {
+            let _ = std::fs::remove_file(out);
+        }
+        return Err(why);
+    }
+    let mut report = exported.map_err(|e| e.to_string())?;
     if let Some(why) = tc_dropped {
         report.warnings.push(format!("{name}: no timecode or reel written, {why}"));
     }

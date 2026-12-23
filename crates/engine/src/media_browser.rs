@@ -1101,7 +1101,12 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             r#"{"fileTypes":"all|video|audio|image|project|caption|<ext>"?,"view":"list|thumbnails"?,"columns":[str]?,"columnWidths":{str:f32}?,"resetColumnWidths":bool?,"importAsImageSequence":bool?,"hoverScrub":bool?,"thumbnailSize":f32?}"#,
             settings,
         ),
-        c("mediaBrowser.import", "Import", r#"{"paths":[str]?,"bin":binId?,"imageSequence":bool?,"includeProjects":bool=true}"#, import),
+        c(
+            "mediaBrowser.import",
+            "Import",
+            r#"{"paths":[str]?,"bin":binId?,"imageSequence":bool?,"includeProjects":bool=true,"skipImported":bool=false (files the project holds already are answered in `alreadyImported` and not imported again)}"#,
+            import,
+        ),
         CommandSpec {
             id: "mediaBrowser.openInSource",
             label: "Open In Source Monitor",

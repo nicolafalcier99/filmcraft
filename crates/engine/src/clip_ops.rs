@@ -66,7 +66,7 @@ mod video_options;
 
 use audio_options::{breakout_to_mono, extract_audio};
 pub(crate) use common::collect_ids;
-pub use common::{SourceView, source_sample_grid, source_view};
+pub use common::{SourceView, source_frame_place, source_sample_grid, source_view};
 pub use edit_menu::is_attribute_effect;
 pub(crate) use edit_menu::paste_effect;
 use edit_menu::{apply_label, consolidate_duplicates, paste_attributes, remove_attributes, remove_unused, select_all_matching, select_label_group};

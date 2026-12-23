@@ -82,12 +82,13 @@ Frame has no default key; the Premiere preset moves Shift+E to Export Frame and 
 
 ## One key per marker color
 
-Edit ▸ Keyboard Shortcuts lists an Add Marker command for each of the 16 marker colors
+Edit ▸ Keyboard Shortcuts lists an Add Marker command for each of the eight marker colors
 (`markers.add.<color>`, under Markers), unbound in every built-in preset. Bind one to add a
 marker of that color in one keystroke; it marks the Source clip when the Source monitor has
 focus, as Add Marker does. On a frame that already has a marker, the key opens that marker's
-Edit Marker dialog instead of adding a second one, as Add Marker's key does. A color renamed in Settings ▸ Labels shows under its new name in
-the Markers menu and in `shortcuts.list`; the Keyboard Shortcuts dialog names the built-in color.
+Edit Marker dialog instead of adding a second one, as Add Marker's key does. Marker colors have
+their own names, the same in the Markers menu, in `shortcuts.list` and in the Keyboard Shortcuts
+dialog; Settings ▸ Labels names clip labels, not marker colors.
 Tests: `crates/engine/src/marker_color_commands.rs` and
 `crates/ui-egui/tests/it/marker_color_keys_ui.rs`.
 
@@ -110,10 +111,4 @@ Tests: `crates/engine/src/marker_color_commands.rs` and
 
 ## Numpad keys
 
-FilmCraft's shortcut engine runs on egui, which maps numpad digits to the same `Key::Num*` variants as the main keyboard row. This means **numpad digits cannot currently be bound independently** of their main-keyboard equivalents — binding `0` on the numpad binds `0` everywhere, and vice versa.
-
-This is because egui reports numpad digits as the main-row digit keys (it does not expose distinct `Key::Numpad*` variants).
-
-- `0` is bound to **Multi-Camera Record On/Off Toggle** in the Premiere-compatible preset; rebind it if you rely on numpad `0` for something else (Edit ▸ Keyboard Shortcuts…).
-
-See [#2645](https://github.com/storytold/filmcraft/issues/2645) for upstream egui tracking.
+The number pad's keys are keys of their own, apart from the number row: what is assigned to `1` does not run from the pad's `1`, and the other way round. This holds in the main window and in floating panel windows. They have no commands by default; assign them in Edit ▸ Keyboard Shortcuts….

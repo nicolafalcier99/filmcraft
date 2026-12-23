@@ -58,6 +58,44 @@ fn program_range_playback_rests_on_inclusive_out_frame() {
 }
 
 #[test]
+fn switching_loop_off_after_a_round_still_stops_marked_playback_at_out() {
+    let mut session = demo_session();
+    let rate = session.sequence_rate();
+    let out = rate.tick_of(24);
+    session.execute("markers.markIn", json!({"time": 0})).unwrap();
+    session.execute("markers.markOut", json!({"time": out.0})).unwrap();
+
+    let mut harness = crate::support::harness().with_size(egui::vec2(1280.0, 800.0)).with_step_dt(0.25).build_eframe(move |cc| {
+        filmcraft_ui_egui::framework::install_headless(&cc.egui_ctx);
+        FilmcraftApp::new(session, &egui::Context::default())
+    });
+    harness.step();
+    let ctx = harness.ctx.clone();
+    harness.state_mut().session.set_playhead(Tick::ZERO);
+    harness.state_mut().playback.looping = true;
+    menus::invoke(harness.state_mut(), &ctx, "playback.inToOut", json!({"monitor": "program"})).unwrap();
+    let mut restarted = false;
+    for _ in 0..40 {
+        let before = harness.state().session.playhead();
+        harness.step();
+        if harness.state().session.playhead() < before {
+            restarted = true;
+            break;
+        }
+    }
+    assert!(restarted, "the loop never came round");
+    harness.state_mut().playback.looping = false;
+    for _ in 0..40 {
+        harness.step();
+        if !harness.state().playback.playing {
+            break;
+        }
+    }
+    assert!(!harness.state().playback.playing, "playback ran past Out");
+    assert_eq!(harness.state().session.playhead(), out);
+}
+
+#[test]
 fn shuttle_after_marked_playback_plays_past_out() {
     let mut session = demo_session();
     let rate = session.sequence_rate();

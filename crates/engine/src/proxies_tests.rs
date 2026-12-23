@@ -1383,7 +1383,7 @@ fn a_proxy_of_a_file_replaced_by_one_that_wont_open_is_stale() {
     // The way the app reads monitors: once the file behind the source stops decoding, the slate
     // in the item's own size shows. A stale proxy's pictures are smaller than that; a read proxy's
     // decode fine and never fall back to it.
-    let monitor = s.media.monitor_source(p.item, s.source(p.item).unwrap());
+    let monitor = s.media.monitor_source(&s.project, p.item, s.source(p.item).unwrap());
     for _ in 0..crate::media_pool::DAMAGED_AFTER {
         let _ = monitor.video_frame(FrameRequest { time: Tick::ZERO, scale: 1.0 });
     }
