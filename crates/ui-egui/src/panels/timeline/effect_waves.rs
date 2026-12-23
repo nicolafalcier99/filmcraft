@@ -339,7 +339,9 @@ impl EffectWaves {
         }
         let shown = have.map(|wave| Shown { wave, current: wave.key == key && wave.clip.id == it.id });
         if let Some(Shown { wave, current: true }) = shown {
-            if !wave.has_room() && watch.room_sent != Some(key) && (nested || app.session.source(it.item).is_some()) {
+            // As for the wave itself: a file that is not open yet is not opened here, on the interface thread.
+            let readable = || nested || (app.session.media.is_open(project, it.item) && app.session.source(it.item).is_some());
+            if !wave.has_room() && watch.room_sent != Some(key) && readable() {
                 watch.room_sent = Some(key);
                 let (project, clip) = (project.clone(), it.clone());
                 let provider = app.session.media.provider(project.clone(), app.session.services.clone()).stop_on_failed_links(Default::default());
