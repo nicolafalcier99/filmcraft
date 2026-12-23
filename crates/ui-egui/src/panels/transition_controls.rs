@@ -406,6 +406,9 @@ fn timeline(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, id: Transitio
     let b = right.and_then(|id| track.item(id)).map(|item| clip_info(track.id.0, item));
     let mut view = TimeView::fit(view_range, rect.width(), 0.0);
     let mut playhead = app.session.playhead();
+    // the ruler keeps the playhead on the frames it shows, from the first to the last
+    let first = rate.tick_of(rate.frame_at(view_range.start.max(Tick::ZERO) - Tick(1)).saturating_add(1));
+    let limits = (first, rate.snap(view_range.end() - Tick(1)).max(first));
     // the playhead's line runs from the ruler down the whole timeline, as production's
     let overlay = Overlay::default();
     let output = TimelineView::new(tl!("Transition timeline"), Bind::bound(&mut view), format, hi)
@@ -417,8 +420,10 @@ fn timeline(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, id: Transitio
             overlay.panes(ui.max_rect(), ui.max_rect().left());
             Stack::new()
                 .show(ui, |ui, _| {
-                    let ruler =
-                        TimelineRuler::new(tl!("Time ruler"), Bind::bound(&mut playhead)).automation_key("effectControls.transition.timeline.ruler").show(ui);
+                    let ruler = TimelineRuler::new(tl!("Time ruler"), Bind::bound(&mut playhead))
+                        .scrub_limits(limits)
+                        .automation_key("effectControls.transition.timeline.ruler")
+                        .show(ui);
                     // the clips stand for where they sit, and the one transition here is outlined, not crossed
                     let lane = TransitionLane::new(tl!("Transition"), &info, a.as_ref(), b.as_ref())
                         .fill(ClipFill::Neutral)

@@ -221,6 +221,13 @@ impl TrackItem {
     pub fn held_time(&self, t: Tick, rate: filmcraft_time::FrameRate) -> Tick {
         t.clamp(self.start, rate.snap(self.end() - Tick(1)).max(self.start))
     }
+    /// The first and the last frame of the sequence on the clip: as far as a keyframe moved by hand goes, and as far as
+    /// a ruler over this clip alone takes the playhead. A clip with no frame starting inside it has one time for both.
+    pub fn frame_span(&self, rate: filmcraft_time::FrameRate) -> (Tick, Tick) {
+        let last = self.held_time(Tick::MAX, rate);
+        let first = rate.tick_of(rate.frame_at(self.start - Tick(1)).saturating_add(1));
+        (first.min(last), last)
+    }
     /// Media time at timeline time `t` ignoring any frame hold.
     pub fn moving_source_time_at(&self, t: Tick) -> Tick {
         let rel = t - self.start;

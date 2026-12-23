@@ -390,7 +390,16 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
             keyframes.set(Some(Keyframes { area, shown, view, lanes, playhead }));
         })
         .show_at(ui, rect, |ui, _| {
-            let area = zoom::KeyframeArea::new(*clip, range, ui.available_width() - list);
+            // The lanes keep half a keyframe free at both ends, so one on the clip's first or last time is drawn whole,
+            // and the rows' scroll bar stands past them. Both are kept whether the bar shows or not.
+            let env = Env::of(ui);
+            let half_key = env.tokens.size.icon.md / 2.0;
+            let bar = StyleCx::of_env(ui.ctx(), &env).scroll_bar().thickness;
+            let rtl = ui.layout().prefer_right_to_left();
+            // at the left and at the right: the bar stands at the end of the rows
+            let (left, right) = if rtl { (half_key + bar, half_key) } else { (half_key, half_key + bar) };
+            let before = list + if rtl { right } else { left };
+            let area = zoom::KeyframeArea::new(*clip, range, ui.available_width() - list - left - right);
             let shown = area.view(app);
             let mut view = shown;
             let lane_playhead = area.playhead(playhead);
@@ -399,12 +408,11 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
             let strip = TimelineView::new(tl!("Effect Controls"), Bind::bound(&mut view), format, end)
                 .strip()
                 .follow(FollowMode::None, false, lane_playhead)
-                .header_extent(list)
+                .header_extent(before)
                 .overlay(&overlay);
             let mut lanes_rect = Rect::NOTHING;
             strip.show(ui, |ui, _| {
-                let rtl = ui.layout().prefer_right_to_left();
-                let top = TopStrip::new(list).show(ui, |ui, _| {
+                let top = TopStrip::new(before).show(ui, |ui, _| {
                     Stack::new().fill_width().show(ui, |ui, _| {
                         let entries = [
                             Entry::new(false, tlf!("Source · {name}", name = it.name).to_string()).enabled(false),
@@ -420,7 +428,8 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
                         if ui.input(|i| i.modifiers.shift) {
                             ruler = ruler.snap(&key_targets);
                         }
-                        let ruler = ruler.show(ui);
+                        // the playhead stays on the clip shown: the Timeline's ruler takes it anywhere
+                        let ruler = ruler.scrub_limits(it.frame_span(rate)).show(ui);
                         for event in &ruler.playhead.events {
                             if let Some(time) = event.value() {
                                 app.stop_for_scrub();
@@ -433,9 +442,11 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
                 // the lanes' side of the strip: the headers stand along the start edge
                 let mut lanes = top.output.rect;
                 if rtl {
-                    lanes.max.x -= list;
+                    lanes.min.x += left;
+                    lanes.max.x -= list + right;
                 } else {
-                    lanes.min.x += list;
+                    lanes.min.x += list + left;
+                    lanes.max.x -= right;
                 }
                 overlay.panes(lanes, lanes.left());
                 lanes_rect = lanes;
@@ -450,6 +461,7 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
                 .playhead(lane_playhead)
                 .grid(key_grid)
                 .list_width(list)
+                .lane_margins(left, right)
                 .divider_key("effectControls.divider")
                 .show(ui, |ui, key, cell| {
                     if video_hint_row.as_ref() == Some(&key) && matches!(cell, Cell::Content) {

@@ -457,10 +457,7 @@ fn insert_on_double_click(
     }
     let samples = crate::panels::timeline::key_grid(app, &[clip]);
     let rate = samples.unwrap_or_else(|| app.session.sequence_rate());
-    let mut timeline = rate.snap_nearest(axis.tick_at(pos.x, plot.left())).max(it.start);
-    if timeline >= it.end() {
-        timeline = rate.snap((it.end() - Tick(1)).max(it.start));
-    }
+    let timeline = it.held_time(rate.snap_nearest(axis.tick_at(pos.x, plot.left())), rate);
     let Some((_, param)) = super::shown_param(e, mask, pd.id) else { return };
     let here = if samples.is_none() { it.key_clock(timeline, rate).here(&param) } else { None };
     // The curves where the pointer is, and what the command starts from: the keyframe it changes, which can stand beside
