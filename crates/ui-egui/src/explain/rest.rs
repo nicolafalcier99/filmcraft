@@ -82,6 +82,8 @@ fn dialogs(key: &str) -> Option<Explain> {
         "simplify.keep.video" => Explain::new(tl!("The copy keeps only the picture and drops all sound.")),
         "simplify.keep.audio" => Explain::new(tl!("The copy keeps only the sound and drops all video tracks.")),
         "simplify.ok" => Explain::new(tl!("Makes a new, simpler copy of the sequence with the choices above. Your original sequence does not change.")),
+        "transcribe.language" => Explain::new(tl!("Chooses the language that is spoken. With auto, FilmCraft finds it out by itself.")),
+        "transcribe.ok" => Explain::new(tl!("Listens to the sequence and writes out the spoken words with their times.")),
         "transcribe.diarize" => Explain::new(tl!("Tries to tell the speakers apart and label who says what.")),
         "transcribe.track" => Explain::new(tl!("Chooses whose speech is written out: the whole mix or one sound track.")),
         "saveTemplate.ok" => {
@@ -460,6 +462,7 @@ fn windows(key: &str) -> Option<Explain> {
         "binLimits.max_bin_backups" => Explain::new(tl!("How many old saves of all folders (bins) together a cleanup keeps.")),
         "binLimits.versions_per_bin" => Explain::new(tl!("How many old saves of each folder (bin) a cleanup keeps.")),
         "error.save" => Explain::new(tl!("Saves the project. This window stays open.")),
+        "failedLink.copy" => Explain::new(tl!("Copies the web address, so you can paste it into your web browser.")),
         "error.dismiss" => Explain::new(tl!("Closes this message and goes on working. Save your project soon.")),
         "graphics.notice.reset" => Explain::new(tl!("Makes FilmCraft use the normal graphics mode again, from the next start of the app.")),
         "craftLinkImport.retry" => Explain::new(tl!("Reads the EffectCraft project again, so new or changed compositions show in the list.")),

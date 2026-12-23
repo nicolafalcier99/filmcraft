@@ -130,16 +130,19 @@ fn collect(d: &mut Driver, screen: &str, seen: &mut BTreeMap<String, Seen>) {
     }
 }
 
-/// Buttons of the update window, the sliders of the color editor and the licence links of the speech model, by name:
-/// craft-libs draws them with no key and no command, so the app has nothing to look an explanation up with and they show
+/// Buttons of the update window and of the offer of unsaved work after a crash, the sliders of the color editor and the
+/// licence links of the speech model, by name: craft-libs draws them with no key and no command, so the app has nothing to look an explanation up with and they show
 /// none.
 const NO_KEY_YET: &[&str] = &[
     "(no key) Apache-2.0 (Hugging Face)",
     "(no key) Brightness",
     "(no key) Check Again",
     "(no key) Color model: HSB",
+    "(no key) Discard",
     "(no key) Hue",
     "(no key) MIT (OpenAI)",
+    "(no key) Not Now",
+    "(no key) Recover",
     "(no key) Restart to Update",
     "(no key) Saturation",
     "(no key) Saturation and brightness X",
@@ -195,7 +198,7 @@ fn filled() -> Driver {
 
 /// Commands that open no window from the menu over the demo: they ask where to save a file, or need what the demo has
 /// not, such as a transcript, a copied clip or saved guides. The scenes of this test open the windows of most of them
-/// another way; [`UNSEEN`] holds the keys of those it does not open. A command that starts to open must leave this list,
+/// another way; [`UNSEEN`] holds the buttons of those it does not. A command that starts to open must leave this list,
 /// and a new one that does not open must be looked at.
 const NOT_OPENED: &[&str] = &[
     "captions.export",
@@ -254,10 +257,22 @@ const DESTRUCTIVE: &[&str] = &[
 ];
 
 /// Buttons of windows this test does not open, and whether each can be greyed out: importing from EffectCraft starts the
-/// other app, and Full Screen on Monitor lists the screens of the computer that runs the test. Each needs an explanation, and
-/// one that can be greyed out must say what it needs.
-const UNSEEN: &[(&str, bool)] =
-    &[("craftLinkImport.ok", true), ("craftLinkImport.retry", false), ("monitorFullScreen.display.0", false), ("monitorFullScreen.ok", false)];
+/// other app, Full Screen on Monitor lists the screens of the computer that runs the test, Transcribe Sequence needs a
+/// build with speech-to-text, and Merge Clips a picture and a sound file. Each needs an explanation, and one that can be
+/// greyed out must say what it needs.
+const UNSEEN: &[(&str, bool)] = &[
+    ("craftLinkImport.ok", true),
+    ("craftLinkImport.retry", false),
+    ("merge.method.audio", false),
+    ("merge.offset", false),
+    ("merge.removeVideoAudio", false),
+    ("monitorFullScreen.display.0", false),
+    ("monitorFullScreen.ok", false),
+    ("transcribe.diarize", false),
+    ("transcribe.language", false),
+    ("transcribe.ok", false),
+    ("transcribe.track", false),
+];
 
 /// Buttons that wait for something no scene of this test shows: they must say what they need all the same.
 const NEEDS: &[&str] =
@@ -651,6 +666,14 @@ fn files(seen: &mut Buttons) {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// The unsaved work of a session that crashed, offered at the next start.
+fn a_crash(seen: &mut Buttons) {
+    let data = tempfile::tempdir().unwrap();
+    super::dialog_buttons_ui::crash_in(data.path());
+    let mut d = Driver::open(super::dialog_buttons_ui::launch_in(data.path()), builder());
+    collect(&mut d, "the unsaved work of a crash", seen);
+}
+
 /// What a state of the app shows by itself: the speech model's download, a caught error, the fallback graphics.
 fn notices(seen: &mut Buttons) {
     let mut d = filled();
@@ -669,6 +692,15 @@ fn notices(seen: &mut Buttons) {
     collect(&mut d, "the graphics notice", seen);
     d.app().ui_error = Some("a panel failed".into());
     collect(&mut d, "the error window", seen);
+
+    let mut d = filled();
+    d.ok("ui.set", json!({"failedLink": {"url": "https://example.com", "error": "no browser"}}));
+    collect(&mut d, "a link that did not open", seen);
+    let mut d = filled();
+    d.exec("window.panel.Events", json!({}));
+    d.exec("window.panel.Progress", json!({}));
+    d.ok("ui.debug.job", json!({"id": 9002, "kind": "export"}));
+    collect(&mut d, "the Events and Progress panels", seen);
 }
 
 /// Controls that something else on the screen switches off: a transition's settings, a plug-in, the sound choices of an
@@ -784,7 +816,7 @@ fn every_button_has_an_explanation() {
         scene(&mut seen);
     }
     // the windows that open from a panel, a right-click or a state of the app, not from the menu
-    for scene in [colors, saved_versions, presets_and_templates, special_clips, files, notices, switched_off] {
+    for scene in [colors, saved_versions, presets_and_templates, special_clips, files, a_crash, notices, switched_off] {
         scene(&mut seen);
     }
 

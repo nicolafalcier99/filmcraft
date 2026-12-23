@@ -30,7 +30,7 @@ fn demo() -> Session {
 }
 
 /// A session in `data` crashes with unsaved edits and leaves its journal behind.
-fn crash_in(data: &Path) {
+pub(super) fn crash_in(data: &Path) {
     let mut crashed = demo();
     let mut cfg = AutosaveConfig::new(data);
     cfg.journal_debounce = Duration::from_millis(20);
@@ -49,7 +49,7 @@ fn crash_in(data: &Path) {
 }
 
 /// The next launch in `data`: the engine's own scan finds the sessions that crashed there.
-fn launch_in(data: &Path) -> Session {
+pub(super) fn launch_in(data: &Path) -> Session {
     let mut next = Session::default();
     next.start_autosave(AutosaveConfig::new(data)).unwrap();
     next
