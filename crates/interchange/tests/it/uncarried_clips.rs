@@ -5,8 +5,9 @@
 use crate::support;
 
 use filmcraft_interchange::{ExportOptions, Format, Report, export, export_edl_per_track, import};
-use filmcraft_project::{ItemId, ItemKind, Label, ParamValue, Project, TrackKind, find_effect};
-use filmcraft_time::FrameRate;
+use filmcraft_media::Generator;
+use filmcraft_project::{ClipId, Interpolation, ItemId, ItemKind, Label, Param, ParamValue, Project, TrackKind, find_effect};
+use filmcraft_time::{FrameRate, Tick, TimeRange};
 use support::*;
 
 const RATE: FrameRate = FrameRate::FPS_24;
@@ -213,7 +214,7 @@ fn an_xml_export_says_that_the_blur_of_a_moving_clip_is_left_out() {
 /// set of keyframes and says what it leaves out. OTIO keeps FilmCraft's own curve.
 #[test]
 fn an_xml_export_says_that_the_shape_of_a_curve_is_left_out() {
-    use filmcraft_project::{Axis, Interpolation};
+    use filmcraft_project::Axis;
     let (mut p, s) = project_with_a_title();
     let about_curves =
         |p: &Project, format: Format| export_report(p, s, format).1.warnings().filter(|e| e.message.contains("curves")).map(|e| e.count).sum::<u32>();
@@ -256,7 +257,6 @@ fn an_xml_export_says_that_the_shape_of_a_curve_is_left_out() {
 /// it wrote: the curve kept beside the keyframes is for keyframes that nobody has touched.
 #[test]
 fn a_keyframe_edited_in_an_exported_file_is_the_one_that_comes_in() {
-    use filmcraft_project::{Interpolation, Param};
     use serde_json::{Value, json};
     let (mut p, s) = project_with_a_title();
     let clip = p.sequence(s).unwrap().video_tracks[0].items[0].id;
@@ -337,6 +337,255 @@ fn an_xml_export_counts_the_curves_of_the_nested_sequences_it_writes() {
             let count: u32 = report.warnings().filter(|e| e.message.contains("curves")).map(|e| e.count).sum();
             assert_eq!(count, 1, "{format:?}: {report}");
         }
+    }
+}
+
+/// How many clips the export says lose the shape of a curve.
+fn curve_count(p: &Project, s: ItemId, format: Format) -> u32 {
+    export_report(p, s, format).1.warnings().filter(|e| e.message.contains("curves")).map(|e| e.count).sum()
+}
+
+/// How many clip elements of an XML export hold keyframes of their own: a clip written inside another one (a nest, a
+/// connected clip) counts for itself.
+fn written_curves(p: &Project, s: ItemId, format: Format) -> usize {
+    let text = String::from_utf8(export_report(p, s, format).0).unwrap();
+    let options = roxmltree::ParsingOptions { allow_dtd: true, ..Default::default() };
+    let doc = roxmltree::Document::parse_with_options(&text, options).unwrap();
+    let is_clip = |n: &roxmltree::Node| {
+        matches!(n.tag_name().name(), "clipitem" | "generatoritem" | "asset-clip" | "ref-clip" | "mc-clip" | "clip" | "video" | "audio" | "title" | "gap")
+            && n.parent().is_some_and(|parent| parent.tag_name().name() != "media")
+    };
+    let keys = doc.descendants().filter(|n| n.has_tag_name("keyframe"));
+    keys.filter_map(|k| k.ancestors().find(is_clip)).map(|clip| clip.id()).collect::<std::collections::HashSet<_>>().len()
+}
+
+/// The report counts `clips` and the file holds the keyframes of as many.
+fn assert_curves(p: &Project, s: ItemId, format: Format, clips: u32, why: &str) {
+    assert_eq!(curve_count(p, s, format), clips, "{format:?}: {why}");
+    assert_eq!(written_curves(p, s, format), clips as usize, "{format:?}, in the file: {why}");
+}
+
+/// Gives `param` of `effect` on a clip three keyframes, the middle one eased as `interp` says.
+fn curve(p: &mut Project, s: ItemId, clip: ClipId, effect: &str, param: &str, interp: Interpolation) {
+    let (_, it) = p.sequence_mut(s).unwrap().find_item_mut(clip).unwrap();
+    let param = it.effect_mut(effect).unwrap().param_mut(param).unwrap();
+    for (frame, value) in [(0, 1.0), (12, 5.0), (24, 2.0)] {
+        param.put_keyframe(RATE.tick_of(frame), ParamValue::Float(value));
+    }
+    param.set_interpolation(1, interp);
+}
+
+/// A new sequence with one curved picture clip on V1.
+fn curved_sequence(p: &mut Project, name: &str, media_item: ItemId) -> (ItemId, ClipId) {
+    let s = sequence(p, name, RATE, false);
+    let c = clip(p, s, TrackKind::Video, 0, media_item, 0..48, 0);
+    curve(p, s, c, "motion", "scale", Interpolation::Bezier);
+    (s, c)
+}
+
+#[test]
+fn an_xml_export_counts_each_written_clip_once_whatever_the_nesting() {
+    let mut p = Project::new("Nests");
+    let a = media(&mut p, "/m/a.mov", true, true, RATE);
+    let (inner, inner_clip) = curved_sequence(&mut p, "Inner", a);
+    let sound = clip(&mut p, inner, TrackKind::Audio, 0, a, 0..48, 0);
+    curve(&mut p, inner, sound, "volume", "level", Interpolation::Bezier);
+    let (middle, _) = curved_sequence(&mut p, "Middle", a);
+    let (outer, _) = curved_sequence(&mut p, "Outer", a);
+    let (unused, _) = curved_sequence(&mut p, "Unused", a);
+    clip(&mut p, middle, TrackKind::Video, 1, inner, 0..48, 0);
+    clip(&mut p, outer, TrackKind::Video, 1, middle, 0..48, 0);
+    clip(&mut p, outer, TrackKind::Video, 2, inner, 0..48, 0);
+    // switched off clips and tracks are written too, with their keyframes
+    p.sequence_mut(inner).unwrap().find_item_mut(inner_clip).unwrap().1.enabled = false;
+    p.sequence_mut(outer).unwrap().video_tracks[1].enabled = false;
+    for format in [Format::Fcp7Xml, Format::Fcpxml] {
+        // outer, middle, and the picture and the sound of inner
+        assert_curves(&p, outer, format, 4, "nest in nest");
+        assert_curves(&p, inner, format, 2, "what holds it is not written");
+        assert_curves(&p, unused, format, 1, "a sequence nothing uses");
+    }
+    // a damaged project: the inner sequence holds the outer one again
+    let back = p.make_track_item(outer, TrackKind::Video, Tick::ZERO, TimeRange::new(Tick::ZERO, RATE.tick_of(48)), RATE).unwrap();
+    p.sequence_mut(inner).unwrap().video_tracks[1].items.push(back);
+    for format in [Format::Fcp7Xml, Format::Fcpxml] {
+        assert_eq!(curve_count(&p, outer, format), 4, "{format:?}: in a circle");
+    }
+}
+
+#[test]
+fn an_xml_export_counts_the_curves_of_every_angle_of_a_multi_camera_source() {
+    let mut p = Project::new("Angles");
+    let a = media(&mut p, "/m/a.mov", true, true, RATE);
+    let (source, _) = curved_sequence(&mut p, "Cameras", a);
+    let second = clip(&mut p, source, TrackKind::Video, 1, a, 0..48, 0);
+    curve(&mut p, source, second, "motion", "scale", Interpolation::Bezier);
+    p.sequence_mut(source).unwrap().multicam = Some(Default::default());
+    let outer = sequence(&mut p, "Outer", RATE, false);
+    clip(&mut p, outer, TrackKind::Video, 0, source, 0..48, 0);
+    for format in [Format::Fcp7Xml, Format::Fcpxml] {
+        assert_curves(&p, outer, format, 2, "every angle is in the file");
+    }
+}
+
+/// A clip the writer leaves out is named on its own line: it has no curve in the file to lose the shape of.
+#[test]
+fn a_clip_that_is_not_written_is_not_counted_among_the_curves() {
+    let (mut p, inner) = project_with_a_title();
+    let graphic_clip = p.sequence(inner).unwrap().video_tracks[1].items[0].id;
+    let layer_clip = p.sequence(inner).unwrap().video_tracks[0].items[1].id;
+    let matte = generator(&mut p, "Matte", Generator::BlackVideo);
+    let matte_clip = clip(&mut p, inner, TrackKind::Video, 2, matte, 0..24, 0);
+    for c in [graphic_clip, layer_clip, matte_clip] {
+        curve(&mut p, inner, c, "motion", "scale", Interpolation::Bezier);
+    }
+    let outer = sequence(&mut p, "Outer", RATE, false);
+    clip(&mut p, outer, TrackKind::Video, 0, inner, 0..72, 0);
+    // FCP7 XML writes them as clip items with their filters, FCPXML as a gap or not at all
+    assert_curves(&p, outer, Format::Fcp7Xml, 3, "clip items without media");
+    assert_curves(&p, outer, Format::Fcpxml, 0, "left out or a gap");
+
+    // a clip shorter than a frame: FCP7 XML leaves it out, FCPXML keeps its time
+    let mut p = Project::new("Slivers");
+    let a = media(&mut p, "/m/a.mov", true, true, RATE);
+    let inner = sequence(&mut p, "Inner", RATE, false);
+    let sliver = clip(&mut p, inner, TrackKind::Audio, 0, a, 0..1, 0);
+    curve(&mut p, inner, sliver, "volume", "level", Interpolation::Bezier);
+    let outer = sequence(&mut p, "Outer", RATE, false);
+    clip(&mut p, outer, TrackKind::Video, 0, inner, 0..48, 0);
+    p.sequence_mut(inner).unwrap().find_item_mut(sliver).unwrap().1.duration = Tick(RATE.tick_of(1).0 / 3);
+    assert_curves(&p, outer, Format::Fcp7Xml, 0, "a sliver");
+    assert_curves(&p, outer, Format::Fcpxml, 1, "a sliver");
+
+    // the clip of a nested sequence stays in the file, however short, and so do its keyframes
+    let mut p = Project::new("Short nest");
+    let a = media(&mut p, "/m/a.mov", true, true, RATE);
+    let (inner, _) = curved_sequence(&mut p, "Inner", a);
+    let outer = sequence(&mut p, "Outer", RATE, false);
+    let nest = clip(&mut p, outer, TrackKind::Video, 0, inner, 0..1, 0);
+    curve(&mut p, outer, nest, "motion", "scale", Interpolation::Bezier);
+    p.sequence_mut(outer).unwrap().find_item_mut(nest).unwrap().1.duration = Tick(RATE.tick_of(1).0 / 3);
+    assert_curves(&p, outer, Format::Fcp7Xml, 2, "a short nest");
+
+    // the same through a subclip of the nested sequence
+    let range = TimeRange::new(Tick::ZERO, RATE.tick_of(48));
+    let part = p.add_item("Part", Label::Iris, ItemKind::Subclip { parent: inner, range, restrict_trims: false }, None);
+    let outer = sequence(&mut p, "Outer of a part", RATE, false);
+    let nest = clip(&mut p, outer, TrackKind::Video, 0, part, 0..1, 0);
+    curve(&mut p, outer, nest, "motion", "scale", Interpolation::Bezier);
+    p.sequence_mut(outer).unwrap().find_item_mut(nest).unwrap().1.duration = Tick(RATE.tick_of(1).0 / 3);
+    assert_curves(&p, outer, Format::Fcp7Xml, 2, "a short subclip of a nest");
+
+    // a frame of a faster nested sequence is shorter than one of the sequence around it, and is written
+    let mut p = Project::new("Fast nest");
+    let a = media(&mut p, "/m/a.mov", true, true, RATE);
+    let inner = sequence(&mut p, "Inner", FrameRate::FPS_60, false);
+    let one = clip(&mut p, inner, TrackKind::Video, 0, a, 0..1, 0);
+    curve(&mut p, inner, one, "motion", "scale", Interpolation::Bezier);
+    let outer = sequence(&mut p, "Outer", RATE, false);
+    clip(&mut p, outer, TrackKind::Video, 0, inner, 0..48, 0);
+    assert_curves(&p, outer, Format::Fcp7Xml, 1, "one frame at 60 fps");
+}
+
+/// A new project with one picture clip whose Position has a straight move over `keys` frames.
+fn moving_clip(keys: &[i64]) -> (Project, ItemId, ClipId) {
+    let mut p = Project::new("Move");
+    let a = media(&mut p, "/m/a.mov", true, true, RATE);
+    let s = sequence(&mut p, "Cut", RATE, false);
+    let c = clip(&mut p, s, TrackKind::Video, 0, a, 0..48, 0);
+    for &frame in keys {
+        let place = filmcraft_geom::Vec2::new(100.0 + 10.0 * frame as f64, 50.0 + frame as f64);
+        position(&mut p, s, c).put_keyframe(RATE.tick_of(frame), ParamValue::Vec2(place));
+    }
+    (p, s, c)
+}
+
+fn position(p: &mut Project, s: ItemId, clip: ClipId) -> &mut Param {
+    p.sequence_mut(s).unwrap().find_item_mut(clip).unwrap().1.effect_mut("motion").unwrap().param_mut("position").unwrap()
+}
+
+/// X and Y apart lose nothing while both run straight through keyframes at the same times.
+#[test]
+fn a_separated_point_counts_when_x_and_y_have_keyframes_of_their_own() {
+    let (mut p, s, c) = moving_clip(&[0, 12, 24]);
+    assert!(position(&mut p, s, c).separate());
+    for format in [Format::Fcp7Xml, Format::Fcpxml] {
+        assert_eq!(curve_count(&p, s, format), 0, "{format:?}: straight, at the same times");
+    }
+    position(&mut p, s, c).lanes_mut()[1].keyframes[1].time = RATE.tick_of(13);
+    for format in [Format::Fcp7Xml, Format::Fcpxml] {
+        assert_eq!(curve_count(&p, s, format), 1, "{format:?}: Y at times of its own");
+    }
+}
+
+/// An ease needs no slopes to be drawn (Ease In, Ease Out, the Bezier of an old project), and with X and Y apart it is counted.
+#[test]
+fn a_separated_point_counts_an_ease_without_slopes() {
+    for interp in [Interpolation::EaseIn, Interpolation::EaseOut, Interpolation::Bezier] {
+        let (mut p, s, c) = moving_clip(&[0, 24]);
+        let point = position(&mut p, s, c);
+        for k in &mut point.keyframes {
+            k.interp = interp;
+        }
+        assert!(point.keyframes.iter().all(|k| k.in_slope.is_none() && k.out_slope.is_none()));
+        assert!(point.separate());
+        for format in [Format::Fcp7Xml, Format::Fcpxml] {
+            assert_eq!(curve_count(&p, s, format), 1, "{format:?}: {interp:?}");
+        }
+        position(&mut p, s, c).lanes_mut()[0].keyframes[0].out_influence = 0.9;
+        for format in [Format::Fcp7Xml, Format::Fcpxml] {
+            assert_eq!(curve_count(&p, s, format), 1, "{format:?}: {interp:?}, X reaching further than Y");
+        }
+    }
+}
+
+/// A piece is shaped by the slope at either of its ends, unless it holds.
+#[test]
+fn a_slope_at_one_end_shapes_a_piece_that_does_not_hold() {
+    for (eased, held, lost) in [(1, false, 1), (0, false, 1), (1, true, 0)] {
+        let mut p = Project::new("Ends");
+        let a = media(&mut p, "/m/a.mov", true, true, RATE);
+        let s = sequence(&mut p, "Cut", RATE, false);
+        let c = clip(&mut p, s, TrackKind::Video, 0, a, 0..48, 0);
+        let (_, it) = p.sequence_mut(s).unwrap().find_item_mut(c).unwrap();
+        let scale = it.effect_mut("motion").unwrap().param_mut("scale").unwrap();
+        for (frame, value) in [(0, 1.0), (24, 5.0)] {
+            scale.put_keyframe(RATE.tick_of(frame), ParamValue::Float(value));
+        }
+        if held {
+            scale.keyframes[0].interp = Interpolation::Hold;
+        }
+        scale.set_interpolation(eased, Interpolation::Bezier);
+        for format in [Format::Fcp7Xml, Format::Fcpxml] {
+            assert_eq!(curve_count(&p, s, format), lost, "{format:?}: key {eased} eased, held {held}");
+        }
+    }
+}
+
+/// A slope that shapes no piece of the curve loses nothing: a lone keyframe, or pieces that hold.
+#[test]
+fn a_curve_without_a_shaped_piece_is_not_counted() {
+    let mut p = Project::new("Flat");
+    let a = media(&mut p, "/m/a.mov", true, true, RATE);
+    let (s, c) = curved_sequence(&mut p, "Cut", a);
+    let scale = |p: &mut Project, change: &dyn Fn(&mut Param)| {
+        let (_, it) = p.sequence_mut(s).unwrap().find_item_mut(c).unwrap();
+        change(it.effect_mut("motion").unwrap().param_mut("scale").unwrap());
+    };
+    scale(&mut p, &|param| {
+        for k in &mut param.keyframes {
+            k.interp = Interpolation::Hold;
+        }
+    });
+    for format in [Format::Fcp7Xml, Format::Fcpxml] {
+        assert_eq!(curve_count(&p, s, format), 0, "{format:?}: every piece holds");
+    }
+    scale(&mut p, &|param| {
+        param.keyframes.retain(|k| k.out_slope.is_some());
+        param.keyframes[0].interp = Interpolation::Bezier;
+    });
+    for format in [Format::Fcp7Xml, Format::Fcpxml] {
+        assert_eq!(curve_count(&p, s, format), 0, "{format:?}: one keyframe");
     }
 }
 

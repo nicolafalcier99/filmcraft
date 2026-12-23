@@ -58,6 +58,25 @@ pub(crate) fn has_own_curve(param: &film::Param) -> bool {
     param.is_animated() && (param.is_separated() || param.keyframes.iter().any(|k| k.in_slope.is_some() || k.out_slope.is_some() || k.split))
 }
 
+/// Whether the XML export report counts this parameter as losing its curve shape: linked, a slope on a piece that does
+/// not hold; with X and Y apart, any eased side of either (with or without slopes) or keyframe times or kinds that differ.
+/// Narrower than [`has_own_curve`], which keeps every slope for OTIO.
+pub(crate) fn loses_shape(param: &film::Param) -> bool {
+    if !param.is_separated() {
+        return param
+            .keyframes
+            .windows(2)
+            .any(|k| matches!(k, [a, b] if a.interp != film::Interpolation::Hold && (a.out_slope.is_some() || b.in_slope.is_some())));
+    }
+    let (Some(x), Some(y)) = (param.axis(film::Axis::X), param.axis(film::Axis::Y)) else { return false };
+    // FCPXML keeps no ease, FCP7 XML only that a keyframe is curved, without its slopes, reach or side: with X and Y apart
+    // every eased side counts, also one without a slope; linked, only slopes count
+    let eased =
+        |p: &film::Param| (0..p.keyframes.len()).any(|i| [film::HandleSide::In, film::HandleSide::Out].into_iter().any(|side| p.limb(i, side).is_some()));
+    let timing = |p: &film::Param| p.keyframes.iter().map(|k| (k.time, k.interp)).collect::<Vec<_>>();
+    eased(&x) || eased(&y) || timing(&x) != timing(&y)
+}
+
 /// `param` with one set of keyframes, as the shared model holds it.
 fn with_shared_keyframes(param: &film::Param) -> std::borrow::Cow<'_, film::Param> {
     let mut param = std::borrow::Cow::Borrowed(param);
