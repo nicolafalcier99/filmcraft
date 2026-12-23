@@ -52,6 +52,8 @@ pub(crate) fn unchanged(was: &Project, now: &Project) -> bool {
         narrations,
         notes,
         saved_media_paths,
+        // tells edits apart and is no part of the content
+        edit_stamp: _,
     } = now;
     *next_id == was.next_id
         && items.len() == was.items.len()
