@@ -323,8 +323,12 @@ impl EffectInstance {
         matches!(self.params.get(REFERENCE_SIGN).map(|p| &p.value), Some(ParamValue::Bool(true)))
     }
     /// Whether parameter `id` does anything on this instance. Lens Distortion's Fill Alpha and Fill
-    /// Color (#6510) belong to the reference model, so an instance saved before it (no flag) ignores them.
+    /// Color (#6510) belong to the reference model, so an instance saved before it (no flag) ignores them. Color Key's
+    /// Edge Thin works on the edge Remove Fringe solves, so it does nothing while that switch is off or absent.
     pub fn param_applies(&self, id: &str) -> bool {
+        if self.effect == "color_key" && id == "thin" {
+            return self.param("fringe").and_then(|p| p.value.as_bool()) == Some(true);
+        }
         !(self.effect == "lens_distortion" && matches!(id, "fill_alpha" | "fill_color") && !self.has_reference_flag())
     }
     /// Whether the Linear FFT Filter curve uses hertz rather than log frequency.
@@ -434,6 +438,9 @@ impl EffectInstance {
             ("guitar_suite", "distortion") => &ParamValue::Float(40.0),
             ("guitar_suite", "amp") => &ParamValue::Choice(1),
             ("loudness_radar", "target") => &ParamValue::Float(-23.0),
+            // A Color Key saved without the switch keeps the key it was made with, and its tolerance started at 0.
+            ("color_key", "fringe") => &ParamValue::Bool(false),
+            ("color_key", "tolerance") => &ParamValue::Float(0.0),
             // Only new Radial Wipes start as an iris. Earlier instances used their corner.
             ("radial_wipe", "style") => &ParamValue::Choice(0),
             _ => &pd.default,
@@ -1112,9 +1119,10 @@ fn build_effects() -> Vec<EffectDef> {
             KEYING,
             vec![
                 col("color", "Key Color", [0.0, 0.0, 1.0, 1.0]),
-                fs("tolerance", "Color Tolerance", 0.0, (0.0, 255.0), (0.0, 255.0), "", 0),
+                fs("tolerance", "Color Tolerance", 60.0, (0.0, 255.0), (0.0, 255.0), "", 0),
                 fs("thin", "Edge Thin", 0.0, (-5.0, 5.0), (-5.0, 5.0), "", 0),
                 fs("feather", "Edge Feather", 0.0, (0.0, 50.0), (0.0, 50.0), "", 1),
+                b("fringe", "Remove Fringe", true),
             ],
         ),
         video(

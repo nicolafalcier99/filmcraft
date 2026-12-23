@@ -55,8 +55,14 @@ fn render_tracks(picture: &dyn Fn(usize, usize) -> ([f32; 3], f32), effect: Opti
     render_sequence(&s.p, s.seq, Tick::ZERO, RenderOptions::default(), &s.map)
 }
 
+/// A key here is one without Remove Fringe, as a project saved before the switch holds it: with it a
+/// key takes the removed colour out of the soft edge, so a copy no longer covers the clip below with
+/// the clip's own pixels there. `edge_key_tests` covers the switch.
 fn with_params(id: &str, params: &[(&str, ParamValue)]) -> filmcraft_project::EffectInstance {
     let mut e = find_effect(id).unwrap().instance();
+    if id == "color_key" {
+        e.params.remove("fringe");
+    }
     for (name, value) in params {
         e.params.get_mut(*name).unwrap_or_else(|| panic!("{id}: no param {name}")).value = value.clone();
     }

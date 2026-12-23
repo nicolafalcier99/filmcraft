@@ -443,6 +443,27 @@ fn lens_distortion_fill_controls_are_for_new_instances_only() {
     assert!(after.contains_key("curvature") && !after.contains_key("fill_alpha") && !after.contains_key("fill_color"), "{:?}", after.keys());
 }
 
+/// Color Key's Edge Thin works on the edge Remove Fringe solves: a key saved without the switch refuses it,
+/// saying so, until the switch is turned on.
+#[test]
+fn color_key_edge_thin_needs_remove_fringe() {
+    let mut s = demo();
+    let clip = first_v1_clip(&s);
+    let r = s.execute("effects.apply", json!({"clips": [clip], "effect": "color_key"})).unwrap();
+    let idx = r["applied"][0]["index"].as_u64().unwrap() as usize;
+    s.edit_sequence("Old Color Key", |q, _, _| {
+        let (_, it) = q.find_item_mut(ClipId(clip)).unwrap();
+        it.effects[idx].params.remove("fringe");
+        Ok(())
+    })
+    .unwrap();
+    let thin = json!({"clip": clip, "effect": idx, "param": "thin", "value": 2.0});
+    let err = s.execute("effects.setParam", thin.clone()).unwrap_err();
+    assert!(err.to_string().contains("Remove Fringe"), "{err}");
+    s.execute("effects.setParam", json!({"clip": clip, "effect": idx, "param": "fringe", "value": true})).unwrap();
+    s.execute("effects.setParam", thin).unwrap();
+}
+
 /// #6510: Fill Alpha takes no new keys, and an older file's keys can still be removed.
 /// Motion keeps its existing automation behavior.
 #[test]

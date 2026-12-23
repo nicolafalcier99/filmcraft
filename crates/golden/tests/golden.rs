@@ -1120,6 +1120,11 @@ fn gpu_keyed_copy_of_video_matches_the_single_clip() {
                     both(&mut b, top);
                     keyed(&mut b, top);
                     b.effect(top, id, params);
+                    // Color Key without Remove Fringe: with it the soft edge takes the removed colour
+                    // out, so the copy differs there from the clip below by design
+                    if id == "color_key" {
+                        b.clip(top).effect_mut(id).expect("color_key").params.remove("fringe");
+                    }
                 }
                 let s = b.at(13);
                 let opts = RenderOptions { scale, ..Default::default() };

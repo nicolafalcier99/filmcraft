@@ -4865,10 +4865,7 @@ fn build() -> Vec<CommandSpec> {
                     }
                     .ok_or_else(|| bad("effects.setParam", "no such effect on clip"))?;
                     if !e.param_applies(&pid) {
-                        return Err(bad(
-                            "effects.setParam",
-                            format!("`{pid}` applies to new Lens Distortion instances only; this one was saved before it existed and ignores it"),
-                        ));
+                        return Err(bad("effects.setParam", why_ignored(e, &pid)));
                     }
                     // Warp Stabilizer runs only while its Stabilize flag is set: changing any other
                     // parameter stops the analysis (the caller cancels the job) and needs the
@@ -4996,10 +4993,7 @@ fn build() -> Vec<CommandSpec> {
                     }
                     .ok_or_else(|| bad("effects.toggleAnimation", "no such effect"))?;
                     if !e.param_applies(&pid) {
-                        return Err(bad(
-                            "effects.toggleAnimation",
-                            format!("`{pid}` applies to new Lens Distortion instances only; this one was saved before it existed and ignores it"),
-                        ));
+                        return Err(bad("effects.toggleAnimation", why_ignored(e, &pid)));
                     }
                     // a parameter an older instance lacks (added to the effect later) starts from the
                     // value it renders with (`missing_value`), without touching an existing one
@@ -5574,6 +5568,15 @@ fn add_missing_param(e: &mut filmcraft_project::EffectInstance, pid: &str) {
         && let Some(v) = e.def().and_then(|d| d.param(id)).map(|d| e.missing_value(d).clone())
     {
         e.params.insert(id.to_string(), filmcraft_project::Param::new(v));
+    }
+}
+
+/// What a command answers for a parameter that does nothing on this instance ([`filmcraft_project::EffectInstance::param_applies`]).
+fn why_ignored(e: &filmcraft_project::EffectInstance, pid: &str) -> String {
+    if e.effect == "color_key" {
+        format!("`{pid}` works on the edge Remove Fringe solves: turn `fringe` on first")
+    } else {
+        format!("`{pid}` applies to new Lens Distortion instances only; this one was saved before it existed and ignores it")
     }
 }
 

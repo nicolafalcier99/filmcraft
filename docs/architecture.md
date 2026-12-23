@@ -344,9 +344,17 @@ file ──► codecs (MP4/MOV, MKV, audio)        demux + decode, GOP-aware see
   GPU (`filmcraft-gpu`): Normal and Dissolve with fixed-function "over" blending, the others by
   copying the accumulator under the layer into a backdrop texture and compositing in the fragment
   shader with the CPU reference's formulas. The keys (Color Key, Luma Key, Ultra Key) run on the CPU
-  and scale the pixels they thin, so what stays keeps its value. Over an unmoved, opaque copy of its
-  own clip, Color Key, Luma Key, and Ultra Key with Spill at 0 and its Color Correction at the
-  defaults show that clip. Two parts of Ultra Key change the colours it keeps. Color Correction, with
+  and leave the pixels they keep solid at their value. Luma Key, Ultra Key and Color Key with Remove
+  Fringe off scale the pixels they thin. Over an unmoved, opaque copy of its own clip, Color Key with
+  Remove Fringe off, Luma Key, and Ultra Key with Spill at 0 and its Color Correction at the defaults
+  show that clip.
+  Color Key with Remove Fringe on (`render::edge_key`; new instances, not ones saved without the
+  switch) solves its soft edge: the colours it surely keeps and surely removes are gathered on a
+  coarse grid, a pixel near both gets its coverage from where its colour lies between them, and the
+  removed colour's share is taken out of it, so there the edge differs from the clip below. Its Edge
+  Thin and Edge Feather shrink, grow or blur that matte and need the switch; values above white are
+  not clamped. A pixel it leaves fully solid is not touched.
+  Two parts of Ultra Key change the colours it keeps. Color Correction, with
   Saturation, Hue or Luminance off its default, works on every pixel that stays and limits it to
   white. Spill suppression changes only pixels the matte takes a part of (also those that its
   Contrast then makes opaque again), near something it removed: there the soft edge differs from the

@@ -242,6 +242,7 @@ fn color_key(checks: &mut Checks, cases: &[Case]) {
         let Some(c) = get(cases, name) else { continue };
         let soft = keyed(c, "color_key", &[("feather", ParamValue::Float(10.0))]);
         checks.at_most(4, &format!("Edge Feather 10, {name}, inside %"), inside(c, &soft), 0.2);
+        println!("     Edge Feather 10, {name}: the answer itself has {:.3} green in the edge", tint(&answer(&c.scene), &c.truth));
         checks.at_most(4, &format!("Edge Feather 10, {name}, green in the edge"), tint(&soft, &c.truth), 1.0);
         checks.at_most(4, &format!("Edge Feather 40, {name}, inside %"), inside(c, &keyed(c, "color_key", &[("feather", ParamValue::Float(40.0))])), 6.1);
     }
@@ -391,6 +392,15 @@ pub fn times(cases: &[Case]) -> Vec<(&'static str, f32)> {
             new.sort_by(f32::total_cmp);
             let (o, n) = (*old.get(7)?, *new.get(7)?);
             println!("{key:11} {o:6.1} ms (best {:.1}) / {n:6.1} ms (best {:.1})", old.first()?, new.first()?);
+            if key == "color_key" {
+                for id in ["thin", "feather"] {
+                    let mut with = e.clone();
+                    set(&mut with, id, ParamValue::Float(5.0));
+                    let mut t: Vec<f32> = (0..15).map(|_| timed(&with)).collect();
+                    t.sort_by(f32::total_cmp);
+                    println!("{key:11} with {id} 5: {:6.1} ms (best {:.1})", t.get(7)?, t.first()?);
+                }
+            }
             Some((key, n / o.max(0.001)))
         })
         .collect()

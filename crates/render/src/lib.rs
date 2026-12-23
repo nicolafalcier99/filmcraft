@@ -15,6 +15,7 @@ pub mod blend;
 pub mod clip_sound;
 pub mod color_match;
 pub mod colorman;
+mod edge_key;
 pub mod effects;
 mod exact;
 pub mod flow;
@@ -1097,6 +1098,9 @@ mod mixer_tests;
 
 #[cfg(test)]
 mod keying_tests;
+
+#[cfg(test)]
+mod edge_key_tests;
 #[cfg(test)]
 mod nest_tests;
 
