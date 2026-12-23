@@ -7,6 +7,10 @@ use filmcraft_engine::Session;
 use filmcraft_project::marked_end;
 use filmcraft_time::FrameRate;
 
+/// A voice-over take whose output took no samples for this long runs on by the wall clock, as for
+/// headphones that wake: the microphone does not pause with the output.
+const TAKE_PAUSE_S: f64 = 0.3;
+
 impl FilmcraftApp {
     // ---------------------------------------------------------------- playback
 
@@ -324,6 +328,10 @@ impl FilmcraftApp {
     fn wait_for_device(&mut self, now: f64) {
         let Some(audio) = self.audio.as_mut().filter(|a| self.playback.audio_clock && a.played_frames().is_some()) else { return };
         let waking = audio.waking();
+        // a take does not wait for the output, once the timeline has started to move
+        let take = self.session.voiceover.recording() && !self.playback.audio_first_wake;
+        let (seen, at) = self.playback.audio_seen;
+        let paused = take && now - at >= TAKE_PAUSE_S && audio.played_frames().is_some_and(|f| f > 0 && f == seen);
         if self.playback.audio_behind {
             // the silence counts as played once the device is awake; a wait that only ran out is a stall
             let awake = !waking && audio.played_frames().is_some_and(|f| f > 0);
@@ -335,10 +343,9 @@ impl FilmcraftApp {
                 self.playback.audio_seen = (0, now);
                 self.start_audio(now);
             }
-        } else if waking && !self.playback.audio_first_wake && self.session.voiceover.recording() {
+        } else if take && (waking || paused) {
             // the wall clock takes over from when the audio clock last moved
-            let (played, at) = self.playback.audio_seen;
-            let played = played as f64 / f64::from(audio.sample_rate().max(1));
+            let played = seen as f64 / f64::from(audio.sample_rate().max(1));
             self.playback.anchor_tick += Tick::from_seconds_f64(played * self.playback.speed);
             self.playback.anchor_time = at;
             self.playback.audio_seen = (0, now);
@@ -359,6 +366,18 @@ impl FilmcraftApp {
             // a wait that only ran out does not move the timeline: the stall check does
             self.end_first_wake();
         }
+    }
+
+    /// Seconds from the clock's anchor to where playback is when the output's clock, which counted
+    /// `frames` at `sr`, is given up. `behind`: the timeline runs on the wall clock already. In a
+    /// voice-over take the microphone also ran on since the count last moved.
+    fn since_anchor(&self, behind: bool, frames: u64, sr: u32, now: f64) -> f64 {
+        if behind {
+            return now - self.playback.anchor_time;
+        }
+        let heard = if sr > 0 { frames as f64 / f64::from(sr) } else { 0.0 };
+        let take = self.session.voiceover.recording() && !self.playback.audio_first_wake;
+        if take { heard + (now - self.playback.audio_seen.1) } else { heard }
     }
 
     /// The timeline starts to move after it waited for the output's device: a voice-over captures
@@ -426,12 +445,16 @@ impl FilmcraftApp {
             // The output failed mid-play: open it again where the wall clock got to (what
             // pause/play does by hand), so a recovering device brings the sound back.
             self.playback.audio_retry_at = now + AUDIO_RETRY_S;
-            self.playback.anchor_tick = self.session.playhead();
+            // (not the last frame shown: the wall clock has run on since)
+            let elapsed = Tick::from_seconds_f64((now - self.playback.anchor_time) * self.playback.speed);
+            self.playback.anchor_tick = (self.playback.anchor_tick + elapsed).max(Tick::ZERO);
             self.playback.anchor_time = now;
             self.playback.audio_seen = (0, now);
             self.start_audio(now);
         }
         let rate = self.session.sequence_rate();
+        // read first: a restart inside `recover` can change the rate the old clock counted at
+        let clock_rate = self.audio.as_ref().map_or(0, |a| a.sample_rate());
         if self.playback.audio_clock
             && let Some(audio) = self.audio.as_mut()
         {
@@ -442,10 +465,16 @@ impl FilmcraftApp {
         if self.playback.audio_clock && reading.is_none() {
             // A device error relinquishes its clock immediately. Resume from the displayed
             // frame, rather than jumping to the old wall-clock anchor after buffered playback.
-            self.playback.anchor_tick = self.session.playhead();
+            // A voice-over take resumes where its microphone is instead.
+            let behind = std::mem::take(&mut self.playback.audio_behind);
+            if behind || (self.session.voiceover.recording() && !self.playback.audio_first_wake) {
+                let played = self.since_anchor(behind, self.playback.audio_seen.0, clock_rate, now);
+                self.playback.anchor_tick += Tick::from_seconds_f64(played * self.playback.speed);
+            } else {
+                self.playback.anchor_tick = self.session.playhead();
+            }
             self.playback.anchor_time = now;
             self.playback.audio_clock = false;
-            self.playback.audio_behind = false;
             self.playback.audio_retry_at = now + AUDIO_RETRY_S;
             self.end_first_wake();
             if let Some(audio) = self.audio.as_mut() {
@@ -460,13 +489,8 @@ impl FilmcraftApp {
             } else if now - self.playback.audio_seen.1 >= AUDIO_STALL_S {
                 // the device stopped consuming samples: continue from where the audio got to on
                 // the wall clock, without sound (behind a take, the timeline is on that clock already)
-                let played = if std::mem::take(&mut self.playback.audio_behind) {
-                    now - self.playback.anchor_time
-                } else if sr > 0 {
-                    f as f64 / sr as f64
-                } else {
-                    0.0
-                };
+                let behind = std::mem::take(&mut self.playback.audio_behind);
+                let played = self.since_anchor(behind, f, sr, now);
                 self.playback.anchor_tick += Tick::from_seconds_f64(played * self.playback.speed);
                 self.playback.anchor_time = now;
                 self.playback.audio_clock = false;
@@ -486,7 +510,8 @@ impl FilmcraftApp {
         let seq = self.session.active_sequence();
         let dur = seq.map(|q| q.duration()).unwrap_or_default();
         let exporting = self.ui.mode == state::Mode::Export;
-        let looping = self.playback.looping && !exporting;
+        // not while a voice-over take records: a restart would drop what was recorded
+        let looping = self.playback.looping && !exporting && !self.session.voiceover.recording();
         let (lo, hi) = if exporting {
             panels::export_mode::preview_bounds(self)
                 .map(|(first, last)| (rate.tick_of(first), rate.tick_of(last.saturating_add(1))))
@@ -502,7 +527,7 @@ impl FilmcraftApp {
             self.session.set_playhead(rest.unwrap_or(end));
             self.playback.stop_end = rest.is_none().then_some(end);
             self.stop_by_itself(ctx);
-        } else if t >= hi && self.playback.speed > 0.0 && (exporting || looping || !self.session.voiceover.recording()) {
+        } else if t >= hi && self.playback.speed > 0.0 && (exporting || !self.session.voiceover.recording()) {
             // a voice-over take keeps playing (and recording) into the empty timeline past the end
             if looping {
                 // the restart is the same play: it keeps the bound of a marked one, for when Loop goes off

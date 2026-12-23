@@ -688,7 +688,7 @@ impl crate::scrub::ScrubOut for RecordingScrubOut {
     fn sample_rate(&self) -> u32 {
         48_000
     }
-    fn play(&mut self, _: Box<dyn FnMut(&mut [f32], usize) + Send>) {
+    fn play(&mut self, _: u32, _: Box<dyn FnMut(&mut [f32], usize) + Send>) {
         self.0.events.lock().unwrap().push("scrub play");
     }
     fn stop(&mut self) {
@@ -871,6 +871,8 @@ impl filmcraft_engine::voiceover::AudioInput for Microphone {
 struct Headset {
     waking: AtomicBool,
     lost: AtomicBool,
+    /// The device fails to open.
+    broken: AtomicBool,
     played: AtomicU64,
     opens: AtomicUsize,
 }
@@ -878,6 +880,9 @@ struct Headset {
 impl AudioOut for Arc<Headset> {
     fn start(&mut self, _: Box<dyn FnMut(&mut [f32], usize) + Send>) -> Result<u32, String> {
         self.opens.fetch_add(1, Ordering::Relaxed);
+        if self.broken.load(Ordering::Relaxed) {
+            return Err("device unavailable".into());
+        }
         self.played.store(0, Ordering::Relaxed);
         self.lost.store(false, Ordering::Relaxed);
         Ok(48_000)
@@ -1089,4 +1094,107 @@ fn a_first_wake_that_only_runs_out_starts_the_capture_over_when_the_timeline_mov
     assert!((shown - 0.5).abs() < 0.1, "the timeline moves from its start: {shown}");
     assert_eq!(take.discards(), synced + 1, "and only once");
     take.end();
+}
+
+/// An output that pauses for less than a stall and then plays again: the microphone did not pause.
+#[test]
+fn an_output_that_pauses_in_the_middle_of_a_take_does_not_shift_it() {
+    let mut take = Take::start(false);
+    let synced = take.discards();
+    take.headset.played.store(48_000, Ordering::Relaxed);
+    take.assert_in_step(11.0);
+    let before = take.headset.opens.load(Ordering::Relaxed);
+    take.assert_in_step(11.5);
+    take.wake();
+    take.assert_in_step(11.6);
+    take.headset.played.store(24_000, Ordering::Relaxed);
+    take.assert_in_step(12.1);
+    assert!(take.app.playback.audio_clock && !take.app.playback.audio_behind, "the sound is back");
+    assert!(take.headset.opens.load(Ordering::Relaxed) > before, "with a new mix, from where the timeline got to");
+    assert_eq!(take.discards(), synced, "nothing that was recorded is dropped");
+    take.end();
+}
+
+/// An output that pauses and stays silent is given up without the timeline falling behind.
+#[test]
+fn an_output_that_stays_silent_in_the_middle_of_a_take_does_not_shift_it() {
+    let mut take = Take::start(false);
+    take.headset.played.store(48_000, Ordering::Relaxed);
+    take.assert_in_step(11.0);
+    take.assert_in_step(11.5);
+    take.assert_in_step(11.6 + AUDIO_STALL_S);
+    assert!(!take.app.playback.audio_clock, "premise: the output is given up");
+    take.assert_in_step(13.5);
+    take.end();
+}
+
+/// An output that never starts to play stalls: the take has been recording all that time.
+#[test]
+fn an_output_that_never_starts_in_a_take_does_not_shift_it() {
+    let mut take = Take::start(false);
+    take.assert_in_step(10.1);
+    take.step(10.6);
+    take.assert_in_step(10.1 + AUDIO_STALL_S);
+    assert!(!take.app.playback.audio_clock, "premise: the output is given up");
+    take.assert_in_step(12.0);
+    take.end();
+}
+
+/// An output lost a while after the last frame shown, then failing to open again and again.
+#[test]
+fn an_output_that_keeps_failing_to_open_in_a_take_does_not_shift_it() {
+    let mut take = Take::start(false);
+    take.headset.played.store(48_000, Ordering::Relaxed);
+    take.assert_in_step(11.0);
+    take.headset.broken.store(true, Ordering::Relaxed);
+    take.headset.lost.store(true, Ordering::Relaxed);
+    let mut now = 11.25;
+    take.assert_in_step(now);
+    let opens = take.headset.opens.load(Ordering::Relaxed);
+    for _ in 0..8 {
+        now += AUDIO_RETRY_S + 0.01;
+        take.assert_in_step(now);
+    }
+    assert!(take.headset.opens.load(Ordering::Relaxed) >= opens + 8, "premise: it was retried");
+    take.end();
+}
+
+/// Loop does not restart a take at the Out point: that dropped everything recorded.
+#[test]
+fn loop_does_not_start_a_voice_over_take_over() {
+    let dir = std::env::temp_dir().join(format!("filmcraft-vo-loop-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut session = Session::default();
+    session.execute("file.openDemoProject", json!({})).unwrap();
+    session.execute("file.projectSettings.scratchDisks", json!({"captured": dir.to_string_lossy()})).unwrap();
+    session.execute("markers.markIn", json!({"seconds": 1.0})).unwrap();
+    session.execute("markers.markOut", json!({"seconds": 2.0})).unwrap();
+    let discards = Arc::new(AtomicUsize::new(0));
+    session.voiceover.input = Some(Box::new(Microphone(discards.clone())));
+    session.set_playhead(Tick::ZERO);
+    session.execute("audio.voiceover.start", json!({})).unwrap();
+    let out = session.voiceover.rec.as_ref().unwrap().punch_out.unwrap();
+    let end = out.seconds() + session.prefs.voice_over.postroll_seconds;
+    let ctx = egui::Context::default();
+    let mut app = FilmcraftApp::new(session, &egui::Context::default());
+    app.audio = None;
+    app.playback.looping = true;
+    app.set_now_for_test(10.0);
+    app.play(1.0);
+    app.end_preroll(10.0);
+    for tenth in 1..=100 {
+        let now = 10.0 + f64::from(tenth) / 10.0;
+        app.set_now_for_test(now);
+        let mut output = ctx.run_ui(egui::RawInput { time: Some(now), ..Default::default() }, |ui| app.advance_playback(ui.ctx()));
+        output.textures_delta.clear();
+        panels::voiceover::step(&mut app);
+        if !app.session.voiceover.recording() {
+            break;
+        }
+    }
+    assert_eq!(discards.load(Ordering::Relaxed), 1, "the capture starts once");
+    assert!(!app.session.voiceover.recording(), "the take ends by itself");
+    assert!(app.session.playhead().seconds() > end - 0.2, "after the post-roll, not at the Out point");
+    assert!(app.ui.status.contains("Voice-over recorded"), "{}", app.ui.status);
+    let _ = std::fs::remove_dir_all(dir);
 }
