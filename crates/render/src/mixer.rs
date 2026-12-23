@@ -571,12 +571,18 @@ impl<'a> Plan<'a> {
     /// What a state whose Duckings have read their keys up to about sample `to` depends on: their settings, and what
     /// sounds on the tracks they listen to in the last seconds before that (a ducker's level depends on no more than
     /// the longest pre-roll). `None` for playback, which goes on through edits, so no render may take its state.
-    /// Without a Ducking always the same.
+    /// Without a Ducking and a muted track always the same. A render also depends on which strips are muted or silent:
+    /// two mixes that differ only in that (the cameras of a multi-camera source) do not take each other's state.
     fn heard(&self, project: &Project, seq: &Sequence, to: i64, sr: u32, live: bool) -> Option<u128> {
         let mut h = Fnv128::new();
         let mut listened = BTreeSet::new();
         let mut ducking = false;
+        let mut muting = false;
         for (si, s) in self.strips.iter().enumerate() {
+            if !live && (s.silent || s.track.muted) {
+                muting = true;
+                h.json(&(si, s.silent, s.track.muted));
+            }
             for (i, tap) in s.pre.iter().chain(&s.post).filter_map(|i| Some((i, i.key.as_ref()?))) {
                 if live {
                     return None;
@@ -587,7 +593,7 @@ impl<'a> Plan<'a> {
             }
         }
         if !ducking {
-            return Some(0);
+            return Some(if muting { h.value() } else { 0 });
         }
         let ahead = filmcraft_audio_dsp::ducking::lookahead_samples(filmcraft_audio_dsp::ducking::ATTACK_MS.1, sr as f32) as i64;
         let back = (MAX_PREROLL_S * sr as f64).ceil() as i64;

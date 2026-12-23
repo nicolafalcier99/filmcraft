@@ -239,8 +239,19 @@ fn the_key_follows_the_sound_and_not_the_clips_place_or_gains() {
         ("Volume", |it| it.effect_mut("volume").unwrap().param_mut("level").unwrap().value = ParamValue::Float(-20.0)),
         ("Volume switched off", |it| it.effect_mut("volume").unwrap().enabled = false),
     ];
-    let other: [(&str, Change); 10] = [
+    let other: [(&str, Change); 16] = [
         ("Panner", |it| it.effect_mut("panner").unwrap().param_mut("balance").unwrap().value = ParamValue::Float(50.0)),
+        ("Channel Volume", |it| it.effect_mut("channel_volume").unwrap().param_mut("left").unwrap().value = ParamValue::Float(-6.0)),
+        ("a Channel Volume keyframe", |it| it.effect_mut("channel_volume").unwrap().param_mut("right").unwrap().keyframes.push(kf(SR, -6.0))),
+        ("a Panner keyframe", |it| it.effect_mut("panner").unwrap().param_mut("balance").unwrap().keyframes.push(kf(SR, 20.0))),
+        ("Channel Volume bypassed", |it| {
+            let e = it.effect_mut("channel_volume").unwrap();
+            e.param_mut("left").unwrap().value = ParamValue::Float(-6.0);
+            e.param_mut("bypass").unwrap().value = ParamValue::Bool(true);
+            it.effect_mut("panner").unwrap().param_mut("balance").unwrap().value = ParamValue::Float(10.0);
+        }),
+        ("Channel Volume on", |it| it.effect_mut("channel_volume").unwrap().param_mut("right").unwrap().value = ParamValue::Float(-3.0)),
+        ("Panner on", |it| it.effect_mut("panner").unwrap().param_mut("balance").unwrap().value = ParamValue::Float(-10.0)),
         ("a value", |it| it.effect_mut("lowpass").unwrap().param_mut("cutoff").unwrap().value = ParamValue::Float(321.0)),
         ("a keyframe", |it| {
             let p = it.effect_mut("lowpass").unwrap().param_mut("cutoff").unwrap();
@@ -271,6 +282,17 @@ fn the_key_follows_the_sound_and_not_the_clips_place_or_gains() {
     for (what, change) in other {
         assert_ne!(changed(change), before, "{what}");
     }
+    let off: [(&str, &str); 2] = [("channel_volume", "left"), ("panner", "balance")];
+    for (id, param) in off {
+        clip(&mut r).effect_mut(id).unwrap().param_mut(param).unwrap().value = ParamValue::Float(-6.0);
+        let on = key(&mut r);
+        assert_ne!(on, before, "{id} off the middle");
+        let placed = clip(&mut r).clone();
+        clip(&mut r).effect_mut(id).unwrap().enabled = false;
+        assert_eq!(key(&mut r), before, "{id} switched off");
+        assert!(!same_sound(&placed, clip(&mut r)), "{id} switched off, told apart without the key");
+        *clip(&mut r) = stored.clone();
+    }
 }
 
 /// Channel Volume and Panner are heard of each channel, keyframes included: the wave's samples have them.
@@ -283,6 +305,49 @@ fn channel_volume_and_panner_are_drawn_as_played() {
     level.keyframes = vec![kf(SR, 0.0), kf(3 * SR, -30.0)];
     assert!(shapes_sound(it));
     drawn_as_played(&r, "Channel Volume and Panner");
+    // each control keyframed and alone, with no static value off the middle beside it
+    for (id, param, value) in [("channel_volume", "left", -30.0), ("panner", "balance", 80.0)] {
+        let mut r = trimmed(noise);
+        let it = clip(&mut r);
+        it.effect_mut(id).unwrap().param_mut(param).unwrap().keyframes = vec![kf(SR, 0.0), kf(3 * SR, value)];
+        assert!(shapes_sound(it), "{id} keyframed");
+        drawn_as_played(&r, id);
+    }
+    // the ambisonics panner and the Balance effect move nothing until they are off the middle
+    for (id, param) in [("balance_a", "balance"), ("panner_ambisonics", "pan")] {
+        let mut r = trimmed(noise);
+        let it = clip(&mut r);
+        it.effects.push(effect(id, &[]));
+        assert!(!shapes_sound(it), "{id} in the middle");
+        it.effects.last_mut().unwrap().param_mut(param).unwrap().keyframes = vec![kf(SR, 0.0), kf(3 * SR, 90.0)];
+        assert!(shapes_sound(it), "{id} keyframed");
+    }
+}
+
+/// Two mixes that differ only in the track that is muted, as the peaks of two cameras of one source are, read on in
+/// the same steps: neither goes on with the other's running effects.
+#[test]
+fn mixes_with_other_tracks_muted_do_not_share_their_effects() {
+    let mut r = Rig::new(&[noise, |i, _| tone(i, 330.0)]);
+    for k in 0..2 {
+        r.track(k).effects.push(effect("delay", &[("delay", 0.25), ("mix", 80.0), ("feedback", 60.0)]));
+    }
+    // a length no other test stops at: the running effects are kept for all of them
+    let (cut, more) = (31_337, 24_000);
+    let hear = |r: &mut Rig, k: usize| {
+        for t in 0..2 {
+            r.track(t).muted = t != k;
+        }
+    };
+    hear(&mut r, 0);
+    let whole = r.mix(0, cut + more);
+    r.mix(0, cut);
+    hear(&mut r, 1);
+    r.mix(0, cut);
+    hear(&mut r, 0);
+    let on = r.mix(cut as i64, more);
+    let off = whole[0][cut..].iter().zip(&on[0]).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+    assert!(off < 1e-4, "{off} off");
 }
 
 /// Sound that every kind of effect has something to do with: each channel its own, loud words and pauses, high and low
@@ -323,7 +388,7 @@ fn every_audio_effect_shows_its_main_value_on_the_wave() {
         ("dynamics_rack", &[], &[("comp_on", Bool(true)), ("comp_threshold", Float(-30.0)), ("comp_ratio", Float(10.0))]),
         ("dynamics", &[("threshold", Float(0.0))], &[("threshold", Float(-30.0))]),
         ("hard_limiter", &[], &[("max", Float(-18.0))]),
-        ("multiband_compressor", &[], &[("output", Float(-12.0))]),
+        ("multiband_compressor", &[("b2_threshold", Float(0.0))], &[("b2_threshold", Float(-40.0))]),
         ("single_band_compressor", &[("threshold", Float(0.0))], &[("threshold", Float(-30.0))]),
         ("tube_compressor", &[("threshold", Float(0.0))], &[("threshold", Float(-30.0))]),
         ("analog_delay", &[("wet", Float(0.0))], &[("wet", Float(100.0))]),
@@ -332,20 +397,20 @@ fn every_audio_effect_shows_its_main_value_on_the_wave() {
         ("bandpass", &[("center", Float(220.0))], &[("center", Float(8_000.0))]),
         ("bass", &[], &[("boost", Float(12.0))]),
         ("fft_filter", &[], &[("p3_gain", Float(-30.0))]),
-        ("graphic_eq", &[], &[("gain", Float(-12.0))]),
-        ("graphic_eq_20", &[], &[("gain", Float(-12.0))]),
-        ("graphic_eq_30", &[], &[("gain", Float(-12.0))]),
+        ("graphic_eq", &[], &[("b4", Float(-24.0))]),
+        ("graphic_eq_20", &[], &[("b7", Float(-24.0))]),
+        ("graphic_eq_30", &[], &[("b11", Float(-24.0))]),
         ("highpass", &[("cutoff", Float(20.0))], &[("cutoff", Float(2_000.0))]),
         ("lowpass", &[("cutoff", Float(20_000.0))], &[("cutoff", Float(500.0))]),
         ("notch", &[("n1_on", Bool(false))], &[("n1_on", Bool(true)), ("n1_gain", Float(-90.0))]),
-        ("parametric_eq", &[], &[("master_gain", Float(-12.0))]),
+        ("parametric_eq", &[], &[("b1_gain", Float(-30.0))]),
         ("scientific_filter", &[("cutoff", Float(20_000.0))], &[("cutoff", Float(200.0))]),
         ("simple_notch", &[("center", Float(4_000.0))], &[("center", Float(220.0)), ("q", Float(0.5))]),
         ("simple_eq", &[], &[("center", Float(220.0)), ("boost", Float(12.0))]),
         ("treble", &[], &[("boost", Float(12.0))]),
         ("chorus_flanger", &[("mix", Float(0.0))], &[("mix", Float(100.0))]),
         ("flanger", &[("mix", Float(0.0))], &[("mix", Float(100.0))]),
-        ("phaser", &[], &[("output", Float(-12.0))]),
+        ("phaser", &[("mix", Float(0.0))], &[("mix", Float(100.0))]),
         ("declicker", &[("threshold", Float(100.0))], &[("threshold", Float(1.0))]),
         ("dehummer", &[("gain", Float(0.0))], &[("gain", Float(-80.0))]),
         ("denoise", &[("amount", Float(0.0))], &[("amount", Float(100.0))]),
@@ -359,7 +424,7 @@ fn every_audio_effect_shows_its_main_value_on_the_wave() {
         ("fill_left", &[], &[]),
         ("fill_right", &[], &[]),
         ("guitar_suite", &[], &[("distortion", Float(80.0))]),
-        ("mastering", &[], &[("output", Float(-12.0))]),
+        ("mastering", &[], &[("eq_mid", Float(-12.0))]),
         ("panner_ambisonics", &[], &[("pan", Float(180.0))]),
         ("vocal_enhancer", &[("mode", Choice(0))], &[("mode", Choice(2))]),
         ("stereo_expander", &[], &[("expand", Float(0.0))]),
@@ -388,8 +453,9 @@ fn every_audio_effect_shows_its_main_value_on_the_wave() {
             }
             let mut r = trimmed(mixed);
             clip(&mut r).effects.push(e);
-            // what the Timeline draws: the source's peaks while the effects leave the level alone
-            if shapes_sound(clip(&mut r)) { peaks(&r) } else { dry.clone() }
+            // what the Timeline draws: the source's peaks while the effects leave the level alone. The ones listed as
+            // not showing are read through the effect whatever that says, so their row can fail.
+            if SAME.contains(id) || shapes_sound(clip(&mut r)) { peaks(&r) } else { dry.clone() }
         };
         // an effect without a value of its own is switched on against the source
         let first = if before.is_empty() && after.is_empty() { dry.clone() } else { with(before) };
