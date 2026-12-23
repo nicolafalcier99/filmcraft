@@ -249,7 +249,7 @@ fn which_layers_take_a_shortcut() {
     let s = p.sequence(seq).expect("sequence");
     let (opts, t) = (RenderOptions::default(), FPS.tick_of(3));
     let layer = |track: usize, allow: bool| {
-        item_layer_ex(&p, s, s.video_tracks[track].item_at(t).expect("clip"), t, opts, &map, LayerWant { tc: "", allow_region: allow })
+        item_layer_ex(&p, s, s.video_tracks[track].item_at(t).expect("clip"), t, opts, &map, LayerWant { tc: "", allow_region: allow, smooth_chroma: false })
     };
     // a camera frame has no alpha: opaque, the whole picture, converted when it is needed
     assert!(matches!(layer(0, true), Some(Layer::Frame { .. })));
@@ -271,7 +271,7 @@ fn which_layers_take_a_shortcut() {
     let first_layer = |spec: Spec| {
         let (p, seq, map) = scene(&[spec]);
         let s = p.sequence(seq).expect("sequence");
-        item_layer_ex(&p, s, s.video_tracks[0].item_at(t).expect("clip"), t, opts, &map, LayerWant { tc: "", allow_region: true })
+        item_layer_ex(&p, s, s.video_tracks[0].item_at(t).expect("clip"), t, opts, &map, LayerWant { tc: "", allow_region: true, smooth_chroma: false })
     };
     assert!(matches!(first_layer(Spec::new(card(W, H))), Some(Layer::Full { opaque: true, .. })));
     match first_layer(Spec::new(sticker(W, H, (0, 0, W, H)))) {
@@ -284,7 +284,7 @@ fn which_layers_take_a_shortcut() {
     // a transparent banner is an empty region
     let (p, seq, map) = scene(&[Spec::new(banner(W, H, (0, 0, 0, 0)))]);
     let s = p.sequence(seq).expect("sequence");
-    match item_layer_ex(&p, s, s.video_tracks[0].item_at(t).expect("clip"), t, opts, &map, LayerWant { tc: "", allow_region: true }) {
+    match item_layer_ex(&p, s, s.video_tracks[0].item_at(t).expect("clip"), t, opts, &map, LayerWant { tc: "", allow_region: true, smooth_chroma: false }) {
         Some(Layer::Region { image, .. }) => assert_eq!((image.w, image.h, image.px.len()), (0, 0, 0)),
         _ => panic!("a transparent banner is an empty region"),
     }
@@ -293,7 +293,7 @@ fn which_layers_take_a_shortcut() {
         let (p, seq, map) = scene(&[spec]);
         let s = p.sequence(seq).expect("sequence");
         assert!(matches!(
-            item_layer_ex(&p, s, s.video_tracks[0].item_at(t).expect("clip"), t, opts, &map, LayerWant { tc: "", allow_region: true }),
+            item_layer_ex(&p, s, s.video_tracks[0].item_at(t).expect("clip"), t, opts, &map, LayerWant { tc: "", allow_region: true, smooth_chroma: false }),
             Some(Layer::Full { opaque: false, .. })
         ));
     }

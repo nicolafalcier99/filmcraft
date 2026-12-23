@@ -55,6 +55,11 @@ pub const HASH_VERSION: &str = "filmcraft-preview-v1";
 /// shutter follows the clip's speed, and Motion has one. 6: neither mixes the two sides of a held keyframe.
 const SHUTTER_VERSION: u32 = 7;
 
+/// Bump when keyed pictures change. It goes only into the hash of a segment that draws a key.
+/// 2: Ultra Key suppresses spill at its soft edge only, the keys keep values above white, and a
+/// keyed layer of video reads its chroma as the GPU does.
+const KEYER_VERSION: u32 = 2;
+
 /// Multiple of the frame duration a frame may take before a segment is marked red. Playback
 /// renders ahead on several worker threads (2–6), so a frame can take somewhat longer than its
 /// display duration and still keep up.
@@ -371,6 +376,9 @@ fn hash_item(h: &mut Fnv128, project: &Project, it: &TrackItem, origin: Tick, ki
     }
     h.json(&c);
     hash_shutter(h, blurs || kind == TrackKind::Video && it.effects.iter().any(|e| shutter_samples_covered(e).is_some()));
+    if kind == TrackKind::Video && it.effects.iter().any(crate::is_keyer) {
+        h.json(&("keyer", KEYER_VERSION));
+    }
     hash_source(h, project, it.item, kind, depth);
 }
 

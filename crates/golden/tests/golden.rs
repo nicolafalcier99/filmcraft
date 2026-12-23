@@ -209,6 +209,42 @@ impl MediaSource for Encoded {
     }
 }
 
+/// A source's (sRGB) frames as 8-bit 4:2:0 BT.709 video, as a camera file decodes.
+struct Video420 {
+    inner: SharedSource,
+}
+
+impl MediaSource for Video420 {
+    fn info(&self) -> &filmcraft_media::MediaInfo {
+        self.inner.info()
+    }
+    fn video_frame(&self, req: filmcraft_media::FrameRequest) -> filmcraft_media::Result<Arc<filmcraft_frame::VideoFrame>> {
+        let f = self.inner.video_frame(req)?;
+        let rgba = f.to_rgba8();
+        let (w, h) = (f.width as usize, f.height as usize);
+        let cw = w / 2;
+        let (mut y, mut u, mut v) = (vec![0u8; w * h], vec![0u8; cw * (h / 2)], vec![0u8; cw * (h / 2)]);
+        for r in 0..h {
+            for c in 0..w {
+                let p = &rgba[(r * w + c) * 4..];
+                let ycc = filmcraft_color::rgb_to_ycbcr(p[0] as f32 / 255.0, p[1] as f32 / 255.0, p[2] as f32 / 255.0, filmcraft_color::Matrix::Bt709);
+                y[r * w + c] = (16.0 + 219.0 * ycc[0]).round() as u8;
+                if r % 2 == 0 && c % 2 == 0 {
+                    u[r / 2 * cw + c / 2] = (128.0 + 224.0 * ycc[1]).round() as u8;
+                    v[r / 2 * cw + c / 2] = (128.0 + 224.0 * ycc[2]).round() as u8;
+                }
+            }
+        }
+        let mut frame = (*f).clone();
+        frame.data = filmcraft_frame::PixelData::Yuv8 { planes: [Arc::new(y), Arc::new(u), Arc::new(v)], chroma: filmcraft_frame::Chroma::C420, alpha: None };
+        frame.color = ColorInfo { range: filmcraft_color::Range::Limited, matrix: filmcraft_color::Matrix::Bt709, transfer: Transfer::Bt709, ..frame.color };
+        Ok(Arc::new(frame))
+    }
+    fn audio(&self, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+        self.inner.audio(start, frames, sample_rate)
+    }
+}
+
 // ---- scenes ----
 
 /// Motion (scale, rotation, position) and 70 % opacity over a full-frame background.
@@ -1008,4 +1044,46 @@ fn gpu_effect_chains_match_cpu_render() {
         failures.push(format!("½ resolution: interior p99 {p99}, mean {mean}"));
     }
     assert!(failures.is_empty(), "GPU effect chains differ from the CPU render:\n{}", failures.join("\n"));
+}
+
+/// A key on the upper of two copies of a 4:2:0 clip gives the one clip, on the GPU too: the keyed
+/// copy is decoded on the CPU and the other one by the shader, and both must read the chroma alike.
+#[test]
+fn gpu_keyed_copy_of_video_matches_the_single_clip() {
+    let Some((dev, q)) = device("gpu keyed copy", false) else {
+        return;
+    };
+    let mut c = filmcraft_gpu::GpuCompositor::new(&dev, &q);
+    // at the media's size, and at half of it
+    for scale in [1.0f32, 0.5] {
+        let mut shot = |effect: Option<(&str, &[(&str, ParamValue)])>| {
+            let mut b = Builder::new(2);
+            let item = b.demo(DemoScene::Forest);
+            let inner = b.map.0.remove(&item).unwrap();
+            b.map.0.insert(item, Arc::new(Video420 { inner }) as SharedSource);
+            let s = &mut b.p.sequence_mut(b.seq).unwrap().settings;
+            (s.width, s.height) = (640, 360);
+            b.place(0, item, 0, 48);
+            if let Some((id, params)) = effect {
+                let top = b.place(1, item, 0, 48);
+                b.effect(top, id, params);
+            }
+            let s = b.at(12);
+            let opts = RenderOptions { scale, ..Default::default() };
+            let plan = filmcraft_render::plan::plan_frame(&s.project, s.seq, RATE.tick_of(s.frame), opts, c.caps(), &s.sources);
+            c.composite(&plan);
+            c.read_output().expect("GPU readback")
+        };
+        let one = shot(None);
+        for (effect, params) in [
+            ("color_key", vec![("color", ParamValue::Color([0.3, 0.5, 0.2, 1.0])), ("tolerance", fl(60.0))]),
+            ("luma_key", vec![("threshold", fl(60.0)), ("cutoff", fl(20.0))]),
+            ("ultra_key", vec![("key_color", ParamValue::Color([0.3, 0.5, 0.2, 1.0])), ("setting", ParamValue::Choice(3)), ("spill", fl(0.0))]),
+        ] {
+            let pair = shot(Some((effect, &params)));
+            assert_eq!((pair.0, pair.1), (one.0, one.1));
+            let worst = pair.2.iter().zip(&one.2).map(|(a, b)| a.abs_diff(*b)).max().unwrap_or(0);
+            assert!(worst <= 1, "{effect} at {scale}: {worst} steps from the one clip");
+        }
+    }
 }

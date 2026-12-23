@@ -220,41 +220,116 @@ pub fn ultra_key(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     let sluma = pf("spill_luma", fv(e, "spill_luma", cx)) / 100.0;
     let (cc_s, cc_h, cc_l) = (fv(e, "cc_saturation", cx) / 100.0, fv(e, "cc_hue", cx) / 360.0, fv(e, "cc_luminance", cx) / 100.0);
     let cc = (cc_s - 1.0).abs() > 1e-4 || cc_h.abs() > 1e-6 || (cc_l - 1.0).abs() > 1e-4;
-    img.px.par_chunks_mut(4).zip(alpha.par_iter()).for_each(|(p, &a)| {
-        let src_a = p[3];
-        let mut v = enc(Image::unpremul([p[0], p[1], p[2], p[3]]));
-        let (o1, o2) = (v[(dom + 1) % 3], v[(dom + 2) % 3]);
-        let limit = o1.max(o2) * (1.0 - range) + (o1 + o2) * 0.5 * range;
-        let excess = (v[dom] - limit).max(0.0);
-        if excess > 0.0 && spill > 0.0 {
-            let l0 = luma(v);
-            v[dom] -= excess * spill;
-            let l1 = luma(v);
-            let lm = luma(v);
-            v = v.map(|q| lm + (q - lm) * (1.0 - desat * (excess * 4.0).min(1.0)));
-            let comp = (l0 - l1) * sluma;
-            v = v.map(|q| q + comp);
-        }
-        if cc {
-            let mut h = rgb_to_hsl(v[0].clamp(0.0, 1.0), v[1].clamp(0.0, 1.0), v[2].clamp(0.0, 1.0));
-            h[0] = (h[0] + cc_h).rem_euclid(1.0);
-            h[1] = (h[1] * cc_s).clamp(0.0, 1.0);
-            h[2] = (h[2] * cc_l).clamp(0.0, 1.0);
-            v = hsl_to_rgb(h[0], h[1], h[2]);
-        }
-        let l = dec(v);
-        match output {
-            1 => {
+    let near = if spill > 0.0 { NearRemoved::new(img, &alpha, cx.px_scale) } else { None };
+    let w = img.w.max(1);
+    img.px.par_chunks_mut(w * 4).zip(alpha.par_chunks(w)).enumerate().for_each(|(y, (row, matte))| {
+        for (x, (p, &a)) in row.as_chunks_mut::<4>().0.iter_mut().zip(matte).enumerate() {
+            let src_a = p[3];
+            if output == 1 {
                 let g = filmcraft_color::srgb_to_linear(a);
                 p.copy_from_slice(&[g * src_a, g * src_a, g * src_a, src_a]);
+                continue;
             }
-            2 => p.copy_from_slice(&[l[0] * src_a, l[1] * src_a, l[2] * src_a, src_a]),
-            _ => {
-                let na = a * src_a;
-                p.copy_from_slice(&[l[0] * na, l[1] * na, l[2] * na, na]);
+            // the share of the picture's own coverage that stays
+            let kept = if output == 2 { 1.0 } else { a };
+            let na = kept * src_a;
+            if na <= 0.0 {
+                p.fill(0.0);
+                continue;
             }
+            // spill goes only where the key took part of a pixel away, next to what it removed:
+            // not at all where the pixel is opaque, fully from 2 % removed, as the fringe of a
+            // screen is green long before the matte takes much of it
+            let weight = match &near {
+                Some(near) if a < 1.0 => ((1.0 - a) * 50.0).min(1.0) * near.at(x, y),
+                _ => 0.0,
+            };
+            if weight <= 0.0 && !cc {
+                // the colour is not touched: scale the premultiplied value, above white and all
+                for c in &mut p[..3] {
+                    *c *= kept;
+                }
+                p[3] = na;
+                continue;
+            }
+            let mut v = enc(Image::unpremul([p[0], p[1], p[2], p[3]]));
+            let (o1, o2) = (v[(dom + 1) % 3], v[(dom + 2) % 3]);
+            let limit = o1.max(o2) * (1.0 - range) + (o1 + o2) * 0.5 * range;
+            let excess = (v[dom] - limit).max(0.0);
+            if excess > 0.0 && weight > 0.0 {
+                let l0 = luma(v);
+                v[dom] -= excess * spill * weight;
+                let lm = luma(v);
+                v = v.map(|q| lm + (q - lm) * (1.0 - desat * weight * (excess * 4.0).min(1.0)));
+                let comp = (l0 - lm) * sluma;
+                v = v.map(|q| q + comp);
+            }
+            let l = if cc {
+                let mut h = rgb_to_hsl(v[0].clamp(0.0, 1.0), v[1].clamp(0.0, 1.0), v[2].clamp(0.0, 1.0));
+                h[0] = (h[0] + cc_h).rem_euclid(1.0);
+                h[1] = (h[1] * cc_s).clamp(0.0, 1.0);
+                h[2] = (h[2] * cc_l).clamp(0.0, 1.0);
+                dec(hsl_to_rgb(h[0], h[1], h[2]))
+            } else {
+                v.map(|q| filmcraft_color::srgb_to_linear(q.max(0.0)))
+            };
+            p.copy_from_slice(&[l[0] * na, l[1] * na, l[2] * na, na]);
         }
     });
+}
+
+/// How close each pixel is to a part the key removed, on a coarse grid (the blur that spreads it
+/// is then cheap at any picture size).
+struct NearRemoved {
+    share: Vec<f32>,
+    w: usize,
+    h: usize,
+    cell: usize,
+}
+
+impl NearRemoved {
+    /// From the matte of `img`; `None` when the key removed nothing. A pixel counts as removed from
+    /// three quarters gone on; the source's own transparency does not count.
+    fn new(img: &Image, matte: &[f32], px_scale: f32) -> Option<Self> {
+        let cell = ((4.0 * px_scale).round() as usize).max(1);
+        let (w, h) = (img.w.div_ceil(cell), img.h.div_ceil(cell));
+        let mut share = vec![0.0f32; w * h];
+        share.par_chunks_mut(w.max(1)).enumerate().for_each(|(gy, row)| {
+            for (gx, out) in row.iter_mut().enumerate() {
+                let (mut sum, mut n) = (0.0f32, 0u32);
+                for y in gy * cell..((gy + 1) * cell).min(img.h) {
+                    for x in gx * cell..((gx + 1) * cell).min(img.w) {
+                        let i = y * img.w + x;
+                        if img.px[i * 4 + 3] > 1e-6 {
+                            sum += (1.0 - 4.0 * matte[i]).max(0.0);
+                        }
+                        n += 1;
+                    }
+                }
+                *out = sum / n.max(1) as f32;
+            }
+        });
+        if share.iter().all(|v| *v <= 0.0) {
+            return None;
+        }
+        // about 16 full-resolution pixels: a soft or motion-blurred edge is within reach
+        let share = blur_plane(&share, w, h, 16.0 * px_scale / cell as f32);
+        Some(Self { share, w, h, cell })
+    }
+
+    /// 0 far from anything removed, 1 beside it (an eighth of the neighbourhood removed is enough).
+    #[inline]
+    fn at(&self, x: usize, y: usize) -> f32 {
+        let fx = ((x as f32 + 0.5) / self.cell as f32 - 0.5).clamp(0.0, (self.w - 1) as f32);
+        let fy = ((y as f32 + 0.5) / self.cell as f32 - 0.5).clamp(0.0, (self.h - 1) as f32);
+        let (x0, y0) = (fx as usize, fy as usize);
+        let (x1, y1) = ((x0 + 1).min(self.w - 1), (y0 + 1).min(self.h - 1));
+        let (tx, ty) = (fx - x0 as f32, fy - y0 as f32);
+        let s = |x: usize, y: usize| self.share[y * self.w + x];
+        let top = s(x0, y0) + (s(x1, y0) - s(x0, y0)) * tx;
+        let bottom = s(x0, y1) + (s(x1, y1) - s(x0, y1)) * tx;
+        ((top + (bottom - top) * ty) * 8.0).min(1.0)
+    }
 }
 
 /// Track Matte Key: multiplies the layer by another video track's alpha or luma (sampled where

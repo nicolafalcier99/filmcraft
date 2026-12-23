@@ -343,7 +343,10 @@ file ──► codecs (MP4/MOV, MKV, audio)        demux + decode, GOP-aware see
   turns a frame into GPU layers, each with its opacity and blend mode. All 27 blend modes run on the
   GPU (`filmcraft-gpu`): Normal and Dissolve with fixed-function "over" blending, the others by
   copying the accumulator under the layer into a backdrop texture and compositing in the fragment
-  shader with the CPU reference's formulas. The common standard effects run on the GPU too
+  shader with the CPU reference's formulas. The keys (Color Key, Luma Key, Ultra Key) run on the
+  CPU: what they leave in place keeps its value (Ultra Key suppresses spill only in the soft edge
+  beside what it removed), and a keyed layer reads video chroma as the GPU does, so a key over a
+  copy of its own clip shows that clip. The common standard effects run on the GPU too
   (`render::gpufx`, `gpu::fx`): Brightness & Contrast, ProcAmp, Tint, Black & White, Color
   Balance, Leave Color, Change to Color, Color Pass, Color Replace, Channel Mix, ASC CDL, Gamma
   Correction, Levels, Extract, Invert, Posterize, Alpha Adjust, Gaussian Blur and Directional Blur

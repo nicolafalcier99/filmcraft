@@ -697,7 +697,10 @@ fn push_item(sc: Scene, item: &TrackItem, extra_opacity: f32, blend: Option<Blen
 fn push_cpu_layer(sc: Scene, item: &TrackItem, extra_opacity: f32, bl: Blend, out: &mut PlanStack) -> bool {
     let Scene { project, seq, t, opts, sources, .. } = sc;
     let tc = filmcraft_time::format_time(t, seq.settings.frame_rate, seq.settings.drop_frame, filmcraft_time::TimeDisplay::Timecode, 48_000);
-    if let Some((img, op2, _)) = crate::item_layer(project, seq, item, t, opts, sources, &tc) {
+    // A keyed copy of a clip lies over the same clip as the GPU decodes it: both read chroma alike.
+    let want = crate::LayerWant { tc: &tc, allow_region: false, smooth_chroma: opts.effects && item.effects.iter().any(crate::is_keyer) };
+    let (w, h) = output_size(seq, opts.scale);
+    if let Some((img, op2, _)) = crate::item_layer_ex(project, seq, item, t, opts, sources, want).map(|l| l.into_full(w, h)) {
         out.push(PlanLayer::new(cpu_frame(img), Affine::IDENTITY, op2 * extra_opacity, bl));
         true
     } else {
