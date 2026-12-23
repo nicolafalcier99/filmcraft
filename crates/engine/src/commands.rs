@@ -2482,14 +2482,18 @@ fn edit_at_source(s: &mut Session, insert: bool) -> Result<Value> {
     let at = source_edit_start(s, mark_in, mark_out, base, &placed);
     let (mut vat, mut aat) = (at + (vr.start - base), at + (ar.start - base));
     // A picture starts on a frame, also when the split Ins stand between frames of the sequence (sound marked in
-    // Audio Time Units). The sound keeps its offset from the picture, and neither starts before the sequence.
+    // Audio Time Units). The sound keeps its offset from the picture, and neither starts before the sequence, nor,
+    // with split Ins, before where the edit goes: an Insert would cut there, inside the frame before. A back-timed
+    // edit is placed from its end, so it moves no later than that: only the sequence start holds it.
     if placed[0].is_some() {
         let rate = s.sequence_rate();
         let offset = ar.start - vr.start;
         vat = rate.snap_nearest(vat);
-        if placed[1].is_some() && !as_clips && vat + offset < Tick::ZERO {
+        let back_timed = mark_in.is_none() && mark_out.is_some();
+        let floor = if back_timed || offset == Tick::ZERO { Tick::ZERO } else { at };
+        if placed[1].is_some() && !as_clips && vat + offset < floor {
             // the first frame that leaves room for the sound before the picture
-            vat = rate.tick_of(rate.frame_at(Tick::ZERO - offset - Tick(1)).saturating_add(1));
+            vat = rate.tick_of(rate.frame_at(floor - offset - Tick(1)).saturating_add(1));
         }
         aat = vat + offset;
     }
@@ -4184,17 +4188,23 @@ fn build() -> Vec<CommandSpec> {
             let item = s.state.source_item.ok_or_else(|| EngineError::Other("no source clip".into()))?;
             let view = crate::clip_ops::source_view(s, item);
             let rate = view.as_ref().map(|v| v.rate).unwrap_or_default();
+            // audio samples with Audio Time Units on, else frames
+            let grid = crate::clip_ops::source_sample_grid(s, item).unwrap_or(rate);
+            // a frame number lands in that frame: on its first sample that does not start before it
+            let frame_start = |f: i64| {
+                let at = rate.tick_of(f);
+                let down = grid.snap(at);
+                if down < at { grid.tick_of(grid.frame_at(at).saturating_add(1)) } else { down }
+            };
             let t = p
                 .get("time")
                 .and_then(Value::as_i64)
                 .map(Tick)
-                .or_else(|| p.get("frame").and_then(Value::as_i64).map(|f| rate.tick_of(f)))
+                .or_else(|| p.get("frame").and_then(Value::as_i64).map(frame_start))
                 .or_else(|| f64_p(p, "seconds").map(Tick::from_seconds_f64))
                 .unwrap_or_default();
             // the Source monitor's span: a subclip that restricts trims keeps the playhead inside it
             let (lo, hi) = view.map(|v| (v.start, v.end)).unwrap_or((Tick::ZERO, Tick::MAX));
-            // audio samples with Audio Time Units on, else frames
-            let grid = crate::clip_ops::source_sample_grid(s, item).unwrap_or(rate);
             s.state.source_playhead = grid.snap(t.clamp(lo, (hi - grid.frame_duration()).max(lo))).max(lo);
             Ok(json!({"time": s.state.source_playhead.0}))
         }),
