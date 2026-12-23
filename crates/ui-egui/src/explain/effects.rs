@@ -61,6 +61,9 @@ fn transition(key: &str) -> Option<Explain> {
 
 fn effect_rows(key: &str) -> Option<Explain> {
     let found = match key {
+        "transitionDuration.value" => Explain::new(tl!(
+            "How long this transition lasts after OK, as far as its clips allow. For sound it counts audio samples while Edit Audio Between Frames is on."
+        )),
         "effectControls.ruler" => Explain::new(tl!("Click or drag here to move the playhead inside this clip. Hold Shift to make it jump to keyframes.")),
         "effectControls.graphicTimeHint" => {
             Explain::new(tl!("Only information, clicking does nothing. It tells how this graphic's animation and the clip's effects follow time."))
@@ -401,6 +404,9 @@ fn sound(key: &str) -> Option<Explain> {
         }
         "essentialSound.preset.save" => Explain::new(tl!(
             "Asks for a name, then saves these sound settings as your own preset, without Clip Volume and Mute. The same name replaces the old one."
+        )),
+        "essentialSound.preset.ok" => Explain::new(tl!(
+            "Saves these sound settings under this name. Your own preset of this audio type with the same name is replaced for good; Undo cannot help."
         )),
         "essentialSound.preset.delete" => {
             Explain::new(tl!("Deletes your own preset shown in the list. This cannot be undone.")).needs(tl!("Ready-made presets cannot be deleted."))

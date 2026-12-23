@@ -189,6 +189,9 @@ fn dialogs(key: &str) -> Option<Explain> {
             Explain::new(tl!("Deletes the saved set of guides you picked, at once. This cannot be undone.")).needs(tl!("Pick a saved set first."))
         }
 
+        "sync.ok" => {
+            Explain::new(tl!("Moves the selected clips so that they line up as chosen above. A clip that moves replaces what it lands on. Undo takes it back."))
+        }
         "sync.method.in" => Explain::new(tl!("Lines up the starts of the selected clips on the Timeline. A clip that moves replaces what it lands on.")),
         "sync.method.out" => Explain::new(tl!("Lines up the ends of the selected clips on the Timeline. A clip that moves replaces what it lands on.")),
         "sync.method.timecode" => {

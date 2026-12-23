@@ -135,12 +135,17 @@ struct Seen {
     enabled: bool,
 }
 
+/// Whether `key` is that of a color wheel or a curve of Color Grading: a drag acts on it, and its role is that of a group.
+fn is_grade_control(key: &str) -> bool {
+    key.starts_with("lumetri.wheel.") || key.starts_with("lumetri.curve.")
+}
+
 /// The button-like nodes of the window, by key; a button with no key is kept under its name.
 fn collect(d: &mut Driver, screen: &str, seen: &mut BTreeMap<String, Seen>) {
     d.frames(3);
     let Some(tree) = craft::ui::runtime::windows::WindowHost::of(&d.harness.ctx).access_tree_view(egui::ViewportId::ROOT) else { return };
     for node in tree.keys() {
-        if !tree.role_of(node).is_some_and(|role| BUTTONS.contains(&role)) {
+        if !tree.role_of(node).is_some_and(|role| BUTTONS.contains(&role)) && !tree.key_of(node).is_some_and(is_grade_control) {
             continue;
         }
         let name = tree.name_of(node).unwrap_or_default().to_owned();
@@ -159,22 +164,28 @@ fn collect(d: &mut Driver, screen: &str, seen: &mut BTreeMap<String, Seen>) {
     }
 }
 
-/// Buttons of the update window and of the offer of unsaved work after a crash, the sliders of the color editor and the
-/// Lightness sliders beside the color wheels, by name: craft-libs draws them with no key and no command, so the app has
-/// nothing to look an explanation up with and they show none.
+/// Buttons of the update window and of the offer of unsaved work after a crash, the links of About FilmCraft, the sliders
+/// of the color editor and the Lightness sliders beside the color wheels, by name: craft-libs draws them with no key and
+/// no command, so the app has nothing to look an explanation up with and they show none. The names of the people in the
+/// credits of About FilmCraft are such links too; they change with every build, so [`about`] shows the credits without them.
 const NO_KEY_YET: &[&str] = &[
     "(no key) Brightness",
     "(no key) Check Again",
     "(no key) Color model: HSB",
     "(no key) Discard",
+    "(no key) FilmCraft on getartcraft.com",
     "(no key) Hue",
+    "(no key) Join the ArtCraft Discord",
     "(no key) Lightness",
     "(no key) Not Now",
     "(no key) Recover",
+    "(no key) Report an issue",
     "(no key) Restart to Update",
     "(no key) Saturation",
     "(no key) Saturation and brightness X",
     "(no key) Saturation and brightness Y",
+    "(no key) Source code on GitHub",
+    "(no key) getartcraft.com",
 ];
 
 fn exempt(key: &str, name: &str) -> bool {
@@ -298,18 +309,21 @@ const NOT_OPENED: &[&str] = &[
 /// Buttons that remove, replace or overwrite. They need an explanation even when they read OK, which [`PLAIN_NAMES`]
 /// lets pass.
 const DESTRUCTIVE: &[&str] = &[
+    "automate.ok",
     "backupCleanup.ok",
     "clipMismatch.ok",
     "deleteTracks.ok",
     "editMetadata.ok",
     "exportTemplate.ok",
     "effects.deletePreset.ok",
+    "essentialSound.preset.ok",
     "exportFrame.replace.ok",
     "graphics.deleteLayer",
     "guides.manage.apply",
     "guides.manage.delete",
     "guides.save.ok",
     "history.deleteRedoable.ok",
+    "levelSpeech.ok",
     "linkMedia.scriptMarks.ok",
     "makeOffline.ok",
     "markerProperties.delete",
@@ -317,6 +331,7 @@ const DESTRUCTIVE: &[&str] = &[
     "removeAttributes.ok",
     "replaceFonts.ok",
     "replaceFromFolder.ok",
+    "saveArrangement.ok",
     "savePreset.ok",
     "saveTemplate.ok",
     "script.rebind.confirm",
@@ -325,6 +340,7 @@ const DESTRUCTIVE: &[&str] = &[
     "shortcuts.prompt.delete",
     "shortcuts.prompt.dontSave",
     "shortcuts.prompt.resetAll",
+    "sync.ok",
     "text.captions.style.preset.ok",
     "voiceover.discard",
     "workspaces.save.ok",
@@ -370,7 +386,13 @@ const NEEDS: &[&str] = &[
 /// A button of each area. Without them the test would pass on screens it never reached.
 const REACHED: &[&str] = &[
     "(no key) Check Again",
+    "(no key) Report an issue",
     "(no key) Restart to Update",
+    "about.credits.reverse",
+    "about.credits.sort",
+    "audioChannels.clips.0.channel.0",
+    "audioChannels.count",
+    "automate.ok",
     "clipMismatch.alternate",
     "clipMismatch.ok",
     "editCameras.enabled.0",
@@ -378,6 +400,7 @@ const REACHED: &[&str] = &[
     "effectControls.transition.param.angle",
     "effectControls.transition.param.motion_blur",
     "effectControls.volume.level",
+    "essentialSound.preset.ok",
     "essentialSound.repair.noise.amount",
     "essentialSound.volume.levelDb",
     "export.button",
@@ -393,11 +416,24 @@ const REACHED: &[&str] = &[
     "guides.save.ok",
     "history.deleteRedoable.ok",
     "home.link.discord",
+    "levelSpeech.ok",
     "linkMedia.link",
     "linkMedia.scriptMarks.ok",
+    "lumetri.curve.curve_blue",
+    "lumetri.curve.curve_green",
+    "lumetri.curve.curve_luma",
+    "lumetri.curve.curve_red",
+    "lumetri.curve.hue_vs_hue",
+    "lumetri.curve.hue_vs_luma",
+    "lumetri.curve.hue_vs_sat",
+    "lumetri.curve.luma_vs_sat",
+    "lumetri.curve.sat_vs_sat",
     "lumetri.param.exposure",
     "lumetri.param.hsl_show_mask",
     "lumetri.param.look",
+    "lumetri.wheel.wheel_highlights",
+    "lumetri.wheel.wheel_midtones",
+    "lumetri.wheel.wheel_shadows",
     "(no key) Lightness",
     "pasteAttributes.ok",
     "markerColor.add",
@@ -406,7 +442,14 @@ const REACHED: &[&str] = &[
     "markerProperties.openLink",
     "plugins.filmcraft.fade-in-out.apply",
     "program.transport.markers.markIn",
+    "projectDialog.cardSize",
+    "projectDialog.grid",
+    "projectDialog.showDurations",
+    "projectDialog.showNames",
+    "properties.caption.in",
+    "properties.caption.out",
     "restoreCopy.ok",
+    "saveArrangement.ok",
     "savePreset.ok",
     "script.new",
     "script.rebind.confirm",
@@ -414,6 +457,7 @@ const REACHED: &[&str] = &[
     "sequenceSettings.tracks.video",
     "sequenceSettings.workingSpace",
     "settings.general.toolTipWait",
+    "settings.labelPresets.ok",
     "shortcuts.assignKey",
     "shortcuts.detail.context",
     "shortcuts.detail.holder.0",
@@ -428,8 +472,12 @@ const REACHED: &[&str] = &[
     "shortcuts.prompt.resetAll",
     "shortcuts.prompt.save",
     "shortcuts.setForm.basedOn",
+    "sourceSettings.exposure",
+    "sourceSettings.temperature",
+    "sourceSettings.tint",
     "speechModel.download",
     "speechModel.license.weights",
+    "sync.ok",
     "text.captions.style.preset.ok",
     "text.captions.style.size",
     "text.transcript.generate",
@@ -449,6 +497,7 @@ const GREYED_OUT: &[&str] = &[
     "effectControls.transition.param.motion_blur",
     "export.video.aspect",
     "export.video.fieldOrder",
+    "levelSpeech.ok",
     "linkMedia.link",
     "markerProperties.apply",
     "markerProperties.next",
@@ -456,6 +505,7 @@ const GREYED_OUT: &[&str] = &[
     "markerProperties.previous",
     "palette.save",
     "plugins.filmcraft.fade-in-out.apply",
+    "saveArrangement.ok",
     "savePreset.ok",
     "shortcuts.detail.assign",
     "shortcuts.detail.clear",
@@ -495,6 +545,12 @@ fn keyboard_shortcuts(seen: &mut Buttons) {
     d.click("shortcuts.detail.clear");
     collect(&mut d, "Keyboard Shortcuts, a command without a key", seen);
     d.click("shortcuts.resetAll");
+    let mut asking = Buttons::new();
+    collect(&mut d, "the question of Reset All", &mut asking);
+    // the question greys out the rest of the window, whatever each button waits for by itself
+    let waiting = asking.iter().filter(|(key, button)| !button.enabled && key.starts_with("shortcuts."));
+    let silent: Vec<_> = waiting.filter_map(|(key, _)| explain::text(Some(key), None, false)).filter(|text| !text.contains("the question")).collect();
+    assert!(silent.is_empty(), "greyed out by an open question, and they do not say so: {silent:#?}");
     collect(&mut d, "the question of Reset All", seen);
     d.click("shortcuts.prompt.cancel");
     d.click("shortcuts.import");
@@ -517,6 +573,11 @@ fn color_grading(seen: &mut Buttons) {
     for name in ["Basic Correction", "Creative", "Curves", "Color Wheels & Match", "HSL Secondary", "Vignette"] {
         open_grade_section(&mut d, name);
         collect(&mut d, &format!("Color Grading, {name}"), seen);
+    }
+    open_grade_section(&mut d, "Curves");
+    for channel in 0..4 {
+        d.click(&format!("lumetri.curveChannel.{channel}"));
+        collect(&mut d, &format!("Color Grading, the curve of channel {channel}"), seen);
     }
 }
 
@@ -557,20 +618,6 @@ fn a_title(seen: &mut Buttons) {
     collect(&mut d, "Text Properties", seen);
 }
 
-/// Set Transition Duration, which a double-click on a transition opens.
-fn a_transition(seen: &mut Buttons) {
-    // steps short enough for the two clicks to count as a double-click
-    let mut d = filled_at(builder().with_size(egui::vec2(2200.0, 1400.0)).with_step_dt(1.0 / 60.0));
-    let session = &d.app().session;
-    let sequence = session.project.sequence(session.state.active_sequence.expect("an open sequence")).expect("the sequence");
-    let mut transitions = sequence.video_tracks.iter().flat_map(|track| &track.transitions);
-    let id = transitions.find(|t| t.from.is_some() && t.to.is_some()).expect("a transition in the demo").id.0;
-    let [x, y, w, h] = d.expect_rect(&format!("timeline.transition.{id}"));
-    d.ok("ui.click", json!({"x": x + w / 2.0, "y": y + h / 2.0, "count": 2}));
-    d.wait_for("transitionDuration.value");
-    collect(&mut d, "Set Transition Duration", seen);
-}
-
 /// A sound clip of each audio type, and its effects in Effect Controls and in their own window.
 fn a_sound_clip(seen: &mut Buttons) {
     let mut d = filled();
@@ -583,6 +630,8 @@ fn a_sound_clip(seen: &mut Buttons) {
         d.exec("essentialSound.setType", json!({"clips": [clip], "type": kind}));
         collect(&mut d, &format!("a {kind} clip"), seen);
     }
+    d.click("essentialSound.preset.save");
+    collect(&mut d, "the name of a new sound preset", seen);
     d.exec("essentialSound.clearType", json!({"clips": [clip]}));
     for effect in ["parametric_eq", "graphic_eq", "multiband_compressor", "dynamics_rack"] {
         d.exec("effects.apply", json!({"clips": [clip], "effect": effect}));
@@ -605,6 +654,10 @@ fn captions(seen: &mut Buttons) {
     d.exec("captions.add", json!({"text": "Hello", "seconds": 1.0}));
     d.click("text.tab.Captions");
     collect(&mut d, "the captions", seen);
+    let caption = d.app().session.active_sequence().and_then(|q| q.caption_tracks[0].captions.first()).expect("a caption").id.0;
+    d.click(&format!("timeline.caption.{caption}"));
+    d.ok("ui.panel.show", json!({"panel": "Properties"}));
+    collect(&mut d, "the properties of a caption", seen);
 }
 
 /// The voice-over settings, also while a voice is being recorded.
@@ -825,6 +878,71 @@ fn special_clips(seen: &mut Buttons) {
     let mut d = Driver::open(super::transcript_export_ui::session(), builder());
     d.menu("transcript.export");
     collect(&mut d, "Transcript Export Settings", seen);
+
+    let folder = tempfile::tempdir().unwrap();
+    let raw = folder.path().join("raw.dng");
+    std::fs::write(&raw, super::menus_ui::dng()).unwrap();
+    let mut d = filled();
+    let item = d.exec("file.import", json!({"paths": [raw.to_string_lossy()]}))["items"][0].clone();
+    d.exec("project.select", json!({"items": [item]}));
+    d.menu("clip.sourceSettings");
+    d.click("sourceSettings.whiteBalance.custom");
+    collect(&mut d, "Source Settings of camera raw footage", seen);
+}
+
+/// Forms that open from a panel's own menu or for a file of the Project panel, and those that change clips on the Timeline.
+fn forms(seen: &mut Buttons) {
+    let mut d = filled();
+    d.ok("ui.menu.invoke", json!({"id": "projectPanel.freeformOptions"}));
+    collect(&mut d, "Freeform View Options", seen);
+    d.ok("ui.key", json!({"key": "Escape"}));
+    d.ok("ui.menu.invoke", json!({"id": "projectPanel.saveArrangement"}));
+    collect(&mut d, "Save Arrangement without a name", seen);
+    d.ok("ui.key", json!({"key": "Escape"}));
+    let movie = movie(&mut d);
+    d.exec("project.select", json!({"items": [movie]}));
+    d.menu("clip.audioChannels");
+    collect(&mut d, "Audio Channels of a file", seen);
+
+    // small steps, so the two clicks are close enough together for a double-click
+    let mut d = filled_at(builder().with_step_dt(1.0 / 60.0).with_size(egui::vec2(2200.0, 1400.0)));
+    let sequence = d.app().session.active_sequence().expect("an open sequence");
+    let transition = sequence.video_tracks.iter().flat_map(|track| &track.transitions).next().expect("a transition in the demo").id.0;
+    d.ok("ui.click", json!({"id": format!("timeline.transition.{transition}"), "count": 2}));
+    collect(&mut d, "Set Transition Duration", seen);
+
+    // two clips of two sources
+    let mut d = filled();
+    let sequence = d.exec("sequence.inspect", json!({}));
+    let clips: Vec<Value> = sequence["video"][0]["items"].as_array().unwrap().iter().take(2).map(|item| item["clip"].clone()).collect();
+    d.exec("timeline.select", json!({"clips": clips}));
+    d.menu("clip.synchronize");
+    collect(&mut d, "Synchronize Clips", seen);
+
+    // small steps, so the form is seen before the new strength is measured
+    let mut d = filled_at(builder().with_step_dt(1.0 / 60.0).with_size(egui::vec2(2200.0, 1400.0)));
+    let sequence = d.exec("sequence.inspect", json!({}));
+    d.exec("timeline.select", json!({"clips": [sequence["audio"][0]["items"][0]["clip"]]}));
+    d.menu("clip.levelSpeech");
+    collect(&mut d, "Level Speech", seen);
+    // a new strength is measured once it rests: until then OK waits
+    d.ok("ui.dialog.set", json!({"dialog": "top", "field": "strength", "value": 50}));
+    collect(&mut d, "Level Speech while it measures", seen);
+
+    let mut d = filled();
+    d.menu("app.settings.labels");
+    d.click("settings.labelPresets.save");
+    collect(&mut d, "the name of a new label preset", seen);
+}
+
+/// About FilmCraft: its first tab, and the credits without the people in them (see [`NO_KEY_YET`]).
+fn about(seen: &mut Buttons) {
+    let mut d = filled();
+    d.ok("ui.set", json!({"aboutCredits": "empty"}));
+    d.menu("app.about");
+    collect(&mut d, "About FilmCraft", seen);
+    d.click("about.tab.contributors");
+    collect(&mut d, "About FilmCraft, Contributors", seen);
 }
 
 /// Windows about the file behind a clip: Link Media with its question about Script marks, and those that replace a
@@ -1002,13 +1120,25 @@ fn screens(seen: &mut Buttons) -> BTreeSet<String> {
 fn every_button_has_an_explanation() {
     let mut seen = Buttons::new();
     let not_opened = screens(&mut seen);
-    for scene in [a_title, a_transition, a_sound_clip, captions, a_voice_over, cameras, questions, updates, a_marker] {
+    for scene in [a_title, a_sound_clip, captions, a_voice_over, cameras, questions, updates, a_marker] {
         scene(&mut seen);
     }
     // the windows that open from a panel, a right-click or a state of the app, not from the menu
-    for scene in
-        [keyboard_shortcuts, color_grading, sequence_tabs, colors, saved_versions, presets_and_templates, special_clips, files, a_crash, notices, switched_off]
-    {
+    for scene in [
+        keyboard_shortcuts,
+        color_grading,
+        sequence_tabs,
+        colors,
+        saved_versions,
+        presets_and_templates,
+        special_clips,
+        forms,
+        about,
+        files,
+        a_crash,
+        notices,
+        switched_off,
+    ] {
         scene(&mut seen);
     }
 
