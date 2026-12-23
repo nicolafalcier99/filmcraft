@@ -6140,11 +6140,21 @@ fn nest(s: &mut Session, p: &Value) -> Result<Value> {
     // does not block the track. The nest's sound then keeps the extent of the selected sound.
     let reaches =
         |ai: usize, range: &TimeRange| q.audio_tracks.get(ai).is_none_or(|t| t.items.iter().any(|i| !sel.contains(&i.id) && i.range().overlaps(range)));
-    let extent = TimeRange::from_bounds(items.iter().map(|i| i.2.start).min().unwrap_or(start), items.iter().map(|i| i.2.end()).max().unwrap_or(start));
+    // The picture's first or last frame can do the same: an end of the sound less than a frame inside the
+    // selection's is the end that counts.
+    let sound = || items.iter().filter(|i| i.0 == TrackKind::Audio);
+    let mut from = items.iter().map(|i| i.2.start).min().unwrap_or(start);
+    let mut to = items.iter().map(|i| i.2.end()).max().unwrap_or(start);
+    if let Some(first) = sound().map(|i| i.2.start).min().filter(|first| *first - from < rate.frame_duration()) {
+        from = first;
+    }
+    if let Some(last) = sound().map(|i| i.2.end()).max().filter(|last| to - *last < rate.frame_duration()) {
+        to = last;
+    }
+    let extent = TimeRange::from_bounds(from, to);
     let video_only = !video_tracks.is_empty() && (audio_tracks.len() > 1 || audio_tracks.first().is_some_and(|ai| reaches(*ai, &extent)));
     let (lowest_v, lowest_a) = (video_tracks.first().copied(), audio_tracks.first().copied().filter(|_| !video_only));
     let sound_span = if lowest_a.is_some_and(|ai| reaches(ai, &span)) {
-        let sound = || items.iter().filter(|i| i.0 == TrackKind::Audio);
         let first = sound().map(|i| i.2.start).min().unwrap_or(start);
         TimeRange::from_bounds(first, sound().map(|i| i.2.end()).max().unwrap_or(first))
     } else {
