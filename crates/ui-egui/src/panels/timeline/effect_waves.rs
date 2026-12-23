@@ -3,13 +3,14 @@
 //!
 //! A clip gets one when the painter shows it, and a new one when its sound changes; the old one stays on show until the
 //! new one is ready, and the source's own waveform while there is none. A clip cut or copied from another starts with that
-//! one's wave, which stays its old one however soon the other gets a new wave. A change is waited out for [`SETTLE`] first, so a
+//! one's wave, which stays its old one however soon the other gets a new wave (a cut part of a remixed clip does not:
+//! only a whole copy of one does). A change is waited out for [`SETTLE`] first, so a
 //! value dragged through a hundred steps makes one new wave, not a hundred. Volume is no part of the sound here: the mixer applies
 //! it after the effects, and the painter multiplies it in. Channel Volume and the Panner are part of it.
 //!
 //! Once a clip has its wave, the sound up to [`ROOM`] seconds past each of its edges is read too, behind the waves still
 //! waited for: it is what a trim that makes the clip longer shows before the new wave is made. A change of timing alone
-//! (a trim, a new speed) is not waited out.
+//! (a trim, a new speed) is not waited out. A remixed clip has nothing past its edges to read.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -23,7 +24,7 @@ use filmcraft_render::SourceProvider;
 use filmcraft_render::clip_sound::{ClipSound, same_sound, sound_key};
 use filmcraft_time::Tick;
 
-use super::waveforms::{Lane, Peaks, Repaint, grid_peaks};
+use super::waveforms::{Lane, Peaks, Repaint, grid_peaks, stream_of};
 use super::{FilmcraftApp, ItemId};
 
 /// Seconds a clip's sound stays as it is before its wave is made again.
@@ -110,15 +111,16 @@ impl Wave {
     }
 
     /// Whether the wave has the sound of `it`, a clip without a wave of its own yet: it was cut or copied from the
-    /// wave's clip.
-    fn has_sound_of(&self, it: &TrackItem) -> bool {
+    /// wave's clip. A remix is lent only to a clip that plays all of it as that one does: where a part of one lies cannot
+    /// be told from the media it plays.
+    fn has_sound_of(&self, project: &Project, it: &TrackItem) -> bool {
         let made = &self.clip;
         let (from, to) = (it.source_in, it.source_out());
         (made.item, made.audio_stream, made.reverse) == (it.item, it.audio_stream, it.reverse)
             && made.source_channels == it.source_channels
-            && made.multicam == it.multicam
-            // where a piece of a remix lies cannot be told from the media it plays
-            && !filmcraft_render::remix::is_remixed(it)
+            // of a multi-camera source: the same cameras heard, whatever angle the two show
+            && stream_of(project, made) == stream_of(project, it)
+            && (!filmcraft_render::remix::is_remixed(it) || (made.source_in, made.duration, made.speed) == (it.source_in, it.duration, it.speed))
             && made.source_in <= from
             && to <= made.source_out() + Tick(1)
             && made.effects == it.effects
@@ -340,7 +342,7 @@ impl EffectWaves {
             app.tl.peaks.retry.want();
         }
         let own = self.shown.get(&it.id).filter(|wave| wave.clip.item == it.item && wave.is_of(media));
-        let have = own.or_else(|| self.shown.values().find(|wave| wave.has_sound_of(it) && wave.is_of(media)));
+        let have = own.or_else(|| self.shown.values().find(|wave| wave.has_sound_of(project, it) && wave.is_of(media)));
         if own.is_none() {
             watch.lent = have.cloned();
         }
@@ -503,6 +505,94 @@ mod tests {
         assert_eq!(app.tl.peaks.effects.sent(), 2);
         let wave = app.tl.peaks.effect_peaks(clip).expect("a wave after the recovery");
         assert!(wave.iter().any(|(_, high)| *high > 0.0));
+    }
+
+    /// A remix of `clip`'s 4 s, its halves changed about.
+    fn remix(it: &mut TrackItem) {
+        use filmcraft_render::remix::{Remix, TickPiece};
+        let half = Tick(it.duration.0 / 2);
+        let pieces = vec![TickPiece { src: it.source_in + half, len: half }, TickPiece { src: it.source_in, len: half }];
+        Remix { target: it.duration, segments: 50.0, variations: 50.0, original: it.duration, xfade: Tick::ZERO, pieces }.store(it);
+    }
+
+    /// A copy of a remixed clip is lent its wave; a part of one is not, and a trimmed one's wave stays at the time in the
+    /// clip, where the plan puts it, not at the media time.
+    #[test]
+    fn a_remixed_wave_is_lent_to_a_whole_copy_and_placed_by_the_time_in_the_clip() {
+        let project = Project::new("p");
+        let mut made = clip();
+        remix(&mut made);
+        let wave = wave(made.clone(), 750);
+        let mut copy = made.clone();
+        (copy.id, copy.start) = (ClipId(9_000), seconds(60.0));
+        assert!(wave.has_sound_of(&project, &copy), "a copy");
+        let mut part = copy.clone();
+        (part.source_in, part.duration) = (seconds(11.0), seconds(3.0));
+        assert!(!wave.has_sound_of(&project, &part), "a part");
+        let mut faster = copy.clone();
+        faster.speed = 2.0;
+        assert!(!wave.has_sound_of(&project, &faster), "another speed");
+        let mut trimmed = made.clone();
+        (trimmed.start, trimmed.source_in, trimmed.duration) = (seconds(21.0), seconds(11.0), seconds(3.0));
+        assert!((wave.position(&trimmed, seconds(22.0)) - 1.0).abs() < 1e-6, "by the time in the clip");
+    }
+
+    /// Clips of a multi-camera source are lent a wave only where the same cameras are heard: of a source that switches
+    /// audio those of the same angle, of one that does not any of them.
+    #[test]
+    fn a_wave_is_lent_between_the_angles_that_sound_the_same() {
+        use filmcraft_project::multicam::{Camera, MulticamAudio, MulticamSel, MulticamSource};
+        let mut project = Project::new("p");
+        let source = project.new_sequence("cameras", Default::default(), 0, 2, None);
+        for audio in [MulticamAudio::SwitchAudio, MulticamAudio::Camera1, MulticamAudio::AllCameras] {
+            let sequence = project.sequence_mut(source).unwrap();
+            let cameras = sequence.audio_tracks.iter().zip(900..).map(|(track, video)| Camera {
+                name: "camera".into(),
+                video_track: Some(filmcraft_project::TrackId(video)),
+                audio_tracks: vec![track.id],
+                enabled: true,
+                source: None,
+            });
+            sequence.multicam = Some(MulticamSource { cameras: cameras.collect(), audio, sync: String::new() });
+            let mut made = clip();
+            (made.item, made.multicam) = (source, Some(MulticamSel { enabled: true, angle: 0 }));
+            let mut other = made.clone();
+            (other.id, other.multicam) = (ClipId(9_000), Some(MulticamSel { enabled: true, angle: 1 }));
+            let lent = wave(made, 750).has_sound_of(&project, &other);
+            assert_eq!(lent, audio != MulticamAudio::SwitchAudio, "{audio:?}");
+        }
+    }
+
+    /// A remix plays nothing past its plan: no sound past a remixed clip's edges is read.
+    #[test]
+    fn a_remixed_clip_reads_no_sound_past_its_edges() {
+        let ctx = egui::Context::default();
+        craft::host::Host::builder(craft::host::AppInfo { id: "filmcraft", name: "FilmCraft", version: "0" })
+            .jobs(std::sync::Arc::new(craft::host::InlineJobs))
+            .install(&ctx);
+        let mut session = filmcraft_engine::Session::default();
+        session.execute("file.openDemoProject", serde_json::json!({})).unwrap();
+        let mut app = FilmcraftApp::new(session, &ctx);
+        let sequence = app.session.state.active_sequence.unwrap();
+        let q = app.session.active_sequence().unwrap();
+        let mut it = q.audio_tracks.iter().flat_map(|t| &t.items).next().cloned().expect("an audio clip");
+        let remix = filmcraft_render::remix::Remix {
+            target: it.duration,
+            segments: 50.0,
+            variations: 50.0,
+            original: it.duration,
+            xfade: Tick::ZERO,
+            pieces: vec![filmcraft_render::remix::TickPiece { src: it.source_in, len: it.duration }],
+        };
+        remix.store(&mut it);
+        app.session.source(it.item).expect("the media");
+        for _ in 0..3 {
+            app.tl.peaks.effects.pump(&ctx);
+            app.tl.peaks.effects.request(&app, &ctx, (sequence, (48_000, 2)), &it);
+        }
+        let waves = &app.tl.peaks.effects;
+        assert!(waves.shown.get(&it.id).is_some_and(|wave| !wave.has_room()), "a wave, and nothing past it");
+        assert!(waves.watched.lock().unwrap().get(&it.id).is_some_and(|watch| watch.room_sent.is_none()));
     }
 
     /// Over the budget the waves out of sight go; those on show stay, however much they take.

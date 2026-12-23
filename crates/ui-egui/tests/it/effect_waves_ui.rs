@@ -119,6 +119,73 @@ impl Driver {
         columns[(n * from) as usize..(n * to) as usize].iter().fold(0.0, |m, c| m.max(c.1))
     }
 
+    /// [`height`](Self::height) of a wave that must be there: a clip with nothing painted would pass for a flat one.
+    fn shown_height(&mut self, clip: u64) -> f32 {
+        assert!(!self.painted(clip).is_empty(), "no wave is painted on {clip}");
+        self.height(clip, 0.2, 0.8)
+    }
+
+    /// Changes the project in one step of the history.
+    fn change(&mut self, change: impl FnOnce(&mut filmcraft_project::Project)) {
+        let edit = |p: &mut filmcraft_project::Project, _: &mut _| {
+            change(p);
+            Ok(())
+        };
+        self.app().session.edit("Change", edit).unwrap();
+    }
+
+    /// The audio clips of the open sequence, from left to right.
+    fn clips(&mut self) -> Vec<u64> {
+        let mut clips: Vec<TrackItem> = self.app().session.active_sequence().unwrap().audio_tracks.iter().flat_map(|t| &t.items).cloned().collect();
+        clips.sort_by_key(|it| it.start);
+        clips.iter().map(|it| it.id.0).collect()
+    }
+
+    /// Gives `clips` of the open sequence the camera `angle`.
+    fn switch(&mut self, clips: &[u64], angle: u32) {
+        let sequence = self.app().session.state.active_sequence.unwrap();
+        self.change(|p| {
+            for it in p.sequence_mut(sequence).unwrap().audio_tracks.iter_mut().flat_map(|t| &mut t.items) {
+                if clips.contains(&it.id.0) {
+                    it.multicam = Some(filmcraft_project::multicam::MulticamSel { enabled: true, angle });
+                }
+            }
+        });
+    }
+
+    /// A multi-camera source of a loud camera 1 and a quiet camera 2, and the two clips of it, of 2 s each, the sound
+    /// being heard as `audio` says. Gives the source and the clips, which both play camera 1.
+    fn two_cameras(dir: &tempfile::TempDir, audio: filmcraft_project::multicam::MulticamAudio) -> (Self, filmcraft_project::ItemId, Vec<u64>) {
+        use filmcraft_project::TrackId;
+        use filmcraft_project::multicam::{Camera, MulticamSource};
+        let (mut d, item) = Self::with_sound(dir, 4.0, |i| tone(i, 440.0));
+        let loud = d.place(&item, "A1", 0.0);
+        let quiet = d.place(&item, "A2", 0.0);
+        d.exec("timeline.select", json!({"clips": [loud, quiet]}));
+        d.exec("clip.nest", json!({"name": "Cameras"}));
+        let nest = d.app().session.active_sequence().unwrap().audio_tracks.iter().flat_map(|t| &t.items).next().expect("the nest").clone();
+        d.exec("timeline.razor", json!({"clip": nest.id.0, "time": ticks(2.0)}));
+        d.change(|p| {
+            let source = p.sequence_mut(nest.item).unwrap();
+            // a camera is an angle for its video track; the nest of two sounds has none, so these are only names
+            let tracks: Vec<_> = source.audio_tracks.iter().map(|t| t.id).zip(900..).map(|(audio, video)| (TrackId(video), audio)).collect();
+            for it in source.audio_tracks.get_mut(1).into_iter().flat_map(|t| &mut t.items) {
+                it.gain_db = -18.0;
+            }
+            let camera = |(video, audio)| Camera { name: "camera".into(), video_track: Some(video), audio_tracks: vec![audio], enabled: true, source: None };
+            source.multicam = Some(MulticamSource { cameras: tracks.into_iter().map(camera).collect(), audio, sync: String::new() });
+        });
+        let parts = d.clips();
+        assert_eq!(parts.len(), 2, "the premise");
+        d.switch(&parts, 0);
+        (d, nest.item, parts)
+    }
+
+    /// How many peak lists are on show for the ways `item` is heard as a multi-camera source.
+    fn lists(&mut self, item: filmcraft_project::ItemId) -> usize {
+        (1..8).filter(|k| self.app().tl.peaks.get((item, *k)).is_some()).count()
+    }
+
     /// How far the middles of the painted columns lie apart: the height of a line through samples.
     fn swing(&mut self, clip: u64) -> f32 {
         let (low, high) = self.painted(clip).iter().fold((f32::MAX, f32::MIN), |(l, h), c| (l.min(c.2), h.max(c.2)));
@@ -718,6 +785,76 @@ fn a_remixed_clip_shows_the_remixed_sound() {
     save_shot(&mut d, 30, "remix-source.png");
 }
 
+/// The two halves of the first 4 s of the clips' media change places (Clip ▸ Remix).
+fn swap_halves(d: &mut Driver) {
+    use filmcraft_render::remix::{Remix, TickPiece};
+    use filmcraft_time::Tick;
+    let sequence = d.app().session.state.active_sequence.unwrap();
+    d.change(|p| {
+        let half = Tick(ticks(2.0));
+        let remix = Remix {
+            target: Tick(ticks(4.0)),
+            segments: 50.0,
+            variations: 50.0,
+            original: Tick(ticks(4.0)),
+            xfade: Tick(0),
+            pieces: vec![TickPiece { src: half, len: half }, TickPiece { src: Tick(0), len: half }],
+        };
+        for it in p.sequence_mut(sequence).unwrap().audio_tracks.iter_mut().flat_map(|t| &mut t.items) {
+            remix.clone().store(it);
+        }
+    });
+}
+
+/// A remixed clip of 4 s: 2 s of silence, then 2 s of a tone, from media that goes on loud past them.
+fn remixed(dir: &tempfile::TempDir) -> (Driver, u64) {
+    let (mut d, item) = Driver::with_sound(dir, 8.0, |i| if (2 * SR..4 * SR).contains(&i) { 0.0 } else { tone(i, 440.0) });
+    let clip = d.place(&item, "A1", 0.0);
+    d.view(0.0, 7.0);
+    d.wait_until("the source's waveform", |d| d.height(clip, 0.05, 0.2) > 0.3);
+    d.lengthen(clip, "out", -100);
+    swap_halves(&mut d);
+    d.settle();
+    (d, clip)
+}
+
+/// Past the end of its plan a remixed clip plays silence: so the part a longer Out edge adds is flat, while it is
+/// dragged as once it is made.
+#[test]
+fn a_remixed_clip_made_longer_is_silent_past_its_plan() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut d, clip) = remixed(&dir);
+    let columns = d.top(clip).1;
+    let at = d.hold_edge(clip, "out", 2.0, 100.0);
+    assert!(d.top(clip).1 > columns + 20, "the premise: the drag shows a longer clip");
+    let held = d.height(clip, 0.75, 0.95);
+    assert!(held < 0.05, "while dragged: {held}");
+    d.let_go(at);
+    d.settle();
+    let made = d.height(clip, 0.75, 0.95);
+    assert!(made < 0.05, "once made: {made}");
+}
+
+/// A part cut from a remixed clip, or a trimmed one, plays the plan from its own start.
+#[test]
+fn a_cut_or_trimmed_remixed_clip_shows_its_plan_from_its_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut d, clip) = remixed(&dir);
+    d.lengthen(clip, "in", -25);
+    d.settle();
+    let (first, last) = (d.height(clip, 0.4, 0.6), d.height(clip, 0.75, 0.95));
+    assert!(first < 0.05 && last > 0.3, "trimmed: {first} then {last}");
+
+    let dir = tempfile::tempdir().unwrap();
+    let (mut d, clip) = remixed(&dir);
+    d.exec("timeline.razor", json!({"clip": clip, "time": ticks(1.0)}));
+    let right = d.clips()[1];
+    d.settle();
+    assert!(d.shown_height(clip) < 0.05, "the left part is silent");
+    let (first, last) = (d.height(right, 0.05, 0.6), d.height(right, 0.75, 0.95));
+    assert!(first < 0.05 && last > 0.3, "the right part: {first} then {last}");
+}
+
 /// The clip's Channel Volume and Panner are heard, so the wave shows them, each channel's own.
 #[test]
 fn the_clips_channel_volume_and_panner_show_on_the_wave() {
@@ -730,7 +867,7 @@ fn the_clips_channel_volume_and_panner_show_on_the_wave() {
     // turned to the silent side, and back
     d.set(clip, "panner", "balance", 100.0);
     d.settle();
-    let away = d.height(clip, 0.2, 0.8);
+    let away = d.shown_height(clip);
     assert!(away < 0.1 * dry, "the only sound is panned out: {away} of {dry}");
     save_shot(&mut d, 30, "panner-right.png");
     d.set(clip, "panner", "balance", 0.0);
@@ -759,12 +896,12 @@ fn a_balance_effect_alone_shows_on_the_wave() {
     let dry = d.height(clip, 0.2, 0.8);
     d.apply(clip, "panner_ambisonics", &[("pan", 180.0)]);
     d.settle();
-    let behind = d.height(clip, 0.2, 0.8);
+    let behind = d.shown_height(clip);
     assert!(behind < 0.9 * dry, "behind the listener it is quieter: {behind} of {dry}");
     d.exec("effects.remove", json!({"clip": clip, "index": d.item(clip).effects.len() - 1}));
     d.apply(clip, "balance_a", &[("balance", 100.0)]);
     d.settle();
-    let away = d.height(clip, 0.2, 0.8);
+    let away = d.shown_height(clip);
     assert!(away < 0.1 * dry, "the only sound is balanced out: {away} of {dry}");
 }
 
@@ -779,7 +916,7 @@ fn a_clip_muted_in_essential_sound_is_flat() {
     let dry = d.height(clip, 0.2, 0.8);
     d.exec("essentialSound.setType", json!({"clips": [clip], "type": "dialogue"}));
     d.exec("essentialSound.set", json!({"clips": [clip], "key": "mute", "value": true}));
-    let muted = d.height(clip, 0.2, 0.8);
+    let muted = d.shown_height(clip);
     save_shot(&mut d, 30, "essential-muted.png");
     assert!(muted < 0.05 * dry, "nothing is heard: {muted} of {dry}");
     d.exec("essentialSound.set", json!({"clips": [clip], "key": "mute", "value": false}));
@@ -793,6 +930,7 @@ fn a_level_effect_shows_with_quiet_waveforms_boosted() {
     let (mut d, item) = Driver::with_sound(&dir, 4.0, |i| tone(i, 440.0));
     let clip = d.place(&item, "A1", 0.0);
     d.view(0.0, 5.0);
+    d.wait_until("the source's waveform", |d| d.height(clip, 0.2, 0.8) > 0.2);
     d.menu("view.boostQuietWaveforms");
     d.apply(clip, "amplify", &[]);
     d.settle();
@@ -802,79 +940,140 @@ fn a_level_effect_shows_with_quiet_waveforms_boosted() {
     d.settle();
     let after = d.height(clip, 0.2, 0.8);
     save_shot(&mut d, 30, "boost-amplify-down.png");
-    assert!(after < 0.6 * before, "6 dB down is half as high: {after} of {before}");
+    assert!(after < 0.6 * before && after > 0.4 * before, "6 dB down is half as high: {after} of {before}");
+}
+
+/// A quiet recording raised by an effect keeps its shape with Boost Quiet Audio Waveforms on: the boost does not push
+/// what the effect made of it past full height.
+#[test]
+fn a_raised_quiet_clip_is_not_boosted_into_a_block() {
+    let dir = tempfile::tempdir().unwrap();
+    // quiet, and half as loud again in its second half
+    let (mut d, item) = Driver::with_sound(&dir, 4.0, |i| tone(i, 440.0) * if i < 2 * SR { 0.5 } else { 0.25 });
+    let clip = d.place(&item, "A1", 0.0);
+    d.view(0.0, 5.0);
+    d.wait_until("the source's waveform", |d| d.height(clip, 0.1, 0.4) > 0.1);
+    d.menu("view.boostQuietWaveforms");
+    d.apply(clip, "amplify", &[]);
+    d.settle();
+    let heights = |d: &mut Driver| (d.height(clip, 0.1, 0.4), d.height(clip, 0.6, 0.9));
+    let check = |d: &mut Driver, when: &str| {
+        let (loud, quiet) = heights(d);
+        assert!(loud > 0.8 && quiet < 0.92 * loud, "{when}: {loud} then {quiet}");
+    };
+    // while the older wave is shown with the new level put on it, and with the new one
+    d.set(clip, "amplify", "gain", 12.0);
+    check(&mut d, "before the new wave");
+    d.settle();
+    check(&mut d, "with the new wave");
 }
 
 /// Two clips of one multi-camera source that switches audio play different cameras, and show them.
 #[test]
 fn clips_of_a_multi_camera_source_show_the_camera_they_play() {
-    use filmcraft_project::TrackId;
-    use filmcraft_project::multicam::{Camera, MulticamAudio, MulticamSel, MulticamSource};
+    use filmcraft_project::multicam::MulticamAudio;
     let dir = tempfile::tempdir().unwrap();
-    let (mut d, item) = Driver::with_sound(&dir, 4.0, |i| tone(i, 440.0));
-    let loud = d.place(&item, "A1", 0.0);
-    let quiet = d.place(&item, "A2", 0.0);
-    d.exec("timeline.select", json!({"clips": [loud, quiet]}));
-    d.exec("clip.nest", json!({"name": "Cameras"}));
-    let nest = d.app().session.active_sequence().unwrap().audio_tracks.iter().flat_map(|t| &t.items).next().expect("the nest").clone();
-    d.exec("timeline.razor", json!({"clip": nest.id.0, "time": ticks(2.0)}));
-    let cameras = |p: &mut filmcraft_project::Project, _: &mut _| {
-        let source = p.sequence_mut(nest.item).unwrap();
-        // a camera is an angle for its video track; the nest of two sounds has none, so these are only names
-        let tracks: Vec<_> = source.audio_tracks.iter().map(|t| t.id).zip(900..).map(|(audio, video)| (TrackId(video), audio)).collect();
-        for it in source.audio_tracks.get_mut(1).into_iter().flat_map(|t| &mut t.items) {
-            it.gain_db = -18.0;
-        }
-        let camera = |(video, audio)| Camera { name: "camera".into(), video_track: Some(video), audio_tracks: vec![audio], enabled: true, source: None };
-        source.multicam = Some(MulticamSource { cameras: tracks.into_iter().map(camera).collect(), audio: MulticamAudio::SwitchAudio, sync: String::new() });
-        Ok(())
-    };
-    d.app().session.edit("Cameras", cameras).unwrap();
-    let parts: Vec<u64> = {
-        let mut parts: Vec<TrackItem> = d.app().session.active_sequence().unwrap().audio_tracks.iter().flat_map(|t| &t.items).cloned().collect();
-        parts.sort_by_key(|it| it.start);
-        parts.iter().map(|it| it.id.0).collect()
-    };
-    assert_eq!(parts.len(), 2, "the premise");
-    let sequence = d.app().session.state.active_sequence.unwrap();
-    let angles = |p: &mut filmcraft_project::Project, _: &mut _| {
-        for it in p.sequence_mut(sequence).unwrap().audio_tracks.iter_mut().flat_map(|t| &mut t.items) {
-            it.multicam = Some(MulticamSel { enabled: true, angle: u32::from(it.id.0 == parts[1]) });
-        }
-        Ok(())
-    };
-    d.app().session.edit("Angles", angles).unwrap();
+    let (mut d, source, parts) = Driver::two_cameras(&dir, MulticamAudio::SwitchAudio);
     d.view(0.0, 5.0);
+    d.wait_until("both waveforms", |d| parts.iter().all(|p| d.height(*p, 0.2, 0.8) > 0.3));
+    // to a camera not heard yet: the clip is never blank, and its wave becomes the new camera's
+    d.switch(&parts[1..], 1);
+    let held = d.shown_height(parts[1]);
+    assert!(held > 0.03, "right after the switch: {held}");
     let heights = |d: &mut Driver| (d.height(parts[0], 0.2, 0.8), d.height(parts[1], 0.2, 0.8));
-    d.wait_until("both waveforms", |d| parts.iter().all(|p| !d.painted(*p).is_empty()));
-    d.settle();
-    let (first, second) = heights(&mut d);
+    d.wait_until("the quiet camera's waveform", |d| {
+        let (first, second) = heights(d);
+        first > 0.3 && second > 0.03 && second < 0.3 * first
+    });
+    let first = heights(&mut d).0;
     save_shot(&mut d, 30, "multicam-switch-audio.png");
-    assert!(first > 0.3 && second > 0.03 && second < 0.3 * first, "camera 1 is loud, camera 2 quiet: {first} and {second}");
     // close up, where the samples are drawn
     d.view(3.0, 0.08);
     d.wait_until("the quiet camera's samples", |d| d.swing(parts[1]) > 0.03 && d.swing(parts[1]) < 0.3 * first);
     // with all cameras heard, both show both
     d.view(0.0, 5.0);
-    let all = |p: &mut filmcraft_project::Project, _: &mut _| {
-        p.sequence_mut(nest.item).unwrap().multicam.as_mut().unwrap().audio = MulticamAudio::AllCameras;
-        Ok(())
-    };
-    d.app().session.edit("All Cameras", all).unwrap();
+    d.change(|p| p.sequence_mut(source).unwrap().multicam.as_mut().unwrap().audio = MulticamAudio::AllCameras);
     d.wait_until("both cameras in both", |d| {
-        let (first, second) = (d.height(parts[0], 0.2, 0.8), d.height(parts[1], 0.2, 0.8));
+        let (first, second) = heights(d);
         second > 0.3 && (first - second).abs() < 0.02
     });
     // and with an effect on a clip, a change of the source's audio setting makes a new wave
     d.apply(parts[1], "lowpass", &[("cutoff", 5_000.0)]);
     d.settle();
     let both = d.height(parts[1], 0.2, 0.8);
-    let switch = |p: &mut filmcraft_project::Project, _: &mut _| {
-        p.sequence_mut(nest.item).unwrap().multicam.as_mut().unwrap().audio = MulticamAudio::SwitchAudio;
-        Ok(())
-    };
-    d.app().session.edit("Switch Audio", switch).unwrap();
+    d.change(|p| p.sequence_mut(source).unwrap().multicam.as_mut().unwrap().audio = MulticamAudio::SwitchAudio);
     d.settle();
-    let one = d.height(parts[1], 0.2, 0.8);
+    let one = d.shown_height(parts[1]);
     assert!(one < 0.5 * both, "camera 2 alone: {one} of {both}");
+}
+
+/// A source that plays its first camera or all of them sounds the same whichever angle a clip shows: switching it keeps
+/// the wave, and reads nothing again, also for a part cut to another camera.
+#[test]
+fn switching_the_camera_of_a_source_that_keeps_its_sound_keeps_the_wave() {
+    use filmcraft_project::multicam::MulticamAudio;
+    for audio in [MulticamAudio::Camera1, MulticamAudio::AllCameras] {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut d, source, parts) = Driver::two_cameras(&dir, audio);
+        d.view(0.0, 5.0);
+        d.wait_until("both waveforms", |d| parts.iter().all(|p| d.height(*p, 0.2, 0.8) > 0.3));
+        let before = d.height(parts[1], 0.2, 0.8);
+        d.switch(&parts[1..], 1);
+        assert_eq!(d.shown_height(parts[1]), before, "{audio:?}: on the next frame");
+        d.settle();
+        assert_eq!(d.lists(source), 1, "{audio:?}: one list for every angle");
+        // a part cut off and given another camera starts with the wave it was cut from
+        d.apply(parts[0], "lowpass", &[("cutoff", 100.0)]);
+        d.settle();
+        let wet = d.shown_height(parts[0]);
+        assert!(wet < 0.8 * before, "the premise: the low-pass shows: {wet} of {before}");
+        d.app().session.execute("timeline.razor", json!({"clip": parts[0], "time": ticks(1.0)})).unwrap();
+        let right = d.clips()[1];
+        d.switch(&[right], 1);
+        let now = d.shown_height(right);
+        assert!((now - wet).abs() < 0.05, "{audio:?}: the part cut to camera 2: {now}, not {wet}");
+    }
+}
+
+/// A change inside a source reaches the clip of each camera, also one out of view while the other's new wave is made,
+/// and so does a change of the tracks a camera has.
+#[test]
+fn a_change_inside_a_source_reaches_the_camera_out_of_view() {
+    use filmcraft_project::multicam::MulticamAudio;
+    let dir = tempfile::tempdir().unwrap();
+    let (mut d, source, parts) = Driver::two_cameras(&dir, MulticamAudio::SwitchAudio);
+    d.switch(&parts[1..], 1);
+    // the second clip far off, so that each can be shown alone at a zoom that still draws the peak lists
+    let sequence = d.app().session.state.active_sequence.unwrap();
+    d.change(|p| {
+        for it in p.sequence_mut(sequence).unwrap().audio_tracks.iter_mut().flat_map(|t| &mut t.items) {
+            if it.id.0 == parts[1] {
+                it.start = filmcraft_time::Tick(ticks(30.0));
+            }
+        }
+    });
+    d.view(0.0, 5.0);
+    d.wait_until("camera 1's waveform", |d| d.height(parts[0], 0.2, 0.8) > 0.3);
+    let first = d.height(parts[0], 0.2, 0.8);
+    d.view(29.0, 5.0);
+    d.wait_until("camera 2's waveform", |d| (0.03..0.2).contains(&d.height(parts[1], 0.2, 0.8)));
+    let second = d.height(parts[1], 0.2, 0.8);
+    d.view(0.0, 5.0);
+    d.change(|p| {
+        p.sequence_mut(source).unwrap().audio_tracks.iter_mut().flat_map(|t| &mut t.items).for_each(|it| it.gain_db -= 12.0);
+    });
+    d.wait_until("camera 1's new waveform", |d| d.height(parts[0], 0.2, 0.8) < 0.8 * first);
+    d.view(29.0, 5.0);
+    d.wait_until("camera 2's new waveform", |d| {
+        let now = d.height(parts[1], 0.2, 0.8);
+        now > 0.0 && now < 0.6 * second
+    });
+    // camera 2 takes camera 1's track, the source's audio setting as it was
+    let quiet = d.height(parts[1], 0.2, 0.8);
+    d.change(|p| {
+        let cameras = &mut p.sequence_mut(source).unwrap().multicam.as_mut().unwrap().cameras;
+        let tracks = cameras[0].audio_tracks.clone();
+        cameras[1].audio_tracks = tracks;
+    });
+    d.wait_until("the other track's waveform", |d| d.height(parts[1], 0.2, 0.8) > 2.0 * quiet);
 }

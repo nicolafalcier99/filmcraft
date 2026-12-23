@@ -10,6 +10,7 @@ use craft::ui::primitives::ContentPainterCx;
 use egui::{Color32, Rect, Shape, pos2};
 
 use filmcraft_engine::{MediaPool, peak_cache};
+use filmcraft_project::multicam::MulticamAudio;
 use filmcraft_project::{ClipId, TrackItem};
 use filmcraft_time::{Tick, TimeRange};
 
@@ -621,14 +622,17 @@ impl PeakCache {
     }
 
     /// Peaks of a nested sequence's mix as [`heard`] in the way `stream` names, in the same form as a media item's. They are mixed in the background, and again
-    /// whenever the sequence's sound changes; until the new ones are ready the old ones stay on show.
+    /// whenever the sequence's sound changes; until the new ones are ready the old ones stay on show, and until a camera
+    /// not heard before has its own, those of another one.
     fn request_sequence(&self, app: &FilmcraftApp, ctx: Option<&egui::Context>, item: ItemId, stream: usize) -> Option<&Peaks> {
         let content = self.sequence_content(app, item);
         let key = ((item, stream), None);
-        let have = self.shown.get(&key);
-        if have.is_some() && self.made_from.get(&key) == Some(&content) {
-            return have;
+        let own = self.shown.get(&key);
+        if own.is_some() && self.made_from.get(&key) == Some(&content) {
+            return own;
         }
+        let other = || self.shown.iter().filter(|(other, _)| other.0.0 == item).min_by_key(|(other, _)| other.0.1).map(|(_, peaks)| peaks);
+        let have = own.or_else(other);
         let Some(queue) = self.lane.existing() else { return have };
         if queue.contains(&key) {
             return have;
@@ -668,13 +672,17 @@ impl PeakCache {
 }
 
 /// Which list of peaks stands for the sound of `it`, as the stream [`PeakCache::peaks_for`] takes: the clip's audio
-/// stream, and for a clip of a multi-camera source one number for each way the source can be heard by it.
+/// stream, and for a clip of a multi-camera source one number for each way the source can be heard by it. Only a source
+/// that switches audio is heard by the clip's angle; one that plays its first camera or all of them sounds the same in
+/// every clip.
 pub(super) fn stream_of(project: &filmcraft_project::Project, it: &TrackItem) -> usize {
     let Some(source) = project.sequence(it.item) else { return it.audio_stream };
-    if source.multicam.is_none() {
-        return 0;
+    let Some(cameras) = &source.multicam else { return 0 };
+    if cameras.audio != MulticamAudio::SwitchAudio {
+        return 1;
     }
-    it.multicam_angle(source).map_or(1, |angle| angle.saturating_add(2))
+    // an angle that is no camera plays the audio-only sources alone: one number for all of those
+    it.multicam_angle(source).or_else(|| cameras.first_video_angle()).map_or(1, |angle| angle.min(cameras.cameras.len()) + 2)
 }
 
 /// The nested sequence `source` as a clip whose [`stream_of`] is `stream` hears it: a multi-camera source plays the
@@ -951,12 +959,26 @@ impl Waveform {
         let thin = if samples.is_some() { self.step.max(1.0) } else { self.step };
         // what is the same for every column is found once: the clip's Volume (one gain unless it has keyframes), and where
         // a column begins, which is where the one before it ended
-        // boosted by the source's level, not by what the effects make of it: what they do to the level stays to be seen
-        let gain = waveform_display_gain(peaks.max, it.gain_db, self.boost_quiet);
-        let gain = if filmcraft_render::audio::muted(it) { 0.0 } else { gain };
         let volume = crate::panels::timeline_volume::waveform_gain(it);
         let level = shaped.then(|| filmcraft_render::audio_fx::plain_gain(it));
         let old = effects.filter(|e| !e.current).map(|e| filmcraft_render::audio_fx::plain_gain(&e.wave.clip));
+        // the loudest of what is drawn, the clip's own gains aside: the effect wave's, with what the level effects have
+        // changed since it was made, or the source's with all they do. Looked for at a few moments of the clip.
+        let length = it.source_out() - it.source_in;
+        let drawn = (0..=16).fold(0.0f32, |loudest, i| {
+            let media = it.source_in + Tick(length.0 / 16 * i);
+            let now = level.as_ref().map_or(1.0, |level| level(media));
+            let had = old.as_ref().map_or(now, |old| old(media));
+            loudest.max(match effects {
+                Some(e) if had == now => e.wave.peaks.max,
+                Some(e) if had > 0.01 => e.wave.peaks.max * (now / had),
+                _ => peaks.max * now,
+            })
+        });
+        // boosted by the source's level, not by what the effects make of it: what they do to the level stays to be seen
+        let gain = waveform_display_gain(peaks.max, drawn, it.gain_db, self.boost_quiet);
+        let gain = if filmcraft_render::audio::muted(it) { 0.0 } else { gain };
+        let remixed = filmcraft_render::remix::is_remixed(it);
         // the relation of the wave to its source at its head and at its end, found when a column needs it
         let mut relations = [None; 2];
         let mut from = (media_at(first), wave_at(first));
@@ -977,6 +999,9 @@ impl Waveform {
                             (read(&e.wave.peaks, samples, at, until), level)
                         } else if let Some((past, at, until)) = e.wave.beside(at, until) {
                             (read(past, None, at, until), level)
+                        } else if remixed {
+                            // a remix plays nothing past its plan, and its media in order says nothing about it
+                            ((0.0, 0.0), 1.0)
                         } else {
                             // further than any sound after the effects was read: the source, as much louder or
                             // quieter as the wave is nearest to here
@@ -1127,9 +1152,11 @@ fn ink(fill: Color32) -> Color32 {
 /// The gain a clip's waveform is drawn with: the clip's own, so its height is the level that is heard, 0 dB full, and a
 /// quiet recording looks quiet. With `boost_quiet` (View ▸ Boost Quiet Audio Waveforms) the source is also brought
 /// towards full scale, by at most +12 dB, so a near-silent track (room tone at −50 dBFS) does not look like a loud one.
-fn waveform_display_gain(source_peak: f32, clip_gain_db: f64, boost_quiet: bool) -> f32 {
+/// The boost alone never takes `drawn_peak`, the loudest of what is drawn (after the effects), past full scale.
+fn waveform_display_gain(source_peak: f32, drawn_peak: f32, clip_gain_db: f64, boost_quiet: bool) -> f32 {
     const MAX_BOOST: f32 = 3.981_072; // +12 dB
-    let boost = if boost_quiet { (1.0 / source_peak.max(1e-9)).clamp(1.0, MAX_BOOST) } else { 1.0 };
+    let full = |peak: f32| 1.0 / peak.max(1e-9);
+    let boost = if boost_quiet { full(source_peak).clamp(1.0, MAX_BOOST).min(full(drawn_peak).max(1.0)) } else { 1.0 };
     filmcraft_render::audio::db_to_gain(clip_gain_db) * boost
 }
 
@@ -1540,7 +1567,7 @@ mod tests {
     fn quiet_waveform_height_uses_source_level_unless_boosted() {
         let quiet = 10.0_f32.powf(-18.0 / 20.0);
         let height = |source_peak: f32, column_peak: f32, clip_gain_db: f64, dynamic: bool, boost_quiet: bool| {
-            on_scale(column_peak * waveform_display_gain(source_peak, clip_gain_db, boost_quiet), dynamic)
+            on_scale(column_peak * waveform_display_gain(source_peak, source_peak, clip_gain_db, boost_quiet), dynamic)
         };
         let near = |actual: f32, expected: f32| assert!((actual - expected).abs() < 1e-5, "got {actual}, expected {expected}");
 
@@ -1873,7 +1900,7 @@ mod tests {
     /// a choice that never lowers a loud one.
     #[test]
     fn a_waveform_shows_the_level_that_is_heard() {
-        let height = |peak: f32, clip_db: f64, boost: bool| peak * waveform_display_gain(peak, clip_db, boost);
+        let height = |peak: f32, clip_db: f64, boost: bool| peak * waveform_display_gain(peak, peak, clip_db, boost);
         for peak in [1.0, 0.5, 0.1, 0.003] {
             assert!((height(peak, 0.0, false) - peak).abs() < 1e-6, "{peak} shows as {}", height(peak, 0.0, false));
         }
@@ -2418,6 +2445,28 @@ mod tests {
         let clip = project.sequence_mut(seq_id).and_then(|q| q.audio_tracks.iter_mut().flat_map(|t| &mut t.items).next()).expect("the demo has an audio clip");
         clip.start += Tick(TICKS_PER_SECOND);
         assert_ne!(sequence_audio_key(&project, seq_id), before, "moving a sound is a new sound");
+    }
+
+    /// The first ask for a camera not heard before is answered with the list of another: the clip is not blank while
+    /// its own is mixed.
+    #[test]
+    fn a_camera_not_heard_before_shows_another_ones_list_until_its_own_is_made() {
+        use filmcraft_project::multicam::MulticamSource;
+        let ctx = egui::Context::default();
+        craft::host::Host::builder(craft::host::AppInfo { id: "filmcraft", name: "FilmCraft", version: "0" })
+            .jobs(Arc::new(craft::host::InlineJobs))
+            .install(&ctx);
+        let mut session = filmcraft_engine::Session::default();
+        session.execute("file.openDemoProject", serde_json::json!({})).unwrap();
+        let project = Arc::make_mut(&mut session.project);
+        let source = project.new_sequence("cameras", Default::default(), 0, 2, None);
+        project.sequence_mut(source).unwrap().multicam = Some(MulticamSource { cameras: Vec::new(), audio: MulticamAudio::SwitchAudio, sync: String::new() });
+        let mut app = FilmcraftApp::new(session, &ctx);
+        pump_peaks(&mut app, &ctx);
+        assert!(app.tl.peaks.request(&app, Some(&ctx), source, 2).is_none(), "the first ask submits the mix");
+        pump_peaks(&mut app, &ctx);
+        assert!(app.tl.peaks.request(&app, Some(&ctx), source, 2).is_some(), "the premise: camera 1's list is made");
+        assert!(app.tl.peaks.request(&app, Some(&ctx), source, 3).is_some(), "shown while camera 2's is mixed");
     }
 
     /// An item relinked to an unavailable source (a subclip whose parent is gone) hides the
