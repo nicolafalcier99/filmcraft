@@ -350,13 +350,13 @@ file ──► codecs (MP4/MOV, MKV, audio)        demux + decode, GOP-aware see
   Saturation, Hue or Luminance off its default, works on every pixel that stays and limits it to
   white. Spill suppression changes only pixels the matte takes a part of (also those that its
   Contrast then makes opaque again), near something it removed: there the soft edge differs from the
-  clip below. How far depends on the size of the removed part: about one and a quarter to two and a
-  half times half the side of the largest square that fits into it, in full to half of that, and
-  never more than about a twelfth of the picture's longer side (160 pixels at 1920, for a square of
-  about 130 pixels or more). The picture's border does not end a square, and some grain that stays
-  in the screen does not either. A part too small for such a square, down to a speck of a few
-  pixels, reaches two cells of the grid the key looks for it on (8 pixels in a picture 1920 wide),
-  so a few removed leaves do not dull the green around them. What the level of Choke removes counts
+  clip below. How far depends on the size of the removed part and not on where it lies: about as far
+  from its rim as the largest square that fits into it is wide, up to one and a half times as far
+  beside a long narrow gap, in full to half of that, and never more than about a twelfth of the
+  picture's longer side (160 pixels at 1920). The picture's border does not end a square, and some
+  grain that stays in the screen does not either. A part of up to two cells of the grid the key looks
+  for it on (8 pixels in a picture 1920 wide), down to a speck of a few pixels, reaches about two
+  cells, so a few removed leaves do not dull the green around them. What the level of Choke removes counts
   too, but not what only the blur of Choke and Soften thins, such as the picture's own border.
   Screen under a mask of the effect, or under the frame or an opacity mask of its adjustment layer,
   counts to the share the mask or frame covers, so not at all outside it, where it stays in the

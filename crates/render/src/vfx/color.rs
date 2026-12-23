@@ -293,8 +293,9 @@ pub fn ultra_key(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
 /// the same share of the picture at every resolution of a shot; the grid is not, as its cells are whole
 /// pixels.
 struct NearRemoved {
-    /// 1 or more beside a removed part, falling evenly with the distance to 0 at the part's reach, which
-    /// grows with its size: [`Self::REACH_OF_HALF`].
+    /// About 1 at the rim of a removed part, falling evenly with the distance to 0 at the part's reach. That
+    /// is the side of the largest square that fits into the part, about, and up to one and a half times as
+    /// much beside a long narrow one: a few removed leaves must not dull all the green around them.
     near: Vec<f32>,
     w: usize,
     h: usize,
@@ -305,26 +306,28 @@ impl NearRemoved {
     /// Cells along the picture's longer side, about: each is a whole number of pixels wide, 4 at 1920
     /// and 8 at 3840.
     const CELLS: usize = 480;
-    /// How far the largest removed parts reach, about, as a share of the longer side: 160 pixels at 1920.
-    /// The suppression works in full to half of it, past the middle of an edge that motion or defocus
+    /// How far the largest removed parts reach from their rim, as a share of the longer side: 160 pixels at
+    /// 1920, for a square as large. The suppression works in full to half of it, past the middle of an edge that motion or defocus
     /// spreads over 200 pixels.
     const REACH: f32 = 1.0 / 12.0;
-    /// The reach of a smaller part, in halves of the side of the largest square that fits into it: a few
-    /// removed leaves must not dull all the green around them. The sizes looked for double from one cell on
-    /// each side of the middle one, so a part reaches between a half of this and all of it. The full
-    /// [`Self::REACH`] takes a square of 130 pixels at 1920.
-    const REACH_OF_HALF: f32 = 2.5;
-    /// The reach of a removed part too small for any such square, in cells: in full to the next cell.
-    const LEAST_REACH: f32 = 2.0;
-    /// The share of a square that must be removed for it to count at all, and to count in full: some
-    /// pixels of a grainy screen stay.
-    const FILLED: (f32, f32) = (0.75, 0.9);
+    /// From one size of square looked for to the next: small steps, so that the reach grows with the removed
+    /// part and not in jumps. Each size costs one more [`spread`].
+    const NEXT_SIDE: f32 = 1.25;
+    /// The removed area, as a share of the square's, for it to count at all and to count in full: some
+    /// pixels of a grainy screen stay, and a part a little smaller than the square counts in part.
+    const FILLED: (f32, f32) = (0.7, 0.95);
+    /// The same for the smallest square, a single cell, that finds the parts too small for any other: a quarter
+    /// of it is as good as all of it, as a hole of a few pixels has a fringe like any other. One noisy
+    /// pixel does less where a cell has more than four.
+    const SPECK_FILLED: (f32, f32) = (0.0, 0.25);
+    /// The reach of such a part, in cells.
+    const SPECK_REACH: f32 = 2.0;
 
     /// From what the key leaves of each pixel of `img` (`left`); `None` when nothing was removed. A pixel
-    /// counts as removed when less than an eighth of it stays, and only to the share the picture takes of the
-    /// effect there ([`FxCtx::reach`]): outside a mask it stays. One that was transparent before counts
-    /// only when a key can have removed it ([`FxCtx::after_key`]), and whatever the effect's own masks
-    /// cover; the source's own transparency does not count otherwise.
+    /// counts as removed when less than an eighth of it stays, in full at three quarters of an eighth, and
+    /// only to the share the picture takes of the effect there ([`FxCtx::reach`]): outside a mask it stays.
+    /// One that was transparent before counts only when a key can have removed it ([`FxCtx::after_key`]), and
+    /// whatever the effect's own masks cover; the source's own transparency does not count otherwise.
     fn new(img: &Image, left: impl Fn(usize) -> f32 + Sync, cx: &FxCtx) -> Option<Self> {
         let long = img.w.max(img.h);
         let cell = (long as f32 / Self::CELLS as f32).round().max(1.0) as usize;
@@ -337,7 +340,7 @@ impl NearRemoved {
                     for x in gx * cell..((gx + 1) * cell).min(img.w) {
                         let i = y * img.w + x;
                         if img.px[i * 4 + 3] > 1e-6 {
-                            let part = (1.0 - 8.0 * left(i)).max(0.0);
+                            let part = (4.0 - 32.0 * left(i)).clamp(0.0, 1.0);
                             sum += if part > 0.0 { part * cx.reach.at(i) } else { 0.0 };
                         } else if cx.after_key {
                             sum += cx.reach.transparent(i);
@@ -345,48 +348,63 @@ impl NearRemoved {
                         n += 1;
                     }
                 }
-                // a quarter of a cell is as good as all of it: a hole of a few pixels has a fringe
-                // like any other. One noisy pixel does less, and the less the larger the picture: half
-                // the suppression at 1920. Where the longer side is under
-                // 1200 a cell has 4 pixels at most, and one is enough for all of it.
-                *out = (sum * 4.0 / n.max(1) as f32).min(1.0);
+                *out = sum / n.max(1) as f32;
             }
         });
         if gone.iter().all(|v| *v <= 0.0) {
             return None;
         }
         let largest = Self::REACH * long as f32 / cell as f32;
-        let reaches: Vec<f32> = std::iter::successors(Some(largest), |r| Some(r / 2.0)).take_while(|r| *r >= Self::REACH_OF_HALF).collect();
+        let sides = std::iter::successors(Some(largest), |s| Some(s / Self::NEXT_SIDE)).take_while(|s| *s >= 2.0);
+        let mut squares: Vec<_> = sides.map(|s| (s, s, Self::FILLED)).collect();
+        squares.push((1.0, Self::SPECK_REACH, Self::SPECK_FILLED));
         let sums = sums(&gone, w, h);
-        let of_squares: Vec<Vec<f32>> = reaches.par_iter().filter_map(|&reach| Self::near_squares(&sums, w, h, reach)).collect();
-        let mut near = gone;
-        spread(&mut near, w, h, 1.0 / Self::LEAST_REACH);
-        for plane in &of_squares {
-            near.iter_mut().zip(plane).for_each(|(n, v)| *n = n.max(*v));
-        }
+        let near =
+            squares.par_iter().filter_map(|&(side, reach, filled)| Self::near_squares(&gone, &sums, w, h, side, reach, filled)).reduce_with(|mut a, b| {
+                a.iter_mut().zip(&b).for_each(|(a, b)| *a = a.max(*b));
+                a
+            })?;
         Some(Self { near, w, h, cell })
     }
 
-    /// `near` of the removed squares that reach `reach` cells, from the [`sums`] of what is removed; `None`
-    /// when there are none.
-    fn near_squares(sums: &[f64], w: usize, h: usize, reach: f32) -> Option<Vec<f32>> {
-        let half = (reach / Self::REACH_OF_HALF).round() as usize;
-        // counted from the middle of a square, so that it ends at the reach from its rim
-        let middle = 1.0 + half as f32 / reach;
-        let mut near = vec![0.0f32; w * h];
-        near.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
-            for (x, out) in row.iter_mut().enumerate() {
-                // the part of the square inside the picture: a screen does not end at the border
-                let (x0, x1) = (x.saturating_sub(half), (x + half + 1).min(w));
-                let (y0, y1) = (y.saturating_sub(half), (y + half + 1).min(h));
+    /// `near` of the removed squares of `side` cells, which reach `reach` cells, from the share that is `gone`
+    /// of each cell and its [`sums`]; `None` when there are none. A square counts from the first share of
+    /// `filled` on, in full from the second.
+    fn near_squares(gone: &[f32], sums: &[f64], w: usize, h: usize, side: f32, reach: f32, filled: (f32, f32)) -> Option<Vec<f32>> {
+        // A removed square seldom lies on whole cells, but a window at least one cell larger holds all of it wherever it
+        // lies. These are the windows that touch the picture, by their last column and row; only those with
+        // their middle in the picture count, and of these the part inside: a screen does not end at the border.
+        let window = side.ceil() as usize + 1;
+        let (cols, rows) = (w + window - 1, h + window - 1);
+        let inside = |end: usize, len: usize| {
+            let twice = 2 * (end + 1);
+            (window..=2 * len + window).contains(&twice).then(|| ((end + 1).saturating_sub(window), (end + 1).min(len)))
+        };
+        let across: Vec<_> = (0..cols).map(|x| inside(x, w)).collect();
+        let larger = (window * window) as f32 / (side * side);
+        let mut squares = vec![0.0f32; cols * rows];
+        squares.par_chunks_mut(cols).enumerate().for_each(|(y, row)| {
+            let Some((y0, y1)) = inside(y, h) else { return };
+            for (out, across) in row.iter_mut().zip(&across) {
+                let Some((x0, x1)) = *across else { continue };
                 let at = |x: usize, y: usize| sums[y * (w + 1) + x];
-                let filled = (at(x1, y1) - at(x0, y1) - at(x1, y0) + at(x0, y0)) as f32 / ((x1 - x0) * (y1 - y0)) as f32;
-                *out = ((filled - Self::FILLED.0) / (Self::FILLED.1 - Self::FILLED.0)).clamp(0.0, 1.0) * middle;
+                let share = (at(x1, y1) - at(x0, y1) - at(x1, y0) + at(x0, y0)) as f32 * larger / ((x1 - x0) * (y1 - y0)) as f32;
+                *out = ((share - filled.0) / (filled.1 - filled.0)).clamp(0.0, 1.0);
             }
         });
-        if near.iter().all(|v| *v <= 0.0) {
+        if squares.iter().all(|v| *v <= 0.0) {
             return None;
         }
+        // for each cell the best of the windows it lies in
+        squares.par_chunks_mut(cols).for_each(|row| best_ahead(row, 1, window));
+        best_ahead(&mut squares, cols, window);
+        // The rim lies inside its cell, as far in as the cell is removed: half a cell from the middle of a
+        // whole one. So the distance does not jump by a cell when the picture moves by a pixel.
+        let mut near: Vec<f32> = squares
+            .chunks(cols)
+            .zip(gone.chunks(w))
+            .flat_map(|(best, gone)| best.iter().zip(gone).map(|(b, g)| if *b > 0.0 && *g > 0.0 { (b + (g - 0.5) / reach).max(0.0) } else { 0.0 }))
+            .collect();
         spread(&mut near, w, h, 1.0 / reach);
         Some(near)
     }
@@ -419,6 +437,21 @@ fn sums(plane: &[f32], w: usize, h: usize) -> Vec<f64> {
         }
     }
     sums
+}
+
+/// Every value becomes the largest of itself and the `n - 1` that follow it in steps of `step`.
+fn best_ahead(v: &mut [f32], step: usize, n: usize) {
+    let mut have = 1;
+    while have < n {
+        let more = have.min(n - have);
+        let mut rest = &mut *v;
+        while rest.len() > more * step {
+            let (here, ahead) = rest.split_at_mut(more * step);
+            here.iter_mut().zip(ahead.iter()).for_each(|(a, b)| *a = a.max(*b));
+            rest = ahead;
+        }
+        have += more;
+    }
 }
 
 /// Every value of the `w`×`h` plane spread over its neighbourhood: each cell gets the largest of what

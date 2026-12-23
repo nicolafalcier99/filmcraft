@@ -1001,6 +1001,63 @@ fn ultra_key_reaches_as_far_from_a_grainy_screen_as_from_a_clean_one() {
     }
 }
 
+/// How green the middle row of a keyed picture 1920 pixels wide stays from 0 to 39 pixels right of `from`.
+/// It shows a hole in `subject` from `at` on, `core` pixels wide, as high (from row 80 + `down`) when it is
+/// `square`, or else through the whole height. Its `rim` pixels wide edges are mixed in linear light.
+fn green_beside_hole(at: usize, down: usize, core: usize, rim: f32, square: bool, subject: [f32; 3], from: usize) -> Vec<f32> {
+    let hole = |x: usize, y: usize| {
+        let outside = |v: usize, start: usize| (start as f32 - v as f32).max(v as f32 - (start + core - 1) as f32).max(0.0);
+        let d = outside(x, at).max(if square { outside(y, 80 + down) } else { 0.0 });
+        let cover = (d / rim).min(1.0);
+        [0, 1, 2].map(|k| {
+            let (s, f) = (srgb_to_linear(SCREEN[k]), srgb_to_linear(subject[k]));
+            linear_to_srgb(s + (f - s) * cover)
+        })
+    };
+    let (_, _, kept) = keyed_alone(1920, 200, 1.0, &hole);
+    (0..40).map(|d| green(kept.get(from + d, 80 + down + core / 2))).collect()
+}
+
+/// The largest difference of two rows of greens, and where it is.
+fn largest_change(a: &[f32], b: &[f32]) -> (f32, usize) {
+    a.iter().zip(b).map(|(a, b)| (a - b).abs()).zip(0..).fold((0.0, 0), |m, v| if v.0 > m.0 { v } else { m })
+}
+
+/// Holes with an edge as soft as motion makes it in a pale subject, and hard ones in a surface the key thins.
+const HOLES: [(f32, [f32; 3]); 2] = [(30.0, SUBJECT), (1.0, [0.35, 0.50, 0.28])];
+
+#[test]
+fn ultra_key_spill_suppression_moves_with_a_small_hole() {
+    // a pan by one pixel at a time, over every place on the grid the search for removed parts works on
+    for (rim, subject) in HOLES {
+        for (core, square) in [4usize, 16, 32].into_iter().flat_map(|c| [(c, false), (c, true)]) {
+            for (dx, dy) in [(1usize, 0usize), (0, 1), (1, 1)] {
+                let rows: Vec<_> = (0..8).map(|t| green_beside_hole(960 + t * dx, t * dy, core, rim, square, subject, 960 + t * dx + core)).collect();
+                for (t, pair) in rows.windows(2).enumerate() {
+                    let (d, at) = largest_change(&pair[0], &pair[1]);
+                    // beside a hard hole of 4 pixels all of the suppression ends within 4 pixels
+                    let most = if core == 4 && rim < 4.0 { 9.0 } else { 3.0 };
+                    let hole = format!("a hole of {core} px, square {square}, with an edge of {rim} px, from {t} to {} px by {dx},{dy}", t + 1);
+                    assert!(d <= most, "{hole}: {d} steps of green at {at} px");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn ultra_key_spill_suppression_grows_evenly_with_a_hole() {
+    for (rim, subject) in HOLES {
+        for square in [false, true] {
+            let rows: Vec<_> = (4..48).map(|core| green_beside_hole(960, 0, core, rim, square, subject, 960 + core)).collect();
+            for (t, pair) in rows.windows(2).enumerate() {
+                let (d, at) = largest_change(&pair[0], &pair[1]);
+                assert!(d <= 10.0, "a hole of {} px and one more, square {square}, with an edge of {rim} px: {d} steps of green at {at} px", t + 4);
+            }
+        }
+    }
+}
+
 /// Highlights above white, as HDR footage has them, in soft ramps of brightness and hue.
 fn bright(x: usize, y: usize) -> [f32; 3] {
     let v = 2.0 * x as f32 / W as f32;
