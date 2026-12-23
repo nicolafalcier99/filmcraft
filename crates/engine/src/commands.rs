@@ -2511,7 +2511,7 @@ fn edit_at_source(s: &mut Session, insert: bool) -> Result<Value> {
     // A picture starts on a frame, also when the split Ins stand between frames of the sequence (sound marked in
     // Audio Time Units). The sound keeps its offset from the picture, and neither starts before the sequence, nor,
     // with split Ins, before where the edit goes: an Insert would cut there, inside the frame before. A back-timed
-    // edit is placed from its end, so it moves no later than that: only the sequence start holds it.
+    // edit is placed from its end: only the sequence start holds it, and its sound does not pass the Out.
     if placed[0].is_some() {
         let rate = s.sequence_rate();
         let offset = ar.start - vr.start;
@@ -2521,6 +2521,12 @@ fn edit_at_source(s: &mut Session, insert: bool) -> Result<Value> {
         if placed[1].is_some() && !as_clips && vat + offset < floor {
             // the first frame that leaves room for the sound before the picture
             vat = rate.tick_of(rate.frame_at(floor - offset - Tick(1)).saturating_add(1));
+        }
+        // back-timed, a sound snapped past the end of the Out frame takes the frame before, where the sequence has one
+        let fd = rate.frame_duration();
+        let past = |end: Tick| vat + offset + rate.snap_nearest(ar.duration).max(fd) > end;
+        if back_timed && placed[1].is_some() && !as_clips && marked_end(mark_out, rate).is_some_and(past) && vat.min(vat + offset) >= fd {
+            vat -= fd;
         }
         aat = vat + offset;
     }

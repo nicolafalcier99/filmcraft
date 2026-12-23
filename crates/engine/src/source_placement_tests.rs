@@ -590,3 +590,29 @@ fn a_source_frame_number_lands_in_that_frame_when_counting_samples() {
     let rate = clip_ops::source_view(&s, ItemId(item)).unwrap().rate;
     assert_eq!(rate.frame_at(s.state.source_playhead), 1);
 }
+
+/// A back-timed edit whose sound In stands between frames ends at or before the end of the Out frame, not part of a
+/// frame after it.
+#[test]
+fn a_back_timed_edit_with_sound_between_frames_does_not_pass_the_out() {
+    for command in ["source.insert", "source.overwrite"] {
+        for thirds in [1, 2] {
+            let mut s = Session::default();
+            s.execute("file.newSequence", json!({"name": "Test"})).unwrap();
+            let bars = s.execute("file.newBarsAndTone", json!({"seconds": 20.0})).unwrap()["item"].as_u64().unwrap();
+            s.execute("source.open", json!({"item": bars})).unwrap();
+            let r = s.sequence_rate();
+            s.execute("project.setMarks", json!({"item": bars, "in": r.tick_of(48).0, "out": r.tick_of(95).0})).unwrap();
+            let audio_in = r.tick_of(46) + Tick(r.frame_duration().0 * thirds / 3);
+            s.execute("markers.markSplitAudioIn", json!({"target": "source", "time": audio_in.0})).unwrap();
+            s.execute("markers.markOut", json!({"frame": 300, "target": "program"})).unwrap();
+            let q = s.active_sequence().unwrap();
+            let end = marked_end(q.mark_out, q.settings.frame_rate).unwrap();
+            s.execute(command, json!({})).unwrap();
+            let q = s.active_sequence().unwrap();
+            let (v, a) = (q.video_tracks[0].items.first().unwrap(), q.audio_tracks[0].items.first().unwrap());
+            assert!(a.end() <= end && v.end() <= end, "{command} {thirds}: ends {:?} and {:?}, Out ends {end:?}", a.end(), v.end());
+            assert!(end - a.end() < r.frame_duration(), "{command} {thirds}: and no frame early");
+        }
+    }
+}
