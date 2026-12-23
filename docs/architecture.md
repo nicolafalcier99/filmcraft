@@ -358,9 +358,10 @@ file ──► codecs (MP4/MOV, MKV, audio)        demux + decode, GOP-aware see
   transparency included). Every media clip and subclip the CPU draws into a plan, also inside a
   nested sequence, reads its subsampled chroma bilinearly, as the shader does
   (`RenderOptions::smooth_chroma`), so one copy of a clip that a key shows through another has the
-  same colours whichever of the two draws it, as long as the copies are not resized or are reduced
-  to exactly half. At other sizes the CPU resizes in linear light and the shader interpolates the
-  video's code values, so edges in brightness differ between the two. A frame the CPU renders whole
+  same colours whichever of the two draws it, as long as the copies are not resized, not rotated and
+  not moved by a part of a pixel, or are reduced to exactly half on the pixel grid. In every other
+  placement the CPU interpolates in linear light and the shader interpolates the video's code
+  values, so edges in brightness differ between the two. A frame the CPU renders whole
   between planned ones, such as one under a wipe, reads it the same way
   (`plan::render_whole_frame`), in the Program monitor and in an export that has a GPU renderer, so
   a clip does not change where the wipe starts or ends. Render previews are rendered on the CPU the
