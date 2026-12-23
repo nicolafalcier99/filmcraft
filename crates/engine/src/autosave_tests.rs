@@ -264,6 +264,51 @@ fn recovery_preserves_original(tag: &str, block: Option<&str>, journal_enabled: 
     std::fs::remove_dir_all(&d).unwrap();
 }
 
+/// Recover replaces the open project like Open does, so its unsaved changes go to the auto-save versions first.
+#[test]
+fn recovering_keeps_the_unsaved_changes_of_the_project_it_replaces() {
+    let d = temp_dir("recover-over-dirty");
+    let old_dir = autosave::recovery_root(&d).join("1-1");
+    std::fs::create_dir_all(&old_dir).unwrap();
+    let offered = (*demo().project).clone();
+    std::fs::write(old_dir.join("snapshot.fcproj"), filmcraft_format::encode(&offered, false)).unwrap();
+    let mut s = Session::default();
+    start(&mut s, &d);
+    s.execute("file.newBin", json!({"name": "Work of today"})).unwrap();
+    assert!(s.is_dirty());
+    let work = (*s.project).clone();
+    let result = s.execute("file.recover", json!({"id": "1-1"})).unwrap();
+    assert_eq!(*s.project, offered, "the offered work is open");
+    let kept = result["snapshot"].as_str().expect("the replaced project was kept");
+    let kept = filmcraft_format::decode(&std::fs::read(kept).unwrap()).unwrap();
+    assert_eq!(kept.project.items, work.items, "the replaced project's changes are in the kept copy");
+    s.shutdown();
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+/// With nowhere to keep the unsaved changes, Recover refuses and leaves both projects as they are.
+#[test]
+fn recovering_refuses_when_the_unsaved_changes_cannot_be_kept() {
+    let d = temp_dir("recover-cannot-keep");
+    let old_dir = autosave::recovery_root(&d).join("1-1");
+    std::fs::create_dir_all(&old_dir).unwrap();
+    std::fs::write(old_dir.join("snapshot.fcproj"), filmcraft_format::encode(&demo().project, false)).unwrap();
+    let mut s = Session::default();
+    start(&mut s, &d);
+    // a file where the folder of the versions belongs
+    std::fs::write(d.join(filmcraft_format::autosave::AUTO_SAVE_DIR), b"").unwrap();
+    s.execute("file.newBin", json!({"name": "Work of today"})).unwrap();
+    let work = (*s.project).clone();
+    let error = s.execute("file.recover", json!({"id": "1-1"})).unwrap_err().to_string();
+    assert!(error.contains("save the project first"), "{error}");
+    assert_eq!(*s.project, work, "the open project stays");
+    assert!(old_dir.join("snapshot.fcproj").is_file(), "the offered work stays");
+    s.execute("file.recover", json!({"id": "1-1", "force": true})).unwrap();
+    assert_ne!(*s.project, work);
+    s.shutdown();
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
 #[test]
 fn recovery_keeps_original_when_snapshot_write_fails() {
     recovery_preserves_original("recover-snapshot-fails", Some("snapshot.fcproj"), true);

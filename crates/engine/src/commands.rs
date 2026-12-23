@@ -2902,7 +2902,9 @@ fn build() -> Vec<CommandSpec> {
             let path = str_p(p, "path").ok_or_else(|| bad("file.open", "need `path`"))?.to_string();
             open_project(s, &path, bool_p(p, "force").unwrap_or(false))
         }),
-        cmd!("file.recover", "Recover Unsaved Changes…", ["File"], None, r#"{"id":str?}"#, has_recovery, |s, p| recover(s, str_p(p, "id"))),
+        cmd!("file.recover", "Recover Unsaved Changes…", ["File"], None, r#"{"id":str?,"force":bool?}"#, has_recovery, |s, p| {
+            recover(s, str_p(p, "id"), bool_p(p, "force").unwrap_or(false))
+        }),
         cmd!("file.discardRecovery", "Discard Unsaved Changes", [], None, r#"{"id":str?,"all":bool?}"#, has_recovery, |s, p| {
             let all = bool_p(p, "all").unwrap_or(false);
             let id = str_p(p, "id").map(str::to_string);
@@ -7305,7 +7307,7 @@ fn schema_on_disk(services: &dyn crate::Services, path: &str) -> Option<u32> {
 }
 
 /// Load a recovery candidate (newest when `id` is None) as the current, unsaved project.
-fn recover(s: &mut Session, id: Option<&str>) -> Result<Value> {
+fn recover(s: &mut Session, id: Option<&str>, discard: bool) -> Result<Value> {
     let per = s.persistence.as_ref().ok_or_else(|| EngineError::Other("recovery is not running".into()))?;
     let idx = match id {
         Some(id) => per.candidates.iter().position(|c| c.id == id).ok_or_else(|| bad("file.recover", format!("no recovery session `{id}`")))?,
@@ -7314,6 +7316,8 @@ fn recover(s: &mut Session, id: Option<&str>) -> Result<Value> {
     let c = per.candidates.get(idx).cloned().ok_or_else(|| bad("file.recover", "no recovery session"))?;
     let saved_at = per.local_time(c.meta.saved_unix);
     let loaded = crate::autosave::load_candidate(&c).map_err(EngineError::Other)?;
+    // after the offered work is read: a copy that cannot be opened replaces nothing
+    let snapshot = snapshot_if_dirty(s, discard)?;
     install_project(s, loaded.project, c.meta.project_path.clone(), false);
     // Resolve media against the source first. Recovery owns no live folder revision.
     #[cfg(not(target_arch = "wasm32"))]
@@ -7355,7 +7359,7 @@ fn recover(s: &mut Session, id: Option<&str>) -> Result<Value> {
     })?;
     per.candidates.remove(idx);
     s.toast(format!("Recovered unsaved changes to {} from {saved_at}", c.meta.project_name));
-    Ok(json!({"id": c.id, "name": c.meta.project_name, "path": s.path, "savedAt": saved_at, "revision": c.meta.revision}))
+    Ok(json!({"id": c.id, "name": c.meta.project_name, "path": s.path, "savedAt": saved_at, "revision": c.meta.revision, "snapshot": snapshot}))
 }
 
 /// Before a dirty project is replaced, write it to the auto-save versions synchronously (also when it was
