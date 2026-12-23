@@ -661,6 +661,9 @@ fn a_between_frames_sound_gap_closes_fully_past_captions_that_end_inside_it() {
         (f(10) + half, (12, 8), vec![], f(10) + half),
         (f(10) + half, (5, 15), left(5, 5), f(10) + half),
         (f(10) + half, (5, 30), left(5, 6), f(11)),
+        // less than a frame of it would be left, so it goes and has no say
+        (f(10), (10, 25), vec![], f(10)),
+        (f(10) + half, (10, 25), vec![], f(10) + half),
     ];
     for delete_the_sound in [true, false] {
         for (from, (start, dur), after, lands) in cases.clone() {

@@ -641,10 +641,15 @@ fn close_captions(seq: &mut Sequence, span: TimeRange) {
         let taken = if on_frames { floored } else { span };
         let cut: HashSet<ClipId> = track.captions.iter().filter(|c| c.start < taken.end() && c.end() > taken.start).map(|c| c.id).collect();
         captions::extract_range(track, taken);
-        // at a rate with no whole-tick frame, a one-frame caption can be a tick short of `frame_duration`
-        let shortest = rate.frame_duration() - Tick(1);
+        let shortest = shortest_caption(rate);
         track.captions.retain(|c| c.duration >= shortest || !cut.contains(&c.id));
     }
+}
+
+/// The least a cut may leave of a caption: one frame. At a rate with no whole-tick frame, a one-frame caption can be a
+/// tick short of `frame_duration`.
+fn shortest_caption(rate: FrameRate) -> Tick {
+    rate.frame_duration() - Tick(1)
 }
 
 /// The part of `gap` a ripple may close by moving what starts at or after its end left. Edit Audio
@@ -664,8 +669,9 @@ pub fn frame_safe_gap(seq: &Sequence, gap: TimeRange, tracks: impl Fn(&Track) ->
 }
 
 /// How a Ripple Delete closes `gap`, which is empty on the `edited` tracks: the part of it that closes and the clips
-/// that move left by its length. It is whole frames when video moves, or when a caption of the tracks `captions` picks
-/// reaches past the end of the gap, or starts before a gap between two frames and would be left off the frames.
+/// that move left by its length. It is whole frames when video moves, or when the exact length would leave a caption of
+/// the tracks `captions` picks off the frames: a later one, or at least a frame of one that reaches into or past a gap
+/// between two frames.
 ///
 /// On the edited and the sync-locked tracks a clip that starts before the gap stays where it is, also when it runs on
 /// into the gap (a music bed), and a clip that starts in or after it moves. Linked clips stay together: the clip on
@@ -699,9 +705,13 @@ fn ripple_plan(
     };
     let moving: HashSet<ClipId> = tracks.iter().flat_map(|t| t.items.iter().filter(|i| moves(t, i)).map(|i| i.id)).collect();
     let rate = seq.settings.frame_rate;
-    // What the exact length would leave off the frames: a later caption, or one that starts before the gap and reaches
-    // past the stretch taken out of it from the frame before (`close_captions`). The others are cut on a frame or go.
-    let left_off = |x: &Caption| x.end() > gap.end() || (x.start < gap.start && x.end() > rate.snap(gap.start) + gap.duration);
+    // What the exact length would leave off the frames: a later caption, or one that reaches past the stretch taken out
+    // from the frame before (`close_captions`) and keeps at least a frame. The others are cut on a frame or go.
+    let cut = TimeRange::new(rate.snap(gap.start), gap.duration);
+    let left_off = |x: &Caption| {
+        let kept = (cut.start - x.start).max(Tick::ZERO) + (x.end() - cut.end());
+        x.end() > cut.end() && (x.start >= cut.end() || kept >= shortest_caption(rate))
+    };
     let on_frames = tracks.iter().any(|t| t.kind == TrackKind::Video && t.items.iter().any(|i| moving.contains(&i.id)))
         || seq.caption_tracks.iter().filter(|&c| captions(c)).any(|c| c.captions.iter().any(left_off));
     let by = if on_frames { rate.snap(gap.duration) } else { gap.duration };
