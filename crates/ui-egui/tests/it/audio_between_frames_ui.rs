@@ -390,10 +390,10 @@ fn a_linked_trim_previews_the_frame_it_lands_on() {
     assert_eq!(shown, Some(after[1] - before[1]), "what was shown is what the release did");
 }
 
-/// An audio transition follows the switch as the clips do: made, dragged and typed on the audio samples, and its
+/// An audio transition follows the switch as the clips do: made, dragged and stepped on the audio samples, and its
 /// duration shown in them.
 #[test]
-fn an_audio_transition_is_made_dragged_and_typed_in_samples_while_the_switch_is_on() {
+fn an_audio_transition_is_made_dragged_and_stepped_in_samples_while_the_switch_is_on() {
     let mut d = Driver::demo();
     let (music, ..) = d.clips();
     d.ok("ui.panel.show", json!({"panel": "EffectControls"}));
