@@ -950,3 +950,68 @@ fn the_navigator_steps_along_the_lane_in_a_reversed_clip() {
     assert_eq!(step_keys(&mut d, row, true, 4), made, "Next goes right to each key, then has none left");
     assert_eq!(step_keys(&mut d, row, false, 4)[..], [made[1], made[0]], "Previous goes back left to each key");
 }
+
+/// A keyframe dragged in its lane moves in the project while the drag runs, so the Timeline and the picture follow, and
+/// the lane draws it under the pointer. The drop is one undo step; Escape leaves none.
+#[test]
+fn a_dragged_keyframe_is_live() {
+    let (mut d, clip, ids) = scale_keys(&[1.0, 2.0]);
+    let (before, undo) = (d.scale(&clip).0, d.undo_len());
+    let from = center(d.rect(&ids[1]));
+    let to = from + egui::vec2(-40.0, 0.0);
+    for cancel in [true, false] {
+        d.press_drag(from, to, egui::Modifiers::NONE);
+        let held = d.scale(&clip).0;
+        assert!(held[0] == before[0] && held[1] < before[1], "{before:?} to {held:?}");
+        d.frames(5);
+        assert_eq!(d.scale(&clip).0, held, "it stands still with the pointer");
+        if cancel {
+            d.ok("ui.key", json!({"key": "Escape"}));
+            d.frames(3);
+            assert_eq!((d.scale(&clip).0, d.undo_len()), (before.clone(), undo));
+            d.release(to, egui::Modifiers::NONE);
+            assert_eq!(d.scale(&clip).0, before);
+        } else {
+            d.release(to, egui::Modifiers::NONE);
+            assert_eq!((d.scale(&clip).0, d.undo_len()), (held, undo + 1));
+            assert_eq!(d.harness.state().ui.keyframe_selection.len(), 1, "it stays selected");
+            d.exec("edit.undo", json!({}));
+            d.frames(2);
+            assert_eq!(d.scale(&clip).0, before);
+        }
+    }
+}
+
+/// Copy and Paste of the selected keyframes with the panel's keys, and Reverse in the menu of a keyframe.
+#[test]
+fn keyframes_are_copied_pasted_and_reversed() {
+    let (mut d, clip, ids) = scale_keys(&[0.5, 1.0]);
+    let at = center(d.rect(&ids[0]));
+    d.ok("ui.click", json!({"x": at.x, "y": at.y}));
+    d.frames(2);
+    d.menu("edit.selectAll");
+    d.frames(2);
+    let effects = d.harness.state().session.state.clipboard.len();
+    d.menu("edit.copy");
+    let before = d.scale(&clip).0;
+    d.seek(3.0);
+    d.menu("edit.paste");
+    d.frames(3);
+    let after = d.scale(&clip).0;
+    assert_eq!((after.len(), d.harness.state().session.state.clipboard.len()), (before.len() + 2, effects), "{before:?} to {after:?}");
+    assert!((after[3] - after[2] - (before[1] - before[0])).abs() <= 16, "as far apart: {after:?}");
+    let picked: Vec<i64> = d.harness.state().ui.keyframe_selection.iter().filter(|k| k.param == "scale").map(|k| k.time.0).collect();
+    assert_eq!(picked, after[2..], "the pasted ones are selected");
+    // one that is not selected stands for its whole curve
+    let curve = d.parameter(&clip, "motion", "scale");
+    d.right_click(&ids[0]);
+    d.shot("keyframe-menu");
+    d.ok("ui.click", json!({"id": "effectControls.keyframeMenu.reverse"}));
+    d.frames(3);
+    let turned = d.parameter(&clip, "motion", "scale");
+    let (first, last) = (after[0], after[3]);
+    for t in [first, before[1], after[2], last] {
+        let (was, is) = (curve.f64_at(Tick(t)), turned.f64_at(Tick(first + last - t)));
+        assert!((was - is).abs() < 1e-6, "{t}: {was} {is}");
+    }
+}

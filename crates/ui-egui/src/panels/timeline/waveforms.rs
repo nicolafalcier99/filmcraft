@@ -655,6 +655,9 @@ pub(super) struct CachedMesh {
 pub(super) struct Sound<'a> {
     pub(super) peaks: &'a Peaks,
     pub(super) effects: Option<Shown<'a>>,
+    /// Whether the waveform shows what the clip's audio effects do. Until their peaks are of the clip as it is now, the
+    /// effects that only change its level are put on what is drawn, so a drag of one shows at once.
+    pub(super) shaped: bool,
 }
 
 /// Where and how a waveform is drawn. Its columns, one a device pixel, are counted from the clip's head, so a scroll moves
@@ -795,7 +798,7 @@ impl Waveform {
         close(from, at(first + 1)).then(|| cache.request(app, ctx, key, from.min(to)..=from.max(to))).flatten()
     }
 
-    fn draw(self, it: &TrackItem, Sound { peaks, effects }: Sound<'_>, samples: Option<Samples<'_>>) -> Shape {
+    fn draw(self, it: &TrackItem, Sound { peaks, effects, shaped }: Sound<'_>, samples: Option<Samples<'_>>) -> Shape {
         let (first, last) = self.columns();
         let (head, width) = (self.head(), self.width());
         let media_at = |k: i64| it.source_time_at(self.time_at(it, k)).seconds();
@@ -807,6 +810,8 @@ impl Waveform {
         // a column begins, which is where the one before it ended
         let gain = waveform_display_gain(effects.map_or(peaks.max, |e| e.wave.peaks.max), it.gain_db, self.boost_quiet);
         let volume = crate::panels::timeline_volume::waveform_gain(it);
+        let level = shaped.then(|| filmcraft_render::audio_fx::plain_gain(it));
+        let old = effects.filter(|e| !e.current).map(|e| filmcraft_render::audio_fx::plain_gain(&e.wave.clip));
         let mut from = (media_at(first), wave_at(first));
         let columns: Vec<[f32; 3]> = (first..=last)
             .map(|k| {
@@ -814,14 +819,20 @@ impl Waveform {
                 let read = |peaks: &Peaks, samples: Option<Samples<'_>>, from: f64, to: f64| {
                     samples.and_then(|samples| samples.span(from, to)).unwrap_or_else(|| peaks.span(from, to))
                 };
-                let (low, high) = match (effects, from.1, to.1) {
-                    (Some(e), Some(from), Some(to)) if e.wave.covers(from, to) => read(&e.wave.peaks, samples, from, to),
+                let media = it.source_time_at(self.time_at(it, k));
+                let now = level.as_ref().map_or(1.0, |level| level(media));
+                // what the older peaks hold of the level; one almost silent then has nothing left to bring back
+                let had = old.as_ref().map_or(now, |old| old(media));
+                let ((low, high), effect) = match (effects, from.1, to.1) {
+                    (Some(e), Some(from), Some(to)) if e.wave.covers(from, to) && (had > 0.01 || had == now) => {
+                        (read(&e.wave.peaks, samples, from, to), if had == now { 1.0 } else { now / had })
+                    }
                     // a clip just made longer has no sound after its effects there yet
-                    (Some(_), ..) => read(peaks, None, from.0, to.0),
-                    _ => read(peaks, samples, from.0, to.0),
+                    (Some(_), ..) => (read(peaks, None, from.0, to.0), now),
+                    _ => (read(peaks, samples, from.0, to.0), now),
                 };
                 from = to;
-                let gain = volume(self.time_at(it, k)) * gain;
+                let gain = volume(self.time_at(it, k)) * gain * effect;
                 let on_scale = |level: f32| on_scale(level * gain, self.dynamic);
                 let (top, bottom) = column(self.area, (on_scale(low), on_scale(high)), self.centered, thin);
                 [self.lane_left + ((head + (k as f64 + 0.5) * width) * self.view.points_per_second) as f32, top, bottom]
@@ -1219,7 +1230,7 @@ mod tests {
 
     /// The sound of a clip whose effects do not change it.
     fn sound(peaks: &Peaks) -> Sound<'_> {
-        Sound { peaks, effects: None }
+        Sound { peaks, effects: None, shaped: false }
     }
 
     #[test]

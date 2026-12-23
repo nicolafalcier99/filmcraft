@@ -174,7 +174,11 @@ impl Storage {
             rows.push(Row { id: ct::TrackId(tr.id.0), kind: CKind::Audio, detail: named(tr, &name), name, voiceover: voiceover::track_action(app, tr.id) });
         }
         let index = ClipIndex::load(app, seq);
-        let live_lines = app.tl.preview.changed_clips().map(|id| (id.0, OnceCell::new())).collect();
+        let live_lines = {
+            // a clip with a selected keyframe is drawn anew each pass: the kept lines know no selection
+            let picked = super::line_keys::selected(app).iter().map(|(clip, _)| *clip);
+            app.tl.preview.changed_clips().chain(picked).map(|id| (id.0, OnceCell::new())).collect()
+        };
         let tg = app.session.targeting();
         Storage {
             selection,
@@ -559,7 +563,12 @@ impl ct::TimelineModel for SequenceModel<'_> {
         };
         // Settings › Timeline says how far out the keyframes stay
         let cover = self.app.session.prefs.timeline.keyframe_cover();
-        line.as_ref().map(|line| line.info().keys_hide_past(cover))
+        let together = super::line_keys::selected(self.app).len() > 1;
+        line.as_ref().map(|line| line.info().keys_hide_past(cover).moves_selected(together))
+    }
+
+    fn selected_line_keys(&self) -> Vec<ct::ui::LineKey> {
+        super::line_keys::shown(self.app)
     }
 
     fn track_line(&self, track: ct::TrackId) -> Option<ct::ValueLineInfo<'_>> {

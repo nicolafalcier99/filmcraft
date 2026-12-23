@@ -869,3 +869,176 @@ fn shift_after_a_volume_drag_that_lost_its_lane_keeps_the_later_edits() {
     assert_eq!(levels(&d), before, "the edit made after the drag is still there");
     assert_eq!(d.harness.state().session.history.undo.len(), undo, "and so is the history");
 }
+
+impl Driver {
+    fn volume_key(&mut self, clip: u64, n: usize) -> (f64, f64) {
+        centre(self.rect(&format!("timeline.clip.{clip}.volume.kf.{n}")))
+    }
+    fn click_volume_key(&mut self, clip: u64, n: usize, shift: bool) {
+        let at = self.volume_key(clip, n);
+        self.ok("ui.click", json!({"x": at.0, "y": at.1, "modifiers": {"shift": shift}}));
+        self.frames(3);
+    }
+    fn drag_volume_key(&mut self, clip: u64, n: usize, by: (f64, f64), extra: serde_json::Value) {
+        let at = self.volume_key(clip, n);
+        let mut params = json!({"from": {"x": at.0, "y": at.1}, "to": {"x": at.0 + by.0, "y": at.1 + by.1}, "steps": 6});
+        for (name, value) in extra.as_object().into_iter().flatten() {
+            params[name] = value.clone();
+        }
+        self.ok("ui.drag", params);
+        self.frames(3);
+    }
+    fn volume_keys<const N: usize>(&self, clips: [u64; N]) -> Vec<(i64, f64)> {
+        clips.iter().flat_map(|c| self.level(*c).1).collect()
+    }
+}
+
+/// Volume keyframes picked with a click and Shift+clicks, on two clips of two tracks, move together: by the same time and
+/// the same decibels, in one undo step, and stay selected; with Shift held only in time or only in level. The keyframe
+/// that was not picked stays.
+#[test]
+fn selected_volume_keyframes_move_together_across_clips() {
+    let (mut d, [a, b, _]) = Driver::three_clips();
+    d.keys(a, &[(1.0, -3.0), (2.0, -6.0), (3.5, -9.0)]);
+    d.keys(b, &[(1.5, -12.0)]);
+    d.click_volume_key(a, 0, false);
+    d.click_volume_key(a, 1, true);
+    d.click_volume_key(b, 0, true);
+    let before = d.volume_keys([a, b]);
+    let undo = d.harness.state().session.history.undo.len();
+    for (shift, by, in_time, in_level) in [(false, (30.0, 8.0), true, true), (true, (40.0, 8.0), true, false), (true, (8.0, 40.0), false, true)] {
+        d.drag_volume_key(a, 1, by, json!({"modifiers": {"shift": shift}}));
+        let after = d.volume_keys([a, b]);
+        let step = (after[1].0 - before[1].0, after[1].1 - before[1].1);
+        assert_eq!((step.0 > 0, step.1 < -0.1), (in_time, in_level), "Shift {shift}, by {by:?}: {before:?} to {after:?}");
+        for n in [0, 1, 3] {
+            assert_eq!(after[n].0 - before[n].0, step.0, "all by the same time: {before:?} to {after:?}");
+            assert!((after[n].1 - before[n].1 - step.1).abs() < 1e-6, "all by the same level: {before:?} to {after:?}");
+        }
+        assert_eq!(after[2], before[2], "the keyframe that is not selected stays");
+        assert_eq!(d.harness.state().session.history.undo.len(), undo + 1, "one undo step");
+        // the selection follows the undo, so the next round drags the same three
+        d.exec("edit.undo", json!({}));
+        d.frames(3);
+        assert_eq!(d.volume_keys([a, b]), before);
+    }
+}
+
+/// Selected keyframes stop before one that is not selected, and Escape puts all of them back, still selected.
+#[test]
+fn selected_volume_keyframes_stop_at_their_neighbour_and_escape_puts_them_back() {
+    let (mut d, [a, ..]) = Driver::three_clips();
+    d.keys(a, &[(1.0, -3.0), (2.0, -6.0), (3.0, -9.0)]);
+    d.click_volume_key(a, 0, false);
+    d.click_volume_key(a, 1, true);
+    let before = d.volume_keys([a]);
+    d.drag_volume_key(a, 0, (100.0, 0.0), json!({"hold": true}));
+    let held = d.volume_keys([a]);
+    assert_eq!(held.len(), 3, "no keyframe landed on another: {held:?}");
+    assert!(held[1].0 > before[1].0 && held[1].0 < held[2].0, "{before:?} to {held:?}");
+    assert_eq!((held[2], held[1].0 - held[0].0), (before[2], before[1].0 - before[0].0));
+    d.ok("ui.key", json!({"key": "Escape"}));
+    d.frames(3);
+    assert_eq!(d.volume_keys([a]), before, "Escape");
+    d.ok("ui.release", json!({}));
+    d.frames(3);
+    d.drag_volume_key(a, 1, (0.0, 10.0), json!({}));
+    let after = d.volume_keys([a]);
+    assert!(after[0].1 < before[0].1 && after[1].1 < before[1].1, "both are still selected: {before:?} to {after:?}");
+}
+
+/// A drag of a keyframe that is not selected moves it alone. Delete takes the selected keyframes and never the clip, also
+/// while the key is held; once a clip is picked, Delete is the clip's again.
+#[test]
+fn delete_takes_the_selected_volume_keyframes_not_the_clip() {
+    let (mut d, [a, b, _]) = Driver::three_clips();
+    d.keys(a, &[(1.0, -3.0), (2.0, -6.0), (3.0, -9.0)]);
+    d.keys(b, &[(1.5, -12.0)]);
+    d.click_volume_key(a, 0, false);
+    d.click_volume_key(b, 0, true);
+    let before = d.volume_keys([a, b]);
+    d.drag_volume_key(a, 2, (0.0, 10.0), json!({}));
+    let after = d.volume_keys([a, b]);
+    assert!(after[2].1 < before[2].1 && after[..2] == before[..2] && after[3] == before[3], "{before:?} to {after:?}");
+    d.exec("edit.undo", json!({}));
+    d.click_volume_key(a, 0, false);
+    d.click_volume_key(b, 0, true);
+
+    let press = |d: &mut Driver, repeat: bool| {
+        let event = |pressed| egui::Event::Key { key: egui::Key::Delete, physical_key: None, pressed, repeat, modifiers: egui::Modifiers::NONE };
+        if !repeat {
+            d.harness.input_mut().events.push(event(false));
+        }
+        d.harness.input_mut().events.push(event(true));
+        d.frames(2);
+    };
+    press(&mut d, false);
+    assert_eq!(d.volume_keys([a, b]), before[1..3], "the two selected keyframes are gone");
+    press(&mut d, true);
+    assert_eq!(d.volume_keys([a, b]), before[1..3], "holding the key takes no clip");
+    d.exec("edit.undo", json!({}));
+    d.frames(3);
+    assert_eq!(d.volume_keys([a, b]), before, "one undo step");
+
+    d.click_volume_key(a, 1, false);
+    let body = d.rect(&format!("timeline.clip.{b}"));
+    d.ok("ui.click", json!({"x": body[0] + body[2] * 0.9, "y": body[1] + 5.0}));
+    d.frames(3);
+    assert_eq!(d.selected(), [b]);
+    press(&mut d, false);
+    let session = &d.harness.state().session;
+    let seq = session.active_sequence().unwrap();
+    assert!(seq.find_item(ClipId(b)).is_none(), "the clip picked last");
+    assert_eq!(d.volume_keys([a]).len(), 3, "not the keyframe picked before it");
+}
+
+/// A box drawn with the Pen tool from a clip's body selects the volume keyframes under it, across tracks.
+#[test]
+fn a_pen_box_selects_volume_keyframes_across_tracks() {
+    let (mut d, [a, b, _]) = Driver::three_clips();
+    d.keys(a, &[(1.0, -3.0), (2.0, -6.0), (3.0, -9.0)]);
+    d.keys(b, &[(1.5, -12.0)]);
+    d.ok("ui.set", json!({"tool": "Pen"}));
+    d.frames(3);
+    let (first, last) = (d.rect(&format!("timeline.clip.{a}")), d.rect(&format!("timeline.clip.{b}")));
+    let (from, to) = ((first[0] + 40.0, first[1] + 3.0), (first[0] + 150.0, last[1] + last[3] - 3.0));
+    let before = d.volume_keys([a, b]);
+    d.drag(from, (to.0 - from.0, to.1 - from.1));
+    d.frames(3);
+    assert_eq!(d.volume_keys([a, b]), before, "the box changes nothing");
+    d.shot("volume-keys-selected");
+    d.ok("ui.set", json!({"tool": "Selection"}));
+    d.frames(3);
+    d.drag_volume_key(b, 0, (0.0, 8.0), json!({}));
+    let after = d.volume_keys([a, b]);
+    let moved: Vec<bool> = after.iter().zip(&before).map(|(a, b)| a.1 < b.1).collect();
+    assert_eq!(moved, [true, true, false, true], "{before:?} to {after:?}");
+}
+
+/// Copy takes the selected keyframes of a Volume line and not their clip; Paste puts them on the clip selected next. The
+/// menu of one of several selected keyframes runs their curve backwards.
+#[test]
+fn volume_keyframes_are_copied_pasted_and_reversed() {
+    let (mut d, [a, b, _]) = Driver::three_clips();
+    d.keys(a, &[(1.0, -3.0), (2.0, -6.0), (3.0, -9.0)]);
+    d.click_volume_key(a, 0, false);
+    d.click_volume_key(a, 1, true);
+    d.menu("edit.copy");
+    let start = d.harness.state().session.active_sequence().unwrap().find_item(ClipId(b)).unwrap().1.start;
+    d.exec("timeline.select", json!({"clips": [b]}));
+    d.exec("playhead.set", json!({"time": start.0}));
+    d.frames(2);
+    d.menu("edit.paste");
+    d.frames(3);
+    let levels = |keys: &[(i64, f64)]| keys.iter().map(|k| k.1).collect::<Vec<_>>();
+    assert_eq!(levels(&d.volume_keys([b])), [-3.0, -6.0]);
+    let undo = d.harness.state().session.history.undo.len();
+    let key = format!("timeline.clip.{b}.volume.kf.0");
+    d.ok("ui.click", json!({"id": key, "button": "right"}));
+    d.frames(3);
+    d.shot("volume-key-menu");
+    d.ok("ui.click", json!({"id": format!("{key}.reverse")}));
+    d.frames(3);
+    assert_eq!(levels(&d.volume_keys([b])), [-6.0, -3.0]);
+    assert_eq!(d.harness.state().session.history.undo.len(), undo + 1);
+}

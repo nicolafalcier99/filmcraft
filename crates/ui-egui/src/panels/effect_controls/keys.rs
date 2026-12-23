@@ -95,7 +95,7 @@ pub(crate) fn selection(app: &FilmcraftApp) -> Selection<KeyframeId> {
     Selection::new(items.clone(), items.last().copied(), items.first().copied())
 }
 
-fn keyframe_exists(it: &TrackItem, k: &KeyframeRef) -> bool {
+pub(crate) fn keyframe_exists(it: &TrackItem, k: &KeyframeRef) -> bool {
     let Some(e) = it.effects.get(k.effect) else { return false };
     filmcraft_engine::param_target::has_keyframe_at(e, k.mask, &k.param, k.time)
 }
@@ -301,6 +301,7 @@ pub(crate) fn apply(app: &mut FilmcraftApp, keys: &KeyEvents, refs: &[KeyframeRe
         return;
     }
     if let Some(event) = &keys.delta {
+        super::live_keys::follow(app, event, copy);
         // A row may have become disabled during the gesture.
         let clips: Vec<_> = super::selected_clips(app).iter().map(|(clip, _, _)| *clip).collect();
         prune(app, &clips);
@@ -334,6 +335,38 @@ pub(crate) fn apply(app: &mut FilmcraftApp, keys: &KeyEvents, refs: &[KeyframeRe
     }
 }
 
+/// Selects the keyframes an engine command names in its reply, as the edit before it left the selection to undo.
+pub(crate) fn select_named(app: &mut FilmcraftApp, done: &serde_json::Value) {
+    if let Ok(named) = serde_json::from_value::<Vec<KeyframeRef>>(done["keyframes"].clone()) {
+        app.key_moves.record(&app.session, &mut app.ui.keyframe_selection, named);
+    }
+}
+
+/// Copies `keyframes`, the engine's references. Their name goes to the system clipboard as text, as a copied effect's does:
+/// a picture another app copied before is then older than our copy, and Paste in the Timeline leaves it out.
+pub(crate) fn copy(app: &mut FilmcraftApp, ctx: &egui::Context, keyframes: &serde_json::Value) -> Result<serde_json::Value, String> {
+    let done = app.session.execute("effects.copyKeyframes", json!({"keyframes": keyframes})).map_err(|e| e.to_string());
+    match &done {
+        Ok(_) => craft::ui::runtime::commands::ClipboardHandle::of(ctx)
+            .put(&[craft::ui::runtime::commands::ClipItem::Text(tl!("Keyframes").to_string().into())]),
+        Err(e) => app.ui.status = e.clone(),
+    }
+    done
+}
+
+/// Pastes the copied keyframes and selects them, here and on the Timeline's Volume lines.
+pub(crate) fn paste(app: &mut FilmcraftApp) -> Result<serde_json::Value, String> {
+    let done = app.session.execute("effects.pasteKeyframes", json!({})).map_err(|e| e.to_string());
+    match &done {
+        Ok(done) => {
+            select_named(app, done);
+            crate::panels::timeline::line_keys::select_named(app, done);
+        }
+        Err(e) => app.ui.status = e.clone(),
+    }
+    done
+}
+
 /// Opens the interpolation and deletion menu for a lane key.
 pub(crate) fn key_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, opener: &egui::Response, target: &KeyframeRef, current: Interpolation) {
     let mut params = json!({"clip": target.clip, "effect": target.effect, "param": target.param, "mediaTime": target.time.0});
@@ -344,6 +377,25 @@ pub(crate) fn key_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, opener: &egui:
     // only, the interpolation rows act on all.
     let selected = if app.ui.keyframe_selection.contains(target) { json!({"keyframes": app.ui.keyframe_selection}) } else { params.clone() };
     Menu::context(tl!("Keyframe"), opener).show(ui, |ui, _| {
+        if MenuItem::new(tl!("Copy")).automation_key("effectControls.keyframeMenu.copy").show(ui).ran {
+            let picked = if app.ui.keyframe_selection.contains(target) { app.ui.keyframe_selection.clone() } else { vec![target.clone()] };
+            let _ = copy(app, ui.ctx(), &json!(picked));
+        }
+        let pastes = app.session.state.keyframe_clipboard.is_some();
+        if MenuItem::new(tl!("Paste")).enabled(pastes).automation_key("effectControls.keyframeMenu.paste").show(ui).ran {
+            let _ = paste(app);
+        }
+        // one keyframe alone stands for its whole curve
+        let several = app.ui.keyframe_selection.len() > 1 && app.ui.keyframe_selection.contains(target);
+        let label = if several { tl!("Reverse Keyframes") } else { tl!("Reverse All Keyframes") };
+        if MenuItem::new(label).automation_key("effectControls.keyframeMenu.reverse").show(ui).ran {
+            let picked = if several { app.ui.keyframe_selection.clone() } else { vec![target.clone()] };
+            match app.session.execute("effects.reverseKeyframes", json!({"keyframes": picked, "all": !several})) {
+                Ok(done) => select_named(app, &done),
+                Err(e) => app.ui.status = e.to_string(),
+            }
+        }
+        Divider::horizontal().show(ui);
         if MenuItem::new(tl!("Clear")).automation_key("effectControls.keyframeMenu.clear").show(ui).ran
             && let Err(e) = app.session.execute("effects.deleteKeyframe", params.clone())
         {

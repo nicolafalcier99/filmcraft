@@ -199,6 +199,16 @@ impl FilmcraftApp {
                 *params = p;
             }
         }
+        // Clear and Ripple Delete in the Timeline take the selected keyframes of the Volume lines, not the clip they are on.
+        if self.ui.focused == PanelKind::Timeline
+            && matches!(id, "edit.clear" | "edit.rippleDelete")
+            && crate::panels::timeline::line_keys::delete_key(self, matches!(phase, FirePhase::Repeat))
+        {
+            return true;
+        }
+        if id == "edit.deselectAll" {
+            crate::panels::timeline::line_keys::clear(self);
+        }
         // Clear and Ripple Delete in Effect Controls never reach the clip (#1354). They remove the selected effect,
         // or the selected mask when no effect is selected; Motion and the other fixed effects cannot be removed. A
         // selection made on a clip the panel no longer shows is stale and removes nothing (#1400 review). With nothing

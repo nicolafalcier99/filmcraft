@@ -586,6 +586,7 @@ pub(crate) fn state_of(app: &FilmcraftApp, id: &str) -> (bool, Option<bool>) {
         // The Script panel copies its selected rows as a section and pastes text or a section (`route`); the engine's
         // clipboard says nothing about either.
         "edit.copy" if app.ui.focused == PanelKind::Script => app.ui.script.selected_lines.is_some(),
+        "edit.copy" | "edit.cut" if picked_keyframes(app).is_some() => true,
         "edit.copy" | "edit.cut" if app.ui.focused == PanelKind::EffectControls && shown_effect_is_selected(app) => true,
         // ⌘C in the Project panel with sequences selected copies them as Craft Link files
         "edit.copy" if crate::craft_link_copy::bin_copy_applies(app) => true,
@@ -968,6 +969,11 @@ fn route_command(
     // Undo and Redo from a menu or a key undo Help's practice edits while Help shows, never the project's.
     if !app.engine_call && app.ui.focused == PanelKind::Script && crate::panels::script::history_enabled(app, id).is_some() {
         return crate::panels::script::execute(app, id, params);
+    }
+    if !app.engine_call
+        && let Some(result) = route_keyframes(app, ctx, id, &params)
+    {
+        return result;
     }
     // Copy and Cut with an effect selected in Effect Controls, the panel that has the keyboard, copy or cut that effect
     // and not its clip: Paste then goes over the same effect of the clip picked next. A focused text field took its
@@ -1632,6 +1638,52 @@ enum Media {
 /// clips right after a copy.
 /// An effect is selected in Effect Controls on a clip the panel shows: the selection the user sees there. One made on a
 /// clip picked before stays in the session and is shown nowhere.
+/// The selected keyframes of the panel that has the keyboard, as the engine's keyframe commands name them: Copy and Cut
+/// take them before the effect or the clip they are on.
+fn picked_keyframes(app: &FilmcraftApp) -> Option<Value> {
+    match app.ui.focused {
+        PanelKind::Timeline => crate::panels::timeline::line_keys::picked(app),
+        PanelKind::EffectControls => {
+            let shown = crate::panels::effect_controls::selected_clips(app);
+            let on_show = |key: &&crate::state::KeyframeRef| shown.iter().any(|(clip, it, _)| clip.0 == key.clip && crate::panels::effect_controls::keys::keyframe_exists(it, key));
+            let keys: Vec<_> = app.ui.keyframe_selection.iter().filter(on_show).collect();
+            (!keys.is_empty()).then(|| json!(keys))
+        }
+        _ => None,
+    }
+}
+
+/// Copy, Cut and Paste of keyframes, and the rows of the Timeline's keyframe menu; `None` when `id` is not about them.
+fn route_keyframes(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Value) -> Option<Result<Value, String>> {
+    use crate::panels::effect_controls::keys;
+    let plain = params.as_object().is_none_or(|map| map.is_empty());
+    match id {
+        "edit.copy" | "edit.cut" if plain => {
+            let picked = picked_keyframes(app)?;
+            let done = keys::copy(app, ctx, &picked);
+            if id == "edit.cut" && done.is_ok() {
+                if app.ui.focused == PanelKind::Timeline {
+                    crate::panels::timeline::line_keys::delete(app);
+                } else {
+                    keys::delete_selection(app);
+                }
+            }
+            Some(done)
+        }
+        "edit.paste" | "edit.pasteInsert" if plain && app.session.state.keyframe_clipboard.is_some() => {
+            // files or a picture another app copied since go first in the panels that take them
+            if pastes_system_media(app, id) && !craft::ui::runtime::commands::ClipboardHandle::of(ctx).holds_ours() {
+                return None;
+            }
+            Some(keys::paste(app))
+        }
+        "effects.copyKeyframes" => Some(keys::copy(app, ctx, &params["keyframes"])),
+        "effects.pasteKeyframes" if plain => Some(keys::paste(app)),
+        "effects.reverseKeyframes" => Some(crate::panels::timeline::line_keys::reverse(app, params.clone())),
+        _ => None,
+    }
+}
+
 fn shown_effect_is_selected(app: &FilmcraftApp) -> bool {
     app.session
         .state

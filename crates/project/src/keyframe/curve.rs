@@ -152,6 +152,65 @@ impl Cubic {
     }
 }
 
+/// The kind that eases the other side.
+fn mirrored_kind(interp: Interpolation) -> Interpolation {
+    match interp {
+        Interpolation::EaseIn => Interpolation::EaseOut,
+        Interpolation::EaseOut => Interpolation::EaseIn,
+        other => other,
+    }
+}
+
+/// Turns the curve through `keys` round in time between `from` and `to`.
+fn mirror(keys: &mut [Keyframe], from: Tick, to: Tick) {
+    let old = keys.to_vec();
+    let count = old.len();
+    let held = |k: Option<&Keyframe>| k.is_some_and(|k| k.interp == Interpolation::Hold);
+    for (n, (k, was)) in keys.iter_mut().zip(old.iter().rev()).enumerate() {
+        // a rise is a fall the other way round; a speed along a path has no sign
+        let turned = |slope: Option<f64>| if matches!(was.value, ParamValue::Float(_)) { slope.map(|s| -s) } else { slope };
+        *k = Keyframe {
+            time: from + (to - was.time),
+            value: was.value.clone(),
+            interp: mirrored_kind(was.interp),
+            out_influence: was.in_influence,
+            in_influence: was.out_influence,
+            out_slope: turned(was.in_slope),
+            in_slope: turned(was.out_slope),
+            split: was.split,
+        };
+        // Hold belongs to the piece after a keyframe: it goes along with the piece, and the one after the last stays
+        let piece = if n + 1 < count { old.get(count - n - 2) } else { old.last() };
+        if held(piece) {
+            k.interp = Interpolation::Hold;
+        } else if k.interp == Interpolation::Hold {
+            k.interp = if k.in_slope.is_some() && k.out_slope.is_some() { Interpolation::Bezier } else { Interpolation::Linear };
+        }
+    }
+    // A Bezier keyframe without slopes also eases the arrival at the next one, which now is the keyframe before it.
+    for (n, was) in old.windows(2).rev().enumerate() {
+        let ([a, b], Some([start, end])) = (was, keys.get_mut(n..n + 2)) else { continue };
+        if start.interp == Interpolation::Hold {
+            continue;
+        }
+        let (out, into) = controls(a, b);
+        let (now_out, now_into) = controls(start, end);
+        let way = match (&start.value, &end.value) {
+            (ParamValue::Float(from), ParamValue::Float(to)) => to - from,
+            (from, to) => way(from, to),
+        };
+        let straight = (default_influence(), way / seconds(end.time - start.time));
+        if into.is_some() != now_out.is_some() {
+            let (reach, slope) = into.map_or(straight, |(reach, _)| (reach, 0.0));
+            (start.out_influence, start.out_slope) = (reach, finite_slope(slope));
+        }
+        if out.is_some() != now_into.is_some() {
+            let (reach, slope) = out.map_or(straight, |(reach, _)| (reach, 0.0));
+            (end.in_influence, end.in_slope) = (reach, finite_slope(slope));
+        }
+    }
+}
+
 /// How far the value has gone from `a` at `u` (0..1) of the segment to `b`, `length` being the whole way. `None` where
 /// neither keyframe has a slope there: such a segment is drawn by [`ease`], as it always was.
 pub(super) fn travel(a: &Keyframe, b: &Keyframe, u: f64, length: f64) -> Option<f64> {
@@ -356,6 +415,22 @@ impl Param {
         let limit = limit(came, before, k.in_influence).min(limit(goes, after, k.out_influence));
         let slope = (came + goes) / (before + after);
         finite_slope(slope.signum() * slope.abs().min(limit)).unwrap_or(0.0)
+    }
+
+    /// Runs the part of the curve from `from` to `to` backwards: each keyframe in it goes as far from the other end and
+    /// its two limbs change sides. X and Y with keyframes of their own both turn round between the same ends. `false`
+    /// when there is no keyframe to turn round.
+    pub fn mirror_keyframes(&mut self, from: Tick, to: Tick) -> bool {
+        let mut any = false;
+        for lane in self.lanes_mut() {
+            let start = lane.keyframes.partition_point(|k| k.time < from);
+            let end = lane.keyframes.partition_point(|k| k.time <= to);
+            if let Some(keys) = lane.keyframes.get_mut(start..end).filter(|keys| !keys.is_empty()) {
+                mirror(keys, from, to);
+                any = true;
+            }
+        }
+        any
     }
 
     /// Moves every keyframe to `time` of its time, `speed` times as fast as before: the curve keeps its shape.

@@ -11,7 +11,7 @@ use super::model::{KEYFRAMES, track_label};
 use crate::i18n::{I18N, lang};
 use filmcraft_project::{ClipId, MarkerId, Sequence, TrackId, TrackItem, TransitionId};
 use filmcraft_time::Tick;
-use serde_json::json;
+use serde_json::{Value, json};
 
 /// The Timeline's open context menu: one target per request, so no state of an earlier menu survives.
 pub struct TimelineMenus {
@@ -200,16 +200,30 @@ fn nodes_for(app: &FilmcraftApp, target: &MenuTarget) -> Vec<Node> {
     }
 }
 
-/// The menu of a right-clicked line key: Delete, keyed `<line>.kf.<n>.delete` after the key's part. The engine names
+/// The menu of a right-clicked line key: for a clip's Copy, Paste and Reverse, and Delete, keyed `<line>.kf.<n>.delete` after the key's part. The engine names
 /// a clip's key by its media time, a track's by its time on the line.
 fn key_nodes(app: &FilmcraftApp, owner: LineOwner, at: Tick) -> Vec<Node> {
+    let mut rows = Vec::new();
     let (line, command, params) = match owner {
         LineOwner::Clip(clip) => {
             let clip = ClipId(clip.0);
             let Some(it) = app.session.active_sequence().and_then(|seq| seq.find_item(clip)).map(|(_, it)| it) else { return Vec::new() };
             let Some(&(media, _)) = crate::panels::timeline_volume::keys_at(it, &[at]).first() else { return Vec::new() };
-            let params = json!({"clip": clip.0, "effect": "volume", "param": "level", "mediaTime": media.0});
-            (super::lines::clip_line(app, clip), "effects.deleteKeyframe", params)
+            let line = super::lines::clip_line(app, clip);
+            let Some(index) = it.effects.iter().position(|e| e.effect == "volume") else { return Vec::new() };
+            let several = super::line_keys::menu_keys(app, owner, at);
+            let reverse = if several.is_some() { tl!("Reverse Keyframes") } else { tl!("Reverse All Keyframes") };
+            let whole = several.is_none();
+            let picked = several.unwrap_or_else(|| json!({"keyframes": [{"clip": clip.0, "effect": index, "param": "level", "time": media.0}]}));
+            // one keyframe alone stands for its whole curve
+            let mut turned = picked.clone();
+            turned["all"] = Value::from(whole);
+            rows = vec![
+                ("copy", tl!("Copy"), "effects.copyKeyframes", picked.clone(), true),
+                ("paste", tl!("Paste"), "effects.pasteKeyframes", json!({}), app.session.state.keyframe_clipboard.is_some()),
+                ("reverse", reverse, "effects.reverseKeyframes", turned, true),
+            ];
+            (line, "effects.deleteKeyframes", picked)
         }
         LineOwner::Track(track) => {
             let track = TrackId(track.0);
@@ -224,7 +238,16 @@ fn key_nodes(app: &FilmcraftApp, owner: LineOwner, at: Tick) -> Vec<Node> {
     let Some(line) = line else { return Vec::new() };
     let Some(n) = line.keys.iter().position(|key| key.at == at) else { return Vec::new() };
     let item = Item::new(CommandRef::with_params(command, params), tl!("Delete").to_string()).key(format!("{}.kf.{n}.delete", line.key));
-    vec![Node::from(item)]
+    let row = |(id, label, command, params, enabled): (&str, _, &str, Value, bool)| {
+        let label: &str = label;
+        Node::from(Item::new(CommandRef::with_params(command, params), label.to_string()).key(format!("{}.kf.{n}.{id}", line.key)).enabled(enabled))
+    };
+    let mut nodes: Vec<Node> = rows.into_iter().map(row).collect();
+    if !nodes.is_empty() {
+        nodes.push(Node::Separator);
+    }
+    nodes.push(Node::from(item));
+    nodes
 }
 
 /// A row that runs `command` with no parameters.

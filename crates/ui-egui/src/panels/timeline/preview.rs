@@ -13,6 +13,7 @@ use serde_json::Value;
 
 use crate::FilmcraftApp;
 use crate::panels::mixer::{FADER_RANGE, FADER_SCALE, FLOOR_LABEL};
+use crate::panels::timeline::line_keys;
 use crate::panels::timeline::model::media_span;
 use crate::panels::timeline_volume::VolumesDrag;
 use crate::panels::{slip_monitor, timeline_automation};
@@ -545,9 +546,12 @@ impl LineGesture {
         LineGesture {
             // only the drag that moves several clips reads so: one left from a drag that never ended (its lane went
             // away under the pointer) says nothing about this one
-            tip: position.and_then(|p| match app.volumes_drag.as_ref().filter(|drag| gesture == Some(drag.id) && drag.together) {
-                Some(drag) => Some(change(drag, p)),
-                None => line_tip(app, owner, p),
+            tip: position.and_then(|p| match line_keys::change(app, gesture, p) {
+                Some(db) => Some(tlf!("{db} dB", db = format!("{db:+.2}"))),
+                None => match app.volumes_drag.as_ref().filter(|drag| gesture == Some(drag.id) && drag.together) {
+                    Some(drag) => Some(change(drag, p)),
+                    None => line_tip(app, owner, p),
+                },
             }),
         }
     }

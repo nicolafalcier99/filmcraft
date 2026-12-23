@@ -102,6 +102,7 @@ pub(super) fn item_line(app: &FilmcraftApp, item: &filmcraft_project::TrackItem)
 
 fn volume_line(app: &FilmcraftApp, clip: ClipId, it: &filmcraft_project::TrackItem) -> Option<LineData> {
     let mut line = timeline_volume::clip_line(it)?;
+    let picked = super::line_keys::selected(app);
     let preview = &app.tl.preview;
     if !preview.copying()
         && let Some((start, duration, _)) = preview.span(clip)
@@ -109,6 +110,12 @@ fn volume_line(app: &FilmcraftApp, clip: ClipId, it: &filmcraft_project::TrackIt
         line.carry((it.start, it.duration), (start, duration));
     }
     line.name = Some(I18N.t(lang(), "Volume").to_owned());
+    if !picked.is_empty() {
+        // the keys of the line are the shown ones, in the same order
+        for (key, shown) in line.keys.iter_mut().zip(timeline_volume::all_keys(it).filter(|key| key.shown)) {
+            key.selected = picked.contains(&(clip, shown.media));
+        }
+    }
     Some(line)
 }
 

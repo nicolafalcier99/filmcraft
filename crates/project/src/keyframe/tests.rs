@@ -654,3 +654,50 @@ fn linking_shaped_axes_keeps_what_one_curve_can_draw() {
         }
     }
 }
+
+/// The mirrored curve has at every time the value the curve had that far from the other end: for every pair of kinds,
+/// with and without slopes, and mirrored twice it is the curve it was.
+#[test]
+fn a_mirrored_curve_runs_backwards_through_the_same_values() {
+    let check = |p: &Param, what: &str| {
+        let mut back = p.clone();
+        assert!(back.mirror_keyframes(seconds(0.0), seconds(5.0)));
+        for i in 1..100 {
+            let (t, mirrored) = (seconds(f64::from(i) * 0.05), seconds(5.0 - f64::from(i) * 0.05));
+            assert!(close(p.f64_at(t), back.f64_at(mirrored)), "{what} {i}: {} {}", p.f64_at(t), back.f64_at(mirrored));
+        }
+        let mut again = back;
+        again.mirror_keyframes(seconds(0.0), seconds(5.0));
+        assert!((1..100).map(|i| seconds(f64::from(i) * 0.05)).all(|t| close(p.f64_at(t), again.f64_at(t))), "{what} twice");
+    };
+    let smooth = Interpolation::ALL.into_iter().filter(|k| *k != Interpolation::Hold);
+    for a in smooth.clone() {
+        for b in smooth.clone() {
+            let mut p = floats(&[(0.0, -20.0), (2.0, 130.0), (5.0, 40.0)]);
+            (p.keyframes[0].interp, p.keyframes[1].interp) = (a, b);
+            (p.keyframes[0].out_influence, p.keyframes[1].in_influence, p.keyframes[1].out_influence) = (0.7, 0.2, 0.9);
+            check(&p, &format!("{a:?} {b:?}"));
+        }
+    }
+    let mut p = floats(&[(0.0, 0.0), (1.0, 50.0), (3.0, 100.0), (5.0, 20.0)]);
+    p.set_interpolations(&[0, 1, 2, 3], Interpolation::Bezier);
+    p.move_handle(1, HandleSide::Out, seconds(1.5), 80.0, HandleMode::Split);
+    check(&p, "bent by hand");
+}
+
+#[test]
+fn a_mirrored_move_goes_back_along_its_path_and_a_held_piece_stays_held() {
+    let p = curved_point();
+    let mut back = p.clone();
+    assert!(back.mirror_keyframes(seconds(0.0), seconds(3.0)));
+    for i in 1..60 {
+        let (t, mirrored) = (seconds(f64::from(i) * 0.05), seconds(3.0 - f64::from(i) * 0.05));
+        assert!((p.vec2_at(t) - back.vec2_at(mirrored)).length() < 1e-3, "{i}");
+    }
+    assert_eq!(back.keyframes[3..], p.keyframes[3..], "outside the piece nothing changes");
+    let mut held = floats(&[(0.0, 0.0), (1.0, 10.0), (3.0, 20.0)]);
+    held.keyframes[0].interp = Interpolation::Hold;
+    held.mirror_keyframes(seconds(0.0), seconds(3.0));
+    assert!(close(held.f64_at(seconds(1.0)), 15.0), "the straight piece is the first one now");
+    assert!(close(held.f64_at(seconds(2.9)), 10.0) && close(held.f64_at(seconds(3.0)), 0.0), "the held one the second");
+}

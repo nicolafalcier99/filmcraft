@@ -16,6 +16,7 @@ use crate::state::KeyframeRef;
 
 pub(crate) mod graphs;
 pub(crate) mod keys;
+pub(crate) mod live_keys;
 mod properties;
 mod reorder;
 pub(crate) use properties::properties_panel;
@@ -237,6 +238,7 @@ fn drop_effect(app: &mut FilmcraftApp, effect: &str, clips: &[(ClipId, TrackItem
 }
 
 pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
+    live_keys::step_back(app);
     let clips = selected_clips(app);
     let has_clip = !clips.is_empty();
     let shown = DropAction::<crate::drag::DragPayload>::new(move |payload| {
@@ -253,6 +255,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     if let Some(crate::drag::DragPayload::Effect(effect)) = shown.output.dropped {
         drop_effect(app, &effect, &clips);
     }
+    live_keys::step_on(app);
 }
 
 /// Warp Stabilizer's Stabilize row: the button (Stop while the analysis runs) and, when the flag is

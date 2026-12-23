@@ -215,7 +215,7 @@ pub(crate) fn has_project_selection(s: &Session) -> std::result::Result<(), Stri
 }
 fn has_clipboard(s: &Session) -> std::result::Result<(), String> {
     has_seq(s)?;
-    if s.state.clipboard.is_empty() && s.state.caption_clipboard.is_empty() && s.state.effect_clipboard.is_none() {
+    if s.state.clipboard.is_empty() && s.state.caption_clipboard.is_empty() && s.state.effect_clipboard.is_none() && s.state.keyframe_clipboard.is_none() {
         Err("clipboard is empty".into())
     } else {
         Ok(())
@@ -5110,9 +5110,36 @@ fn build() -> Vec<CommandSpec> {
             "Move Keyframes",
             [],
             None,
-            r#"{"keyframes":[{"clip":id,"effect":index,"param":str,"mask":n?,"time":mediaTicks}],"delta":timelineTicks,"copy":bool?}"#,
+            r#"{"keyframes":[{"clip":id,"effect":index,"param":str,"mask":n?,"time":mediaTicks}],"delta":timelineTicks,"copy":bool?,"values":[any]?} (`values`: the new value of each of `keyframes`, in their order)"#,
             has_seq,
             crate::keyframe_move::move_many
+        ),
+        cmd!(
+            "effects.copyKeyframes",
+            "Copy Keyframes",
+            [],
+            None,
+            r#"{"keyframes":[{"clip":id,"effect":index,"param":str,"mask":n?,"time":mediaTicks}]} (Paste then puts them on the selected clips)"#,
+            has_seq,
+            crate::keyframe_copy::copy
+        ),
+        cmd!(
+            "effects.pasteKeyframes",
+            "Paste Keyframes",
+            [],
+            None,
+            r#"{"clips":[id]?,"clip":id?} (default: the selected clips, or the one at the playhead on the track they were copied from; the first keyframe goes to the playhead)"#,
+            has_seq,
+            crate::keyframe_copy::paste
+        ),
+        cmd!(
+            "effects.reverseKeyframes",
+            "Reverse Keyframes",
+            [],
+            None,
+            r#"{"keyframes":[{"clip":id,"effect":index,"param":str,"mask":n?,"time":mediaTicks}],"all":bool?} (each parameter's curve runs backwards between its first and last named keyframe; `all`: its whole curve)"#,
+            has_seq,
+            crate::keyframe_copy::reverse
         ),
         cmd!(
             "effects.setInterpolation",
@@ -6004,6 +6031,7 @@ fn set_clipboard(st: &mut crate::EditorState, (clips, markers): Clipboard) {
     st.clipboard_transitions.clear();
     st.caption_clipboard.clear();
     st.effect_clipboard = None;
+    st.keyframe_clipboard = None;
     st.clipboard_copies += 1;
     st.attribute_choice = None;
 }
@@ -6072,6 +6100,9 @@ fn paste(s: &mut Session, insert: bool) -> Result<Value> {
     }
     if s.state.effect_clipboard.is_some() {
         return crate::clip_ops::paste_effect(s);
+    }
+    if s.state.keyframe_clipboard.is_some() {
+        return crate::keyframe_copy::paste(s, &json!({}));
     }
     let at = s.playhead();
     let clip = s.state.clipboard.clone();

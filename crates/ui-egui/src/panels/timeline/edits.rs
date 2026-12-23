@@ -12,6 +12,7 @@ use filmcraft_project::{ClipId, ItemKind, Sequence, TrackId, TrackKind, Transiti
 use filmcraft_time::Tick;
 use serde_json::{Value, json};
 
+use super::line_keys;
 use super::preview::carried_move;
 use crate::FilmcraftApp;
 use crate::dock::PanelKind;
@@ -153,7 +154,10 @@ fn apply_one(app: &mut FilmcraftApp, ctx: &egui::Context, edit: &TimelineEdit) {
                 app.ui.timeline.split = *share;
             }
         }
-        TimelineEdit::Select { change, unlinked, .. } => select(app, change, *unlinked),
+        TimelineEdit::Select { change, unlinked, .. } => {
+            line_keys::clear(app);
+            select(app, change, *unlinked);
+        }
         TimelineEdit::ContextMenu { .. } | TimelineEdit::RulerMenu { .. } | TimelineEdit::MarkerMenu { .. } => super::menus::request(app, edit),
         TimelineEdit::OpenClip(clip) => open_clip(app, *clip),
         TimelineEdit::OpenEditPoint(point) => open_clip(app, point.clip),
@@ -166,6 +170,7 @@ fn apply_one(app: &mut FilmcraftApp, ctx: &egui::Context, edit: &TimelineEdit) {
         TimelineEdit::Drop(drop) => super::drops::apply(app, ctx, drop),
         TimelineEdit::Transition(event) => transition(app, event),
         TimelineEdit::SelectTransitions(change) => {
+            line_keys::clear(app);
             // a clicked transition brings its controls forward, as a clicked clip does
             app.clip_picked = !matches!(change, SelectionChange::Clear);
             match change {
@@ -177,6 +182,7 @@ fn apply_one(app: &mut FilmcraftApp, ctx: &egui::Context, edit: &TimelineEdit) {
         }
         TimelineEdit::OpenTransition(id) => crate::panels::transition_controls::open_duration(app, ctx, TransitionId(*id)),
         TimelineEdit::EditPoint { point, add, .. } => {
+            line_keys::clear(app);
             let kind = match point.kind {
                 TrimKind::Ripple => "ripple",
                 TrimKind::Roll => "roll",
@@ -186,10 +192,13 @@ fn apply_one(app: &mut FilmcraftApp, ctx: &egui::Context, edit: &TimelineEdit) {
         }
         // Empty time with no gap in it (past the last clip) picks nothing, and drops the gap picked before.
         TimelineEdit::Gap { track, at, .. } => {
+            line_keys::clear(app);
             if app.session.execute("timeline.selectGap", json!({"track": track.0, "time": at.0})).is_err() {
                 exec(app, "edit.deselectAll", json!({}));
             }
         }
+        TimelineEdit::SelectLineKeys(change) => line_keys::select(app, change),
+        TimelineEdit::Line { owner, edit, .. } if line_keys::edit(app, *owner, edit) => {}
         TimelineEdit::Line { owner, edit, .. } if volumes(app, *owner, edit, ctx.input(|i| i.modifiers.shift)) => {}
         TimelineEdit::Line { owner, edit, .. } => line(app, *owner, edit),
         _ => {}

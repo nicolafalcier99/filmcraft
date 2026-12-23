@@ -418,6 +418,7 @@ fn put_effect_on_clipboard(s: &mut Session, cmd: &str, clip: ClipId, index: usiz
     st.caption_clipboard.clear();
     st.attribute_choice = None;
     st.clipboard_copies += 1;
+    st.keyframe_clipboard = None;
     st.effect_clipboard = Some(std::sync::Arc::new(copy));
     Ok(id)
 }

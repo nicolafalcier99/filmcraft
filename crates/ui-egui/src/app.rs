@@ -55,6 +55,8 @@ impl FilmcraftApp {
             key_moves: Default::default(),
             line_grabs: Default::default(),
             volumes_drag: None,
+            live_keys: None,
+            line_keys: Default::default(),
             shown_only: Vec::new(),
             corner_drag: None,
             offset_drag: None,
@@ -486,6 +488,7 @@ impl FilmcraftApp {
         self.logic_session_events();
         self.logic_os_requests(ctx);
         self.advance_playback(ctx);
+        panels::effect_controls::live_keys::settle(self, ctx);
         // Help's example plays in its private monitor while that shows in Source.
         if panels::script::with_example_monitor(self, |preview| preview.advance_source_playback(ctx)).is_none() {
             self.advance_source_playback(ctx);

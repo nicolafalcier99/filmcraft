@@ -499,3 +499,27 @@ fn pictures_of_a_clip_with_and_without_effects() {
         }
     }
 }
+
+/// A drag of the Volume effect's Level shows on the wave with every step, before a new wave is made, and the new one is as
+/// high; also from almost silent back up.
+#[test]
+fn a_level_drag_shows_on_the_wave_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut d, item) = Driver::with_sound(&dir, 4.0, |i| tone(i, 440.0));
+    let clip = d.place(&item, "A1", 0.0);
+    d.view(0.0, 5.0);
+    d.wait_until("the source's waveform", |d| d.height(clip, 0.2, 0.8) > 0.2);
+    let dry = d.height(clip, 0.2, 0.8);
+    d.apply(clip, "volume_a", &[]);
+    d.settle();
+    for db in [-6.0, -80.0, -12.0] {
+        let jobs = d.jobs();
+        d.set(clip, "volume_a", "level", db);
+        let (live, want) = (d.height(clip, 0.2, 0.8), dry * 10f32.powf(db as f32 / 20.0));
+        assert_eq!(d.jobs(), jobs, "no new wave yet");
+        assert!((live - want).abs() < 0.02, "{db} dB: {live}, not {want}");
+        d.settle();
+        let made = d.height(clip, 0.2, 0.8);
+        assert!((made - live).abs() < 0.02, "{db} dB: the new wave is {made}, the live one was {live}");
+    }
+}

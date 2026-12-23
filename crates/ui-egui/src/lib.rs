@@ -245,6 +245,10 @@ pub struct FilmcraftApp {
     pub(crate) line_grabs: HashMap<craft::behavior::GestureId, (f64, Vec<(filmcraft_time::Tick, f64)>)>,
     /// The running Shift drag of a Volume line, which moves every selected audio clip's level.
     pub(crate) volumes_drag: Option<panels::timeline_volume::VolumesDrag>,
+    /// The selected keyframes of the clips' Volume lines.
+    /// The running drag of keyframes in Effect Controls.
+    pub(crate) live_keys: Option<panels::effect_controls::live_keys::LiveKeys>,
+    pub(crate) line_keys: panels::timeline::line_keys::LineKeys,
     /// Track switches an Alt click on an eye or a mute changed, to put back on the second one.
     pub(crate) shown_only: Vec<panels::timeline::ShownOnly>,
     /// The mask corners as the running roundness drag shows them: the mask is rounded once, on

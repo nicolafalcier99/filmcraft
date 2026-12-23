@@ -54,11 +54,33 @@ fn position(db: f64) -> f32 {
 /// off (before the clip's In or after its Out) still shapes the line's ends but is not one of its keys: held at the
 /// clip's edge it would stand on the key there, and a pick there could take it instead.
 fn shown_keys(it: &TrackItem) -> impl Iterator<Item = (Tick, &filmcraft_project::Keyframe)> {
+    placed_keys(it).filter(|(_, _, shown)| *shown).map(|(t, k, _)| (t, k))
+}
+
+/// Every keyframe of `it`'s Volume, with the timeline time it plays at and whether the line shows it.
+fn placed_keys(it: &TrackItem) -> impl Iterator<Item = (Tick, &filmcraft_project::Keyframe, bool)> {
     let end = Tick(it.start.0.saturating_add(it.duration.0.max(0)));
-    level(it).into_iter().flat_map(|param| param.keyframes.iter()).filter_map(move |k| {
+    level(it).into_iter().flat_map(|param| param.keyframes.iter()).map(move |k| {
         let t = timeline_time(it, k.time);
-        (it.start <= t && t <= end).then_some((t, k))
+        (t, k, it.start <= t && t <= end)
     })
+}
+
+/// A keyframe of a clip's Volume.
+pub(crate) struct VolumeKey {
+    /// The timeline time it plays at.
+    pub at: Tick,
+    /// Its media time, which the engine names it by.
+    pub media: Tick,
+    /// Its level (dB).
+    pub level: f64,
+    /// Whether the Volume line shows it: it is not trimmed off the clip.
+    pub shown: bool,
+}
+
+/// Every keyframe of `it`'s Volume, also those trimmed off.
+pub(crate) fn all_keys(it: &TrackItem) -> impl Iterator<Item = VolumeKey> + '_ {
+    placed_keys(it).map(|(at, k, shown)| VolumeKey { at, media: k.time, level: k.value.as_f64().unwrap_or(0.0), shown })
 }
 
 /// The Volume line of `it`: its level over the clip, straight when the level is not animated and bent through its
@@ -93,7 +115,7 @@ pub(crate) fn keys_at(it: &TrackItem, at: &[Tick]) -> Vec<(Tick, f64)> {
 }
 
 /// A level (dB) a Shift drag moves: a keyframe's, named by its media time, or with `None` the one of a clip without any.
-type Level = (Option<Tick>, f64);
+pub(crate) type Level = (Option<Tick>, f64);
 
 /// A drag of the Volume line of one of several selected audio clips, while Shift is held (it may be pressed or let go
 /// mid-drag): it moves the level of all of them by the same decibels. Without Shift the dragged clip alone moves and
@@ -139,18 +161,23 @@ impl VolumesDrag {
         let items = moved_together(session, clip)?;
         let rate = session.sequence_rate();
         let levels: Vec<(ClipId, Level)> = items.iter().flat_map(|it| levels_at(it, session.playhead(), rate).into_iter().map(|l| (it.id, l))).collect();
-        let (floor, top) = (*FADER_RANGE.start(), *FADER_RANGE.end());
-        let each = || levels.iter().map(|(_, (_, level))| *level);
-        let down = each().filter(|l| *l > floor).map(|l| floor - l).fold(floor - top, f64::max);
-        let up = each().filter(|l| *l < top).map(|l| top - l).fold(top - floor, f64::min);
         // a dragged clip with one plain level follows the pointer exactly, as its line alone does, so Shift pressed in the
         // middle of the drag makes the others follow it without the dragged clip jumping by how far off its line it was grabbed
         let from = match levels.iter().filter(|(c, _)| *c == clip).collect::<Vec<_>>().as_slice() {
             [(_, (None, level))] => *level,
             _ => from,
         };
+        Some(Self::of_levels(session, id, clip, from, levels))
+    }
+
+    /// The drag of `levels` that starts on the line of `clip` at `from` dB.
+    pub(crate) fn of_levels(session: &filmcraft_engine::Session, id: GestureId, clip: ClipId, from: f64, levels: Vec<(ClipId, Level)>) -> Self {
+        let (floor, top) = (*FADER_RANGE.start(), *FADER_RANGE.end());
+        let each = || levels.iter().map(|(_, (_, level))| *level);
+        let down = each().filter(|l| *l > floor).map(|l| floor - l).fold(floor - top, f64::max);
+        let up = each().filter(|l| *l < top).map(|l| top - l).fold(top - floor, f64::min);
         let (document, sequence) = (session.document_epoch, session.state.active_sequence);
-        Some(VolumesDrag { id, document, sequence, lead: clip, from, levels, at: from, together: false, taken: false, limits: (down, up) })
+        VolumesDrag { id, document, sequence, lead: clip, from, levels, at: from, together: false, taken: false, limits: (down, up) }
     }
 
     /// What the levels change by (dB) with the pointer at `to` dB: the same for all, so it ends where the first of them

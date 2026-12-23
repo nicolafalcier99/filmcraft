@@ -36,6 +36,7 @@ pub mod graphic_templates;
 pub mod graphics;
 pub mod interchange;
 pub mod keyboard;
+pub mod keyframe_copy;
 mod keyframe_move;
 pub mod level_speech;
 pub mod marker_color_commands;
@@ -687,6 +688,10 @@ pub struct EditorState {
     /// every edit, and the copied clip with all its effects is not copied along.
     #[serde(skip)]
     pub effect_clipboard: Option<Arc<EffectCopy>>,
+    /// The keyframes copied last (`effects.copyKeyframes`), when nothing else was copied since: as with
+    /// `effect_clipboard`, every copy empties the other clipboards.
+    #[serde(skip)]
+    pub keyframe_clipboard: Option<Arc<keyframe_copy::KeyframeCopy>>,
     /// The last Edit ▸ Find… (Find Next continues it).
     #[serde(default)]
     pub find: Option<project_tools::FindState>,

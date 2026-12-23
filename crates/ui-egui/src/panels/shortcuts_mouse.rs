@@ -109,13 +109,23 @@ fn gestures(wheel_scrolls_time: bool) -> Vec<MouseGesture> {
             Some(tl!("Add a keyframe and drag it")),
             None,
         ]),
-        MouseGesture::new("keyframeDrag", tl!("Drag a keyframe"), tl!("Move it")).tools(selection_and(&[Pen])).held([
+        MouseGesture::new("keyframeClick", tl!("Click a keyframe"), tl!("Select it")).tools(selection_and(&[Pen])).held([
+            Some(tl!("Add or remove")),
+            None,
+            Some(tl!("Add or remove")),
+        ]),
+        MouseGesture::new("keyframeBox", tl!("Drag over keyframes"), tl!("Select them with a box")).tools(ids(&[Pen])).held([
+            add(),
+            None,
+            Some(tl!("Add or remove")),
+        ]),
+        MouseGesture::new("keyframeDrag", tl!("Drag a keyframe"), tl!("Move the selected keyframes")).tools(selection_and(&[Pen])).held([
             Some(tl!("One direction only")),
             None,
             None,
         ]),
         MouseGesture::new("box", tl!("Drag empty space"), tl!("Select with a box"))
-            .tools(selection_and(&[Ripple, Rolling, RateStretch, Remix, Slip, Slide, Pen]))
+            .tools(selection_and(&[Ripple, Rolling, RateStretch, Remix, Slip, Slide]))
             .held([add(), Some(tl!("Leave linked partners out")), Some(tl!("Add or remove"))]),
         // Every tool.
         MouseGesture::new("transition", tl!("Drag a transition"), tl!("Move or resize it")),

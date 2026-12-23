@@ -11,22 +11,22 @@ use serde_json::{Value, json};
 use crate::{Result, Session, commands::bad, motion_blur};
 
 const COMMAND: &str = "effects.moveKeyframes";
-const MAX_KEYS: usize = 4096;
+pub(crate) const MAX_KEYS: usize = 4096;
 
 #[derive(Clone, Deserialize, Serialize, PartialEq, Eq, Hash)]
 #[serde(deny_unknown_fields)]
-struct Key {
-    clip: u64,
-    effect: usize,
-    param: String,
+pub(crate) struct Key {
+    pub clip: u64,
+    pub effect: usize,
+    pub param: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    mask: Option<usize>,
-    time: Tick,
+    pub mask: Option<usize>,
+    pub time: Tick,
 }
 
-type Lane = (u64, usize, Option<usize>, String);
+pub(crate) type Lane = (u64, usize, Option<usize>, String);
 
-fn edit_lane(sequence: &mut Sequence, lane: &Lane, command: &str, edit: impl FnOnce(&mut Param) -> Result<()>) -> Result<()> {
+pub(crate) fn edit_lane(sequence: &mut Sequence, lane: &Lane, command: &str, edit: impl FnOnce(&mut Param) -> Result<()>) -> Result<()> {
     let (_, it) = sequence.find_item_mut(ClipId(lane.0)).ok_or_else(|| bad(command, "clip does not exist"))?;
     let effect = it.effects.get_mut(lane.1).ok_or_else(|| bad(command, "effect does not exist"))?;
     crate::param_target::edit(effect, lane.2, &lane.3, edit).ok_or_else(|| bad(command, "parameter does not exist"))?
@@ -41,7 +41,7 @@ fn point_lane(effect: &EffectInstance, lane: &Lane) -> Option<Lane> {
 /// The keyframes `key` names, with the lanes they are in. A point whose X and Y have their own keyframes has one or two
 /// at a time. The keyframe of X or Y alone is left out where `listed` names the point's own one at that time too: that
 /// one is changed with the point, and a second change to a coordinate could give X and Y their own keyframes.
-fn found(it: &TrackItem, key: &Key, listed: &HashSet<Key>, command: &str) -> Result<Vec<(Lane, Keyframe)>> {
+pub(crate) fn found(it: &TrackItem, key: &Key, listed: &HashSet<Key>, command: &str) -> Result<Vec<(Lane, Keyframe)>> {
     let effect = it.effects.get(key.effect).ok_or_else(|| bad(command, "effect does not exist"))?;
     let param = crate::param_target::read(effect, key.mask, &key.param).ok_or_else(|| bad(command, "parameter does not exist"))?;
     let lane = |id: String| (key.clip, key.effect, key.mask, id);
@@ -58,7 +58,7 @@ fn found(it: &TrackItem, key: &Key, listed: &HashSet<Key>, command: &str) -> Res
 }
 
 /// The times to change in every lane that `keys` name.
-fn lanes_of(sequence: &Sequence, keys: &[Key], command: &str) -> Result<BTreeMap<Lane, Vec<Tick>>> {
+pub(crate) fn lanes_of(sequence: &Sequence, keys: &[Key], command: &str) -> Result<BTreeMap<Lane, Vec<Tick>>> {
     let listed: HashSet<Key> = keys.iter().cloned().collect();
     let mut lanes: BTreeMap<Lane, Vec<Tick>> = BTreeMap::new();
     for key in keys {
@@ -71,7 +71,7 @@ fn lanes_of(sequence: &Sequence, keys: &[Key], command: &str) -> Result<BTreeMap
 }
 
 /// Run `change` on `sequence`, and switch the motion blur on in each of `clips` that it makes move.
-fn blur_new_moves<R>(
+pub(crate) fn blur_new_moves<R>(
     sequence: &mut Sequence,
     clips: impl IntoIterator<Item = u64>,
     angle: Option<f64>,
@@ -88,6 +88,22 @@ fn blur_new_moves<R>(
     Ok(done)
 }
 
+/// Gives the keyframe `key` names its new `value`, held to the range of its parameter. The value it has is let through as
+/// it is: an imported timeline can carry one outside the range.
+fn set_value(it: &TrackItem, key: &Key, named: &mut [(Lane, Keyframe)], value: &Value) -> Result<()> {
+    let [(_, k)] = named else { return Err(bad(COMMAND, "a point whose X and Y have their own keyframes takes no one value")) };
+    let value = crate::commands::json_to_param(&k.value, value).ok_or_else(|| bad(COMMAND, "value has the wrong type"))?;
+    let range = it.effects.get(key.effect).and_then(|e| crate::param_target::def(e, key.mask, &key.param)).and_then(filmcraft_project::ParamDef::range);
+    if let (Some((min, max)), filmcraft_project::ParamValue::Float(x)) = (range, &value)
+        && !(min..=max).contains(x)
+        && value != k.value
+    {
+        return Err(bad(COMMAND, format!("`{}` must be between {min} and {max}, got {x}", key.param)));
+    }
+    k.value = value;
+    Ok(())
+}
+
 fn direction(it: &TrackItem) -> f64 {
     it.speed.abs() * if it.reverse { -1.0 } else { 1.0 }
 }
@@ -99,6 +115,10 @@ pub(crate) fn move_many(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let requested = p.get("delta").and_then(Value::as_i64).ok_or_else(|| bad(COMMAND, "need an integer timeline delta"))?;
     let copy = p.get("copy").and_then(Value::as_bool).unwrap_or(false);
+    let values = match p.get("values") {
+        None | Some(Value::Null) => None,
+        Some(values) => Some(values.as_array().filter(|v| v.len() == raw.len()).ok_or_else(|| bad(COMMAND, "need one of `values` for each keyframe"))?),
+    };
     let mut keys: Vec<Key> = serde_json::from_value(Value::Array(raw.clone())).map_err(|_| bad(COMMAND, "invalid keyframe reference"))?;
     let listed: HashSet<Key> = keys.iter().cloned().collect();
     if listed.len() != keys.len() || keys.iter().any(|key| key.param.len() > 256) {
@@ -109,9 +129,12 @@ pub(crate) fn move_many(s: &mut Session, p: &Value) -> Result<Value> {
     let rate = q.settings.frame_rate;
     let frame = rate.frame_duration();
     let (mut low, mut high) = (i64::MIN, i64::MAX);
-    for key in &keys {
+    for (n, key) in keys.iter().enumerate() {
         let (_, it) = q.find_item(ClipId(key.clip)).ok_or_else(|| bad(COMMAND, "clip does not exist"))?;
-        let named = found(it, key, &listed, COMMAND)?;
+        let mut named = found(it, key, &listed, COMMAND)?;
+        if let Some(value) = values.and_then(|values| values.get(n)) {
+            set_value(it, key, &mut named, value)?;
+        }
         let speed = direction(it);
         if !speed.is_finite() || speed == 0.0 || it.duration < frame {
             return Err(bad(COMMAND, "clip has no movable keyframe range"));
@@ -137,7 +160,7 @@ pub(crate) fn move_many(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad(COMMAND, "keyframes have no common movement range"));
     }
     let delta = requested.clamp(low, high);
-    if delta == 0 {
+    if delta == 0 && values.is_none() {
         return Ok(json!({"delta":0,"keyframes":keys}));
     }
     let mut lanes: BTreeMap<Lane, Vec<(Tick, Keyframe)>> = BTreeMap::new();
@@ -307,6 +330,32 @@ mod tests {
         assert_eq!(serde_json::to_value(&s.project).unwrap(), serde_json::to_value(project).unwrap());
         s.redo();
         assert_eq!(serde_json::to_value(&s.project).unwrap(), moved);
+    }
+
+    /// `values` gives each keyframe a new value in the same undo step, also with no step in time; the request is refused
+    /// whole when one value is missing, of another kind or outside its range.
+    #[test]
+    fn a_move_can_give_each_key_a_new_value() {
+        let (mut s, keys) = fixture();
+        let undo = s.history.undo.len();
+        let project = s.project.clone();
+        for values in [json!([150.0, 80.0]), json!([150.0, "x", 10.0]), json!([150.0, -1e9, 10.0])] {
+            assert!(s.execute(COMMAND, json!({"keyframes": keys, "delta": 0, "values": values})).is_err(), "{values}");
+            assert!(Arc::ptr_eq(&s.project, &project), "nothing changed for {values}");
+        }
+        for (step, delta) in [0, seconds(0.25)].into_iter().enumerate() {
+            let before = values(&s, &keys[0]);
+            let now = s.execute(COMMAND, json!({"keyframes": keys, "delta": delta, "values": [150.0, 80.0, 10.0]})).unwrap();
+            let after = values(&s, &keys[0]);
+            assert_eq!(after.iter().map(|k| k.value.as_f64().unwrap()).collect::<Vec<_>>(), [150.0, 80.0]);
+            assert_eq!(after[0].time.0 - before[0].time.0, delta);
+            assert_eq!(now["delta"], json!(delta));
+            assert_eq!(s.history.undo.len(), undo + step + 1, "one undo step");
+        }
+    }
+
+    fn seconds(s: f64) -> i64 {
+        Tick::from_seconds_f64(s).0
     }
 
     #[test]

@@ -151,6 +151,7 @@ impl DuplicateCache {
 /// per pass before the Timeline is shown. A second pass of a frame takes the wants of the first.
 pub(crate) fn pump(app: &mut FilmcraftApp, ctx: &egui::Context) {
     app.tl.waveforms.get_mut().retain(|_, entry| std::mem::take(&mut entry.used));
+    super::line_keys::follow(app);
     waveforms::pump_peaks(app, ctx);
     let signal = app.tl.peaks.retry_signal(app);
     app.tl.peaks.samples.pump(ctx, signal);
@@ -377,10 +378,11 @@ pub(super) fn paint(app: &FilmcraftApp, cx: &ContentPainterCx<'_>, face: &ClipFa
         {
             // the sound of the clip as it is stored: a gesture that changes it here has not changed what plays
             let played = (seq.settings.sample_rate, width);
-            let effects = (app.ui.extras.effects_in_waveforms && filmcraft_render::audio_fx::shapes_sound(stored))
+            let shaped = app.ui.extras.effects_in_waveforms && filmcraft_render::audio_fx::shapes_sound(stored);
+            let effects = shaped
                 .then(|| app.tl.peaks.effects.request(app, cx.painter.ctx(), (app.session.state.active_sequence?, played), stored))
                 .flatten();
-            waveforms::paint(app, cx, face, visible, (it, info.range), Sound { peaks, effects }, previewed.is_some());
+            waveforms::paint(app, cx, face, visible, (it, info.range), Sound { peaks, effects, shaped }, previewed.is_some());
         }
         let sx = cx.style_cx();
         let tokens = &sx.tokens;

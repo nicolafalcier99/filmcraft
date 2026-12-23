@@ -376,6 +376,21 @@ pub fn shapes_sound(item: &TrackItem) -> bool {
     active(item).iter().any(|(e, _)| !LEVEL_KEEPERS.contains(&e.effect.as_str()))
 }
 
+/// The gain (1 = as it is) that the item's effects which only make its sound louder or quieter give it: `at` media time,
+/// one number where none of them is animated. A painter can put a change of theirs on a waveform made before it.
+pub fn plain_gain(item: &TrackItem) -> impl Fn(Tick) -> f32 + '_ {
+    let level = |e: &EffectInstance, t: Tick| match e.effect.as_str() {
+        "volume_a" if e.f64_at("bypass", t) >= 0.5 => 1.0,
+        "volume_a" => crate::audio::db_to_gain(f64::from(f(e, "level", t).clamp(-96.0, 24.0))),
+        _ => crate::audio::db_to_gain(f64::from(f(e, "gain", t))),
+    };
+    let gains: Vec<&EffectInstance> = item.effects.iter().filter(|e| e.enabled && matches!(e.effect.as_str(), "volume_a" | "amplify")).collect();
+    let still = gains.iter().all(|e| e.params.values().all(|p| !p.is_animated()));
+    let total = move |t: Tick| gains.iter().map(|e| level(e, t)).product::<f32>();
+    let constant = still.then(|| total(item.source_in));
+    move |t| constant.unwrap_or_else(|| total(t))
+}
+
 /// How many saved states one clip's chain (here) or one mixer graph (`mixer`) keeps, each waiting for its next
 /// sample; past that the one used longest ago goes.
 pub(crate) const SAVED_STATES: usize = 4;

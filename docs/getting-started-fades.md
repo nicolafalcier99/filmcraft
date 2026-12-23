@@ -140,14 +140,19 @@ so grab an individual diamond when shaping one end of a fade.
 1. With the **Selection Tool**, drag a Volume diamond **left or right** to change its time,
    or **up or down** to change its level. Keyframes stay inside the clip and cannot pass their
    neighbours. Use the Timeline's bottom zoom bar to spread short fades out on screen.
-2. For a precise level, select the audio clip, open **Window ▸ Effect Controls** and expand
+2. To move several keyframes at once, click one diamond and **Shift-click** the others, also on other
+   clips and tracks, or choose the **Pen Tool** (**P**) and drag a box over them. Drag any selected
+   diamond: they all move by the same time and the same dB, up to the next keyframe that is not
+   selected. Hold **Shift** while you drag to move them only in time or only in level. **Delete**
+   removes the selected keyframes, not the clip.
+3. For a precise level, select the audio clip, open **Window ▸ Effect Controls** and expand
    **Volume** using the small arrow beside its name. Scroll down if linked video effects are
    shown above the audio effects.
-3. In the keyframe area to the right of **Level**, click the diamond you want to edit.
+4. In the keyframe area to the right of **Level**, click the diamond you want to edit.
    This moves the playhead to that keyframe. Click the blue **Level** number, type a value
    such as `0` or `-96`, and click the **Level** label to commit it. FilmCraft treats
    `-96 dB` or lower as silence.
-4. Preview again with **Space**. Use **Edit ▸ Undo** to restore the previous value or position.
+5. Preview again with **Space**. Use **Edit ▸ Undo** to restore the previous value or position.
 
 The arrows beside the Level keyframe button move to the previous or next keyframe. When
 animation is enabled, editing Level at a different playhead position adds a keyframe there.
