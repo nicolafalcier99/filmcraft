@@ -2,7 +2,7 @@
 //! project that uses it opens, instead of after its whole sound is decoded again.
 //!
 //! - **Key.** An entry is found by the file that supplies the sound ([`MediaIdentity`]: size and
-//!   content fingerprint), its modification time, the audio stream and the length read. The
+//!   content fingerprint), its modification time, the audio stream, the channels averaged and the length read. The
 //!   fingerprint reads only the two ends of the file, so the time is what tells an edit in the
 //!   middle. The whole key is stored in the entry and compared on read. The path is not part of
 //!   it: a moved file keeps its waveform, and the cache names no folders of the user's.
@@ -39,6 +39,10 @@ pub struct Key {
     pub stream: usize,
     /// The length read, in ticks.
     pub duration: i64,
+    /// The channels averaged, when not all of the stream's. An entry of all of them names none, as entries written
+    /// before this was there do.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub channels: Vec<u16>,
 }
 
 /// Where the peaks of one item's audio stream may be cached, and for which file.
@@ -55,6 +59,8 @@ pub struct Request {
     pub identity: MediaIdentity,
     pub stream: usize,
     pub duration: i64,
+    /// The channels to average, empty for all.
+    pub channels: Vec<u16>,
 }
 
 impl Request {
@@ -70,7 +76,7 @@ impl Request {
         if identity != self.identity {
             return None;
         }
-        Some(Key { identity, stamp, stream: self.stream, duration: self.duration })
+        Some(Key { identity, stamp, stream: self.stream, duration: self.duration, channels: self.channels.clone() })
     }
 }
 
@@ -97,7 +103,7 @@ impl Session {
         let opened = self.media.opened_read(root, source)?;
         let read = opened.as_ref().filter(|read| read.stamp.is_some()).or(media.last_read.as_ref())?;
         let (read_as, identity) = (read.stamp?, read.identity?);
-        Some(Request { cache, path, read_as, identity, stream, duration: media.duration().0 })
+        Some(Request { cache, path, read_as, identity, stream, duration: media.duration().0, channels: Vec::new() })
     }
 }
 
@@ -156,7 +162,7 @@ mod tests {
         let path = dir.join("voice.wav");
         std::fs::write(&path, bytes).unwrap();
         let path = path.to_string_lossy().into_owned();
-        Request { cache: dir.join("Media Cache"), read_as: stamp(&path), identity: identity(&path), path, stream: 0, duration: 48 }
+        Request { cache: dir.join("Media Cache"), read_as: stamp(&path), identity: identity(&path), path, stream: 0, duration: 48, channels: Vec::new() }
     }
 
     fn stamp(path: &str) -> FileStamp {
@@ -189,6 +195,9 @@ mod tests {
         // another stream, another length
         assert_eq!(load(&r.cache, &Key { stream: 1, ..first.clone() }), None);
         assert_eq!(load(&r.cache, &Key { duration: 96, ..first.clone() }), None);
+        // some of the channels alone are other peaks, and a key of all of them is spelled as before channels were named
+        assert_eq!(load(&r.cache, &Key { channels: vec![0], ..first.clone() }), None);
+        assert!(!serde_json::to_string(&first).unwrap().contains("channels"));
         // the same file moved
         let moved = dir.path().join("moved.wav");
         std::fs::rename(&r.path, &moved).unwrap();

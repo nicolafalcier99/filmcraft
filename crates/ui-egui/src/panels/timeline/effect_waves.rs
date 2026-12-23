@@ -71,6 +71,7 @@ impl Wave {
         let made = &self.clip;
         let (from, to) = (it.source_in, it.source_out());
         (made.item, made.audio_stream, made.reverse) == (it.item, it.audio_stream, it.reverse)
+            && made.source_channels == it.source_channels
             && made.source_in <= from
             && to <= made.source_out() + Tick(1)
             && made.effects == it.effects

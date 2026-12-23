@@ -371,10 +371,11 @@ pub(super) fn paint(app: &FilmcraftApp, cx: &ContentPainterCx<'_>, face: &ClipFa
         if tr.kind == TrackKind::Audio
             && app.ui.timeline.show_waveforms
             && w > 3.0
-            && let Some(peaks) = app.tl.peaks.peaks_for(app, Some(cx.painter.ctx()), it.item, it.audio_stream)
+            && let width = filmcraft_render::mixer::width_of(tr.channels)
+            && let Some(peaks) = app.tl.peaks.peaks_for(app, Some(cx.painter.ctx()), it.item, it.audio_stream, waveforms::picked(app, it, width))
         {
             // the sound of the clip as it is stored: a gesture that changes it here has not changed what plays
-            let played = (seq.settings.sample_rate, filmcraft_render::mixer::width_of(tr.channels));
+            let played = (seq.settings.sample_rate, width);
             let effects = (app.ui.extras.effects_in_waveforms && filmcraft_render::audio_fx::shapes_sound(stored))
                 .then(|| app.tl.peaks.effects.request(app, cx.painter.ctx(), (app.session.state.active_sequence?, played), stored))
                 .flatten();

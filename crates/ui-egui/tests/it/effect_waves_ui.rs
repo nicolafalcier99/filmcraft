@@ -29,9 +29,14 @@ fn loudest(peaks: &[(f32, f32)]) -> f32 {
 impl Driver {
     /// An empty 25 fps sequence with a sound of `seconds`, sample `i` being `sound(i)`, imported; the sound's item.
     fn with_sound(dir: &tempfile::TempDir, seconds: f64, sound: impl Fn(usize) -> f32) -> (Self, Value) {
+        Self::with_stereo(dir, seconds, |i| [sound(i); 2])
+    }
+
+    /// [`with_sound`](Self::with_sound), sample `i` of the left and right channel being `sound(i)`.
+    fn with_stereo(dir: &tempfile::TempDir, seconds: f64, sound: impl Fn(usize) -> [f32; 2]) -> (Self, Value) {
         let path = dir.path().join("sound.wav");
         // both channels, sample by sample
-        let samples: Vec<f32> = (0..(seconds * SR as f64) as usize).map(sound).flat_map(|v| [v, v]).collect();
+        let samples: Vec<f32> = (0..(seconds * SR as f64) as usize).flat_map(sound).collect();
         std::fs::write(&path, filmcraft_engine::previews::write_wav_f32(&samples, SR as u32)).unwrap();
         let mut session = Session::default();
         session.execute("file.newSequence", json!({"fps": 25, "width": 640, "height": 360})).unwrap();
@@ -161,6 +166,34 @@ fn a_low_pass_lowers_the_wave_of_a_high_tone_and_not_of_a_low_one() {
         d.exec("effects.remove", json!({"clip": clip, "index": at}));
         assert!((d.height(clip, 0.2, 0.8) - dry).abs() < 1e-3, "removed");
     }
+}
+
+/// A clip that plays one channel of its file (Breakout to Mono) shows that channel alone, at its own level and not
+/// averaged with the channel it does not play, from the peaks and from the samples.
+#[test]
+fn a_clip_with_a_picked_channel_shows_that_channel_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut d, item) = Driver::with_stereo(&dir, 4.0, |i| [tone(i, 1_000.0), 0.0]);
+    let left = d.place(&item, "A1", 0.0);
+    let right = d.place(&item, "A1", 5.0);
+    d.view(0.0, 10.0);
+    d.wait_until("the source's waveform", |d| d.height(left, 0.2, 0.8) > 0.1);
+    let both = d.height(left, 0.2, 0.8);
+    let sequence = d.app().session.state.active_sequence.unwrap();
+    let pick = |p: &mut filmcraft_project::Project, _: &mut _| {
+        for it in p.sequence_mut(sequence).unwrap().audio_tracks.iter_mut().flat_map(|t| &mut t.items) {
+            it.source_channels = vec![u16::from(it.id.0 == right)];
+        }
+        Ok(())
+    };
+    d.app().session.edit("Audio Channels", pick).unwrap();
+    d.wait_until("the left channel's waveform", |d| d.height(left, 0.2, 0.8) > 1.8 * both);
+    let full = d.height(left, 0.2, 0.8);
+    d.wait_until("the right channel's waveform", |d| !d.painted(right).is_empty());
+    let flat = d.height(right, 0.2, 0.8);
+    assert!(flat < 0.2 * both, "the right channel is silent: {flat}");
+    d.view(1.0, 0.08);
+    d.wait_until("the left channel's samples", |d| d.swing(left) > 0.8 * full);
 }
 
 /// The wave is the peaks of the sequence's mix at the clip, within a thousandth of full scale.
