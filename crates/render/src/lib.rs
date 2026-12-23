@@ -93,11 +93,16 @@ pub struct RenderOptions {
     /// Return the image in the sequence's working space (HDR exports, scopes) instead of
     /// converting it for an SDR monitor. Only matters for HDR / wide-gamut sequences.
     pub working_output: bool,
+    /// Read the subsampled chroma of video clips as the GPU compositor's shader does, bilinearly
+    /// ([`VideoFrame::with_full_chroma`]), instead of taking the nearest sample. For the layers the
+    /// CPU draws into a GPU plan ([`plan`]), which lie among layers the shader reads. Not passed
+    /// on to the tracks of a nested sequence.
+    pub smooth_chroma: bool,
 }
 
 impl Default for RenderOptions {
     fn default() -> Self {
-        Self { scale: 1.0, effects: true, depth: 0, captions: false, working_output: false }
+        Self { scale: 1.0, effects: true, depth: 0, captions: false, working_output: false, smooth_chroma: false }
     }
 }
 
@@ -318,7 +323,7 @@ fn seq_canvas(project: &Project, seq: &Sequence, t: Tick, opts: RenderOptions, s
             }
             continue;
         }
-        match item_layer_ex(project, seq, item, t, opts, sources, LayerWant { tc: &tc, allow_region: true, smooth_chroma: false }) {
+        match item_layer_ex(project, seq, item, t, opts, sources, LayerWant { tc: &tc, allow_region: true }) {
             Some(Layer::Full { image, opacity, blend: bl, opaque }) => {
                 if canvas.is_empty() && opaque && opacity == 1.0 && bl == Blend::Normal && (image.w, image.h) == (w, h) {
                     // mixing an opaque layer over transparent black gives the layer itself
@@ -597,7 +602,7 @@ pub(crate) fn item_layer(
     tc: &str,
 ) -> Option<(Image, f32, Blend)> {
     let (w, h) = output_size(seq, opts.scale);
-    item_layer_ex(project, seq, item, t, opts, sources, LayerWant { tc, allow_region: false, smooth_chroma: false }).map(|l| l.into_full(w, h))
+    item_layer_ex(project, seq, item, t, opts, sources, LayerWant { tc, allow_region: false }).map(|l| l.into_full(w, h))
 }
 
 /// The effects drawn on `item`'s picture before Motion places it, in their order: neither intrinsic nor graphic layers.
@@ -621,8 +626,6 @@ fn identity_placement(m: &Affine) -> bool {
 pub(crate) struct LayerWant<'a> {
     pub tc: &'a str,
     pub allow_region: bool,
-    /// The layer is composited by the GPU over pictures the GPU decodes: read video chroma as it does.
-    pub smooth_chroma: bool,
 }
 
 /// [`item_layer`], which may also hand back only the non-transparent rectangle of a layer
@@ -639,7 +642,7 @@ pub(crate) fn item_layer_ex(
     sources: &dyn SourceProvider,
     want: LayerWant<'_>,
 ) -> Option<Layer> {
-    let LayerWant { tc, allow_region, smooth_chroma } = want;
+    let LayerWant { tc, allow_region } = want;
     let (w, h) = output_size(seq, opts.scale);
     // `mt`: where effects and Motion/Opacity are evaluated (differs from the shown frame's media
     // time inside a frame hold without Hold Filters).
@@ -682,7 +685,7 @@ pub(crate) fn item_layer_ex(
         && !(opts.effects && item.has_standard_effects())
         && !item.effect("opacity").is_some_and(|e| e.enabled && !e.masks.is_empty());
     let mut fetched = None;
-    if allow_region && plain_media && shutter.is_none() {
+    if allow_region && plain_media && shutter.is_none() && !opts.smooth_chroma {
         let (src, frame, n) = media_frame(item, t, sources, want, src_size)?;
         let (lw, lh) = frame.decimated_size(n);
         let px_scale = lw as f32 / src_size.0.max(1) as f32;
@@ -699,11 +702,7 @@ pub(crate) fn item_layer_ex(
         fetched = Some((src, frame, n));
     }
     let mut layer = match fetched {
-        Some((src, frame, n)) => media_image(project, seq, item, t, MediaFrame { src: &src, frame: &frame, n }, want, smooth_chroma),
-        None if smooth_chroma && matches!(pi.kind, ItemKind::Media(_) | ItemKind::Subclip { .. }) => {
-            let (src, frame, n) = media_frame(item, t, sources, want, src_size)?;
-            media_image(project, seq, item, t, MediaFrame { src: &src, frame: &frame, n }, want, true)
-        }
+        Some((src, frame, n)) => media_image(project, seq, item, t, MediaFrame { src: &src, frame: &frame, n, want }, opts),
         None => base_layer(project, seq, item, t, opts, sources, want)?,
     };
     let px_scale = layer.w as f32 / src_size.0.max(1) as f32;
@@ -816,21 +815,27 @@ pub(crate) fn video_source_time(item: &TrackItem, t: Tick, media_rate: filmcraft
     media_rate.tick_of(media_rate.frame_at(ft)).clamp(item.source_in.min(ft), ft)
 }
 
-/// A decoded media frame with the source it came from and its decode index.
+/// A decoded media frame with the source it came from, its decode index and the share of the source's
+/// size it was asked for at.
 #[derive(Clone, Copy)]
 struct MediaFrame<'a> {
     src: &'a SharedSource,
     frame: &'a VideoFrame,
     n: usize,
+    want: f32,
 }
 
 /// The linear image of a media clip's `frame`, colour managed, and blended (or, with Optical Flow,
 /// motion interpolated) with the next frame when the clip's speed asks for it.
-fn media_image(project: &Project, seq: &Sequence, item: &TrackItem, t: Tick, mf: MediaFrame<'_>, want: f32, smooth_chroma: bool) -> Image {
-    let MediaFrame { src, frame, n } = mf;
+fn media_image(project: &Project, seq: &Sequence, item: &TrackItem, t: Tick, mf: MediaFrame<'_>, opts: RenderOptions) -> Image {
+    let MediaFrame { src, frame, n, want } = mf;
     let decode = |f: &VideoFrame| {
-        let full = if smooth_chroma { f.with_full_chroma() } else { None };
-        colorman::decode(project, item.item, full.as_ref().unwrap_or(f), n, &seq.settings.color)
+        let Some(full) = opts.smooth_chroma.then(|| f.with_full_chroma()).flatten() else {
+            return colorman::decode(project, item.item, f, n, &seq.settings.color);
+        };
+        let img = colorman::decode(project, item.item, &full, n, &seq.settings.color);
+        pool::recycle(Arc::new(full));
+        img
     };
     let img = decode(frame);
     match media_interpolation(item, t, src, seq.settings.frame_rate) {
@@ -864,10 +869,10 @@ pub(crate) fn base_layer(
     Some(match &pi.kind {
         ItemKind::Media(_) | ItemKind::Subclip { .. } => {
             let (src, frame, n) = media_frame(item, t, sources, want, src_size)?;
-            media_image(project, seq, item, t, MediaFrame { src: &src, frame: &frame, n }, want, false)
+            media_image(project, seq, item, t, MediaFrame { src: &src, frame: &frame, n, want }, opts)
         }
         ItemKind::Sequence(nested) => {
-            let sub = RenderOptions { scale: want, effects: opts.effects, depth: opts.depth + 1, captions: false, working_output: true };
+            let sub = RenderOptions { scale: want, effects: opts.effects, depth: opts.depth + 1, captions: false, working_output: true, smooth_chroma: false };
             match item.multicam_angle(nested) {
                 // a multi-camera clip shows its angle's track only (nothing for an audio-only angle)
                 Some(angle) => match nested.angle_video_track_index(angle) {

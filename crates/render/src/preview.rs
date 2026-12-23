@@ -56,9 +56,13 @@ pub const HASH_VERSION: &str = "filmcraft-preview-v1";
 const SHUTTER_VERSION: u32 = 7;
 
 /// Bump when keyed pictures change. It goes only into the hash of a segment that draws a key.
-/// 2: Ultra Key suppresses spill at its soft edge only, the keys keep values above white, and a
-/// keyed layer of video reads its chroma as the GPU does.
+/// 2: Ultra Key suppresses spill at its soft edge only, and the keys keep values above white.
 const KEYER_VERSION: u32 = 2;
+
+/// Bump when the pictures of video that the CPU decodes for the GPU compositor change. It goes only
+/// into the hash of a segment that may show such video ([`cpu_may_decode`]). 2: its chroma is filtered
+/// as the GPU's shader does ([`crate::RenderOptions::smooth_chroma`]).
+const CPU_VIDEO_VERSION: u32 = 2;
 
 /// Multiple of the frame duration a frame may take before a segment is marked red. Playback
 /// renders ahead on several worker threads (2–6), so a frame can take somewhat longer than its
@@ -379,7 +383,27 @@ fn hash_item(h: &mut Fnv128, project: &Project, it: &TrackItem, origin: Tick, ki
     if kind == TrackKind::Video && it.effects.iter().any(crate::is_keyer) {
         h.json(&("keyer", KEYER_VERSION));
     }
+    if kind == TrackKind::Video && cpu_may_decode(project, it) {
+        h.json(&("cpu video", CPU_VIDEO_VERSION));
+    }
     hash_source(h, project, it.item, kind, depth);
+}
+
+/// Whether the GPU compositor may get `it`'s picture from the CPU ([`crate::plan`]) and it is a file's, whose chroma
+/// can be subsampled: with a standard effect or an opacity mask, between two source frames, under Motion's shutter, or
+/// of log footage. Some of these the GPU draws after all, depending on the effect's values: those count too.
+fn cpu_may_decode(project: &Project, it: &TrackItem) -> bool {
+    let Some((_, media, _)) = project.resolve_media(it.item) else { return false };
+    let log = || {
+        let space = media.interpret.color_space.or_else(|| media.info.video.as_ref().map(|v| filmcraft_color::ColorSpace::from_info(&v.color)));
+        space.is_some_and(filmcraft_color::ColorSpace::is_log)
+    };
+    matches!(media.media, filmcraft_project::MediaRef::File { .. })
+        && (crate::standard_effects(it).any(|e| e.enabled)
+            || it.has_opacity_masks()
+            || it.time_interpolation != filmcraft_project::TimeInterpolation::FrameSampling
+            || crate::motion_blur::blurs(it)
+            || log())
 }
 
 fn hash_source(h: &mut Fnv128, project: &Project, id: ItemId, kind: TrackKind, depth: u32) {

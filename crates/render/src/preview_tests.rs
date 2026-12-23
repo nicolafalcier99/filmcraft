@@ -618,6 +618,101 @@ fn previews_drawn_with_the_copies_of_four_more_blurs_are_not_reused() {
     assert_eq!(hash(with_blurred_fx("camera_shake", 0.0), 10), CAMERA_SHAKE_AT_0, "a Camera Shake without blur draws as before");
 }
 
+/// One clip with `effect`, switched on or off; with `nested`, inside a sequence that lies on the timeline.
+fn with_key(effect: Option<&str>, on: bool, nested: bool) -> (Project, ItemId) {
+    let (mut p, _, ocean, seq) = setup();
+    let a = place(&mut p, seq, 0, ocean, 0, 48);
+    if let Some(id) = effect {
+        add_fx(&mut p, seq, a, id);
+        p.sequence_mut(seq).unwrap().find_item_mut(a).unwrap().1.effect_mut(id).unwrap().enabled = on;
+    }
+    if !nested {
+        return (p, seq);
+    }
+    let settings = p.sequence(seq).unwrap().settings.clone();
+    let outer = p.new_sequence("outer", settings, 1, 0, None);
+    place(&mut p, outer, 0, seq, 0, 48);
+    (p, outer)
+}
+
+#[test]
+fn previews_drawn_with_the_old_keys_are_not_reused() {
+    // The hashes these segments had before Ultra Key left opaque colours alone and the keys kept values above
+    // white: a preview file with one of these names holds the old picture.
+    const OLD: [(&str, &str, &str); 3] = [
+        ("color_key", "05febe0e7c14ac2a52898deaf0d2b73b", "ae754b8740433c4f49938d00c178ac6a"),
+        ("luma_key", "1bd7744c57168d0276516b4ed062d562", "ca9bf2afae11c32df39a45e5ca97b12f"),
+        ("ultra_key", "12b3d91d6c283381c783c4c9a8d02a9f", "373d2c48d9d2e6e57dd9bd58dcf1645e"),
+    ];
+    const SWITCHED_OFF: &str = "a45e1c4f1de13f240f02fb803f92189c";
+    const NO_KEY: &str = "bc4aba1258ae38ce56c70669323e4a31";
+    const NO_KEY_NESTED: &str = "e25a8a6edd294c1848e1f71e820f9b7c";
+    let hash = |(p, seq): (Project, ItemId)| by_frame(&video_segments(&p, seq), 10);
+    for (key, alone, nested) in OLD {
+        assert_ne!(hash(with_key(Some(key), true, false)), alone, "{key}");
+        assert_ne!(hash(with_key(Some(key), true, true)), nested, "{key} in a nested sequence");
+    }
+    assert_eq!(hash(with_key(Some("ultra_key"), false, false)), SWITCHED_OFF, "a key that is switched off draws nothing");
+    assert_eq!(hash(with_key(None, true, false)), NO_KEY, "a clip without a key draws as before");
+    assert_eq!(hash(with_key(None, true, true)), NO_KEY_NESTED, "a nested clip without a key draws as before");
+}
+
+#[test]
+fn previews_of_video_the_cpu_decodes_are_not_reused_since_it_filters_chroma() {
+    use filmcraft_project::{Mask, MaskPath, TimeInterpolation, TrackItem};
+    type Change = fn(&mut MediaClip, &mut TrackItem);
+    fn fx(item: &mut TrackItem, id: &str, on: bool) {
+        let mut e = find_effect(id).unwrap().instance();
+        filmcraft_project::resolve_auto_points(&mut e, (1920, 1080), (1920, 1080));
+        e.enabled = on;
+        item.effects.push(e);
+    }
+    // the hash before the change, whether the picture can be another one now, and what is done to a video file's clip
+    let cases: [(&str, &str, bool, Change); 8] = [
+        ("a clip as it is", "a9eb7ad265fb3b3045ed079bb3117015", false, |_, _| {}),
+        ("an effect that is off", "d79302302422f395dc87efa487d8720d", false, |_, it| fx(it, "emboss", false)),
+        ("generated footage with an effect", "7cf5278f6d7bb508d209acec95a235ca", false, |m, it| {
+            m.media = MediaRef::Generator(Generator::Demo(DemoScene::OceanSunset));
+            fx(it, "emboss", true);
+        }),
+        ("an effect", "04314d341874b75c7800d9f1e04f4522", true, |_, it| fx(it, "emboss", true)),
+        ("an opacity mask", "e9dcb92083ec048f6369d9b30ddb4b8c", true, |_, it| {
+            it.effect_mut("opacity").unwrap().masks.push(Mask::new("m", MaskPath::rect(0.0, 0.0, 900.0, 900.0)));
+        }),
+        ("Frame Blending", "8019e41c8705c20dc16a52abc9aa3f91", true, |_, it| {
+            it.speed = 0.5;
+            it.time_interpolation = TimeInterpolation::FrameBlending;
+        }),
+        ("log footage by its own setting", "3c9c7cd236ffeacbcb36f76b5e12f8de", true, |m, _| {
+            m.interpret.color_space = Some(filmcraft_color::ColorSpace::SLog3SGamut3Cine)
+        }),
+        ("Motion's shutter", "431348bc779303787e4517f1eedec780", true, |_, it| {
+            use filmcraft_project::{Keyframe, Param};
+            let motion = it.effect_mut("motion").unwrap();
+            motion.params.insert("motion_blur".into(), Param::new(ParamValue::Bool(true)));
+            let at = |x: f64| ParamValue::Vec2(filmcraft_geom::Vec2::new(x, 540.0));
+            let mut position = Param::new(at(0.0));
+            position.keyframes = vec![Keyframe::new(Tick::ZERO, at(0.0)), Keyframe::new(FrameRate::FPS_24.tick_of(48), at(900.0))];
+            motion.params.insert("position".into(), position);
+        }),
+    ];
+    let mut wrong = Vec::new();
+    for (what, before, changes, change) in cases {
+        let (mut p, _, ocean, seq) = setup();
+        let clip = place(&mut p, seq, 0, ocean, 0, 48);
+        let mut item = p.sequence(seq).unwrap().find_item(clip).unwrap().1.clone();
+        let media = p.item_mut(ocean).and_then(|i| i.as_media_mut()).unwrap();
+        media.media = MediaRef::File { path: "/p/clip.mov".into() };
+        change(media, &mut item);
+        *p.sequence_mut(seq).unwrap().find_item_mut(clip).unwrap().1 = item;
+        let now = by_frame(&video_segments(&p, seq), 10);
+        if (now != before) != changes {
+            wrong.push(format!("{what}: {now}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 #[test]
 fn a_fast_blurred_move_is_marked_for_rendering() {
     let cost = |blur: f64, pixels: f64| {

@@ -694,13 +694,14 @@ fn push_item(sc: Scene, item: &TrackItem, extra_opacity: f32, blend: Option<Blen
 }
 
 /// Push `item` as a CPU-rendered layer (standard effects, motion blur): drawn by the GPU as a pre-rendered canvas image.
+/// The chroma of its video is read as the shader reads it in the layers it draws itself
+/// ([`RenderOptions::smooth_chroma`]): where a key lets one copy of a clip show through another, the two must have the
+/// same colours whichever of them the shader draws.
 fn push_cpu_layer(sc: Scene, item: &TrackItem, extra_opacity: f32, bl: Blend, out: &mut PlanStack) -> bool {
-    let Scene { project, seq, t, opts, sources, .. } = sc;
+    let Scene { project, seq, t, sources, .. } = sc;
+    let opts = RenderOptions { smooth_chroma: true, ..sc.opts };
     let tc = filmcraft_time::format_time(t, seq.settings.frame_rate, seq.settings.drop_frame, filmcraft_time::TimeDisplay::Timecode, 48_000);
-    // A keyed copy of a clip lies over the same clip as the GPU decodes it: both read chroma alike.
-    let want = crate::LayerWant { tc: &tc, allow_region: false, smooth_chroma: opts.effects && item.effects.iter().any(crate::is_keyer) };
-    let (w, h) = output_size(seq, opts.scale);
-    if let Some((img, op2, _)) = crate::item_layer_ex(project, seq, item, t, opts, sources, want).map(|l| l.into_full(w, h)) {
+    if let Some((img, op2, _)) = crate::item_layer(project, seq, item, t, opts, sources, &tc) {
         out.push(PlanLayer::new(cpu_frame(img), Affine::IDENTITY, op2 * extra_opacity, bl));
         true
     } else {
