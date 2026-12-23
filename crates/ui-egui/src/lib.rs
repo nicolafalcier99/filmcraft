@@ -240,8 +240,8 @@ pub struct FilmcraftApp {
     pub(crate) edit_marks: HashMap<craft::behavior::GestureId, filmcraft_engine::UndoMark>,
     /// Selection follows ordinary keyframe moves through the session's undo history.
     pub(crate) key_moves: panels::effect_controls::keys::KeyMoves,
-    /// Each running drag of a clip's Volume line between two keyframes: the level (dB) under the
-    /// pointer when it began, and the media time and level of the two keyframes then.
+    /// What each running drag of a clip's Volume line or a track's lane grabbed, by its gesture; removed when the
+    /// drag ends.
     pub(crate) line_grabs: HashMap<craft::behavior::GestureId, panels::timeline::LineGrab>,
     /// The running Shift drag of a Volume line, which moves every selected audio clip's level.
     pub(crate) volumes_drag: Option<panels::timeline_volume::VolumesDrag>,
