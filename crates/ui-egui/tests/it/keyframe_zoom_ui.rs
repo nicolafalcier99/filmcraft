@@ -418,6 +418,24 @@ fn a_whole_track_line_stops_with_its_first_key_at_an_end() {
     assert_eq!(d.undo_steps(), undo + 1, "one undo step");
 }
 
+/// A Mute line with both values has nothing between them to move by, so a drag of the whole line leaves its pattern;
+/// one with a single value is switched by the same drag.
+#[test]
+fn a_whole_mute_line_with_both_values_stays() {
+    for (values, expected, steps) in [([0.0, 1.0, 0.0, 1.0], [0.0, 1.0, 0.0, 1.0], 0), ([0.0; 4], [1.0; 4], 1)] {
+        let (mut d, _) = Driver::plain();
+        d.lane("mute", &values);
+        d.zoom(10.0);
+        let undo = d.undo_steps();
+        let line = d.rect("timeline.track.A1.lane");
+        // before the first key, where the line runs at its value: off, along the bottom
+        let low = egui::pos2(line.left() + 25.0, line.bottom() - 6.0);
+        d.drag(low, egui::pos2(low.x, low.y - 300.0));
+        assert_eq!(d.lane_values("mute"), expected, "from {values:?}");
+        assert_eq!(d.undo_steps(), undo + steps, "from {values:?}");
+    }
+}
+
 /// A lane with more keys than one command takes is still dragged as a whole, in one undo step.
 #[test]
 fn a_track_line_with_more_than_1024_keys_is_dragged() {
