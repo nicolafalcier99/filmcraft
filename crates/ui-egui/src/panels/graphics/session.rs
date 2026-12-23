@@ -157,6 +157,14 @@ fn resolve_layer(session: &Session, ed: &GfxEdit) -> Option<(usize, u64, u64)> {
 /// Follow the edited layer through reorders, deletions and undo, drop the session when its layer or document is gone,
 /// and end it when the playhead has left its clip, whether or not the monitor is drawn.
 pub(crate) fn reconcile(app: &mut FilmcraftApp) {
+    // The session records its own steps as it makes them, so another top step here is an undo or someone else's edit.
+    // The mark after its own last step is then forgotten: undo leaves the project that step was made from, and the next
+    // edit of any kind puts it back under the same mark, which `end` would take for the session's and revert.
+    if let Some(made) = app.ui.gfx_edit.as_mut().and_then(|edit| edit.created.as_mut())
+        && app.session.undo_mark() != made.after
+    {
+        made.after = made.made;
+    }
     let Some(ed) = app.ui.gfx_edit.clone() else { return };
     let epoch = app.session.document_epoch;
     if ed.epoch.is_some_and(|e| e != epoch) {

@@ -235,6 +235,30 @@ fn ending_an_empty_title_keeps_a_rectangle_added_meanwhile() {
     assert_eq!(clips_and_steps(&mut d).0, before.0 + 1, "the graphic stays");
 }
 
+/// Typing into an empty title and undoing it puts the history back where the typing started. A rectangle added then is
+/// not the title's own step: ending the edit takes only the empty text layer.
+#[test]
+fn a_rectangle_added_after_undoing_the_typing_stays_when_the_edit_ends() {
+    let mut d = Driver::demo();
+    let (clip, before) = click_an_empty_title(&mut d);
+    d.ok("ui.type", json!({"text": "ZZ"}));
+    d.frames(3);
+    assert_eq!(d.exec("graphics.list", json!({"clip": clip}))["layers"][0]["text"], "ZZ", "the premise: the title was typed");
+    d.exec("edit.undo", json!({}));
+    d.frames(3);
+    assert!(d.app().ui.gfx_edit.is_some(), "the premise: the title is still being edited");
+    d.reveal("graphics.NewRectangle");
+    d.ok("ui.click", json!({"id": "graphics.NewRectangle"}));
+    d.frames(3);
+    d.ok("ui.set", json!({"tool": "Selection"}));
+    d.frames(2);
+    assert!(d.app().ui.gfx_edit.is_none());
+    let layers = d.exec("graphics.list", json!({"clip": clip}));
+    let kinds: Vec<&Value> = layers["layers"].as_array().unwrap().iter().map(|layer| &layer["kind"]).collect();
+    assert_eq!(kinds, ["Rectangle"], "{layers}");
+    assert_eq!(clips_and_steps(&mut d).0, before.0 + 1, "the graphic stays");
+}
+
 /// An empty title goes when the playhead leaves its clip, set there or played there, and leaves no step behind.
 #[test]
 fn an_empty_title_goes_when_the_playhead_leaves_its_clip() {
