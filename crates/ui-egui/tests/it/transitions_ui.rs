@@ -258,6 +258,39 @@ fn click_selects_a_transition_and_delete_removes_it() {
     assert_eq!(d.exec("sequence.inspect", json!({}))["transitionSelection"], json!([]));
 }
 
+/// Empty timeline space lets go of a selected transition as it does of a clip: a click with the Selection tool, a click
+/// with a tool that picks no gap, and a box that holds nothing.
+#[test]
+fn empty_timeline_space_lets_go_of_a_transition() {
+    let mut d = Driver::demo();
+    let q = d.exec("sequence.inspect", json!({}));
+    let fade = q["audio"].as_array().unwrap().iter().flat_map(|t| t["transitions"].as_array().unwrap().clone()).next().expect("the demo has a crossfade");
+    let picture = d.crossing().id;
+    let last = q["video"][0]["items"].as_array().unwrap().last().unwrap()["clip"].clone();
+    let (left, top, w, h, _) = d.find(&format!("timeline.clip.{last}")).unwrap();
+    let (x, y) = (left + w + 12.0, top + h / 2.0);
+    assert_eq!(d.ok("ui.timeline.hit", json!({"x": x, "y": y}))["hit"], "empty", "premise: past the last clip");
+    for id in [fade["id"].as_u64().unwrap(), picture] {
+        for way in ["click", "razor", "box"] {
+            d.exec("timeline.select", json!({"transitions": [id]}));
+            d.frames(3);
+            assert!(d.find("effectControls.transition.duration").is_some(), "premise: its settings show");
+            if way == "razor" {
+                d.ok("ui.set", json!({"tool": "Razor"}));
+            }
+            if way == "box" {
+                d.ok("ui.drag", json!({"from": {"x": x, "y": y}, "to": {"x": x + 40.0, "y": y + 4.0}, "steps": 6}));
+            } else {
+                d.ok("ui.click", json!({"x": x, "y": y}));
+            }
+            d.frames(3);
+            d.ok("ui.set", json!({"tool": "Selection"}));
+            assert_eq!(d.exec("sequence.inspect", json!({}))["transitionSelection"], json!([]), "{way}");
+            assert!(d.find("effectControls.transition.duration").is_none(), "{way}: Effect Controls is empty");
+        }
+    }
+}
+
 /// Dragging a transition's end trims that end only (#224); dragging its middle slides it over the
 /// cut (Custom Start). Each drag is one undo step.
 #[test]

@@ -3194,6 +3194,7 @@ fn build() -> Vec<CommandSpec> {
         cmd!("edit.deselectAll", "Deselect All", ["Edit"], Some("Cmd+Shift+A"), "{}", always, |s, _| {
             s.state.selection.clear();
             s.state.caption_selection.clear();
+            s.state.transition_selection.clear();
             s.state.gap_selection = None;
             Ok(Value::Null)
         }),
