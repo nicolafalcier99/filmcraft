@@ -396,3 +396,67 @@ fn locked_track_refuses_color_grading_commands() {
         s.execute(id, p.clone()).unwrap_or_else(|e| panic!("{id} unlocked: {e}"));
     }
 }
+
+/// The effect commands that take a list refuse a named clip id the sequence does not hold, beside an open clip or a locked
+/// one, and change nothing. A selection the app holds with such an id in it still takes the effect.
+#[test]
+fn effect_commands_refuse_an_unknown_clip_id() {
+    let (mut s, clip) = fixture();
+    // something for Paste Attributes to paste
+    s.execute("effects.apply", json!({"clips": [clip], "effect": "tint"})).unwrap();
+    s.state.selection = vec![ClipId(clip)];
+    s.execute("edit.copy", json!({})).unwrap();
+    let calls = [
+        ("edit.pasteAttributes", json!({})),
+        ("effects.apply", json!({"effect": "gaussian_blur"})),
+        ("presets.apply", json!({"preset": "Fade In"})),
+        ("lumetri.applyPreset", json!({"name": "Neutral Mono"})),
+    ];
+    for locked in [false, true] {
+        s.execute("timeline.setTrack", json!({"track": "V1", "locked": locked})).unwrap();
+        for (id, p) in &calls {
+            let mut p = p.clone();
+            p["clips"] = json!([clip, 999_999]);
+            let (snap, undo_len) = (s.project.clone(), s.history.undo.len());
+            let err = s.execute(id, p).expect_err(id).to_string();
+            assert!(err.contains("999999"), "{id}, locked {locked}: {err}");
+            assert_eq!(*s.project, *snap, "{id}, locked {locked}");
+            assert_eq!(s.history.undo.len(), undo_len, "{id}, locked {locked}");
+        }
+    }
+    s.execute("timeline.setTrack", json!({"track": "V1", "locked": false})).unwrap();
+    // Paste Attributes reads a single `clip` written as a float, so that id is named too
+    let err = s.execute("edit.pasteAttributes", json!({"clip": 999_999.0})).expect_err("float id").to_string();
+    assert!(err.contains("999999"), "{err}");
+    for (id, p) in &calls {
+        s.state.selection = vec![ClipId(clip), ClipId(999_999)];
+        // a preset may key an effect the clip has already instead of adding one
+        let effects = v1_clip(&s, clip).effects;
+        s.execute(id, p.clone()).unwrap_or_else(|e| panic!("{id} on the selection: {e}"));
+        assert_ne!(v1_clip(&s, clip).effects, effects, "{id} on the selection");
+    }
+}
+
+/// A transition goes on the clips the caller names, not on the selection or the playhead's cut, and a named id the
+/// sequence does not hold fails the call.
+#[test]
+fn transitions_take_the_named_clips() {
+    let (mut s, first) = fixture();
+    let item = s.project.items.values().find(|i| i.as_media().is_some()).map(|i| i.id.0).unwrap();
+    s.execute("timeline.place", json!({"item": item, "track": "V1", "time": 2_032_128_000_000i64, "sourceIn": 0, "duration": 1_016_064_000_000i64})).unwrap();
+    let second = s.active_sequence().unwrap().video_tracks[0].items[1].id.0;
+    s.state.selection = vec![ClipId(first)];
+    for (id, p) in [("effects.apply", json!({"effect": "cross_dissolve"})), ("sequence.applyVideoTransition", json!({}))] {
+        for named in [json!([999_999]), json!([second, 999_999]), json!([])] {
+            let mut p = p.clone();
+            p["clips"] = named.clone();
+            let snap = s.project.clone();
+            assert!(s.execute(id, p).is_err(), "{id} {named}");
+            assert_eq!(*s.project, *snap, "{id} {named}");
+        }
+    }
+    s.execute("effects.apply", json!({"effect": "cross_dissolve", "clips": [second]})).unwrap();
+    let transitions = &s.active_sequence().unwrap().video_tracks[0].transitions;
+    assert!(!transitions.is_empty());
+    assert!(transitions.iter().all(|t| [t.from, t.to].into_iter().flatten().all(|c| c == ClipId(second))), "{transitions:?}");
+}

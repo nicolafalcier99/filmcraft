@@ -340,7 +340,7 @@ fn effect_preview(app: &FilmcraftApp, seq: &Sequence, spot: &Spot, effect: &str)
         return Some(DropPreview::span(l.track, plan.range, plan.cut, plan.label));
     }
     // nothing it can change is on an unlocked track: no outline and no drop, as for a transition
-    dropped_on(app, effect, l.clip)?;
+    drop_changes(app, effect, l.clip)?;
     Some(DropPreview::outline(l.track, TimeRange::new(l.start, l.end - l.start)))
 }
 
@@ -611,18 +611,29 @@ fn apply_template(app: &mut FilmcraftApp, spot: &Spot, template: &str) {
     }
 }
 
-/// The clips an effect or preset dropped on `clip` goes on, and whether they are the whole selection: it is, when
-/// `clip` is one of the selected clips. `None` when the drop on `clip` itself could change nothing, so the rest of the
-/// selection is not changed in its place. An audio effect changes the linked sound of a picture, so the sound's track
-/// decides; a picture without one stands for itself, so the command can say what is missing.
-fn dropped_on(app: &FilmcraftApp, effect: &str, clip: ClipId) -> Option<(Vec<ClipId>, bool)> {
+/// `None` when an effect or preset dropped on `clip` could change nothing on `clip` itself, so the rest of the selection
+/// is not changed in its place. An audio effect changes the linked sound of a picture, so the sound's track decides; a
+/// picture without one stands for itself, so the command can say what is missing.
+fn drop_changes(app: &FilmcraftApp, effect: &str, clip: ClipId) -> Option<()> {
     let audio = filmcraft_project::find_effect(effect).is_some_and(|d| d.kind == filmcraft_project::EffectKind::Audio);
     let sounds = if audio { filmcraft_engine::commands::audio_effect_targets(&app.session, &[clip]) } else { Vec::new() };
     let targets = if sounds.is_empty() { vec![clip] } else { sounds };
     filmcraft_engine::commands::unlocked_effect_targets(&app.session, &targets).ok()?;
+    Some(())
+}
+
+/// The clips an effect or preset dropped on `clip` goes on, and whether they are the whole selection: it is, when
+/// `clip` is one of the selected clips. `None` as for [`drop_changes`].
+fn dropped_on(app: &FilmcraftApp, effect: &str, clip: ClipId) -> Option<(Vec<ClipId>, bool)> {
+    drop_changes(app, effect, clip)?;
     let selection = &app.session.state.selection;
     let whole = selection.contains(&clip);
-    Some((if whole { selection.to_vec() } else { vec![clip] }, whole))
+    // an id of a clip that is gone may still be selected, and the engine refuses one that is named
+    if !whole {
+        return Some((vec![clip], false));
+    }
+    let there: std::collections::HashSet<ClipId> = app.session.active_sequence()?.all_tracks().flat_map(|t| &t.items).map(|i| i.id).collect();
+    Some((selection.iter().copied().filter(|c| there.contains(c)).collect(), true))
 }
 
 /// Applies a dropped effect or preset to the clip under the pointer and selects that clip; dropped
@@ -866,6 +877,18 @@ mod tests {
             let placed = app.session.active_sequence().unwrap().find_item(placed).unwrap().1.duration;
             assert_eq!(previewed, placed, "{tenths} tenths of a frame: the preview is as long as the clip the drop places");
         }
+    }
+
+    /// An effect dropped on a selected clip goes to the selection's clips; a selected id the sequence no longer holds is
+    /// left out, as the engine refuses a clip id that is named and unknown.
+    #[test]
+    fn a_drop_on_the_selection_leaves_out_a_clip_that_is_gone() {
+        let mut s = filmcraft_engine::Session::default();
+        s.execute("file.openDemoProject", json!({})).unwrap();
+        let clip = s.active_sequence().unwrap().video_tracks[0].items[0].id;
+        s.state.selection = vec![clip, ClipId(999_999)];
+        let app = FilmcraftApp::new(s, &egui::Context::default());
+        assert_eq!(dropped_on(&app, "gaussian_blur", clip), Some((vec![clip], true)));
     }
 
     /// A Source monitor drag takes its streams from the keys held now, as the pointer moves and at the release: Option

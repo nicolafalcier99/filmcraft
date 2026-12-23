@@ -1548,8 +1548,21 @@ pub(crate) fn remove_effect(s: &mut Session, c: ClipId, idx: usize, label: &str)
     Ok(())
 }
 
+/// Whether the caller named its clips in `clips` or `clip`, so that [`clips_p`] did not take the selection.
+pub(crate) fn names_clips(p: &Value) -> bool {
+    p.get("clips").is_some_and(Value::is_array) || clip_p(p, "clip").is_some()
+}
+
+/// Refuses a clip id the sequence does not hold, as `effects.remove` does. For ids the caller named.
+pub(crate) fn refuse_unknown_clips(s: &Session, clips: &[ClipId]) -> Result<()> {
+    match clips.iter().find(|c| s.active_sequence().is_none_or(|q| q.find_item(**c).is_none())) {
+        Some(c) => Err(edit::EditError::NoItem(*c).into()),
+        None => Ok(()),
+    }
+}
+
 /// The clips of `clips` an effect command may change: all but those on a locked track (a clip the
-/// sequence does not hold stays, so the command answers it with its own error). With only locked
+/// sequence does not hold is not locked and stays). With only locked
 /// clips the command is refused, as `timeline.trim` refuses a locked clip, so a locked track keeps
 /// its effects as they are while a mixed selection still changes its unlocked clips.
 pub fn unlocked_effect_targets(s: &Session, clips: &[ClipId]) -> Result<Vec<ClipId>> {
@@ -4692,6 +4705,9 @@ fn build() -> Vec<CommandSpec> {
             if clips.is_empty() {
                 return Err(bad("effects.apply", "select clips first"));
             }
+            if names_clips(p) {
+                refuse_unknown_clips(s, &clips)?;
+            }
             let is_audio = def.kind == filmcraft_project::EffectKind::Audio;
             // A locked clip had no part in what a shared name means, so the effect does not reach sound through it either.
             let clips = if by_clips { unlocked_effect_targets(s, &clips)? } else { clips };
@@ -6720,7 +6736,12 @@ fn set_transition(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn apply_transition(s: &mut Session, p: &Value, kind: TrackKind) -> Result<Value> {
-    if p.get("clip").is_none()
+    let listed = p.get("clips").is_some_and(Value::is_array);
+    if listed {
+        refuse_unknown_clips(s, &clips_p(s, p))?;
+    }
+    // as `clips_p` reads them, a list wins over a single `clip`
+    if (listed || p.get("clip").is_none())
         && let Some(r) = crate::sequence_extras::apply_to_selection(s, p, kind)?
     {
         return Ok(r);

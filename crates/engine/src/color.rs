@@ -496,6 +496,9 @@ fn apply_preset(s: &mut Session, p: &Value) -> Result<Value> {
     if clips.is_empty() {
         return Err(bad(cmd, "select clips first"));
     }
+    if crate::commands::names_clips(p) {
+        crate::commands::refuse_unknown_clips(s, &clips)?;
+    }
     let clips = crate::commands::unlocked_effect_targets(s, &clips)?;
     let inst = preset.instance();
     let n = s.edit_sequence(&format!("Apply {}", preset.name), |q, _, _| {

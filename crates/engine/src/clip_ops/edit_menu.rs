@@ -301,7 +301,11 @@ pub(super) fn paste_attributes(s: &mut Session, p: &Value) -> Result<Value> {
     let scale = bool_p(p, "scaleTimes").unwrap_or(true);
     let src_v = s.state.clipboard.iter().find(|c| c.0 == TrackKind::Video).map(|c| c.2.clone());
     let src_a = s.state.clipboard.iter().find(|c| c.0 == TrackKind::Audio).map(|c| c.2.clone());
-    let picked = with_links(s, &clips_p(s, p));
+    let asked = clips_p(s, p);
+    if crate::commands::names_clips(p) {
+        crate::commands::refuse_unknown_clips(s, &asked)?;
+    }
+    let picked = with_links(s, &asked);
     let targets = crate::commands::unlocked_effect_targets(s, &picked)?;
     let skipped = picked.len() - targets.len();
     let (frame, sizes) = clip_sizes(s, &targets)?;
