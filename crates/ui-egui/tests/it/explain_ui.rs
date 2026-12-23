@@ -19,7 +19,11 @@ const BUTTONS: [Role; 7] = [Role::BUTTON, Role::CHECK_BOX, Role::RADIO_BUTTON, R
 const PLAIN_NAMES: [&str; 3] = ["OK", "Cancel", "Close"];
 
 /// Keys that need no explanation, each with the reason: the key's start, its end, and why.
-const EXEMPT: &[(&str, &str, &str)] = &[("timeline.transition.", "", "a single effect on the Timeline"), ("timeline.tab.", ".close", "Close")];
+const EXEMPT: &[(&str, &str, &str)] = &[
+    ("timeline.transition.", "", "a single effect on the Timeline"),
+    ("timeline.tab.", ".close", "Close"),
+    ("effectControls.clipBar.clip.", "", "a single clip, on the bar over the Effect Controls lanes"),
+];
 
 /// What the box says, when one shows.
 fn box_text(d: &mut Driver) -> Option<String> {
@@ -99,7 +103,9 @@ fn collect(d: &mut Driver, screen: &str, seen: &mut BTreeMap<String, Seen>) {
             continue;
         }
         let name = tree.name_of(node).unwrap_or_default().to_owned();
-        let key = tree.key_of(node).map(str::to_owned);
+        // the arrow of a drop-down is the drop-down itself: the box over it says what the drop-down's key explains
+        let owner = tree.parent_of_key(node).filter(|up| tree.role_of(*up) == Some(Role::COMBO_BOX));
+        let key = tree.key_of(node).or_else(|| owner.and_then(|up| tree.key_of(up))).map(str::to_owned);
         let id = key.clone().unwrap_or_else(|| format!("(no key) {name}"));
         seen.entry(id).or_insert_with(|| Seen { screen: screen.to_owned(), name, enabled: !tree.is_disabled_key(node) });
     }

@@ -199,7 +199,7 @@ fn section(
         .open(Bind::bound(&mut open))
         .controls(|ui, _| {
             if index.is_some() {
-                reset = clicked(&IconButton::new(IconId::new("reset")).label(tl!("Reset")).show(ui));
+                reset = clicked(&IconButton::new(IconId::new("reset")).label(tl!("Reset")).automation_key(format!("properties.section.{name}.reset")).show(ui));
             }
         })
         // The rows stand under the title, past the disclosure, as production indented a section's content. A row

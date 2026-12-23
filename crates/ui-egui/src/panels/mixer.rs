@@ -917,6 +917,7 @@ fn clip_strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, acts: &std::cell::RefCe
                     .decimals(1)
                     .captions_tone(craft::theme::variant::Tone::Accent)
                     .automation_key(format!("{key}.pan"))
+                    .value_key(format!("{key}.panValue"))
                     .show(ui);
                 for event in &output.edit.events {
                     pan_edit.apply(&mut acts.borrow_mut(), (ui.ctx(), control("pan")), event);
