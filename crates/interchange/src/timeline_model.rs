@@ -58,6 +58,20 @@ pub(crate) fn has_own_curve(param: &film::Param) -> bool {
     param.is_animated() && (param.is_separated() || param.keyframes.iter().any(|k| k.in_slope.is_some() || k.out_slope.is_some() || k.split))
 }
 
+/// Whether the shared keyframes draw this parameter differently: a slope shapes a piece that does not hold, or X and
+/// Y have keyframes of their own. Narrower than [`has_own_curve`], which keeps every slope for OTIO.
+pub(crate) fn loses_shape(param: &film::Param) -> bool {
+    let shaped = |p: &film::Param| {
+        p.keyframes.windows(2).any(|k| matches!(k, [a, b] if a.interp != film::Interpolation::Hold && (a.out_slope.is_some() || b.in_slope.is_some())))
+    };
+    if !param.is_separated() {
+        return shaped(param);
+    }
+    let (Some(x), Some(y)) = (param.axis(film::Axis::X), param.axis(film::Axis::Y)) else { return false };
+    let timing = |p: &film::Param| p.keyframes.iter().map(|k| (k.time, k.interp)).collect::<Vec<_>>();
+    shaped(&x) || shaped(&y) || timing(&x) != timing(&y)
+}
+
 /// `param` with one set of keyframes, as the shared model holds it.
 fn with_shared_keyframes(param: &film::Param) -> std::borrow::Cow<'_, film::Param> {
     let mut param = std::borrow::Cow::Borrowed(param);
