@@ -229,6 +229,8 @@ pub struct FilmcraftApp {
     /// Commands the framework fired in the last frame, moved in by `framework::before_input` and
     /// drained once per frame by `handle_shortcuts`.
     pub(crate) fired: Vec<craft::ui::runtime::commands::Fired>,
+    /// The edit command last pressed once more for a text field, and the frame it was (`keys::apply_key_rules`).
+    pressed_for_field: Option<(String, u64)>,
     /// The drag of a keyframe or a limb in an Effect Controls graph, while it runs.
     pub(crate) graph_drag: Option<crate::panels::effect_controls::graphs::GraphDrag>,
     /// Whether the input of the last two frames (the older first) held a Cut clipboard event with no Delete key press:

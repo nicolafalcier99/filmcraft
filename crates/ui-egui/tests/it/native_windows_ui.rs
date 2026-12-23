@@ -817,6 +817,15 @@ fn a_key_an_empty_text_field_has_nothing_for_leaves_the_sequence_alone() {
         send(&mut d, egui::Event::Text("ab".into()));
         d.frames(3);
         assert_eq!(d.element("project.search")["value"], "ab", "floating {floating}: typing goes on");
+        // and nothing is left over to run once the field has lost the keys
+        let ruler = rect(&d.element("panel.Timeline")).center();
+        if floating {
+            d.harness.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default().focused = Some(true);
+            WINDOW.with(|w| w.borrow_mut().focused = false);
+        }
+        click_in(&mut d, false, ruler);
+        d.frames(5);
+        assert_eq!(d.app().session.history.undo.len(), undo, "floating {floating}: no late Undo");
     }
 }
 

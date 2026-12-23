@@ -175,10 +175,15 @@ impl FilmcraftApp {
             FirePhase::Repeat if id.starts_with("edit.paste") => return true,
             _ => {}
         }
-        // A key that reaches here while a text field has the keys is one the field had nothing for (an Undo in an empty
-        // field): it is not the sequence's, and pressing it for the field again would only bring it back each frame.
+        // An edit key that reaches here while a text field has the keys is pressed for the field once (`menus::route`),
+        // which the Script editor's Undo needs. One that comes straight back is one the field has nothing for (an Undo in
+        // an empty field): pressing it again would bring it back every frame, until it edited the sequence.
         if menus::text_field_edit_chord(id).is_some() && menus::field_has_keys(ctx) {
-            return true;
+            let frame = ctx.cumulative_frame_nr();
+            if self.pressed_for_field.take().is_some_and(|(last, at)| last == id && frame.saturating_sub(at) <= 2) {
+                return true;
+            }
+            self.pressed_for_field = Some((id.to_string(), frame));
         }
         // Backspace in the History panel is its Delete Redoable Actions (it asks first), not the timeline's Clear.
         if self.ui.focused == PanelKind::History && id == "edit.clear" {

@@ -48,6 +48,7 @@ impl FilmcraftApp {
             session,
             script_practice: None,
             fired: Vec::new(),
+            pressed_for_field: None,
             graph_drag: None,
             cut_chords: [false; 2],
             edit_marks: Default::default(),
