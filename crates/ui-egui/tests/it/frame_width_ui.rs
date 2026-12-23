@@ -8,7 +8,7 @@ use crate::support::{Drive, Launch, builder, demo_session, driver, pointer_drag_
 use craft::behavior::dock::{Action, DockEdge, DockPlacement, Layout, Node, SplitSize, Target};
 use craft::behavior::flow::Axis;
 use egui_kittest::kittest::Queryable as _;
-use filmcraft_ui_egui::dock::PanelKind;
+use filmcraft_ui_egui::dock::{LayoutExt as _, PanelKind};
 use serde_json::{Value, json};
 
 const COMMAND: &str = "window.maximizeFrameWidth";
@@ -389,4 +389,34 @@ fn showing_a_panel_beside_a_widened_frame_restores_it() {
     d.frames(3);
     assert_eq!(d.state(), json!(["Project", null, false]));
     assert!(d.tab("Project").is_some());
+}
+
+/// A sequence opened from a widened frame beside the Timeline shows: the width maximize ends.
+#[test]
+fn opening_a_sequence_beside_a_widened_frame_shows_the_timeline() {
+    let mut d = Driver::demo();
+    let sequence = d.app().session.state.active_sequence.expect("sequence").0;
+    d.ok("ui.menu.invoke", json!({"id": COMMAND, "params": {"panel": "Project"}}));
+    d.frames(3);
+    assert_eq!(d.tab("Timeline"), None, "the Timeline steps aside");
+    d.exec("sequence.open", json!({"item": sequence}));
+    d.frames(3);
+    let state = d.ok("ui.docking", json!({}));
+    assert_eq!((&state["maximized"], &state["maximizedWidth"]), (&Value::Null, &json!(false)), "{state}");
+    assert!(d.tab("Timeline").is_some());
+}
+
+/// Select Next and Previous Panel pass over the panels a widened frame hides.
+#[test]
+fn panel_cycling_skips_the_panels_beside_a_widened_frame() {
+    let mut d = Driver::demo();
+    d.toggle(COMMAND);
+    let beside = d.app().ui.dock.panels_beside(PanelKind::Timeline);
+    for command in ["window.nextPanel", "window.prevPanel"] {
+        for _ in 0..8 {
+            d.toggle(command);
+            let focused = d.app().ui.focused;
+            assert!(!beside.contains(&focused), "{command} focused a hidden panel: {}", d.state());
+        }
+    }
 }

@@ -422,6 +422,8 @@ impl FilmcraftApp {
                     self.timeline_view_of = None;
                     self.ui.dock.restore_timeline();
                     let _ = self.apply_dock(craft::behavior::dock::Action::activate(PanelKind::Timeline));
+                    // a widened frame beside the Timeline would keep the sequence out of sight
+                    self.uncover_panel(PanelKind::Timeline);
                 }
                 filmcraft_engine::Event::OpenSource(_) | filmcraft_engine::Event::CueSource(_) => {
                     // a project clip in Source replaces Help's example

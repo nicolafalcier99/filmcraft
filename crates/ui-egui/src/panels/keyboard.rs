@@ -756,6 +756,11 @@ fn visible_panels(app: &FilmcraftApp) -> Vec<PanelKind> {
     use crate::dock::LayoutExt as _;
     let mut v = app.ui.dock.visible_panels();
     v.retain(|p| !matches!(p, PanelKind::Tools | PanelKind::AudioMeters));
+    // the panels beside a frame widened across the window are not on screen
+    if let Some(wide) = app.ui.keys.maximized.filter(|_| app.ui.keys.maximized_width) {
+        let beside = app.ui.dock.panels_beside(wide);
+        v.retain(|p| !beside.contains(p));
+    }
     v
 }
 
