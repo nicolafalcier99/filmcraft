@@ -103,6 +103,7 @@ mod settings_ui;
 mod shared_docking_ui;
 mod side_buttons_ui;
 mod slip_monitor_ui;
+mod small_tracks_ui;
 mod source_drag_ui;
 mod source_focus_ui;
 mod source_monitor_ui;

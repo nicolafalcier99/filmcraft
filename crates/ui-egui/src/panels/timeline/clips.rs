@@ -367,10 +367,11 @@ pub(super) fn paint(app: &FilmcraftApp, cx: &ContentPainterCx<'_>, face: &ClipFa
     let w = body.width();
     let rate = seq.settings.frame_rate;
     cx.clipped(visible, |cx| {
-        if tr.kind == TrackKind::Video && app.ui.timeline.show_thumbnails && w > 20.0 && it.enabled {
+        if !face.compact && tr.kind == TrackKind::Video && app.ui.timeline.show_thumbnails && w > 20.0 && it.enabled {
             thumbnails(app, cx, face, it, stored, rate, visible);
         }
-        if tr.kind == TrackKind::Audio
+        if !face.compact
+            && tr.kind == TrackKind::Audio
             && app.ui.timeline.show_waveforms
             && w > 3.0
             && let width = filmcraft_render::mixer::width_of(tr.channels)
@@ -415,10 +416,10 @@ pub(super) fn paint(app: &FilmcraftApp, cx: &ContentPainterCx<'_>, face: &ClipFa
         let no_tail = media_dur.is_some_and(|d| d.0 > 0 && it.source_out() >= d - rate.frame_duration());
         let tri = tokens.stroke.heavy;
         let white = sx.color(tokens.color.text.on_strong).egui();
-        if no_head && w > 12.0 {
+        if !face.compact && no_head && w > 12.0 {
             cx.data_shapes([Shape::convex_polygon(vec![body.min, body.min + vec2(tri, 0.0), body.min + vec2(0.0, tri)], white, Stroke::NONE)]);
         }
-        if no_tail && w > 12.0 {
+        if !face.compact && no_tail && w > 12.0 {
             let tr = pos2(body.max.x, body.min.y);
             cx.data_shapes([Shape::convex_polygon(vec![tr, tr + vec2(0.0, tri), tr - vec2(tri, 0.0)], white, Stroke::NONE)]);
         }
@@ -435,7 +436,8 @@ pub(super) fn paint(app: &FilmcraftApp, cx: &ContentPainterCx<'_>, face: &ClipFa
         }
         // Show Duplicate Frame Markers: a stripe along the bottom under each repeated frame, in the colour of the
         // clip's master clip, kept inside the clip while a trim drag shortens it
-        if let Some(axis) = &axis
+        if !face.compact
+            && let Some(axis) = &axis
             && let Some(d) = app.tl.duplicates.markers(app, cx.painter.ctx()).get(&it.id)
         {
             let col = DUPLICATE_FRAME_COLORS.get(d.color).or(DUPLICATE_FRAME_COLORS.last()).copied().unwrap_or(Color32::WHITE);

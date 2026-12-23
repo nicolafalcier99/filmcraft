@@ -98,11 +98,6 @@ impl Driver {
         self.ok("ui.set", json!({"timeline": {"pps": pps, "scroll": 0.0}}));
         self.frames(3);
     }
-
-    fn heights(&mut self, height: u32) {
-        self.ok("ui.set", json!({"timeline": {"audioTrackHeight": height, "videoTrackHeight": height}}));
-        self.frames(3);
-    }
 }
 
 fn said(before: u32, after: u32) -> String {
@@ -141,11 +136,6 @@ fn trimmed_off_keyframes_are_counted_at_their_own_end() {
     assert_eq!(d.hidden(), sorted(vec![said(1, 2), said(1, 3)]));
     d.zoom(&clips, 330.0);
     d.shots(&clips, "both");
-    for height in [40, 30, 24] {
-        d.heights(height);
-        d.shots(&clips, &format!("height{height}"));
-    }
-    d.heights(65);
 
     for i in 0..10 {
         d.volume_key(&clips, 0.815 + f64::from(i) * 0.009);
@@ -157,12 +147,7 @@ fn trimmed_off_keyframes_are_counted_at_their_own_end() {
     d.zoom(&clips, 20.0);
     d.shots(&clips, "narrow");
 
-    // A Volume key shown near the end lies where the box would be on the lowest row.
     d.zoom(&clips, 330.0);
-    d.volume_key(&clips, 0.72);
-    d.heights(24);
-    d.shots(&clips, "key-under-box");
-    d.heights(65);
 
     d.trim(&clips, "in", -0.1);
     d.trim(&clips, "out", 0.25);

@@ -262,6 +262,10 @@ fn render_bar(app: &mut FilmcraftApp, seq: ItemId) -> Vec<RenderSpan> {
         .collect()
 }
 
+/// A track lower than this many points is small: its clips show their colour, name and fx badge, and no thumbnails,
+/// waveforms, value lines, keyframes or marks, none of which is then asked for or takes the pointer.
+const SMALL_TRACK_BELOW: f32 = 37.0;
+
 /// Draw the Timeline over `rect` and apply what the user did. With no (or a damaged) active
 /// sequence it shows the empty state.
 pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
@@ -324,6 +328,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                     .no_modifier_trims(prefs.trim.selection_tool_roll_ripple)
                     .gesture_keys(mouse_keys::gesture_keys(&prefs.mouse))
                     .move_short_clips(true)
+                    .compact_below(SMALL_TRACK_BELOW)
                     .follow(follow, shared.playback.playing)
                     .header_width(ColumnWidth::Fixed(tv.header_w))
                     .divider(tv.split)
