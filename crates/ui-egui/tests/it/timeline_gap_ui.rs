@@ -204,3 +204,19 @@ fn right_clicking_a_narrow_gap_opens_its_menu_and_closes_it() {
     assert_eq!(d.harness.state_mut().session.undo().as_deref(), Some("Ripple Delete"));
     assert_eq!(*d.harness.state().session.project, *before);
 }
+
+#[test]
+fn deleting_a_gap_takes_the_caption_along_with_its_clip() {
+    let (mut d, a, b) = Driver::two_clips();
+    let add = json!({"command": "captions.add", "params": {"frame": 108, "durationSeconds": 1.0, "text": "on the second clip"}});
+    let caption = d.ok("engine.execute", add)["caption"].as_u64().map(ClipId).unwrap();
+    d.ok("engine.execute", json!({"command": "edit.deselectAll", "params": {}}));
+    d.click_between(a, b, "left");
+    d.shot("captions-gap-before");
+    d.ok("ui.key", json!({"key": "Delete"}));
+    d.frames(3);
+    let start = d.harness.state_mut().session.active_sequence().unwrap().find_caption(caption).map(|(_, c)| c.start.0);
+    assert_eq!(start, Some(d.frame(60)), "moved by as much as the clip under it");
+    assert_eq!(d.start(b), d.frame(48));
+    d.shot("captions-gap-after");
+}

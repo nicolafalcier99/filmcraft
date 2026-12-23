@@ -2,8 +2,8 @@
 //!
 //! Captions live on caption tracks ([`CaptionTrack`]); like track items they never overlap. Every
 //! function validates first and returns an error leaving the sequence untouched, or applies the
-//! whole edit. Locked caption tracks refuse edits. Sync-locked caption tracks follow insert and
-//! extract edits on the media tracks (see [`crate::insert`] / [`crate::extract`]).
+//! whole edit. Locked caption tracks refuse edits. Sync-locked caption tracks follow insert,
+//! extract and ripple delete on the media tracks (see [`crate::insert`] / [`crate::extract`] / [`crate::close_gap`]).
 
 use filmcraft_project::{Caption, CaptionTrack, ClipId, Sequence, TrackId};
 use filmcraft_time::{Tick, TimeRange};
@@ -57,12 +57,13 @@ pub fn add_caption(seq: &mut Sequence, track: TrackId, start: Tick, duration: Ti
 pub fn split_caption(seq: &mut Sequence, id: ClipId, t: Tick, ctx: &mut EditCtx) -> Result<ClipId> {
     let tid = owner(seq, id)?;
     let min = ctx.min_duration;
-    let new_id = ClipId(ctx.alloc());
     let tr = track_mut(seq, tid)?;
     let c = tr.caption_mut(id).ok_or(EditError::NoItem(id))?;
     if t - c.start < min || c.end() - t < min {
         return Err(EditError::TooShort);
     }
+    // only now: a refused split that had taken an id would still count as an edit
+    let new_id = ClipId(ctx.alloc());
     let mut right = c.clone();
     right.id = new_id;
     right.start = t;
