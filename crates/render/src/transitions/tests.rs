@@ -1807,3 +1807,111 @@ fn smearing_an_empty_picture_gives_an_empty_picture() {
     let empty = Image::new(0, 0);
     assert_eq!(super::smear(&empty, |_, _| (5.0, 0.0)), empty);
 }
+
+/// The dark pixels of row `y` with lit ones close by on both sides: the gaps between copies of a picture.
+fn gaps(img: &Image, y: usize) -> Vec<usize> {
+    let v: Vec<f32> = (0..img.w).map(|x| img.get(x, y)[0]).collect();
+    let peak = |r: std::ops::Range<usize>| v[r].iter().copied().fold(0.0f32, f32::max);
+    (16..v.len().saturating_sub(16)).filter(|&i| v[i] < 0.05 * peak(i - 16..i).min(peak(i + 1..i + 17))).collect()
+}
+
+/// `id` over a white column at `x0` of a black frame of `w` × `h`, at the progresses `at` of a transition of `frames`
+/// frames: where the samples of a shutter are capped, they still leave no gaps in the streak.
+fn assert_capped_streak(id: &str, params: &[(&str, f64)], (w, h, x0): (usize, usize, usize), frames: f32, at: &[f32]) {
+    let (column, _) = column_frames(w, h, x0);
+    let mut e = filmcraft_project::find_effect(id).unwrap().instance();
+    for (name, v) in params {
+        e.params.get_mut(*name).unwrap().value = ParamValue::Float(*v);
+    }
+    if let Some(direction) = e.params.get_mut("direction") {
+        direction.value = ParamValue::Choice(1); // along x
+    }
+    for &p in at {
+        let (_, n) = blur_at(&Tx::new(&e, &column, &column, p, 1.0, Some(frames)));
+        assert_eq!(n, MAX_BLUR_SAMPLES, "{id} at {p}: the samples are not capped");
+        let dark = gaps(&apply_framed(&e, &column, &column, p, 1.0, Some(frames)), h / 2);
+        assert!(dark.is_empty(), "{id} at {p}: {} dark pixels inside the streak, the first at {}", dark.len(), dark[0]);
+    }
+}
+
+#[test]
+fn a_block_motion_faster_than_its_samples_leaves_no_gaps() {
+    assert_capped_streak("block_motion", &[("motion_blur", 50.0)], (1920, 8, 480), 4.0, &[0.3, 0.4]);
+}
+
+/// Where the outgoing picture is transparent (none at the start of a clip, or a small one) the blocks of the incoming one
+/// are seen through its blocks: they leave no gaps either, whether the block above them moves or not.
+#[test]
+fn a_block_motion_from_a_transparent_picture_leaves_no_gaps() {
+    let (column, _) = column_frames(1920, 8, 480);
+    let none = Image::new(1920, 8);
+    let mut e = filmcraft_project::find_effect("block_motion").unwrap().instance();
+    e.params.get_mut("motion_blur").unwrap().value = ParamValue::Float(50.0);
+    e.params.get_mut("direction").unwrap().value = ParamValue::Choice(1);
+    for p in [0.3, 0.4] {
+        let (_, n) = blur_at(&Tx::new(&e, &none, &column, p, 1.0, Some(4.0)));
+        assert_eq!(n, MAX_BLUR_SAMPLES, "at {p}: the samples are not capped");
+        let out = apply_framed(&e, &none, &column, p, 1.0, Some(4.0));
+        assert!((0..1920).any(|x| out.get(x, 4)[0] > 0.0), "at {p}: the column is not in the frame");
+        let dark = gaps(&out, 4);
+        assert!(dark.is_empty(), "at {p}: {} dark pixels inside the streak, the first at {}", dark.len(), dark[0]);
+    }
+}
+
+/// A block at rest hides all of what goes past below it, up to its edge, and the two never add up to more than white.
+#[test]
+fn a_block_at_rest_covers_the_blocks_below_it_up_to_its_edge() {
+    let black = paint(1920, 8, |_, _| [0.0, 0.0, 0.0, 1.0]);
+    let white = paint(1920, 8, |_, _| [1.0; 4]);
+    let mut e = filmcraft_project::find_effect("block_motion").unwrap().instance();
+    e.params.get_mut("motion_blur").unwrap().value = ParamValue::Float(50.0);
+    e.params.get_mut("direction").unwrap().value = ParamValue::Choice(1);
+    let mut sharp = e.clone();
+    sharp.params.get_mut("motion_blur").unwrap().value = ParamValue::Float(0.0);
+    let mut at_rest = 0;
+    for p in (4..20).map(|i| i as f32 * 0.025) {
+        if blur_at(&Tx::new(&e, &black, &white, p, 1.0, Some(4.0))).1 != MAX_BLUR_SAMPLES {
+            continue;
+        }
+        let out = apply_framed(&e, &black, &white, p, 1.0, Some(4.0));
+        let times: Vec<Image> = (-17..=17).map(|k| apply_framed(&sharp, &black, &white, p + k as f32 / 256.0, 1.0, Some(4.0))).collect();
+        for x in 0..1920 {
+            if times.iter().all(|t| t.get(x, 4) == [0.0, 0.0, 0.0, 1.0]) {
+                at_rest += 1;
+                assert!(out.get(x, 4)[0] < 1e-4, "at {p}: {} of the white blocks shows at {x}", out.get(x, 4)[0]);
+            }
+        }
+        let bright = apply_framed(&e, &white, &white, p, 1.0, Some(4.0));
+        assert!(bright.px.iter().all(|v| *v < 1.0 + 1e-4), "at {p}: brighter than white");
+    }
+    assert!(at_rest > 0, "no block is at rest while others move");
+}
+
+/// A block at rest stays as sharp as it is while blocks of the other picture go past below it.
+#[test]
+fn a_block_at_rest_stays_sharp_under_capped_samples() {
+    let (column, _) = column_frames(1920, 8, 1760);
+    let mut e = filmcraft_project::find_effect("block_motion").unwrap().instance();
+    e.params.get_mut("motion_blur").unwrap().value = ParamValue::Float(50.0);
+    e.params.get_mut("direction").unwrap().value = ParamValue::Choice(1); // to the left: this block goes last
+    let mut sharp = e.clone();
+    sharp.params.get_mut("motion_blur").unwrap().value = ParamValue::Float(0.0);
+    let mut at_rest = 0;
+    for p in (4..20).map(|i| i as f32 * 0.025) {
+        // the shutter is open for an eighth of the four frames: the column is where it was in all of that time
+        let still = |k: i32| apply_framed(&sharp, &column, &column, p + k as f32 / 256.0, 1.0, Some(4.0)).get(1760, 4)[0] == 1.0;
+        let capped = blur_at(&Tx::new(&e, &column, &column, p, 1.0, Some(4.0))).1 == MAX_BLUR_SAMPLES;
+        if !capped || !(-17..=17).all(still) {
+            continue;
+        }
+        at_rest += 1;
+        let out = apply_framed(&e, &column, &column, p, 1.0, Some(4.0));
+        assert!((out.get(1760, 4)[0] - 1.0).abs() < 1e-4, "at {p}: the column at rest is {}", out.get(1760, 4)[0]);
+    }
+    assert!(at_rest > 0, "the column is never at rest while other blocks move");
+}
+
+#[test]
+fn an_earthquake_faster_than_its_samples_leaves_no_gaps() {
+    assert_capped_streak("earthquake", &[("motion_blur", 100.0), ("shake", 400.0)], (1200, 1000, 600), 12.0, &[0.35, 0.5, 0.65]);
+}

@@ -1,11 +1,14 @@
 //! Moving-frame transitions: Animation, Slide, Transformers and the camera-style Smart Tools.
 
 use std::f32::consts::{FRAC_PI_2, PI};
+use std::ops::RangeInclusive;
+
+use rayon::prelude::*;
 
 use super::cards::{Card, V3, eye, focal_for};
 use super::{
-    Tx, bell, ease_in, ease_in_out, ease_out, hash, line_frame, mix, mix_frames, over, paint, peak_travel, push_gap, push_shutter, sample_times, samples_for,
-    scale4, shutter, shutter_along, smear, smoothstep, temporal, zoom_frame,
+    Tx, bell, ease_in, ease_in_out, ease_out, hash, line_frame, mean_of_few, mix, mix_frames, over, paint, peak_travel, push_gap, push_shutter, sample_times,
+    samples_for, scale4, shutter, shutter_along, smear, smoothstep, spread_few, temporal, zoom_frame,
 };
 use crate::image::Image;
 
@@ -508,69 +511,68 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
             }
             let cell_len = g.len_al / g.cells as f32;
             let lane_of = |across: f32| (across / g.len_ac * g.lanes as f32).floor().clamp(0.0, g.lanes as f32 - 1.0) as usize;
-            let img = paint(t.w, t.h, |x, y| {
+            // where the blocks of a lane are at a sample
+            let of_lane = |sample: usize, lane: usize| &eased[(sample * g.lanes + lane) * g.cells..][..g.cells];
+            let place = |x: f32, y: f32| {
                 let (along, across) = if g.horiz { (x, y) } else { (y, x) };
-                let lane = lane_of(across);
-                let at = |sample: usize| {
-                    let mut col = [0.0f32; 4];
-                    let mut got_a = false;
-                    let mut got_b = [0.0f32; 4];
-                    let mut has_b = false;
-                    for (ci, &e) in eased[(sample * g.lanes + lane) * g.cells..][..g.cells].iter().enumerate() {
-                        let off_a = g.sgn * g.len_al * e;
-                        let off_b = g.sgn * g.len_al * (e - 1.0);
-                        let (lo, hi) = (ci as f32 * cell_len, (ci + 1) as f32 * cell_len);
-                        let pa = along - off_a;
-                        if !got_a && pa >= lo && pa < hi {
-                            let (sx, sy) = if g.horiz { (pa, y) } else { (x, pa) };
-                            col = t.sac(sx, sy);
-                            got_a = true;
-                        }
-                        let pb = along - off_b;
-                        if !has_b && pb >= lo && pb < hi {
-                            let (sx, sy) = if g.horiz { (pb, y) } else { (x, pb) };
-                            got_b = t.sbc(sx, sy);
-                            has_b = true;
-                        }
-                    }
-                    if got_a { over(got_b, col) } else { got_b }
+                (along, lane_of(across))
+            };
+            // the block of A (0) or B (1) that lies at a point at a sample, and where on it that point is
+            let lying = |picture: usize, sample: usize, x: f32, y: f32| {
+                let (along, lane) = place(x, y);
+                of_lane(sample, lane).iter().enumerate().find_map(|(ci, &e)| {
+                    let off = g.sgn * g.len_al * (e - picture as f32);
+                    let (lo, hi) = (ci as f32 * cell_len, (ci + 1) as f32 * cell_len);
+                    let from = along - off;
+                    (from >= lo && from < hi).then_some((ci, from))
+                })
+            };
+            // what a picture shows there: nothing where none of its blocks lies
+            let shown = |picture: usize, sample: usize, x: f32, y: f32| {
+                let Some((_, from)) = lying(picture, sample, x, y) else { return [0.0; 4] };
+                let (sx, sy) = if g.horiz { (from, y) } else { (x, from) };
+                if picture == 0 { t.sac(sx, sy) } else { t.sbc(sx, sy) }
+            };
+            let at = |sample: usize, x: f32, y: f32| over(shown(1, sample, x, y), shown(0, sample, x, y));
+            if times.len() >= super::MAX_BLUR_SAMPLES {
+                // Capped samples can land over a pixel apart. Each picture is spread by how its own blocks move, then A
+                // goes over B: a block at rest stays sharp, and B is seen wherever A does not cover it (a clip with no
+                // picture before it, a small or see-through one).
+                let spread = |picture: usize, few: RangeInclusive<usize>| {
+                    spread_few(
+                        (t.w, t.h),
+                        few,
+                        |sample, x, y| shown(picture, sample, x, y),
+                        |first, last, x, y| {
+                            // the fastest block that lies here in that time: at its edge the one it uncovers can be at rest
+                            let (_, lane) = place(x, y);
+                            let (from, to) = (of_lane(first, lane), of_lane(last, lane));
+                            let ways = (first..=last).filter_map(|i| lying(picture, i, x, y)).map(|(ci, _)| (to[ci] - from[ci]).abs());
+                            let most = g.len_al * ways.fold(0.0, f32::max);
+                            if g.horiz { (most, 0.0) } else { (0.0, most) }
+                        },
+                    )
                 };
+                return Some(mean_of_few((t.w, t.h), times.len(), |few| {
+                    let (mut out, a) = (spread(1, few.clone()), spread(0, few));
+                    out.px.par_chunks_exact_mut(4).zip(a.px.par_chunks_exact(4)).for_each(|(b, a)| {
+                        b.copy_from_slice(&over([b[0], b[1], b[2], b[3]], [a[0], a[1], a[2], a[3]]));
+                    });
+                    out
+                }));
+            }
+            paint(t.w, t.h, |x, y| {
                 if times.len() == 1 {
-                    return at(0);
+                    return at(0, x, y);
                 }
                 let mut acc = [0.0; 4];
                 for sample in 0..times.len() {
-                    let c = at(sample);
+                    let c = at(sample, x, y);
                     for k in 0..4 {
                         acc[k] += c[k];
                     }
                 }
                 scale4(acc, 1.0 / times.len() as f32)
-            });
-            if times.len() < super::MAX_BLUR_SAMPLES {
-                return Some(img);
-            }
-            // Capped samples can land over a pixel apart: where a block's streak lies, the picture is spread over the
-            // most the block goes from one sample to the next (the largest of the streaks there), as Push does.
-            // Each block of A, in lane order: where its streak starts and ends along the direction, and that step.
-            // B's block follows its A one a frame side behind.
-            let streaks: Vec<(f32, f32, f32)> = (0..g.lanes)
-                .flat_map(|lane| (0..g.cells).map(move |ci| (lane, ci)))
-                .map(|(lane, ci)| {
-                    let e = |sample: usize| eased[(sample * g.lanes + lane) * g.cells + ci];
-                    let (lo, hi) =
-                        (0..times.len()).map(|s| g.sgn * g.len_al * e(s)).fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), o| (lo.min(o), hi.max(o)));
-                    let step = (1..times.len()).map(|s| (e(s) - e(s - 1)).abs()).fold(0.0, f32::max) * g.len_al;
-                    (ci as f32 * cell_len + lo, (ci + 1) as f32 * cell_len + hi, step)
-                })
-                .collect();
-            smear(&img, |x, y| {
-                let (along, across) = if g.horiz { (x, y) } else { (y, x) };
-                let lane = &streaks[lane_of(across) * g.cells..][..g.cells];
-                let behind = g.sgn * g.len_al;
-                let on = |&&(lo, hi, _): &&(f32, f32, f32)| (lo..=hi).contains(&along) || (lo - behind..=hi - behind).contains(&along);
-                let gap = lane.iter().filter(on).map(|s| s.2).fold(0.0, f32::max);
-                if g.horiz { (gap, 0.0) } else { (0.0, gap) }
             })
         }
         "flip_motion" | "spin_3d" => {
