@@ -85,6 +85,21 @@ impl Driver {
         said
     }
 
+    /// What `clip` says about the keyframes it hides, empty when nothing.
+    fn said_by(&mut self, clip: u64) -> String {
+        self.frames(2);
+        let [x, y, w, h] = self.expect_rect(&format!("timeline.clip.{clip}")).map(|v| v as f32);
+        let body = egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(w, h));
+        let says = egui_kittest::kittest::by().predicate(|node| node.description().is_some_and(|text| text.contains("Keyframes hidden")));
+        let said: Vec<String> = self
+            .harness
+            .query_all(says)
+            .filter(|node| body.expand(1.0).contains(node.rect().center()))
+            .filter_map(|node| node.accesskit_node().description().map(|text| text.to_string()))
+            .collect();
+        said.join("; ")
+    }
+
     /// The window round both clips, in the dark and the light theme.
     fn shots(&mut self, clips: &Clips, name: &str) {
         let Some(dir) = shots_dir() else { return };
@@ -145,6 +160,10 @@ fn trimmed_off_keyframes_are_counted_at_their_own_end() {
 
     d.trim(&clips, "out", -0.25);
     assert_eq!(d.hidden(), sorted(vec![said(0, 2), said(0, 3)]));
+    assert_eq!((d.said_by(clips.audio), d.said_by(clips.video)), (said(0, 2), said(0, 3)));
+    // an audio clip counts the keys of its Volume line and no other effect's
+    d.key(&clips, (clips.audio, "panner", "balance"), 0.95, json!(10.0));
+    assert_eq!(d.said_by(clips.audio), said(0, 2), "another effect's trimmed-off key adds nothing");
     d.zoom(&clips, 330.0);
     d.shots(&clips, "right");
 
@@ -174,7 +193,15 @@ fn trimmed_off_keyframes_are_counted_at_their_own_end() {
     d.exec("playhead.set", json!({"time": at}));
     d.exec("sequence.addEdit", json!({}));
     d.zoom(&clips, 200.0);
-    assert!(d.hidden().len() >= 4, "both sides of both cuts hide keys: {:?}", d.hidden());
+    let right = |d: &mut Driver, left: u64, track: &str| {
+        let seq = d.exec("sequence.inspect", json!({}));
+        let items = seq[track][0]["items"].as_array().unwrap();
+        let n = items.iter().position(|c| c["clip"] == left).expect("the left half");
+        items[n + 1]["clip"].as_u64().expect("the right half")
+    };
+    let (audio, video) = (right(&mut d, clips.audio, "audio"), right(&mut d, clips.video, "video"));
+    let halves = [clips.audio, audio, clips.video, video].map(|clip| d.said_by(clip));
+    assert_eq!(halves, [said(0, 12), said(3, 0), said(0, 3), said(2, 0)], "the cut shares the keys out");
     d.shots(&clips, "cut");
 }
 
