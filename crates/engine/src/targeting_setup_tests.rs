@@ -236,3 +236,27 @@ fn an_added_track_is_not_remembered_as_off_after_another_switch() {
     let now = s.chosen_targeting_setup(Some(&kept)).expect("the user set it");
     assert_eq!((now.video_targeted, now.video_tracks), (kept.video_targeted, kept.video_tracks));
 }
+
+/// A patch set above tracks added since is remembered at the place it has in the sequence, with the added tracks below
+/// it targeted.
+#[test]
+fn a_patch_above_an_added_track_is_remembered_at_its_place() {
+    for (add, patch, place) in [(json!({"video": 2, "audio": 0}), "V5", 4), (json!({"video": 1, "audio": 0, "videoAfter": "V1"}), "V4", 3)] {
+        let mut s = three_tracks();
+        s.execute("timeline.setTargeting", json!({"track": "V2", "targeted": false})).unwrap();
+        let kept = s.chosen_targeting_setup(None).expect("the user set it");
+        s.execute("sequence.addTracks", add).unwrap();
+        s.execute("timeline.setTargeting", json!({"track": patch, "sourcePatch": true})).unwrap();
+        let now = s.chosen_targeting_setup(Some(&kept)).expect("the user set it");
+        assert_eq!(now.video_dest, Some(place), "{patch}");
+        let mut later = Session::default();
+        later.execute("file.newSequence", json!({"name": "Five", "video": 5, "audio": 3})).unwrap();
+        assert!(later.apply_targeting_setup(&now));
+        let video = video_ids(&later);
+        assert_eq!(later.targeting().video_dest, Some(video[place]), "{patch}");
+        // the track added and never switched is targeted; the one switched off by hand stays off where it now stands
+        let (added, off) = if patch == "V5" { (3, 1) } else { (1, 2) };
+        let targeted = later.targeting().targeted;
+        assert!(targeted.contains(&video[added]) && !targeted.contains(&video[off]), "{patch}");
+    }
+}

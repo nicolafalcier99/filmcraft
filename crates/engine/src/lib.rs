@@ -574,25 +574,34 @@ fn setup_targeting(setup: &TargetingSetup, seq: &Sequence) -> Targeting {
 /// One kind's patch, targeted places and track count in a setup.
 type KindSetup = (Option<usize>, Vec<usize>, Option<usize>);
 
-/// One kind's part of the setup to remember. `ids` are the tracks of it that the user has seen: a track added since
-/// the targeting last changed is not among them, so it takes no place and adding it changes nothing here. `kept` as it
-/// stands when it would give `tg` this targeting; else what `tg` has, by places, and what `kept` says past `ids`.
-fn kind_to_keep(ids: &[TrackId], tg: &Targeting, dest: Option<TrackId>, kept: Option<&KindSetup>) -> KindSetup {
+/// One kind's part of the setup to remember. `tracks` are the sequence's tracks of it, each with whether the user has
+/// seen it: one added since the targeting last changed is not. `kept` as it stands when it would give the seen tracks
+/// this targeting, so adding a track changes nothing; else what `tg` has, by the places the tracks have in the
+/// sequence, an unseen one targeted, and what `kept` says past them.
+fn kind_to_keep(tracks: &[(TrackId, bool)], tg: &Targeting, dest: Option<TrackId>, kept: Option<&KindSetup>) -> KindSetup {
     // a patch to a track that is gone reads as the first one
-    let dest = dest.and_then(|d| ids.iter().position(|id| *id == d).or((!ids.is_empty()).then_some(0)));
-    let targeted: Vec<usize> = (0..ids.len()).filter(|i| ids.get(*i).is_some_and(|id| tg.targeted.contains(id))).collect();
-    let Some(kept) = kept else { return (dest, targeted, Some(ids.len())) };
+    let place = |ids: &[TrackId]| dest.and_then(|d| ids.iter().position(|id| *id == d).or((!ids.is_empty()).then_some(0)));
+    let all: Vec<TrackId> = tracks.iter().map(|(id, _)| *id).collect();
+    let places: Vec<usize> = tracks.iter().enumerate().filter(|(_, (id, seen))| !seen || tg.targeted.contains(id)).map(|(i, _)| i).collect();
+    let seen: Vec<TrackId> = tracks.iter().filter(|(_, seen)| *seen).map(|(id, _)| *id).collect();
+    let Some(kept) = kept else {
+        // nothing to differ from: the seen tracks alone, as adding one is no choice
+        let targeted = seen.iter().enumerate().filter(|(_, id)| tg.targeted.contains(id)).map(|(i, _)| i).collect();
+        return (place(&seen), targeted, Some(seen.len()));
+    };
     let (kept_dest, kept_places, kept_count) = kept;
     let known = known_places(*kept_count, kept_places, *kept_dest);
-    let given_dest = kept_dest.and_then(|i| (i < ids.len()).then_some(i).or((!ids.is_empty()).then_some(0)));
-    let same_dest = dest == given_dest;
-    if same_dest && (0..ids.len()).all(|i| targeted.contains(&i) == (i >= known || kept_places.contains(&i))) {
+    let given_dest = kept_dest.and_then(|i| (i < seen.len()).then_some(i).or((!seen.is_empty()).then_some(0)));
+    let same_dest = place(&seen) == given_dest;
+    if same_dest && seen.iter().enumerate().all(|(i, id)| tg.targeted.contains(id) == (i >= known || kept_places.contains(&i))) {
         return kept.clone();
     }
-    let mut places = targeted;
-    places.extend(kept_places.iter().copied().filter(|i| *i >= ids.len()));
+    // a patch kept past the tracks there are stays, while it shows where it did
+    let dest = if same_dest && kept_dest.is_some_and(|i| i >= all.len()) { *kept_dest } else { place(&all) };
+    let mut places = places;
+    places.extend(kept_places.iter().copied().filter(|i| *i >= all.len()));
     places.sort_unstable();
-    (if same_dest { *kept_dest } else { dest }, places, Some(ids.len().max(known)))
+    (dest, places, Some(all.len().max(known)))
 }
 
 /// A gap on one track of the active sequence (see [`EditorState::gap_selection`]).
@@ -2079,11 +2088,11 @@ impl Session {
         let tg = self.state.targeting.get(&id)?;
         let seq = self.active_sequence()?;
         let changed = self.changed_targeting.get(&id);
-        let seen = |tracks: &[Track]| -> Vec<TrackId> { tracks.iter().map(|t| t.id).filter(|t| changed.is_none_or(|c| c.tracks.contains(t))).collect() };
+        let listed = |tracks: &[Track]| -> Vec<(TrackId, bool)> { tracks.iter().map(|t| (t.id, changed.is_none_or(|c| c.tracks.contains(&t.id)))).collect() };
         let video = kept.map(|k| (k.video_dest, k.video_targeted.clone(), k.video_tracks));
         let audio = kept.map(|k| (k.audio_dest, k.audio_targeted.clone(), k.audio_tracks));
-        let video = kind_to_keep(&seen(&seq.video_tracks), tg, tg.video_dest, video.as_ref());
-        let audio = kind_to_keep(&seen(&seq.audio_tracks), tg, tg.audio_dest, audio.as_ref());
+        let video = kind_to_keep(&listed(&seq.video_tracks), tg, tg.video_dest, video.as_ref());
+        let audio = kind_to_keep(&listed(&seq.audio_tracks), tg, tg.audio_dest, audio.as_ref());
         Some(TargetingSetup {
             video_dest: video.0,
             video_targeted: video.1,
