@@ -281,10 +281,12 @@ pub fn ultra_key(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     });
 }
 
-/// How close each pixel is to a part the key removed, on a coarse grid over the picture: the same
-/// cells, and so the same reach, at every resolution of a shot.
+/// How close each pixel is to a part the key removed, on a coarse grid over the picture. The reach is
+/// the same share of the picture at every resolution of a shot; the grid is not, as its cells are whole
+/// pixels.
 struct NearRemoved {
-    /// 1 where something is removed, falling evenly to 0 at [`Self::REACH`] from it.
+    /// 1 where a quarter of a cell or more is removed, less for a smaller part, falling evenly with the
+    /// distance: from 1 to 0 over [`Self::REACH`].
     near: Vec<f32>,
     w: usize,
     h: usize,
@@ -292,11 +294,14 @@ struct NearRemoved {
 }
 
 impl NearRemoved {
-    /// Cells along the picture's longer side: 4 pixels wide at 1920.
+    /// Cells along the picture's longer side, about: each is a whole number of pixels wide, 4 at 1920
+    /// and 8 at 3840.
     const CELLS: usize = 480;
     /// How far from a removed part `near` reaches 0, as a share of the longer side: 160 pixels at
     /// 1920. The suppression works in full to half of it, past the middle of an edge that motion or
-    /// defocus spreads over 200 pixels.
+    /// defocus spreads over 200 pixels. Both hold for a removed part that fills a quarter of a cell (4
+    /// pixels at 1920, 16 at 3840). A smaller one works less far, and in full nowhere when it fills less
+    /// than an eighth.
     const REACH: f32 = 1.0 / 12.0;
 
     /// From the matte of `img`; `None` when the key removed nothing. A pixel counts as removed
@@ -319,7 +324,9 @@ impl NearRemoved {
                     }
                 }
                 // a quarter of a cell is as good as all of it: a hole of a few pixels has a fringe
-                // like any other, while one noisy pixel does not set off the whole neighbourhood
+                // like any other. One noisy pixel does less, and the less the larger the picture: half
+                // the suppression and a quarter of the reach at 1920. Where the longer side is under
+                // 1200 a cell has 4 pixels at most, and one is enough for all of it.
                 *out = (sum * 4.0 / n.max(1) as f32).min(1.0);
             }
         });
@@ -330,8 +337,8 @@ impl NearRemoved {
         Some(Self { near, w, h, cell })
     }
 
-    /// The share of the suppression at a pixel: 1 up to half the reach from anything removed, 0 from
-    /// the reach on.
+    /// The share of the suppression at a pixel: 1 up to half the reach from a removed part that fills a
+    /// quarter of a cell, 0 from the reach on.
     #[inline]
     fn at(&self, x: usize, y: usize) -> f32 {
         let fx = ((x as f32 + 0.5) / self.cell as f32 - 0.5).clamp(0.0, (self.w - 1) as f32);

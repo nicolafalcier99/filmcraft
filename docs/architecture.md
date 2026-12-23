@@ -345,10 +345,15 @@ file ──► codecs (MP4/MOV, MKV, audio)        demux + decode, GOP-aware see
   copying the accumulator under the layer into a backdrop texture and compositing in the fragment
   shader with the CPU reference's formulas. The keys (Color Key, Luma Key, Ultra Key) run on the CPU
   and scale the pixels they thin, so what stays keeps its value. Over an unmoved, opaque copy of its
-  own clip, Color Key, Luma Key and Ultra Key with Spill at 0 show that clip. Ultra Key's spill
-  suppression changes colours, but only of pixels the matte takes a part of (also those that its
+  own clip, Color Key, Luma Key, and Ultra Key with Spill at 0 and its Color Correction at the
+  defaults show that clip. Two parts of Ultra Key change the colours it keeps. Color Correction, with
+  Saturation, Hue or Luminance off its default, works on every pixel that stays and limits it to
+  white. Spill suppression changes only pixels the matte takes a part of (also those that its
   Contrast then makes opaque again), within a twelfth of the picture's longer side of something it
-  removed (in full to half of that): there the soft edge differs from the clip below. Every media
+  removed, in full to half of that: there the soft edge differs from the clip below. A removed part
+  has this reach when it fills a quarter of a cell of the grid the key looks for it on (4 pixels in a
+  picture 1920 wide, 16 at 3840, one where the longer side is under 1200); a smaller one works less
+  and less far. Every media
   clip and subclip the CPU draws into a plan, also inside a nested sequence, reads its subsampled
   chroma bilinearly, as the shader does (`RenderOptions::smooth_chroma`), so one copy of a clip that
   a key shows through another has the same colours whichever of the two draws it. A frame the CPU
