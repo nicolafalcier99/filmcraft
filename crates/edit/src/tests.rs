@@ -721,6 +721,36 @@ fn a_sound_gap_of_whole_frames_closes_fully_at_a_rate_with_no_whole_tick_frame()
     }
 }
 
+/// After a change of frame rate, a caption across the end of a sound gap that is off the frames already loses exactly
+/// the closed stretch, so it is no reason to close less than the whole gap.
+#[test]
+fn an_off_frame_caption_across_the_gap_end_does_not_leave_a_hole() {
+    let old = |n: i64| FrameRate::FPS_25.tick_of(n);
+    for delete_the_sound in [true, false] {
+        let mut fx = Fx::new();
+        fx.seq.settings.frame_rate = FrameRate::FPS_23_976;
+        let a1 = fx.a(0);
+        let clips = [fx.put(a1, 0, 10, 0), fx.put(a1, 10, 10, 0), fx.put(a1, 40, 10, 0)];
+        for (id, (from, to)) in clips.into_iter().zip([(0, 30), (30, 60), (60, 85)]) {
+            let item = fx.seq.find_item_mut(id).unwrap().1;
+            (item.start, item.duration) = (old(from), old(to) - old(from));
+        }
+        let c1 = fx.add_caption_track("C1", CaptionFormat::Subtitle);
+        fx.add_caption(c1, 55, 25, "across");
+        let caption = &mut fx.seq.caption_track_mut(c1).unwrap().captions[0];
+        (caption.start, caption.duration) = (old(55), old(80) - old(55));
+        if delete_the_sound {
+            ripple_delete_items(&mut fx.seq, &[clips[1]]).unwrap();
+        } else {
+            delete_items(&mut fx.seq, &[clips[1]]);
+            close_gap(&mut fx.seq, a1, old(40)).unwrap();
+        }
+        assert_eq!(fx.seq.find_item(clips[2]).unwrap().1.start, old(30), "delete the sound: {delete_the_sound}");
+        let caption = &fx.seq.caption_track(c1).unwrap().captions[0];
+        assert_eq!((caption.start, caption.duration), (old(30), old(50) - old(30)), "delete the sound: {delete_the_sound}");
+    }
+}
+
 /// A cut too close to a caption's edge splits nothing and takes no id, so it leaves no undo step behind.
 #[test]
 fn a_caption_cut_that_splits_nothing_takes_no_id() {
