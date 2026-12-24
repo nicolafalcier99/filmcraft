@@ -1,10 +1,13 @@
 //! The sound a clip's waveform is drawn from is the sound the mixer plays of the clip.
 
-use filmcraft_project::{AudioChannels, EffectInstance, ParamValue, TrackItem, TrackKind, find_effect};
+use filmcraft_project::multicam::{Camera, MulticamAudio, MulticamSel, MulticamSource};
+use filmcraft_project::{AudioChannels, EffectInstance, ParamValue, TrackId, TrackItem, TrackKind, find_effect};
 use filmcraft_time::{FrameRate, TICKS_PER_SECOND, Tick, TimeRange};
 
+use crate::audio::mix_for_waveform;
 use crate::audio_fx::shapes_sound;
 use crate::clip_sound::{ClipSound, same_sound, sound_key};
+use crate::mixer::LiveMix;
 use crate::mixer_tests::support::{Rig, SR, kf, noise};
 
 fn tone(i: i64, hz: f64) -> f32 {
@@ -239,17 +242,11 @@ fn the_key_follows_the_sound_and_not_the_clips_place_or_gains() {
         ("Volume", |it| it.effect_mut("volume").unwrap().param_mut("level").unwrap().value = ParamValue::Float(-20.0)),
         ("Volume switched off", |it| it.effect_mut("volume").unwrap().enabled = false),
     ];
-    let other: [(&str, Change); 16] = [
+    let other: [(&str, Change); 15] = [
         ("Panner", |it| it.effect_mut("panner").unwrap().param_mut("balance").unwrap().value = ParamValue::Float(50.0)),
         ("Channel Volume", |it| it.effect_mut("channel_volume").unwrap().param_mut("left").unwrap().value = ParamValue::Float(-6.0)),
         ("a Channel Volume keyframe", |it| it.effect_mut("channel_volume").unwrap().param_mut("right").unwrap().keyframes.push(kf(SR, -6.0))),
         ("a Panner keyframe", |it| it.effect_mut("panner").unwrap().param_mut("balance").unwrap().keyframes.push(kf(SR, 20.0))),
-        ("Channel Volume bypassed", |it| {
-            let e = it.effect_mut("channel_volume").unwrap();
-            e.param_mut("left").unwrap().value = ParamValue::Float(-6.0);
-            e.param_mut("bypass").unwrap().value = ParamValue::Bool(true);
-            it.effect_mut("panner").unwrap().param_mut("balance").unwrap().value = ParamValue::Float(10.0);
-        }),
         ("Channel Volume on", |it| it.effect_mut("channel_volume").unwrap().param_mut("right").unwrap().value = ParamValue::Float(-3.0)),
         ("Panner on", |it| it.effect_mut("panner").unwrap().param_mut("balance").unwrap().value = ParamValue::Float(-10.0)),
         ("a value", |it| it.effect_mut("lowpass").unwrap().param_mut("cutoff").unwrap().value = ParamValue::Float(321.0)),
@@ -293,6 +290,11 @@ fn the_key_follows_the_sound_and_not_the_clips_place_or_gains() {
         assert!(!same_sound(&placed, clip(&mut r)), "{id} switched off, told apart without the key");
         *clip(&mut r) = stored.clone();
     }
+    clip(&mut r).effect_mut("channel_volume").unwrap().param_mut("left").unwrap().value = ParamValue::Float(-6.0);
+    let unbypassed = clip(&mut r).clone();
+    clip(&mut r).effect_mut("channel_volume").unwrap().param_mut("bypass").unwrap().value = ParamValue::Bool(true);
+    assert_eq!(key(&mut r), before, "Channel Volume bypassed");
+    assert!(!same_sound(&unbypassed, clip(&mut r)), "Channel Volume bypassed, told apart without the key");
 }
 
 /// Channel Volume and Panner are heard of each channel, keyframes included: the wave's samples have them.
@@ -334,20 +336,63 @@ fn mixes_with_other_tracks_muted_do_not_share_their_effects() {
     }
     // a length no other test stops at: the running effects are kept for all of them
     let (cut, more) = (31_337, 24_000);
+    let waveform = |r: &Rig, start: i64, n: usize| mix_for_waveform(&r.p, r.p.sequence(r.seq).unwrap(), start, n, &r.map).channels;
     let hear = |r: &mut Rig, k: usize| {
         for t in 0..2 {
             r.track(t).muted = t != k;
         }
     };
     hear(&mut r, 0);
-    let whole = r.mix(0, cut + more);
-    r.mix(0, cut);
+    let whole = waveform(&r, 0, cut + more);
+    waveform(&r, 0, cut);
     hear(&mut r, 1);
-    r.mix(0, cut);
+    waveform(&r, 0, cut);
     hear(&mut r, 0);
-    let on = r.mix(cut as i64, more);
+    let on = waveform(&r, cut as i64, more);
     let off = whole[0][cut..].iter().zip(&on[0]).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
     assert!(off < 1e-4, "{off} off");
+}
+
+/// A render of a cut from one camera to the other, of a source that switches audio and has a Delay on its Mix, goes on
+/// with the running echo as playback does: the camera before the cut stays in it, wherever the cut lies in a block.
+#[test]
+fn a_camera_cut_renders_as_it_plays() {
+    let mut r = Rig::new(&[noise, |i, _| tone(i, 330.0)]);
+    let source = r.p.sequence_mut(r.seq).unwrap();
+    let cameras = source
+        .audio_tracks
+        .iter()
+        .enumerate()
+        .map(|(k, t)| Camera {
+            name: format!("camera {k}"),
+            video_track: Some(TrackId(9_000 + k as u64)),
+            audio_tracks: vec![t.id],
+            enabled: true,
+            source: None,
+        })
+        .collect();
+    source.multicam = Some(MulticamSource { cameras, audio: MulticamAudio::SwitchAudio, sync: String::new() });
+    source.master_effects.push(effect("delay", &[("delay", 0.25), ("mix", 80.0), ("feedback", 60.0)]));
+    let settings = source.settings.clone();
+    let outer = r.p.new_sequence("outer", settings, 0, 1, None);
+    // 29 frames of each camera
+    let cut = 58_000;
+    let part = |p: &mut filmcraft_project::Project, from: i64, angle: u32| {
+        let range = TimeRange::new(Tick::from_units(from, SR), Tick::from_units(cut, SR));
+        let mut it = p.make_track_item(r.seq, TrackKind::Audio, Tick::from_units(from, SR), range, FrameRate::FPS_24).unwrap();
+        it.multicam = Some(MulticamSel { enabled: true, angle });
+        it
+    };
+    let parts = [part(&mut r.p, 0, 0), part(&mut r.p, cut, 1)];
+    r.seq = outer;
+    r.track(0).items.extend(parts);
+    let live = LiveMix::default();
+    for block in [cut as usize, 37_000] {
+        let rendered = r.mix_cut(0, 2 * cut as usize, &[block], None);
+        let played = r.mix_cut(0, 2 * cut as usize, &[block], Some(&live));
+        let off = rendered[0].iter().zip(&played[0]).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+        assert!(off < 1e-6, "blocks of {block}: {off} off");
+    }
 }
 
 /// Sound that every kind of effect has something to do with: each channel its own, loud words and pauses, high and low

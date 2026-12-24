@@ -539,10 +539,12 @@ impl<'a> Plan<'a> {
         }
     }
 
-    fn structure_hash(&self, sr: u32) -> u64 {
+    /// `waveform` mixes have keys of their own ([`MixScope::waveform`]).
+    fn structure_hash(&self, sr: u32, waveform: bool) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
         sr.hash(&mut h);
+        waveform.hash(&mut h);
         for s in &self.strips {
             s.track.id.hash(&mut h);
             s.kind.hash(&mut h);
@@ -571,20 +573,21 @@ impl<'a> Plan<'a> {
     /// What a state whose Duckings have read their keys up to about sample `to` depends on: their settings, and what
     /// sounds on the tracks they listen to in the last seconds before that (a ducker's level depends on no more than
     /// the longest pre-roll). `None` for playback, which goes on through edits, so no render may take its state.
-    /// Without a Ducking and a muted track always the same. A render also depends on which strips are muted or silent:
-    /// two mixes that differ only in that (the cameras of a multi-camera source) do not take each other's state.
-    fn heard(&self, project: &Project, seq: &Sequence, to: i64, sr: u32, live: bool) -> Option<u128> {
+    /// Without a Ducking always the same, except in a mix read for a waveform, which also depends on which strips are
+    /// muted or silent: two such mixes that differ only in that (the cameras of a multi-camera source) do not take each
+    /// other's state.
+    fn heard(&self, project: &Project, seq: &Sequence, to: i64, sr: u32, scope: MixScope) -> Option<u128> {
         let mut h = Fnv128::new();
         let mut listened = BTreeSet::new();
         let mut ducking = false;
         let mut muting = false;
         for (si, s) in self.strips.iter().enumerate() {
-            if !live && (s.silent || s.track.muted) {
+            if scope.waveform && (s.silent || s.track.muted) {
                 muting = true;
                 h.json(&(si, s.silent, s.track.muted));
             }
             for (i, tap) in s.pre.iter().chain(&s.post).filter_map(|i| Some((i, i.key.as_ref()?))) {
-                if live {
+                if scope.live {
                     return None;
                 }
                 ducking = true;
@@ -721,7 +724,7 @@ fn cache() -> &'static Mutex<HashMap<u64, Vec<GraphState>>> {
 /// How many states of the sequence's graph are saved (for tests).
 #[cfg(test)]
 pub(crate) fn saved_graphs(seq: &Sequence) -> usize {
-    let key = Plan::build(seq, &HashMap::new()).structure_hash(crate::audio::bounded_sample_rate(seq.settings.sample_rate));
+    let key = Plan::build(seq, &HashMap::new()).structure_hash(crate::audio::bounded_sample_rate(seq.settings.sample_rate), false);
     lock(cache()).get(&key).map_or(0, Vec::len)
 }
 
@@ -1061,13 +1064,13 @@ pub(crate) fn mix_graph_at(
     let sr = crate::audio::bounded_sample_rate(seq.settings.sample_rate);
     let ovs = live.filter(|l| l.is_active()).map(LiveMix::overrides).unwrap_or_default();
     let plan = Plan::build(seq, &ovs);
-    let key = plan.structure_hash(sr);
+    let key = plan.structure_hash(sr, scope.waveform);
     let states = if plan.ducks() { DUCKED_STATES } else { scope.states };
     let scope = MixScope { states, live: scope.live || live.is_some(), ..scope };
     // the same for every state under this key: it follows from the structure the key hashes
     let latency = lock(cache()).get(&key).and_then(|v| v.first()).map(|g| g.latency);
     let taken = latency.and_then(|latency| {
-        let heard = plan.heard(project, seq, start + latency as i64, sr, scope.live);
+        let heard = plan.heard(project, seq, start + latency as i64, sr, scope);
         let mut c = lock(cache());
         let v = c.get_mut(&key)?;
         // the newest: an older one at the same sample can be from before an edit
@@ -1233,7 +1236,7 @@ pub(crate) fn mix_graph_at(
         }
     }
     st.next_out = start + frames as i64;
-    st.heard = plan.heard(project, seq, st.next_out + lat, sr, scope.live);
+    st.heard = plan.heard(project, seq, st.next_out + lat, sr, scope);
     {
         let mut c = lock(cache());
         let v = c.entry(key).or_default();

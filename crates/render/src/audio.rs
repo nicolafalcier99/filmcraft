@@ -9,6 +9,7 @@
 //! speakers ([`filmcraft_audio_dsp::channels`]). The clip Panner (stereo balance) does not apply to
 //! 5.1 clips, and Channel Volume's left/right levels apply to L and R.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 
 use filmcraft_audio_dsp::channels::{self as chans, Layout, Mixdown};
@@ -35,6 +36,14 @@ pub fn db_to_gain(db: f64) -> f32 {
 /// downmix. Export and playback use [`mix_sequence_layout`] for other channel counts.
 pub fn mix_sequence(project: &Project, seq: &Sequence, start: i64, frames: usize, sources: &dyn SourceProvider) -> AudioBuffer {
     to_layout(crate::mixer::mix_graph(project, seq, start, frames, sources, None), Layout::Stereo, Mixdown::FrontRear)
+}
+
+/// [`mix_sequence`] for drawing a waveform. The running effects it keeps are its own, so reading a waveform changes
+/// nothing of what playback or a render hears, and two mixes that differ in which tracks are muted (the cameras of a
+/// multi-camera source) do not go on with each other's.
+pub fn mix_for_waveform(project: &Project, seq: &Sequence, start: i64, frames: usize, sources: &dyn SourceProvider) -> AudioBuffer {
+    let scope = MixScope { waveform: true, ..MixScope::default() };
+    to_layout(crate::mixer::mix_graph_at(project, seq, start, frames, sources, None, scope), Layout::Stereo, Mixdown::FrontRear)
 }
 
 /// The sequence mix in `layout` (mono, stereo or 5.1): a 5.1 Mix is downmixed with `mixdown`
@@ -103,11 +112,13 @@ pub(crate) struct MixScope {
     pub states: usize,
     /// Read for playback or its meters ([`crate::mixer::LiveMix`]), not for a render.
     pub live: bool,
+    /// Read to draw a waveform: its graph states are kept apart from those of playback and renders.
+    pub waveform: bool,
 }
 
 impl Default for MixScope {
     fn default() -> Self {
-        MixScope { depth: 0, states: SAVED_STATES, live: false }
+        MixScope { depth: 0, states: SAVED_STATES, live: false, waveform: false }
     }
 }
 
@@ -348,18 +359,25 @@ fn mix_item(project: &Project, item: &TrackItem, timing: &TrackItem, win: Window
 }
 
 /// The sound of `item` after speed/reverse and clip effects, before clip gain, Volume and Panner, for the timeline samples
-/// of `win` (inside the clip) as `w` channels. `None` when the clip has no sound. `own` is the effect chain of a reader
-/// that keeps its own; without it the chain comes from the cache the mixer's readers share.
+/// of `win` (inside the clip) as `w` channels, for a waveform. `None` when the clip has no sound. `own` keeps this
+/// reader's effect chain, and notes a read of the clip's own media that failed.
 pub(crate) fn effected_clip(
     project: &Project,
     item: &TrackItem,
     win: Window,
     sources: &dyn SourceProvider,
     w: usize,
-    depth: u32,
-    own: Option<&mut Option<Chain>>,
+    own: &mut OwnReader,
 ) -> Option<Vec<Vec<f32>>> {
-    effected_in(project, item, win, sources, w, MixScope { depth, ..MixScope::default() }, own)
+    effected_in(project, item, win, sources, w, MixScope { waveform: true, ..MixScope::default() }, Some(own))
+}
+
+/// What a reader of one clip keeps to itself.
+#[derive(Default)]
+pub(crate) struct OwnReader {
+    pub chain: Option<Chain>,
+    /// A read of the clip's media failed: what was made of it has silence in its place.
+    pub failed: Cell<bool>,
 }
 
 /// [`effected_clip`] for a clip read by a mix in `scope`.
@@ -370,9 +388,13 @@ fn effected_in(
     sources: &dyn SourceProvider,
     w: usize,
     scope: MixScope,
-    own: Option<&mut Option<Chain>>,
+    own: Option<&mut OwnReader>,
 ) -> Option<Vec<Vec<f32>>> {
     let sr = win.sr;
+    let (own, failed) = match own {
+        Some(OwnReader { chain, failed }) => (Some(chain), Some(&*failed)),
+        None => (None, None),
+    };
     if let Some(nested) = project.sequence(item.item) {
         // Past the depth limit a nest is silent, like its picture is empty, so a sequence that
         // contains itself (a damaged project; the editor refuses to make one) cannot recurse
@@ -397,7 +419,14 @@ fn effected_in(
         return None;
     }
     let saved = SavedChains { source: Some(&src), states: scope.states };
-    Some(effected(item, &|m0, len| src.audio_stream(item.audio_stream, m0, len, sr).ok(), win, w, saved, own))
+    let read = |m0: i64, len: usize| {
+        let read = src.audio_stream(item.audio_stream, m0, len, sr);
+        if let (Err(_), Some(failed)) = (&read, failed) {
+            failed.set(true);
+        }
+        read.ok()
+    };
+    Some(effected(item, &read, win, w, saved, own))
 }
 
 /// `len` samples of a nested sequence's mix starting at sample `m0` of its own time, counted at
@@ -447,7 +476,7 @@ fn nested_mix(project: &Project, nested: &Sequence, win: Window, sources: &dyn S
 pub(crate) type SourceAudio<'a> = &'a dyn Fn(i64, usize) -> Option<AudioBuffer>;
 
 /// The clip's audio after speed/reverse and clip effects (before clip gain, Volume and Panner) for
-/// the timeline samples of `win`, `w` channels; `own` as in [`effected_clip`], else `saved` says which shared chains.
+/// the timeline samples of `win`, `w` channels; `own` is the chain of a reader that keeps its own, else `saved` says which shared chains.
 fn effected(item: &TrackItem, src: SourceAudio, win: Window, w: usize, saved: SavedChains<'_>, own: Option<&mut Option<Chain>>) -> Vec<Vec<f32>> {
     let Window { start: a0, frames: n, sr } = win;
     let read = |x0: i64, len: usize| raw_channels(item, src, x0, len, sr, w);

@@ -177,6 +177,15 @@ pub(super) struct EffectWaves {
 enum Made {
     Wave(Box<Wave>),
     Room(Box<Room>),
+    /// It waited for media data that is still loading (the web build), and is made again after a wait.
+    Deferred,
+}
+
+/// What `read` makes, or [`Made::Deferred`] when a read in it was put off: what it made then is not the clip's sound.
+fn unless_deferred(read: impl FnOnce() -> Option<Made>) -> Option<Made> {
+    let _ = filmcraft_media::pending::take();
+    let made = read();
+    if filmcraft_media::pending::is_set() { Some(Made::Deferred) } else { made }
 }
 
 /// Puts what a job read of `clip` on show.
@@ -192,6 +201,7 @@ fn keep(shown: &mut HashMap<ClipId, Arc<Wave>>, clip: ClipId, key: u64, made: Ma
                 let _ = wave.room.set(*room);
             }
         }
+        Made::Deferred => {}
     }
 }
 
@@ -221,6 +231,15 @@ impl EffectWaves {
         while let Some(done) = queue.try_recv() {
             let (clip, room) = done.key;
             match done.result {
+                (key, Some(Made::Deferred)) => {
+                    if let Some(watch) = watched.get_mut(&clip) {
+                        let sent = if room { &mut watch.room_sent } else { &mut watch.sent };
+                        if *sent == Some(key) {
+                            // sent again once it has waited as a changed sound does
+                            (*sent, watch.since) = (None, ctx.input(|i| i.time));
+                        }
+                    }
+                }
                 (key, Some(made)) => keep(shown, clip, key, made),
                 (key, None) => {
                     if let Some(watch) = watched.get_mut(&clip).filter(|_| !room) {
@@ -352,14 +371,22 @@ impl EffectWaves {
             let readable = || nested || (app.session.media.is_open(project, it.item) && app.session.source(it.item).is_some());
             // a remix has its pieces and nothing past them
             if !wave.has_room() && watch.room_sent != Some(key) && !filmcraft_render::remix::is_remixed(it) && readable() {
+                let left = watch.since + SETTLE - now;
+                if left > 0.0 {
+                    ctx.request_repaint_after(Duration::from_secs_f64(left));
+                    return shown;
+                }
                 watch.room_sent = Some(key);
                 let (project, clip) = (project.clone(), it.clone());
                 let provider = app.session.media.provider(project.clone(), app.session.services.clone()).stop_on_failed_links(Default::default());
                 let wake = Repaint::of(ctx);
                 queue.submit((it.id, true), Priority::BACKGROUND, move |cancel| {
                     let _wake = wake;
-                    let room = read_room(&project, sequence, &clip, &provider, &|| cancel.is_cancelled() || provider.link_failure().is_some());
-                    (key, room.filter(|_| provider.link_failure().is_none()).map(|room| Made::Room(Box::new(room))))
+                    let made = unless_deferred(|| {
+                        let room = read_room(&project, sequence, &clip, &provider, &|| cancel.is_cancelled() || provider.link_failure().is_some());
+                        room.map(|room| Made::Room(Box::new(room)))
+                    });
+                    (key, made.filter(|_| provider.link_failure().is_none()))
                 });
             }
             return shown;
@@ -386,8 +413,11 @@ impl EffectWaves {
         let minutes = (it.duration.seconds() / 60.0).clamp(0.0, 90.0) as u32;
         queue.submit((it.id, false), Priority(Priority::VISIBLE.0 - minutes), move |cancel| {
             let _wake = wake;
-            let made = read_wave(&project, sequence, clip, &provider, key, &|| cancel.is_cancelled() || provider.link_failure().is_some());
-            (key, made.filter(|_| provider.link_failure().is_none()).map(|wave| Made::Wave(Box::new(wave))))
+            let made = unless_deferred(|| {
+                let wave = read_wave(&project, sequence, clip, &provider, key, &|| cancel.is_cancelled() || provider.link_failure().is_some());
+                wave.map(|wave| Made::Wave(Box::new(wave)))
+            });
+            (key, made.filter(|_| provider.link_failure().is_none()))
         });
         shown
     }
@@ -505,6 +535,82 @@ mod tests {
         assert_eq!(app.tl.peaks.effects.sent(), 2);
         let wave = app.tl.peaks.effect_peaks(clip).expect("a wave after the recovery");
         assert!(wave.iter().any(|(_, high)| *high > 0.0));
+    }
+
+    /// A source of constant sound whose reads fail: the first one only, as data still loading, or every one for good.
+    struct Unread {
+        info: filmcraft_media::MediaInfo,
+        deferred: std::sync::atomic::AtomicBool,
+        broken: bool,
+    }
+
+    impl filmcraft_media::MediaSource for Unread {
+        fn info(&self) -> &filmcraft_media::MediaInfo {
+            &self.info
+        }
+        fn video_frame(&self, _: filmcraft_media::FrameRequest) -> filmcraft_media::Result<Arc<filmcraft_frame::VideoFrame>> {
+            Err(filmcraft_media::MediaError::NoStream("video"))
+        }
+        fn audio(&self, _: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+            if self.broken {
+                return Err(filmcraft_media::MediaError::Decode("broken".into()));
+            }
+            if self.deferred.swap(false, Ordering::Relaxed) {
+                return Err(filmcraft_media::MediaError::Io(filmcraft_media::pending::would_block().to_string()));
+            }
+            Ok(filmcraft_frame::AudioBuffer { sample_rate, channels: vec![vec![0.5; frames]; 2] })
+        }
+        fn audio_stream(&self, _: usize, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+            self.audio(start, frames, sample_rate)
+        }
+    }
+
+    /// A clip with only a Panner whose sound cannot be read has no wave, not a flat one: a deferred read is tried again
+    /// after a wait, a broken one is not tried every pass.
+    #[test]
+    fn a_wave_of_a_failed_read_is_not_kept() {
+        for broken in [false, true] {
+            let ctx = egui::Context::default();
+            craft::host::Host::builder(craft::host::AppInfo { id: "filmcraft", name: "FilmCraft", version: "0" })
+                .jobs(Arc::new(craft::host::InlineJobs))
+                .install(&ctx);
+            let mut session = filmcraft_engine::Session::default();
+            session.execute("file.openDemoProject", serde_json::json!({})).unwrap();
+            let mut app = FilmcraftApp::new(session, &ctx);
+            let sequence = app.session.state.active_sequence.unwrap();
+            let mut it = app.session.active_sequence().and_then(|q| q.audio_tracks.iter().flat_map(|t| &t.items).next()).cloned().unwrap();
+            let project = Arc::make_mut(&mut app.session.project);
+            let stored = project.sequence_mut(sequence).unwrap().audio_tracks.iter_mut().flat_map(|t| &mut t.items).find(|i| i.id == it.id).unwrap();
+            stored.effect_mut("panner").unwrap().param_mut("balance").unwrap().value = filmcraft_project::ParamValue::Float(30.0);
+            it = stored.clone();
+            let item = app.session.project.resolve_media(it.item).unwrap().0;
+            let info = app.session.source(item).unwrap().info().clone();
+            app.session.media.insert(item, Arc::new(Unread { info, deferred: true.into(), broken }));
+            let mut time = 0.0;
+            let mut pass = |app: &mut FilmcraftApp, later: f64| {
+                time += later;
+                let mut output = ctx.run_ui(egui::RawInput { time: Some(time), ..Default::default() }, |ui| {
+                    app.tl.peaks.effects.pump(ui.ctx());
+                    app.tl.peaks.effects.request(app, ui.ctx(), (sequence, (48_000, 2)), &it);
+                });
+                output.textures_delta.clear();
+            };
+            pass(&mut app, 0.0);
+            pass(&mut app, 0.0);
+            assert!(app.tl.peaks.effect_peaks(it.id).is_none(), "silence is not its wave (broken {broken})");
+            assert_eq!(app.tl.peaks.effects.sent(), 1, "not tried every pass (broken {broken})");
+            for _ in 0..4 {
+                pass(&mut app, 1.0);
+            }
+            if broken {
+                assert!(app.tl.peaks.effect_peaks(it.id).is_none(), "nothing to draw of a broken file");
+                assert_eq!(app.tl.peaks.effects.sent(), 1, "a broken read is not repeated");
+            } else {
+                let wave = app.tl.peaks.effect_peaks(it.id).expect("the wave, once the data is here");
+                assert!(wave.iter().all(|(_, high)| *high > 0.1), "right from its first moment");
+                assert_eq!(app.tl.peaks.effects.sent(), 2);
+            }
+        }
     }
 
     /// A remix of `clip`'s 4 s, its halves changed about.

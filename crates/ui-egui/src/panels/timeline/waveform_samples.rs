@@ -153,7 +153,7 @@ impl SampleCache {
                 let provider = app.session.media.provider(project.clone(), app.session.services.clone()).stop_on_failed_links(Default::default());
                 return Some(Box::new(move || {
                     let seq = super::waveforms::heard(project.sequence(item)?, stream);
-                    let channels = filmcraft_render::audio::mix_sequence(&project, &seq, start, FRAMES, &provider).channels;
+                    let channels = filmcraft_render::audio::mix_for_waveform(&project, &seq, start, FRAMES, &provider).channels;
                     provider.link_failure().is_none().then_some(channels)
                 }));
             }
@@ -182,8 +182,9 @@ impl SampleCache {
             let project = app.session.project.clone();
             let provider = app.session.media.provider(project.clone(), app.session.services.clone()).stop_on_failed_links(Default::default());
             Some(Box::new(move || {
+                let _ = filmcraft_media::pending::take();
                 let channels = ClipSound::of(&project, sequence, clip, &provider)?.read(start, FRAMES)?;
-                provider.link_failure().is_none().then_some(channels)
+                (provider.link_failure().is_none() && !filmcraft_media::pending::is_set()).then_some(channels)
             }))
         })?;
         Some(samples)

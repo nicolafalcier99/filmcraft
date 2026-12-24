@@ -623,7 +623,8 @@ impl PeakCache {
 
     /// Peaks of a nested sequence's mix as [`heard`] in the way `stream` names, in the same form as a media item's. They are mixed in the background, and again
     /// whenever the sequence's sound changes; until the new ones are ready the old ones stay on show, and until a camera
-    /// not heard before has its own, those of another one.
+    /// not heard before has its own, those of another one. Stream 0, the whole source as the monitors play it, is never
+    /// stood in for by a camera's.
     fn request_sequence(&self, app: &FilmcraftApp, ctx: Option<&egui::Context>, item: ItemId, stream: usize) -> Option<&Peaks> {
         let content = self.sequence_content(app, item);
         let key = ((item, stream), None);
@@ -632,7 +633,7 @@ impl PeakCache {
             return own;
         }
         let other = || self.shown.iter().filter(|(other, _)| other.0.0 == item).min_by_key(|(other, _)| other.0.1).map(|(_, peaks)| peaks);
-        let have = own.or_else(other);
+        let have = own.or_else(|| if stream == 0 { None } else { other() });
         let Some(queue) = self.lane.existing() else { return have };
         if queue.contains(&key) {
             return have;
@@ -658,7 +659,7 @@ impl PeakCache {
             let sr = seq.settings.sample_rate.max(1);
             let samples = seq.duration().to_units_floor(i64::from(sr)).max(0);
             let list = grid_peaks(sr, samples, |start, n| {
-                let buf = filmcraft_render::audio::mix_sequence(&project, seq, start, n, &provider);
+                let buf = filmcraft_render::audio::mix_for_waveform(&project, seq, start, n, &provider);
                 (!buf.channels.is_empty()).then_some(buf.channels)
             });
             match list {
@@ -975,7 +976,8 @@ impl Waveform {
                 _ => peaks.max * now,
             })
         });
-        // boosted by the source's level, not by what the effects make of it: what they do to the level stays to be seen
+        // Boosted by the source's level, not by what the effects make of it: a lower level shows. A raise shows only while
+        // the boosted wave is below full height: at full height the boost gives way as the level rises.
         let gain = waveform_display_gain(peaks.max, drawn, it.gain_db, self.boost_quiet);
         let gain = if filmcraft_render::audio::muted(it) { 0.0 } else { gain };
         let remixed = filmcraft_render::remix::is_remixed(it);
@@ -1152,7 +1154,8 @@ fn ink(fill: Color32) -> Color32 {
 /// The gain a clip's waveform is drawn with: the clip's own, so its height is the level that is heard, 0 dB full, and a
 /// quiet recording looks quiet. With `boost_quiet` (View ▸ Boost Quiet Audio Waveforms) the source is also brought
 /// towards full scale, by at most +12 dB, so a near-silent track (room tone at −50 dBFS) does not look like a loud one.
-/// The boost alone never takes `drawn_peak`, the loudest of what is drawn (after the effects), past full scale.
+/// The boost alone never takes `drawn_peak`, the loudest of what is drawn (after the effects), past full scale: so a
+/// raise of a wave the boost already brings to full height does not change its height.
 fn waveform_display_gain(source_peak: f32, drawn_peak: f32, clip_gain_db: f64, boost_quiet: bool) -> f32 {
     const MAX_BOOST: f32 = 3.981_072; // +12 dB
     let full = |peak: f32| 1.0 / peak.max(1e-9);
@@ -2467,6 +2470,10 @@ mod tests {
         pump_peaks(&mut app, &ctx);
         assert!(app.tl.peaks.request(&app, Some(&ctx), source, 2).is_some(), "the premise: camera 1's list is made");
         assert!(app.tl.peaks.request(&app, Some(&ctx), source, 3).is_some(), "shown while camera 2's is mixed");
+        // the monitors play the source with all its tracks: no camera's list is that
+        assert!(app.tl.peaks.request(&app, Some(&ctx), source, 0).is_none(), "one camera is not the whole source");
+        pump_peaks(&mut app, &ctx);
+        assert!(app.tl.peaks.request(&app, Some(&ctx), source, 0).is_some(), "the whole source's own list");
     }
 
     /// An item relinked to an unavailable source (a subclip whose parent is gone) hides the
