@@ -126,7 +126,8 @@ impl Wave {
             && (!filmcraft_render::remix::is_remixed(it) || (made.source_in, made.duration, made.speed) == (it.source_in, it.duration, it.speed))
             && made.source_in <= from
             && to <= made.source_out() + Tick(1)
-            && made.effects == it.effects
+            // Volume is multiplied in as the wave is painted: it may have changed since
+            && same_treatment(made, it)
     }
 }
 

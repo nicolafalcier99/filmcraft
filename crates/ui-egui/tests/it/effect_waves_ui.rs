@@ -418,6 +418,29 @@ fn both_parts_of_a_cut_clip_keep_the_wave() {
     }
 }
 
+/// Volume is drawn on top of a wave and makes no new one: a clip cut after a Volume change still lends its wave.
+#[test]
+fn a_clip_cut_after_a_volume_change_keeps_the_wave() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut d, item) = Driver::with_sound(&dir, 240.0, |i| tone(i, 8_000.0));
+    let clip = d.place(&item, "A1", 0.0);
+    d.view(0.0, 250.0);
+    d.apply(clip, "lowpass", &[("cutoff", 600.0)]);
+    d.settle();
+    let made = d.jobs();
+    d.set(clip, "volume", "level", -3.0);
+    d.settle();
+    assert_eq!(d.jobs(), made, "the premise: Volume makes no new wave");
+    let wet = d.height(clip, 0.2, 0.8);
+    d.exec("timeline.razor", json!({"clip": clip, "time": ticks(120.0)}));
+    let parts: Vec<u64> = d.app().session.active_sequence().unwrap().audio_tracks.iter().flat_map(|t| &t.items).map(|it| it.id.0).collect();
+    assert_eq!(parts.len(), 2);
+    for part in parts {
+        let now = d.height(part, 0.2, 0.8);
+        assert!((now - wet).abs() < 0.05, "part {part}: {now}, not {wet}");
+    }
+}
+
 /// Zoomed in until the samples themselves are drawn, the wave is still the sound after the effects, as high as its peaks
 /// showed it, and the samples lie where the mixer plays them.
 #[test]
