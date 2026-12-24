@@ -711,9 +711,10 @@ fn solve(
         let back = at.read(&goes.px);
         let back = if back[3] > 0.0 { [back[0], back[1], back[2]] } else { look.backing };
         let mut front = at.read(&stays.px);
-        // the coverage against `front`, and the colour's share of the way from B to it before the ends are trimmed
+        // the coverage against `front`, the colour's share of the way from B to it before the ends are trimmed, and how
+        // far the colour is one of those between the two
         let solve_for = |front: [f32; 4]| {
-            let (mut a, mut share) = (m, 0.0);
+            let (mut a, mut share, mut like) = (m, 0.0, 1.0);
             if band > 0.0 && front[3] > 0.0 {
                 let fb: [f32; 3] = std::array::from_fn(|k| front[k] - back[k]);
                 let vb: [f32; 3] = std::array::from_fn(|k| v[k] - back[k]);
@@ -722,15 +723,15 @@ fn solve(
                     let s = ((vb[0] * fb[0] + vb[1] * fb[1] + vb[2] * fb[2]) / len).clamp(0.0, 1.0);
                     // how far the colour lies off the line from B to F: far off, it is something else
                     let off = ((0..3).map(|k| (vb[k] - s * fb[k]).powi(2)).sum::<f32>() / len).sqrt();
-                    let like = 1.0 - smoothstep(0.12, 0.35, off);
+                    like = 1.0 - smoothstep(0.12, 0.35, off);
                     share = s;
                     let s = ((s - 0.02) / 0.96).clamp(0.0, 1.0);
                     a = m + (s - m) * like * band;
                 }
             }
-            (a, share)
+            (a, share, like)
         };
-        let (mut a, mut share) = solve_for(front);
+        let (mut a, mut share, mut like) = solve_for(front);
         // the colour close by counts only where it makes the pixel more solid: it is there for a part the grid gives a
         // larger object's colour, and must not make the darker parts of a textured subject see-through
         if band > 0.0
@@ -741,9 +742,9 @@ fn solve(
                 .and_then(|l| l.at(x, y, || look.by_brightness.map(|invert| brightness([front[0], front[1], front[2]], invert))))
         {
             let mixed: [f32; 4] = std::array::from_fn(|k| if k == 3 { 1.0 } else { front[k] + (close[k] - front[k]) * stands });
-            let (other, other_share) = solve_for(mixed);
+            let (other, other_share, other_like) = solve_for(mixed);
             if other > a {
-                (front, a, share) = (mixed, other, other_share);
+                (front, a, share, like) = (mixed, other, other_share, other_like);
             }
         }
         if a >= 1.0 {
@@ -771,6 +772,8 @@ fn solve(
                 Some(_) if front[3] > 0.0 => band,
                 Some(_) => 0.0,
             };
+            // by brightness, a colour off the line is neither divided nor mixed with what stays
+            let like = if look.by_brightness.is_some() { like } else { 1.0 };
             let (to, lean) = match front[3] > 0.0 {
                 true => ([front[0], front[1], front[2]], if post { thin_part } else { thin_part * band }),
                 false => (v, if post { thin_part } else { 0.0 }),
@@ -783,8 +786,8 @@ fn solve(
                 if look.by_brightness.is_some() {
                     u = u.min(v[k].max(front[k] * (share / a.max(1e-3)).max(1.0)));
                 }
-                let u = v[k] + (u - v[k]) * unmixed;
-                u + (to[k] - u) * lean
+                let u = v[k] + (u - v[k]) * unmixed * like;
+                u + (to[k] - u) * lean * like
             })
         };
         let colour = out(colour);

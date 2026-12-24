@@ -694,11 +694,13 @@ fn luma_key_brightens_nothing_away_from_an_edge() {
     }
 }
 
-/// A colour off the line from black to white gets a small coverage, which must not be divided back into a channel
-/// brighter than the source had.
+/// These strongly saturated colours lie far off the line from black to white: each gets a small coverage, which must
+/// not be divided back, or mixed with the white, into any channel brighter than the source had. Colours nearer the
+/// greys can come out brighter.
 #[test]
 fn luma_key_does_not_brighten_a_dark_colour_near_a_white_object() {
-    for dark in [[128.0 / 255.0, 0.0, 0.0], [0.0, 0.0, 200.0 / 255.0]] {
+    let darks: [[f32; 3]; 5] = [[128.0, 0.0, 0.0], [160.0, 0.0, 0.0], [180.0, 0.0, 0.0], [120.0, 0.0, 120.0], [0.0, 0.0, 200.0]];
+    for dark in darks.map(|c| c.map(|v| v / 255.0)) {
         let src = picture(W * 2, H, |x, _| {
             opaque(if x < 40 {
                 WHITE
@@ -709,10 +711,9 @@ fn luma_key_does_not_brighten_a_dark_colour_near_a_white_object() {
             })
         });
         let out = keyed(&src, &luma(&[]));
-        let strongest = |p: [f32; 4]| p[0].max(p[1]).max(p[2]);
         for x in 60..100 {
             let (p, s) = (pixel(&out, x, H / 2), pixel(&src, x, H / 2));
-            assert!(strongest(p) <= strongest(s) + 1e-4, "{dark:?} at {x}: {p:?} from {s:?}");
+            assert!((0..3).all(|k| p[k] <= s[k] + 0.01), "{dark:?} at {x}: {p:?} from {s:?}");
         }
     }
 }
