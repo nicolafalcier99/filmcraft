@@ -130,6 +130,25 @@ impl Driver {
     }
 }
 
+/// A header being dragged asks the cursor service for the closed hand, so it is the drawn fist of every other drag, not
+/// the system's.
+#[test]
+fn a_dragged_header_shows_the_drawn_closed_hand() {
+    use craft::behavior::{Cursor, PaintedCursor};
+    let (mut d, _) = Driver::crop_then_blur();
+    let r = d.header("gaussian_blur");
+    let from = egui::pos2((r[0] + 40.0) as f32, (r[1] + r[3] / 2.0) as f32);
+    let to = from - egui::vec2(0.0, r[3] as f32);
+    let press = egui::Event::PointerButton { pos: from, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE };
+    for event in [egui::Event::PointerMoved(from), press, egui::Event::PointerMoved(to)] {
+        d.harness.input_mut().events.push(event);
+        d.harness.step();
+    }
+    d.frames(2);
+    assert_eq!(craft::ui::runtime::cursor::current(&d.harness.ctx), Some(Cursor::Painted(PaintedCursor::Grabbing)));
+    d.let_go(to);
+}
+
 /// Nick, 2026-12-23: "when I drag an effect on my Effect Control Pannel I can't choose where level to leave the effect".
 /// An effect of the Effects panel dropped over the list lands at the level under the pointer in one undo step: in front
 /// of the effect whose header it is above, last where it is below them all, and first over the fixed effects. Escape
