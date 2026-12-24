@@ -501,10 +501,14 @@ fn white_lettering_keyed_off_black_has_no_dark_rim() {
     let mut old = luma(&[]);
     old.params.remove("fringe");
     assert!(over_mid(&keyed(&src, &old)).0 < floor, "the old key leaves the rim this test is about");
-    let out = keyed(&src, &luma(&[]));
-    assert!(over_mid(&out).0 >= floor, "darkest {}", over_mid(&out).0);
-    assert_eq!(pixel(&out, 48, 32).map(f32::to_bits), pixel(&src, 48, 32).map(f32::to_bits));
-    assert_eq!(pixel(&out, 5, 5), [0.0; 4]);
+    // at Threshold 100 white must still count as surely kept, though it encodes to a rounding under 1
+    let ends = [("threshold", ParamValue::Float(100.0)), ("cutoff", ParamValue::Float(0.0))];
+    for params in [&[][..], &ends[..]] {
+        let out = keyed(&src, &luma(params));
+        assert!(over_mid(&out).0 >= floor, "{params:?}: darkest {}", over_mid(&out).0);
+        assert_eq!(pixel(&out, 48, 32).map(f32::to_bits), pixel(&src, 48, 32).map(f32::to_bits), "{params:?}");
+        assert_eq!(pixel(&out, 5, 5), [0.0; 4], "{params:?}");
+    }
 }
 
 #[test]
@@ -514,10 +518,14 @@ fn key_out_brights_leaves_no_bright_rim_on_black_lettering() {
     let mut old = luma(&[("invert", ParamValue::Bool(true))]);
     old.params.remove("fringe");
     assert!(over_mid(&keyed(&src, &old)).1 > ceiling, "the old key leaves the rim this test is about");
-    let out = keyed(&src, &luma(&[("invert", ParamValue::Bool(true))]));
-    assert!(over_mid(&out).1 <= ceiling, "brightest {}", over_mid(&out).1);
-    assert_eq!(pixel(&out, 48, 32), pixel(&src, 48, 32));
-    assert_eq!(pixel(&out, 5, 5), [0.0; 4]);
+    // at Cutoff 0 white must still count as surely removed
+    let brights = ("invert", ParamValue::Bool(true));
+    for params in [&[brights.clone()][..], &[brights.clone(), ("cutoff", ParamValue::Float(0.0))][..]] {
+        let out = keyed(&src, &luma(params));
+        assert!(over_mid(&out).1 <= ceiling, "{params:?}: brightest {}", over_mid(&out).1);
+        assert_eq!(pixel(&out, 48, 32), pixel(&src, 48, 32), "{params:?}");
+        assert_eq!(pixel(&out, 5, 5), [0.0; 4], "{params:?}");
+    }
 }
 
 #[test]

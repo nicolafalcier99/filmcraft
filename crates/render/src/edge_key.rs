@@ -68,9 +68,11 @@ pub(crate) fn luma_key(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     let first = |c: [f32; 3]| {
         let l = encode(table, luma709(c[0], c[1], c[2]).max(0.0));
         let l = if invert { 1.0 - l } else { l };
-        let a = if l <= cut {
+        // white and black can be a rounding away from exact, here and after an earlier step: at the ends of the
+        // sliders they must still be surely kept or removed, or there is no edge to solve
+        let a = if l <= cut + 1e-4 {
             0.0
-        } else if l >= th.max(cut + 1e-3) {
+        } else if l >= th.max(cut + 1e-3) - 1e-4 {
             1.0
         } else {
             (l - cut) / (th - cut).max(1e-3)
