@@ -686,6 +686,29 @@ fn luma_key_brightens_nothing_away_from_an_edge() {
     }
 }
 
+/// A colour off the line from black to white gets a small coverage, which must not be divided back into a channel
+/// brighter than the source had.
+#[test]
+fn luma_key_does_not_brighten_a_dark_colour_near_a_white_object() {
+    for dark in [[128.0 / 255.0, 0.0, 0.0], [0.0, 0.0, 200.0 / 255.0]] {
+        let src = picture(W * 2, H, |x, _| {
+            opaque(if x < 40 {
+                WHITE
+            } else if (60..100).contains(&x) {
+                dark
+            } else {
+                BLACK
+            })
+        });
+        let out = keyed(&src, &luma(&[]));
+        let strongest = |p: [f32; 4]| p[0].max(p[1]).max(p[2]);
+        for x in 60..100 {
+            let (p, s) = (pixel(&out, x, H / 2), pixel(&src, x, H / 2));
+            assert!(strongest(p) <= strongest(s) + 1e-4, "{dark:?} at {x}: {p:?} from {s:?}");
+        }
+    }
+}
+
 /// The sharp end of a soft edge, as at the corner of a blurred shape, does not harden the pixels beside it.
 #[test]
 fn a_soft_edge_with_a_sharp_end_has_no_step_in_it() {
