@@ -226,6 +226,12 @@ fn a_low_pass_lowers_the_wave_of_a_high_tone_and_not_of_a_low_one() {
         d.exec("effects.toggleEnabled", json!({"clip": clip, "index": at}));
         d.settle();
         assert!((d.height(clip, 0.2, 0.8) - wet).abs() < 1e-3, "on again");
+        // the wave kept through the bypass is an ordinary old one again: it stays while the next value's is made
+        d.set(clip, "lowpass", "cutoff", 650.0);
+        let next = d.shown_height(clip);
+        assert!(next < 0.2 * dry, "on the next frame after off, on and a new cutoff: {next} of {dry}");
+        d.set(clip, "lowpass", "cutoff", 600.0);
+        d.settle();
         d.menu("view.effectsInAudioWaveforms");
         assert!((d.height(clip, 0.2, 0.8) - dry).abs() < 1e-3, "View ▸ Show Effects in Audio Waveforms off");
         d.menu("view.effectsInAudioWaveforms");
@@ -871,6 +877,10 @@ fn a_change_after_neutral_does_not_show_an_earlier_wave() {
     d.set(clip, "panner", "balance", 100.0);
     let again = d.shown_height(clip);
     assert!(again < 0.1 * dry, "{again} of {dry}");
+    // and it is the old wave of the next value, as any other
+    d.set(clip, "panner", "balance", 95.0);
+    let next = d.shown_height(clip);
+    assert!(next < 0.1 * dry, "on the next frame: {next} of {dry}");
 }
 
 /// A part cut from a remixed clip, or a trimmed one, plays the plan from its own start.

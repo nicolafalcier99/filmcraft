@@ -175,7 +175,7 @@ pub(super) struct EffectWaves {
     /// A clip and those cut or copied from it can have one wave between them.
     shown: HashMap<ClipId, Arc<Wave>>,
     /// The wave a clip had when it was last painted with nothing that shapes its sound: it is shown again only for the
-    /// sound it was made from, not while another is made.
+    /// sound it was made from, not while another is made. Once shown for that sound again, it is no longer noted here.
     passed: Mutex<HashMap<ClipId, Weak<Wave>>>,
     watched: Mutex<HashMap<ClipId, Watch>>,
     pass: u64,
@@ -400,6 +400,10 @@ impl EffectWaves {
         let have = own.or_else(|| self.shown.values().filter(usable).find(|wave| wave.has_sound_of(project, it) && wave.is_of(media)));
         if own.is_none() {
             watch.lent = have.cloned();
+        }
+        // back at the sound a wave was made from: it is the clip's old one again, to stay while the next is made
+        if have.is_some_and(|wave| wave.key == key) {
+            self.passed.lock().unwrap_or_else(|e| e.into_inner()).remove(&it.id);
         }
         let shown = have.map(|wave| Shown { wave, current: wave.key == key && wave.clip.id == it.id });
         if let Some(Shown { wave, current: true }) = shown {
