@@ -927,7 +927,7 @@ fn normalize_otio_clip(clip: &mut serde_json::Value, kind: film::TrackKind, bana
                 {
                     intrinsic.enabled = enabled;
                 } else {
-                    let mut instance = def.instance();
+                    let mut instance = def.instance_from_file();
                     instance.enabled = enabled;
                     list.push(instance);
                 }
@@ -1500,10 +1500,10 @@ impl FcpxmlCatalog {
 }
 impl shared::Catalog for FcpxmlCatalog {
     fn effect(&self, id: &str) -> Option<shared::EffectDef> {
-        FilmCatalog.effect(id).map(Self::toggles_as_numbers)
+        FilmCatalog.effect(id).map(saved_keys).map(Self::toggles_as_numbers)
     }
     fn effect_by_name(&self, name: &str) -> Option<shared::EffectDef> {
-        FilmCatalog.effect_by_name(name).map(Self::toggles_as_numbers)
+        FilmCatalog.effect_by_name(name).map(saved_keys).map(Self::toggles_as_numbers)
     }
     fn generator_by_name(&self, name: &str) -> Option<shared::Generator> {
         FilmCatalog.generator_by_name(name)
@@ -1655,25 +1655,30 @@ pub(crate) fn export_fcpxml(project: &film::Project, seq: film::ItemId, opts: &c
     Ok(text)
 }
 
-/// The catalog FCP7 XML is read with: the shared reader starts an effect from its defaults, so a Color Key or Luma Key
-/// whose file carries no `fringe` (saved before the switch) must find it off there. A file that has it decides itself.
-struct Fcp7Catalog;
-impl Fcp7Catalog {
-    fn saved_keys(mut def: shared::EffectDef) -> shared::EffectDef {
-        if matches!(def.id.as_str(), "color_key" | "luma_key") {
-            for p in def.params.iter_mut().filter(|p| p.id == "fringe") {
-                p.default = shared::ParamValue::Bool(false);
+/// The shared readers start an effect from its definition's defaults, so a Color Key or Luma Key must have there what
+/// a file made before Remove Fringe leaves unsaid: the switch off, and tolerance and thresholds at 0. A file that has
+/// them decides itself.
+fn saved_keys(mut def: shared::EffectDef) -> shared::EffectDef {
+    if matches!(def.id.as_str(), "color_key" | "luma_key") {
+        for p in &mut def.params {
+            match p.id.as_str() {
+                "fringe" => p.default = shared::ParamValue::Bool(false),
+                "tolerance" | "threshold" | "cutoff" => p.default = shared::ParamValue::Float(0.0),
+                _ => {}
             }
         }
-        def
     }
+    def
 }
+
+/// The catalog FCP7 XML is read with.
+struct Fcp7Catalog;
 impl shared::Catalog for Fcp7Catalog {
     fn effect(&self, id: &str) -> Option<shared::EffectDef> {
-        FilmCatalog.effect(id).map(Self::saved_keys)
+        FilmCatalog.effect(id).map(saved_keys)
     }
     fn effect_by_name(&self, name: &str) -> Option<shared::EffectDef> {
-        FilmCatalog.effect_by_name(name).map(Self::saved_keys)
+        FilmCatalog.effect_by_name(name).map(saved_keys)
     }
     fn generator_by_name(&self, name: &str) -> Option<shared::Generator> {
         FilmCatalog.generator_by_name(name)
@@ -1871,6 +1876,18 @@ mod tests {
     }
 
     #[test]
+    fn an_otio_file_that_only_names_a_key_gets_one_that_removes_no_more_than_before() {
+        use serde_json::json;
+        for (name, id) in [("Luma Key", "luma_key"), ("Color Key", "color_key")] {
+            let (clip, _) = import_external_otio(1, "Video", json!(1.0), json!([{"OTIO_SCHEMA": "Effect.1", "effect_name": name}]), json!({}));
+            let e = clip.effect(id).unwrap();
+            for pd in &e.def().unwrap().params {
+                assert_eq!(&e.params[pd.id].value, e.missing_value(pd), "{id} {}", pd.id);
+            }
+        }
+    }
+
+    #[test]
     fn otio_import_keeps_named_effects_and_bananav_video_opacity() {
         use serde_json::json;
         let (clip, report) = import_external_otio(
@@ -1938,6 +1955,20 @@ mod tests {
         own_effects.iter_mut().find(|e| e.effect == "opacity").unwrap().param_mut("opacity").unwrap().value = film::ParamValue::Float(75.0);
         let (native, _) = import_external_otio(1, "Video", json!(0.5), json!([]), json!({"effects": own_effects}));
         assert_eq!(native.effect("opacity").unwrap().f64_at("opacity", Tick::ZERO), 75.0);
+    }
+
+    #[test]
+    fn a_key_a_file_only_names_starts_as_a_saved_one_without_values() {
+        use craft_timeline::interchange::Catalog;
+        for id in ["color_key", "luma_key"] {
+            for def in [super::Fcp7Catalog.effect(id), super::FcpxmlCatalog.effect(id)] {
+                for p in def.unwrap().params {
+                    if matches!(p.id.as_str(), "tolerance" | "threshold" | "cutoff") {
+                        assert_eq!(p.default, super::shared::ParamValue::Float(0.0), "{id} {}", p.id);
+                    }
+                }
+            }
+        }
     }
 
     #[test]

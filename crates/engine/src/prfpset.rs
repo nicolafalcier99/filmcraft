@@ -453,7 +453,7 @@ fn parse_component<'a, 'input>(
     objects: &Objects<'a, 'input>,
 ) -> Result<(EffectInstance, Vec<String>), String> {
     let def = find_effect(effect_id).ok_or_else(|| effect_id.to_string())?;
-    let mut instance = def.instance();
+    let mut instance = def.instance_from_file();
     let bypass = component.descendants().find(|n| n.tag_name().name() == "Bypass").and_then(|n| n.text()).is_some_and(parse_bool);
     if bypass {
         instance.enabled = false;

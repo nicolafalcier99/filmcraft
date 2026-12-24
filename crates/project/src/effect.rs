@@ -133,6 +133,21 @@ impl EffectDef {
     pub fn optional(&self, id: &str) -> bool {
         self.id == "motion" && matches!(id, MOTION_BLUR | SHUTTER_ANGLE)
     }
+    /// The instance an imported file starts from, before the values it holds are read into it: a parameter it does
+    /// not carry renders as it did when such files were made ([`EffectInstance::missing_value`]). For the keys only.
+    pub fn instance_from_file(&self) -> EffectInstance {
+        let mut e = self.instance();
+        // the two keys got new defaults, which would change the picture of a file made without them
+        if matches!(self.id, "color_key" | "luma_key") {
+            for pd in &self.params {
+                let saved = e.missing_value(pd).clone();
+                if let Some(p) = e.params.get_mut(pd.id) {
+                    p.value = saved;
+                }
+            }
+        }
+        e
+    }
     /// The effect at its defaults, without its [`optional`](Self::optional) parameters.
     pub fn instance(&self) -> EffectInstance {
         let declared = self.params.iter().filter(|p| !self.optional(p.id));

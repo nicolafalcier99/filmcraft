@@ -1165,3 +1165,33 @@ fn a_motion_preset_without_a_position_keeps_the_clips_position() {
         }
     }
 }
+
+/// A preset file has no Remove Fringe: its keys are the ones it was made with, at the values it holds.
+#[test]
+fn keys_from_a_preset_file_import_with_remove_fringe_off() {
+    for (match_name, id) in [("AE.ADBE Luma Key", "luma_key"), ("AE.ADBE Color Key", "color_key")] {
+        let xml = SAMPLE_PRFPSET_XML.replace("ae.adbe black and white", match_name).replace("AE.ADBE Black and White", match_name);
+        let parsed = crate::presets::parse_file_detailed(xml.as_bytes()).expect("parse a key preset");
+        let e = &parsed.presets[0].effects[0];
+        assert_eq!(e.effect, id);
+        let def = filmcraft_project::find_effect(id).unwrap();
+        for pd in &def.params {
+            assert_eq!(&e.params[pd.id].value, e.missing_value(pd), "{id} {}", pd.id);
+        }
+    }
+}
+
+#[test]
+fn a_key_from_a_preset_file_keeps_the_values_the_file_holds() {
+    let params = r#"<Params Version="1"><Param Index="0" ObjectRef="11"/></Params>"#;
+    let values =
+        r#"<VideoComponentParam ObjectID="11"><Name>Threshold</Name><StartKeyframe>0,60.,0,0,0,0,0,0</StartKeyframe></VideoComponentParam></PremiereData>"#;
+    let xml = SAMPLE_PRFPSET_XML
+        .replace("ae.adbe black and white", "AE.ADBE Luma Key")
+        .replace("<Component Version=\"6\">", &format!("<Component Version=\"6\">{params}"))
+        .replace("</PremiereData>", values);
+    let parsed = crate::presets::parse_file_detailed(xml.as_bytes()).expect("parse a key preset");
+    let e = &parsed.presets[0].effects[0];
+    assert_eq!(e.param("threshold").unwrap().value.as_f64(), Some(60.0), "{:?}", parsed.warnings);
+    assert_eq!(e.param("fringe").unwrap().value.as_bool(), Some(false));
+}
