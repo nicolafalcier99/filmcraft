@@ -26,7 +26,7 @@ pub mod transitions;
 
 use std::collections::{HashMap, HashSet};
 
-use filmcraft_project::{Caption, CaptionTrack, ClipId, ItemId, Sequence, Track, TrackId, TrackItem, TrackKind, Transition, TransitionId};
+use filmcraft_project::{AudioType, Caption, CaptionTrack, ClipId, ItemId, Sequence, Track, TrackId, TrackItem, TrackKind, Transition, TransitionId};
 use filmcraft_time::{FrameRate, Tick, TimeRange};
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -629,13 +629,13 @@ pub fn follows_ripple(track: &CaptionTrack) -> bool {
     !track.locked && track.sync_lock
 }
 
-/// What a ripple does with a caption whose voice ([`caption_voices`]) decides for it. A caption without one loses the
-/// stretch that closes, as the clips do.
+/// What a ripple does with a caption whose sounds ([`caption_voices`]) decide for it. Any other loses the stretch that
+/// closes, as the clips do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Follow {
-    /// Its voice does not move: the caption stays too, uncut.
+    /// They do not move: the caption stays too, uncut.
     Stay,
-    /// Its voice starts inside the stretch or before it (a J-cut) and moves with its picture: the caption moves by the
+    /// They move, and one starts inside the stretch or before it (a J-cut, with its picture): the caption moves by the
     /// same length, uncut.
     Move,
 }
@@ -658,45 +658,62 @@ fn shares(track: &Track, range: TimeRange) -> impl Iterator<Item = (&TrackItem, 
     under.filter(|i| i.enabled).map(move |i| (i, i.end().min(range.end()) - i.start.max(range.start)))
 }
 
-/// The voice of each caption that a ripple takes along: the sound it is over. The uppermost audio track with sound under
-/// at least half of the caption has it, and there the clip under most of it.
-///
-/// A caption over none, or over too little (the edge of a sound between two frames), is not in the answer. Nor is one
-/// over background only: a clip, such as music, that for most of its captions lies under the sound of a track above.
-fn caption_voices(seq: &Sequence) -> HashMap<ClipId, ClipId> {
-    let mut voices: HashMap<ClipId, ClipId> = HashMap::new();
-    // for each clip under a caption: how many captions have it as their voice, and how many a sound above it
-    let mut uses: HashMap<ClipId, (usize, usize)> = HashMap::new();
-    for caption in seq.caption_tracks.iter().filter(|c| follows_ripple(c)).flat_map(|c| &c.captions) {
-        let mut heard = false;
-        for track in &seq.audio_tracks {
-            let range = TimeRange::new(caption.start, caption.duration);
-            let covered = shares(track, range).fold(Tick::ZERO, |sum, (_, share)| sum + share);
-            let most = shares(track, range).fold(None, |most: Option<(&TrackItem, Tick)>, next| most.filter(|m| m.1 >= next.1).or(Some(next)));
-            let Some((clip, _)) = most.filter(|_| covered >= caption.duration - covered) else { continue };
-            let (voice, below) = uses.entry(clip.id).or_default();
-            if heard {
-                *below += 1;
-            } else {
-                *voice += 1;
-                voices.insert(caption.id, clip.id);
-                heard = true;
-            }
-        }
-    }
-    voices.retain(|_, clip| uses.get(clip).is_none_or(|(voice, below)| voice >= below));
-    voices
+/// The sounds a caption is over ([`caption_voices`]).
+struct Voices {
+    /// The ones it may be the words of: they decide what a ripple does with it.
+    count: Vec<ClipId>,
+    /// The untyped ones that do not count, as another one is typed Dialogue.
+    beside: Vec<ClipId>,
 }
 
-/// What closing `gap` does with the captions that have a voice: `moving` are the clips that move, `edited` the tracks the
-/// gap is on. Not in the answer is a caption whose voice starts after the gap and moves, or was deleted, or closes up
-/// itself in the stretch the caption reaches into: it loses the stretch as the clips do.
+/// The sounds each caption that a ripple takes along may be the words of.
+///
+/// Muted tracks, clips that are switched off and clips typed Music, SFX or Ambience in Essential Sound are none. Of the
+/// others each track gives one where it has sound under at least half of the caption: the clip under most of it. When
+/// clips typed Dialogue are under the caption only those count, also under less of it.
+///
+/// A caption over none, or over too little (the edge of a sound between two frames), is not in the answer.
+fn caption_voices(seq: &Sequence) -> HashMap<ClipId, Voices> {
+    let kind = |i: &TrackItem| i.essential.as_ref().map(|e| e.kind);
+    let tracks: Vec<&Track> = seq.audio_tracks.iter().filter(|t| t.enabled && !t.muted).collect();
+    let frame = shortest_caption(seq.settings.frame_rate);
+    let voices = |caption: &Caption| {
+        let range = TimeRange::new(caption.start, caption.duration);
+        // the clip of a track under most of the caption, where the track covers at least `least` of it
+        let under = |track: &&Track, counts: &dyn Fn(Option<AudioType>) -> bool, least: Tick| {
+            let mut covered = Tick::ZERO;
+            let mut most: Option<(ClipId, Tick)> = None;
+            for (clip, share) in shares(track, range).filter(|(i, _)| counts(kind(i))) {
+                covered += share;
+                most = most.filter(|m| m.1 >= share).or(Some((clip.id, share)));
+            }
+            most.filter(|_| covered >= least).map(|(clip, _)| clip)
+        };
+        let half = Tick(caption.duration.0 - caption.duration.0 / 2);
+        let dialogue = |kind| kind == Some(AudioType::Dialogue);
+        let speech = |kind: Option<AudioType>| kind.is_none() || dialogue(kind);
+        let looks: [(&dyn Fn(Option<AudioType>) -> bool, Tick); 3] = [(&dialogue, half), (&dialogue, frame), (&speech, half)];
+        let mut found = looks.map(|(counts, least)| tracks.iter().filter_map(|t| under(t, counts, least)).collect::<Vec<_>>()).into_iter();
+        let count = found.find(|sounds| !sounds.is_empty())?;
+        let beside = found.next_back().unwrap_or_default().into_iter().filter(|id| !count.contains(id)).collect();
+        Some(Voices { count, beside })
+    };
+    let captions = seq.caption_tracks.iter().filter(|c| follows_ripple(c)).flat_map(|c| &c.captions);
+    captions.filter_map(|c| Some((c.id, voices(c)?))).collect()
+}
+
+/// What closing `gap` does with the captions whose sounds (`voices`) agree: `moving` are the clips that move, `edited`
+/// the tracks the gap is on. Not in the answer, so losing the stretch as the clips do, is a caption
+/// - one of whose sounds was deleted, or closes up itself in the stretch the caption reaches into,
+/// - whose sounds all start after the gap and move,
+/// - over sounds of which some stay and some move, and one over nothing but such a sound: one that for most of its
+///   captions after the gap disagrees with another, such as a music bed under talk that moves.
 fn captions_with_voices(
     seq: &Sequence,
     gap: TimeRange,
     moving: &HashSet<ClipId>,
     edited: impl Fn(TrackId) -> bool,
-    voices: &HashMap<ClipId, ClipId>,
+    voices: &HashMap<ClipId, Voices>,
 ) -> HashMap<ClipId, Follow> {
     if voices.is_empty() {
         return HashMap::new();
@@ -704,17 +721,39 @@ fn captions_with_voices(
     let sounds: HashMap<ClipId, (&Track, &TrackItem)> = seq.audio_tracks.iter().flat_map(|t| t.items.iter().map(move |i| (i.id, (t, i)))).collect();
     let closes_up: HashSet<TrackId> =
         seq.audio_tracks.iter().filter(|t| !t.locked && edited(t.id) || t.items.iter().any(|i| moving.contains(&i.id))).map(|t| t.id).collect();
-    let follow = |caption: &Caption| {
-        let (track, voice) = sounds.get(voices.get(&caption.id)?)?;
-        if moving.contains(&voice.id) {
-            return (voice.start < gap.end()).then_some(Follow::Move);
+    // for each sound under a caption past the gap: for how many of them the others do as it does, and for how many not
+    let mut agrees: HashMap<ClipId, (usize, usize)> = HashMap::new();
+    let mut found: Vec<(&Caption, &[ClipId])> = Vec::new();
+    let captions = seq.caption_tracks.iter().filter(|c| follows_ripple(c)).flat_map(|c| &c.captions);
+    for caption in captions.filter(|c| c.end() > gap.start) {
+        let Some(Voices { count: over, beside }) = voices.get(&caption.id) else { continue };
+        let moves = |id: &ClipId| moving.contains(id);
+        let same = over.iter().all(|id| sounds.contains_key(id) && moves(id) == moves(&over[0]));
+        // in the stretch itself the talk may be gone already, so only what comes after it tells a voice from music
+        for id in over.iter().chain(beside).filter(|_| caption.end() > gap.end()) {
+            let (with, against) = agrees.entry(*id).or_default();
+            *if same && moves(id) == moves(&over[0]) { with } else { against } += 1;
+        }
+        if same {
+            found.push((caption, over));
+        }
+    }
+    let follow = |caption: &Caption, over: &[ClipId]| {
+        if over.iter().any(|id| agrees.get(id).is_some_and(|(with, against)| against > with)) {
+            return None;
+        }
+        let mut over = over.iter().filter_map(|id| sounds.get(id)).peekable();
+        if moving.contains(&over.peek()?.1.id) {
+            return over.any(|(_, sound)| sound.start < gap.end()).then_some(Follow::Move);
         }
         let inside = TimeRange::from_bounds(caption.start.max(gap.start), caption.end().min(gap.end()).max(caption.start.max(gap.start)));
-        let stays = shares(track, inside).filter(|(i, _)| !moving.contains(&i.id)).fold(Tick::ZERO, |sum, (_, share)| sum + share);
-        (!closes_up.contains(&track.id) || stays >= inside.duration - stays).then_some(Follow::Stay)
+        let stays = |track: &Track| {
+            let left = shares(track, inside).filter(|(i, _)| !moving.contains(&i.id)).fold(Tick::ZERO, |sum, (_, share)| sum + share);
+            !closes_up.contains(&track.id) || left >= inside.duration - left
+        };
+        over.all(|(track, _)| stays(track)).then_some(Follow::Stay)
     };
-    let captions = seq.caption_tracks.iter().filter(|c| follows_ripple(c)).flat_map(|c| &c.captions);
-    captions.filter_map(|c| Some((c.id, follow(c)?))).collect()
+    found.into_iter().filter_map(|(caption, over)| Some((caption.id, follow(caption, over)?))).collect()
 }
 
 /// Close the stretch of `ripple` on the caption tracks that follow a ripple delete ([`captions::extract_range`]); the
@@ -827,7 +866,7 @@ pub fn frame_safe_gap(seq: &Sequence, gap: TimeRange, tracks: impl Fn(&Track) ->
 /// into the gap (a music bed), and a clip that starts in or after it moves. Linked clips stay together: the clip on
 /// the edited track decides, or the first track's one when none is there. Refused when a clip would land on another
 /// one or before the start of the sequence, naming all of them. Locked tracks take no part.
-fn ripple_plan(seq: &Sequence, gap: TimeRange, edited: impl Fn(TrackId) -> bool, voices: &HashMap<ClipId, ClipId>) -> Result<Ripple> {
+fn ripple_plan(seq: &Sequence, gap: TimeRange, edited: impl Fn(TrackId) -> bool, voices: &HashMap<ClipId, Voices>) -> Result<Ripple> {
     let mut tracks: Vec<&Track> = seq.all_tracks().filter(|t| !t.locked && (edited(t.id) || t.sync_lock)).collect();
     tracks.sort_by_key(|t| !edited(t.id));
     // link: the track that decides for it, and its clips there
