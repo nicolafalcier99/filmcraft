@@ -686,6 +686,10 @@ fn keying(effect: &str, id: &str) -> Option<Explain> {
         ("luma_key", "invert") => tl!("On: the bright parts of the picture become see-through. Off: the dark parts do."),
         ("luma_key", "fringe") => tl!("On: works out soft edges more finely and takes the removed black, or white with Key Out Brights, out of them."),
 
+        ("logo_cutout", "keep_colors") => {
+            tl!("Keeps the colors of solid parts. Glows, shadows and blurred edges may keep a light rim: then switch it off. Works with Remove Fringe on.")
+        }
+
         ("track_matte", "matte") => tl!("Chooses the video track whose picture decides where this clip shows. With None, all of the clip shows."),
         ("track_matte", "composite") => {
             tl!("Matte Alpha shows this clip where the picture of the chosen track is solid, Matte Luma where that picture is bright.")

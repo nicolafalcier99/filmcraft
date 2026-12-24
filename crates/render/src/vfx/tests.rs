@@ -821,6 +821,316 @@ fn keyers_known_values() {
     assert!(close(p[3], 0.5, 1e-3) && p[0] < 1e-3, "{p:?}");
 }
 
+/// A Logo Cutout on `background` (0 White, 1 Black, 2 Custom Color) at its defaults.
+fn logo(background: u32) -> EffectInstance {
+    let mut e = inst("logo_cutout");
+    set(&mut e, "background", ParamValue::Choice(background));
+    e
+}
+
+/// The same effect as a project saved before Keep Logo Colors holds it.
+fn saved_logo(mut e: EffectInstance) -> EffectInstance {
+    e.params.remove("keep_colors");
+    e
+}
+
+/// The custom background colour of the Logo Cutout tests.
+const LOGO_CUSTOM: [f32; 3] = [0.2, 0.6, 0.9];
+
+/// One row of pixels near White, one near Black and one near [`LOGO_CUSTOM`], each running from the
+/// background colour outwards, so each of the three has background, soft and solid pixels.
+fn logo_edges() -> Image {
+    let mut img = Image::new(41, 3);
+    for x in 0..41 {
+        let t = x as f32 / 200.0; // 0 to 0.2
+        for (y, c) in [[1.0 - t; 3], [t; 3], [LOGO_CUSTOM[0], LOGO_CUSTOM[1] - t, LOGO_CUSTOM[2]]].into_iter().enumerate() {
+            let l = dec(c);
+            img.px[(y * 41 + x) * 4..(y * 41 + x) * 4 + 4].copy_from_slice(&[l[0], l[1], l[2], 1.0]);
+        }
+    }
+    img
+}
+
+fn has_soft_pixels(img: &Image) -> bool {
+    img.px.chunks(4).any(|p| p[3] > 0.0 && p[3] < 1.0)
+}
+
+/// Logo Cutout as it rendered before the colours were kept (Remove Fringe on, Invert off).
+fn old_logo_cutout(img: &Image, bg: [f32; 3], th: f32, soft: f32) -> Image {
+    let mut out = img.clone();
+    for p in out.px.chunks_mut(4) {
+        let v = enc(Image::unpremul([p[0], p[1], p[2], p[3]]));
+        let mut a0 = 0.0f32;
+        for k in 0..3 {
+            let d = v[k] - bg[k];
+            let room = if d >= 0.0 { 1.0 - bg[k] } else { bg[k] };
+            if room > 1e-6 {
+                a0 = a0.max(d.abs() / room);
+            }
+        }
+        let a0 = a0.clamp(0.0, 1.0);
+        let a = ((a0 - th) / ((1.0 - th).max(1e-3) * soft)).clamp(0.0, 1.0);
+        let col = if a0 > 1e-4 { [0, 1, 2].map(|k| (bg[k] + (v[k] - bg[k]) / a0).clamp(0.0, 1.0)) } else { v };
+        let l = dec(col);
+        let na = a * p[3];
+        p.copy_from_slice(&[l[0] * na, l[1] * na, l[2] * na, na]);
+    }
+    out
+}
+
+/// Remove Fringe takes the background out of partly transparent pixels only: a part the matte leaves solid keeps
+/// its colour bit for bit.
+#[test]
+fn logo_cutout_keeps_the_colour_of_solid_parts() {
+    let mut yellow = logo(2);
+    set(&mut yellow, "color", ParamValue::Color([1.0, 0.9, 0.1, 1.0]));
+    let cases = [
+        (logo(0), [0.8, 0.1, 0.1]),
+        (logo(0), [0.5, 0.2, 0.6]),
+        (logo(0), [0.8, 0.8, 0.8]),
+        (logo(0), [0.85, 0.65, 0.55]),
+        (logo(1), [0.2, 0.2, 0.2]),
+        (logo(1), [0.5, 0.2, 0.6]),
+        (yellow, [0.8, 0.8, 0.8]),
+    ];
+    for (e, colour) in cases {
+        let img = solid(2, 2, colour);
+        let o = run("logo_cutout", &e, &img, &cx());
+        assert_eq!(o.px, img.px, "{colour:?} on {:?}: {:?}", e.param("background"), enc_px(&o, 0, 0));
+    }
+}
+
+/// A solid pixel is left as it came: values above white stay, and so does its own transparency.
+#[test]
+fn logo_cutout_keeps_solid_pixels_above_white_and_half_transparent() {
+    let bright = Image::filled(2, 2, [2.0, 0.5, 0.1, 1.0]);
+    assert_eq!(run("logo_cutout", &logo(1), &bright, &cx()).px, bright.px);
+    let red = dec([0.8, 0.1, 0.1]);
+    let half = Image::filled(2, 2, [red[0] * 0.5, red[1] * 0.5, red[2] * 0.5, 0.5]);
+    assert_eq!(run("logo_cutout", &logo(0), &half, &cx()).px, half.px);
+}
+
+/// A soft pixel loses the share of background its matte says it holds, and the matte is the one a
+/// saved effect has.
+#[test]
+fn logo_cutout_soft_edges_take_out_only_the_background_share() {
+    for (background, grey, want) in [(0, 0.9, 0.81), (1, 0.1, 0.19)] {
+        let o = run("logo_cutout", &logo(background), &solid(1, 1, [grey; 3]), &cx());
+        let p = enc_px(&o, 0, 0);
+        assert!(close(p[3], 0.5263, 1e-3) && p[..3].iter().all(|v| close(*v, want, 1e-3)), "{p:?}");
+    }
+    // a pixel further from the background than its alpha says loses the share its distance gives
+    let mut wide = logo(0);
+    setf(&mut wide, "threshold", 50.0);
+    setf(&mut wide, "softness", 100.0);
+    let o = run("logo_cutout", &wide, &solid(1, 1, [0.8, 0.4, 0.4]), &cx());
+    let p = enc_px(&o, 0, 0);
+    assert!(close(p[3], 0.2, 1e-3) && (0..3).all(|k| close(p[k], [0.6667, 0.0, 0.0][k], 1e-3)), "{p:?}");
+    // the same below Threshold, where the alpha is 0: nothing is divided by it
+    let o = run("logo_cutout", &logo(0), &solid(1, 1, [1.0, 1.0, 0.97]), &cx());
+    assert_eq!(o.get(0, 0), [0.0; 4]);
+    let img = logo_edges();
+    for background in [0, 1] {
+        let new = run("logo_cutout", &logo(background), &img, &cx());
+        let old = run("logo_cutout", &saved_logo(logo(background)), &img, &cx());
+        assert!(has_soft_pixels(&new));
+        assert!(new.px.chunks(4).zip(old.px.chunks(4)).all(|(a, b)| a[3] == b[3]), "the matte changed");
+    }
+    // the background itself goes, with nothing but finite numbers left behind
+    let o = run("logo_cutout", &logo(0), &solid(1, 1, [1.0; 3]), &cx());
+    assert_eq!(o.get(0, 0), [0.0; 4]);
+}
+
+/// Without Keep Logo Colors (a saved effect has none) or with it off, the picture is the one it always was.
+#[test]
+fn logo_cutout_without_keep_logo_colors_is_as_before() {
+    for (colour, want) in [([0.8, 0.8, 0.8], [0.0, 0.0, 0.0]), ([0.8, 0.1, 0.1], [0.7778, 0.0, 0.0])] {
+        let img = solid(1, 1, colour);
+        let o = run("logo_cutout", &saved_logo(logo(0)), &img, &cx());
+        let p = enc_px(&o, 0, 0);
+        assert!(close(p[3], 1.0, 1e-6) && (0..3).all(|k| close(p[k], want[k], 1e-3)), "{colour:?}: {p:?}");
+        let mut off = logo(0);
+        off.params.insert("keep_colors".to_string(), Param::new(ParamValue::Bool(false)));
+        assert_eq!(run("logo_cutout", &off, &img, &cx()).px, o.px);
+    }
+    // soft edges too: the colour there still goes by the distance, not by the alpha
+    for (background, grey, want) in [(0, 0.9, 0.0), (1, 0.1, 1.0)] {
+        let o = run("logo_cutout", &saved_logo(logo(background)), &solid(1, 1, [grey; 3]), &cx());
+        let p = enc_px(&o, 0, 0);
+        assert!(close(p[3], 0.5263, 1e-3) && p[..3].iter().all(|v| close(*v, want, 1e-3)), "{p:?}");
+    }
+    // and bit for bit over background, soft and solid pixels
+    let img = logo_edges();
+    for (background, bg) in [(0, [1.0; 3]), (1, [0.0; 3]), (2, LOGO_CUSTOM)] {
+        let mut e = saved_logo(logo(background));
+        set(&mut e, "color", ParamValue::Color([LOGO_CUSTOM[0], LOGO_CUSTOM[1], LOGO_CUSTOM[2], 1.0]));
+        let value = |id: &str| match e.param(id).map(|p| &p.value) {
+            Some(ParamValue::Float(v)) => *v as f32 / 100.0,
+            other => panic!("{id}: {other:?}"),
+        };
+        let o = run("logo_cutout", &e, &img, &cx());
+        assert!(has_soft_pixels(&o));
+        assert_eq!(o.px, old_logo_cutout(&img, bg, value("threshold"), value("softness")).px, "background {background}");
+    }
+}
+
+/// Keep Logo Colors changes nothing with Remove Fringe off or Invert on.
+#[test]
+fn logo_cutout_keep_colors_changes_nothing_without_remove_fringe_or_with_invert() {
+    let mut img = logo_edges();
+    // the last pixel of the first row, solid on all three backgrounds, is above white
+    img.px[40 * 4..41 * 4].copy_from_slice(&[2.0, 1.5, 0.5, 1.0]);
+    for (id, value) in [("unmultiply", false), ("invert", true)] {
+        for background in [0, 1, 2] {
+            let mut e = logo(background);
+            set(&mut e, "color", ParamValue::Color([LOGO_CUSTOM[0], LOGO_CUSTOM[1], LOGO_CUSTOM[2], 1.0]));
+            set(&mut e, id, ParamValue::Bool(value));
+            let new = run("logo_cutout", &e, &img, &cx());
+            // soft pixels, so that a change of colour cannot hide behind an alpha of 0 or 1
+            assert!(has_soft_pixels(&new), "{id} on background {background}");
+            assert_eq!(new.px, run("logo_cutout", &saved_logo(e), &img, &cx()).px, "{id} on background {background}");
+        }
+    }
+}
+
+/// At Threshold 0 and Softness 100 the matte is the distance from the background itself, so a soft
+/// pixel comes out as a saved effect renders it. (No channel of this picture is at 0 or 1, so no
+/// pixel is solid.)
+#[test]
+fn logo_cutout_at_threshold_0_softness_100_is_as_before() {
+    let mut img = picture(40, 28);
+    for p in img.px.chunks_mut(4) {
+        let l = dec([0, 1, 2].map(|k| enc([p[0], p[1], p[2]])[k].clamp(0.05, 0.95)));
+        p[..3].copy_from_slice(&l);
+    }
+    // a pixel almost on the background colour
+    let near = dec([0.99995; 3]);
+    img.px[0..3].copy_from_slice(&near);
+    for background in [0, 1] {
+        let mut e = logo(background);
+        setf(&mut e, "threshold", 0.0);
+        setf(&mut e, "softness", 100.0);
+        let new = run("logo_cutout", &e, &img, &cx());
+        assert_eq!(new.px, run("logo_cutout", &saved_logo(e), &img, &cx()).px, "background {background}");
+    }
+}
+
+/// A picture of shapes on `bg`, mixed in display-encoded values and stored in 8 bits, as a logo file
+/// is. Each shape is a distance to its rim (negative inside), the width of its soft edge and a colour.
+type Shape<'a> = (&'a dyn Fn(f32, f32) -> f32, f32, &'a dyn Fn(f32, f32) -> [f32; 3]);
+
+fn shapes(w: usize, h: usize, bg: [f32; 3], list: &[Shape]) -> Image {
+    let mut img = Image::new(w, h);
+    for (i, p) in img.px.chunks_mut(4).enumerate() {
+        let (x, y) = ((i % w) as f32 + 0.5, (i / w) as f32 + 0.5);
+        let mut c = bg;
+        for (rim, soft, colour) in list {
+            let cover = (0.5 - rim(x, y) / soft).clamp(0.0, 1.0);
+            let f = colour(x, y);
+            c = [0, 1, 2].map(|k| c[k] + (f[k] - c[k]) * cover);
+        }
+        let l = dec(c.map(|v| (v * 255.0).round() / 255.0));
+        p.copy_from_slice(&[l[0], l[1], l[2], 1.0]);
+    }
+    img
+}
+
+fn disc(cx: f32, cy: f32, r: f32) -> impl Fn(f32, f32) -> f32 {
+    move |x, y| (x - cx).hypot(y - cy) - r
+}
+
+fn bar(x0: f32, y0: f32, x1: f32, y1: f32) -> impl Fn(f32, f32) -> f32 {
+    move |x, y| (x0 - x).max(x - x1).max(y0 - y).max(y - y1)
+}
+
+/// The colour (display-encoded) of every pixel at least half solid.
+fn seen(o: &Image) -> Vec<(usize, usize, [f32; 4])> {
+    (0..o.w * o.h).map(|i| (i % o.w, i / o.w, enc_px(o, i % o.w, i / o.w))).filter(|p| p.2[3] > 0.5).collect()
+}
+
+/// The old background must not show round a logo on a new backing: every pixel the matte keeps on a
+/// narrow edge has the colour of the logo, not a mix with what was behind it.
+#[test]
+fn logo_cutout_edges_have_the_colour_of_the_logo() {
+    for (background, bg) in [(0, [1.0; 3]), (1, [0.0; 3]), (2, LOGO_CUSTOM)] {
+        for colour in [[0.8, 0.1, 0.1], [0.5, 0.2, 0.6], [0.8, 0.8, 0.8], [0.87, 0.68, 0.55]] {
+            for soft in [1.0, 4.0] {
+                let img = shapes(80, 80, bg, &[(&disc(40.0, 40.0, 24.0), soft, &|_, _| colour)]);
+                let mut e = logo(background);
+                set(&mut e, "color", ParamValue::Color([LOGO_CUSTOM[0], LOGO_CUSTOM[1], LOGO_CUSTOM[2], 1.0]));
+                let o = run("logo_cutout", &e, &img, &cx());
+                for (x, y, p) in seen(&o) {
+                    assert!((0..3).all(|k| close(p[k], colour[k], 0.06)), "{colour:?} on {bg:?}, edge {soft}: {p:?} at {x}, {y}");
+                }
+            }
+        }
+    }
+}
+
+/// The edge rule stays out of the logo: grain, a gradient and the seam of two shapes come out bit for bit.
+#[test]
+fn logo_cutout_edges_leave_the_inside_alone() {
+    let grain = |x: f32, y: f32| [0, 1, 2].map(|k| [0.8, 0.3, 0.2][k] + (noise3(x / 1.3, y / 1.3, k as f32, 5) - 0.5) * 0.03);
+    let ramp = |x: f32, _: f32| [0, 1, 2].map(|k| [0.9, 0.7, 0.1][k] + ([0.5, 0.1, 0.4][k] - [0.9, 0.7, 0.1][k]) * (x - 10.0) / 70.0);
+    // light grey beside black, which is the same hue on white, and red beside blue
+    let halves = |a: [f32; 3], b: [f32; 3]| move |x: f32, _: f32| if x < 45.0 { a } else { b };
+    let (greys, colours) = (halves([0.8; 3], [0.0; 3]), halves([0.8, 0.1, 0.1], [0.1, 0.45, 0.8]));
+    let fills: [(&str, &dyn Fn(f32, f32) -> [f32; 3]); 4] = [("grain", &grain), ("gradient", &ramp), ("greys", &greys), ("colours", &colours)];
+    for (name, fill) in fills {
+        let img = shapes(90, 60, [1.0; 3], &[(&bar(10.3, 10.3, 79.7, 49.7), 1.0, fill)]);
+        let o = run("logo_cutout", &logo(0), &img, &cx());
+        for y in 13..47 {
+            for x in 13..77 {
+                assert_eq!(o.get(x, y), img.get(x, y), "{name} at {x}, {y}");
+            }
+        }
+    }
+}
+
+/// Hairlines and small strokes never show the full colour of the logo. They look as they did before the solid
+/// colours were kept: no grey rim or box.
+#[test]
+fn logo_cutout_hairlines_and_small_strokes_stay_white_or_black() {
+    for (background, bg, ink) in [(0, 1.0, 0.0), (1, 0.0, 1.0)] {
+        let slanted = |x: f32, y: f32| (y - 80.0 - x * 0.03).abs() - 0.6;
+        let full = |_: f32, _: f32| [ink; 3];
+        let img =
+            shapes(160, 110, [bg; 3], &[(&bar(40.0, 30.0, 120.0, 34.0), 1.0, &full), (&slanted, 1.0, &full), (&bar(20.0, 95.0, 60.0, 105.0), 1.0, &full)]);
+        let o = run("logo_cutout", &logo(background), &img, &cx());
+        assert!(seen(&o).len() > 800);
+        for (x, y, p) in seen(&o) {
+            assert!((0..3).all(|k| close(p[k], ink, 0.12)), "background {background}: {p:?} at {x}, {y}");
+        }
+    }
+}
+
+/// A wide soft edge or a glow is no narrow edge: only its share of the background is taken out, as pixel by pixel, so
+/// it may keep a light rim, and never gets a dark ring that the picture does not have.
+#[test]
+fn logo_cutout_leaves_wide_soft_edges_to_their_own_colours() {
+    let glow = |x: f32, y: f32| (x - 60.0).hypot(y - 60.0) - 30.0;
+    let img = shapes(120, 120, [1.0; 3], &[(&glow, 48.0, &|_, _| [0.8, 0.1, 0.1])]);
+    let o = run("logo_cutout", &logo(0), &img, &cx());
+    let far = |p: &[f32; 4]| 1.0 - p[1];
+    for (x, y, p) in seen(&o).into_iter().filter(|(x, y, _)| ((*x as f32 - 60.0).hypot(*y as f32 - 60.0) - 30.0).abs() < 8.0) {
+        assert!(far(&p) <= far(&enc_px(&img, x, y)) + 0.03, "{p:?} at {x}, {y}");
+    }
+}
+
+/// A preview at half size shows the edges the export has, and a clip's own transparency only scales
+/// the matte.
+#[test]
+fn logo_cutout_edges_follow_the_render_size_and_the_clips_alpha() {
+    let red = [0.8, 0.1, 0.1];
+    let half = FxCtx { px_scale: 0.5, ..cx() };
+    let img = shapes(40, 40, [1.0; 3], &[(&disc(20.0, 20.0, 12.0), 1.0, &|_, _| red)]);
+    let o = run("logo_cutout", &logo(0), &img, &half);
+    assert!(seen(&o).iter().all(|(_, _, p)| (0..3).all(|k| close(p[k], red[k], 0.06))));
+    let faded = Image { px: img.px.iter().map(|v| v * 0.5).collect(), ..img };
+    let f = run("logo_cutout", &logo(0), &faded, &half);
+    assert!(o.px.iter().zip(&f.px).all(|(a, b)| close(a * 0.5, *b, 1e-4)));
+}
+
 #[test]
 fn colour_replace_and_cineon() {
     let o = run("color_replace", &inst("color_replace"), &solid(2, 2, [1.0, 0.0, 0.0]), &cx());

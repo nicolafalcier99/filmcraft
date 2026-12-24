@@ -443,6 +443,44 @@ fn lens_distortion_fill_controls_are_for_new_instances_only() {
     assert!(after.contains_key("curvature") && !after.contains_key("fill_alpha") && !after.contains_key("fill_color"), "{:?}", after.keys());
 }
 
+/// Keep Logo Colors is on in a new Logo Cutout. One saved before it existed counts as off, also as a copy and as a
+/// preset, and keeps that when another setting changes; Reset turns it on.
+#[test]
+fn keep_logo_colors_is_on_when_new_and_off_when_saved_before() {
+    let mut s = demo();
+    let clips: Vec<u64> = s.active_sequence().unwrap().video_tracks[0].items.iter().take(2).map(|i| i.id.0).collect();
+    let r = s.execute("effects.apply", json!({"clips": [clips[0]], "effect": "logo_cutout"})).unwrap();
+    let idx = r["applied"][0]["index"].as_u64().unwrap() as usize;
+    let keeps = |s: &crate::Session, clip: u64| {
+        let item = s.active_sequence().unwrap().find_item(ClipId(clip)).unwrap().1;
+        let e = item.effects.iter().rfind(|e| e.effect == "logo_cutout").unwrap();
+        let def = e.def().unwrap().param("keep_colors").expect("a setting of the effect");
+        e.param("keep_colors").map_or_else(|| e.missing_value(def).clone(), |p| p.value.clone())
+    };
+    assert_eq!(keeps(&s, clips[0]), ParamValue::Bool(true));
+    s.edit_sequence("Old Logo Cutout", |q, _, _| {
+        let (_, it) = q.find_item_mut(ClipId(clips[0])).unwrap();
+        it.effects[idx].params.remove("keep_colors");
+        Ok(())
+    })
+    .unwrap();
+    s.execute("effects.setParam", json!({"clip": clips[0], "effect": idx, "param": "threshold", "value": 8.0})).unwrap();
+    assert_eq!(keeps(&s, clips[0]), ParamValue::Bool(false));
+
+    s.execute("timeline.select", json!({"clips": [clips[0]]})).unwrap();
+    s.execute("edit.copy", json!({})).unwrap();
+    s.execute("timeline.select", json!({"clips": [clips[1]]})).unwrap();
+    s.execute("edit.pasteAttributes", json!({"effects": ["logo_cutout"]})).unwrap();
+    assert_eq!(keeps(&s, clips[1]), ParamValue::Bool(false), "copied");
+    s.undo();
+    s.execute("presets.save", json!({"clip": clips[0], "name": "old logo", "keyframes": "scale", "effects": [idx]})).unwrap();
+    s.execute("presets.apply", json!({"preset": "old logo", "clips": [clips[1]]})).unwrap();
+    assert_eq!(keeps(&s, clips[1]), ParamValue::Bool(false), "from a preset");
+
+    s.execute("effects.reset", json!({"clip": clips[0], "index": idx})).unwrap();
+    assert_eq!(keeps(&s, clips[0]), ParamValue::Bool(true));
+}
+
 /// Color Key's Edge Thin works on the edge Remove Fringe solves: a key saved without the switch refuses it,
 /// saying so, until the switch is turned on.
 #[test]

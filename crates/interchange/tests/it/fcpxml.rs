@@ -475,49 +475,50 @@ fn effect_switches_round_trip() {
     }
 }
 
-/// A file without a key's Remove Fringe (as older builds wrote) keeps the key it was made with.
+/// A file without a key's Remove Fringe or Logo Cutout's Keep Logo Colors (as older builds wrote) keeps the look it was
+/// made with.
 #[test]
-fn keys_without_remove_fringe_import_with_it_off() {
-    for effect in ["color_key", "luma_key"] {
+fn keys_without_their_newer_switch_import_with_it_off() {
+    for (effect, switch) in [("color_key", "fringe"), ("luma_key", "fringe"), ("logo_cutout", "keep_colors")] {
         let rate = FrameRate::FPS_25;
         let mut p = Project::new("P");
         let still = media(&mut p, "/y/shot.mov", true, false, rate);
         let s = sequence(&mut p, "S", rate, false);
         let id = clip(&mut p, s, TrackKind::Video, 0, still, 0..100, 0);
         let mut fx = filmcraft_project::find_effect(effect).unwrap().instance();
-        fx.param_mut("fringe").unwrap().value = ParamValue::Bool(true);
+        fx.param_mut(switch).unwrap().value = ParamValue::Bool(true);
         let (_, it) = p.sequence_mut(s).unwrap().find_item_mut(id).unwrap();
         it.effects.push(fx);
         let (_, text, _) = roundtrip(&p, s, Format::Fcpxml, &ExportOptions::default());
-        let older: String = text.lines().filter(|l| !l.contains("key=\"fringe\"")).map(|l| format!("{l}\n")).collect();
+        let older: String = text.lines().filter(|l| !l.contains(&format!("key=\"{switch}\""))).map(|l| format!("{l}\n")).collect();
         assert_ne!(older.lines().count(), text.lines().count(), "{text}");
         let (old, _) = import(older.as_bytes(), Format::Fcpxml, None).unwrap();
         let q = old.project.sequence(only_seq(&old)).unwrap();
         let key = q.video_tracks[0].items[0].effect(effect).unwrap();
-        assert_eq!(key.param("fringe").unwrap().value, ParamValue::Bool(false), "{older}");
+        assert_eq!(key.param(switch).unwrap().value, ParamValue::Bool(false), "{older}");
     }
 }
 
 #[test]
-fn fcp7_xml_keeps_remove_fringe_as_the_instance_had_it() {
-    for effect in ["color_key", "luma_key"] {
+fn fcp7_xml_keeps_the_newer_switch_of_a_key_as_the_instance_had_it() {
+    for (effect, id) in [("color_key", "fringe"), ("luma_key", "fringe"), ("logo_cutout", "keep_colors")] {
         for switch in [None, Some(false), Some(true)] {
             let rate = FrameRate::FPS_25;
             let mut p = Project::new("P");
             let still = media(&mut p, "/y/shot.mov", true, false, rate);
             let s = sequence(&mut p, "S", rate, false);
-            let id = clip(&mut p, s, TrackKind::Video, 0, still, 0..100, 0);
+            let on_clip = clip(&mut p, s, TrackKind::Video, 0, still, 0..100, 0);
             let mut fx = filmcraft_project::find_effect(effect).unwrap().instance();
             match switch {
-                Some(on) => fx.param_mut("fringe").unwrap().value = ParamValue::Bool(on),
-                None => drop(fx.params.remove("fringe")),
+                Some(on) => fx.param_mut(id).unwrap().value = ParamValue::Bool(on),
+                None => drop(fx.params.remove(id)),
             }
-            let (_, it) = p.sequence_mut(s).unwrap().find_item_mut(id).unwrap();
+            let (_, it) = p.sequence_mut(s).unwrap().find_item_mut(on_clip).unwrap();
             it.effects.push(fx);
             let (back, text, _) = roundtrip(&p, s, Format::Fcp7Xml, &ExportOptions::default());
             let q = back.project.sequence(only_seq(&back)).unwrap();
             let key = q.video_tracks[0].items[0].effect(effect).unwrap();
-            assert_eq!(key.param("fringe").unwrap().value, ParamValue::Bool(switch == Some(true)), "{effect} {switch:?}: {text}");
+            assert_eq!(key.param(id).unwrap().value, ParamValue::Bool(switch == Some(true)), "{effect} {switch:?}: {text}");
         }
     }
 }

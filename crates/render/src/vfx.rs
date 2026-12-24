@@ -19,6 +19,7 @@ pub(crate) use color::cdl;
 pub(crate) mod distort;
 mod immersive;
 mod lights;
+mod logo_edges;
 mod stylize;
 mod temporal;
 mod text;

@@ -52,6 +52,18 @@ the other settings back to their new start values. An FCPXML or FCP7 XML file wi
 switch imports with it off. So does a `.prfpset` preset, which has no such switch, and an OTIO
 file that only names the effect. A tolerance or threshold that any of these files leaves out is 0.
 
+### Logo Cutout in older projects
+
+Logo Cutout has a Keep Logo Colors switch, which works together with Remove Fringe (and not with
+Invert). With it on, the parts that stay solid keep exactly their own colours, soft pixels lose only
+their share of the background, and a narrow edge takes the colour of the logo beside it. A glow, a
+shadow or a blurred edge can keep a light rim of the old background; switch it off for those. With it
+off, Remove Fringe changes the colours of solid parts too, as it always did.
+
+A new Logo Cutout starts with the switch on. One saved before this has no switch and keeps its earlier
+picture; so do its copies and presets, and FCPXML, FCP7 XML and OTIO files without the switch. Effect
+Controls shows it turned off. Reset turns it on.
+
 ### Light Leaks in older projects
 
 New Light Leaks effects draw two animated washes, a drifting band and a diagonal streak.

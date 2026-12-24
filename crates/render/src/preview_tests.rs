@@ -670,6 +670,7 @@ fn previews_drawn_with_the_old_keys_are_not_reused() {
             let Some(q) = p.sequence_mut(id) else { continue };
             for e in q.video_tracks.iter_mut().flat_map(|t| &mut t.items).flat_map(|it| &mut it.effects).filter(|e| e.effect == key) {
                 e.params.remove("fringe");
+                e.params.remove("keep_colors");
                 for id in zero {
                     e.param_mut(id).unwrap().value = ParamValue::Float(0.0);
                 }

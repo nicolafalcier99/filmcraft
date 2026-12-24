@@ -5,6 +5,7 @@ use filmcraft_project::EffectInstance;
 use filmcraft_project::effect::LIGHT_IDS;
 use rayon::prelude::*;
 
+use super::logo_edges::{self, Px};
 use super::{Affine, FxCtx, Image, Vec2, blur_plane, bv, chv, cv, dec, enc, fv, lin, luma, pv, smoothstep};
 
 /// Lighting Effects: up to five directional / omni / spot lights, ambience, gloss and a bump map
@@ -115,7 +116,11 @@ pub(crate) use crate::gpufx::limit;
 
 /// Logo Cutout: removes a flat white/black/custom background by un-multiplying it — the alpha of
 /// a pixel is how far it is from the background towards the gamut edge, and the colour is
-/// recovered as if it had been composited over that background.
+/// recovered as if it had been composited over that background (Remove Fringe).
+///
+/// With Keep Logo Colors as well, only partly transparent pixels lose their share of the background, and narrow edges
+/// take the colour of the part beside them ([`logo_edges`]); a solid pixel inside stays as it came, values above white
+/// included. An instance saved without that switch has it off.
 pub fn logo_cutout(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     let bg = match chv(e, "background") {
         0 => [1.0; 3],
@@ -129,25 +134,52 @@ pub fn logo_cutout(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     let soft = (fv(e, "softness", cx) / 100.0).max(1e-3);
     let unmult = bv(e, "unmultiply");
     let invert = bv(e, "invert");
+    let alpha = |far: f32| ((far - th) / ((1.0 - th).max(1e-3) * soft)).clamp(0.0, 1.0);
+    // the background's share taken out of `v`, which holds `share` of logo
+    let unmixed = |v: [f32; 3], share: f32| [0, 1, 2].map(|k| (bg[k] + (v[k] - bg[k]) / share).clamp(0.0, 1.0));
+    let keeps = e.param("keep_colors").and_then(|p| p.value.as_bool()) == Some(true);
+    if keeps && unmult && !invert {
+        let (w, h) = (img.w, img.h);
+        let px: Vec<Px> = img
+            .px
+            .par_chunks(4)
+            .map(|p| {
+                if p[3] <= 1e-6 {
+                    return Px::default();
+                }
+                let v = enc(Image::unpremul([p[0], p[1], p[2], p[3]]));
+                let far = logo_edges::distance(v, bg);
+                Px { v, far, alpha: alpha(far) }
+            })
+            .collect();
+        let own = |p: &Px| if p.alpha < 1.0 && p.far > 1e-4 { unmixed(p.v, p.alpha.max(p.far)) } else { p.v };
+        // at Threshold 0 and Softness 100 the alpha is the distance, and each pixel's own share is right
+        let edges = if th <= 0.0 && soft >= 1.0 { vec![None; px.len()] } else { logo_edges::colours(w, h, &px, bg, cx.px_scale, own) };
+        img.px.par_chunks_mut(4).zip(&px).zip(edges).for_each(|((p, q), edge)| {
+            if p[3] <= 1e-6 || (q.alpha >= 1.0 && edge.is_none()) {
+                return;
+            }
+            let mut col = own(q);
+            if let Some((c, share)) = edge {
+                col = [0, 1, 2].map(|k| col[k] + (c[k] - col[k]) * share);
+            }
+            let l = dec(col);
+            let na = q.alpha * p[3];
+            p.copy_from_slice(&[l[0] * na, l[1] * na, l[2] * na, na]);
+        });
+        return;
+    }
     img.px.par_chunks_mut(4).for_each(|p| {
         if p[3] <= 1e-6 {
             return;
         }
         let v = enc(Image::unpremul([p[0], p[1], p[2], p[3]]));
-        let mut a0 = 0.0f32;
-        for k in 0..3 {
-            let d = v[k] - bg[k];
-            let room = if d >= 0.0 { 1.0 - bg[k] } else { bg[k] };
-            if room > 1e-6 {
-                a0 = a0.max(d.abs() / room);
-            }
-        }
-        let a0 = a0.clamp(0.0, 1.0);
-        let mut a = ((a0 - th) / ((1.0 - th).max(1e-3) * soft)).clamp(0.0, 1.0);
+        let a0 = logo_edges::distance(v, bg);
+        let mut a = alpha(a0);
         if invert {
             a = 1.0 - a;
         }
-        let col = if unmult && a0 > 1e-4 && !invert { [0, 1, 2].map(|k| (bg[k] + (v[k] - bg[k]) / a0).clamp(0.0, 1.0)) } else { v };
+        let col = if unmult && a0 > 1e-4 && !invert { unmixed(v, a0) } else { v };
         let l = dec(col);
         let na = a * p[3];
         p.copy_from_slice(&[l[0] * na, l[1] * na, l[2] * na, na]);

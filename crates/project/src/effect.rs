@@ -137,8 +137,8 @@ impl EffectDef {
     /// not carry renders as it did when such files were made ([`EffectInstance::missing_value`]). For the keys only.
     pub fn instance_from_file(&self) -> EffectInstance {
         let mut e = self.instance();
-        // the two keys got new defaults, which would change the picture of a file made without them
-        if matches!(self.id, "color_key" | "luma_key") {
+        // these keys got new defaults, which would change the picture of a file made without them
+        if matches!(self.id, "color_key" | "luma_key" | "logo_cutout") {
             for pd in &self.params {
                 let saved = e.missing_value(pd).clone();
                 if let Some(p) = e.params.get_mut(pd.id) {
@@ -455,6 +455,8 @@ impl EffectInstance {
             ("loudness_radar", "target") => &ParamValue::Float(-23.0),
             // A Color Key saved without the switch keeps the key it was made with, and its tolerance started at 0.
             ("color_key", "fringe") => &ParamValue::Bool(false),
+            // Logo Cutout changed the colours of solid parts before it had the switch; a saved instance keeps doing so
+            ("logo_cutout", "keep_colors") => &ParamValue::Bool(false),
             ("color_key", "tolerance") => &ParamValue::Float(0.0),
             // A Luma Key's thresholds started at 0 too.
             ("luma_key", "threshold" | "cutoff") => &ParamValue::Float(0.0),

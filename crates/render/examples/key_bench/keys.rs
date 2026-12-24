@@ -42,7 +42,7 @@ pub fn set(e: &mut EffectInstance, id: &str, v: ParamValue) {
 
 /// The parameters that give a key its newer look. An instance without them renders as a project
 /// saved before them does.
-pub const NEW_LOOK: [&str; 3] = ["fringe", "ultra_key_screen_model", "logo_keeps_color"];
+pub const NEW_LOOK: [&str; 3] = ["fringe", "ultra_key_screen_model", "keep_colors"];
 
 /// `e` as a project saved before the newer look holds it.
 pub fn before(e: &EffectInstance) -> EffectInstance {

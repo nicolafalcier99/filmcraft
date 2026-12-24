@@ -1533,9 +1533,9 @@ impl shared::Catalog for FcpxmlCatalog {
 }
 
 /// The other half of [`FcpxmlCatalog`]. A switch the file doesn't carry (files from older builds
-/// carry none) takes the definition's default, except Dynamics', Color Key's and Luma Key's, which
-/// take the value a saved instance without the field has (the Compressor switch started on, Remove
-/// Fringe off).
+/// carry none) takes the definition's default, except Dynamics', Color Key's, Luma Key's and Logo
+/// Cutout's, which take the value a saved instance without the field has (the Compressor switch
+/// started on, Remove Fringe of the two keys and Keep Logo Colors off).
 fn read_fcpxml_toggles(project: &mut film::Project) {
     for item in project.items.values_mut() {
         let film::ItemKind::Sequence(seq) = &mut item.kind else { continue };
@@ -1543,12 +1543,15 @@ fn read_fcpxml_toggles(project: &mut film::Project) {
             for e in track.items.iter_mut().flat_map(|it| it.effects.iter_mut()).chain(track.transitions.iter_mut().map(|t| &mut t.effect)) {
                 let Some(def) = e.def() else { continue };
                 for pd in def.params.iter().filter(|pd| matches!(pd.default, film::ParamValue::Bool(_))) {
-                    // Only Dynamics' Compressor switch and the keys' Remove Fringe differ for a saved
-                    // instance here, and older exports carry neither, so every other switch keeps the definition's default as on main
+                    // Only Dynamics' Compressor switch, the keys' Remove Fringe and Keep Logo Colors differ for a saved
+                    // instance here, and older exports carry none of them, so every other switch keeps the definition's default as on main
                     // (the Notch Filter's `_on` and Lens Distortion's `fill_alpha` have saved-instance
                     // fallbacks that must not apply to a file).
-                    let missing =
-                        if matches!(e.effect.as_str(), "dynamics_rack" | "color_key" | "luma_key") { e.missing_value(pd).clone() } else { pd.default.clone() };
+                    let missing = if matches!(e.effect.as_str(), "dynamics_rack" | "color_key" | "luma_key" | "logo_cutout") {
+                        e.missing_value(pd).clone()
+                    } else {
+                        pd.default.clone()
+                    };
                     if let Some(p) = e.param_mut(pd.id)
                         && let film::ParamValue::Float(x) = p.value
                     {
@@ -1675,9 +1678,14 @@ pub(crate) fn export_fcpxml(project: &film::Project, seq: film::ItemId, opts: &c
 }
 
 /// The shared readers start an effect from its definition's defaults, so a Color Key or Luma Key must have there what
-/// a file made before Remove Fringe leaves unsaid: the switch off, and tolerance and thresholds at 0. A file that has
-/// them decides itself.
+/// a file made before Remove Fringe leaves unsaid: the switch off, and tolerance and thresholds at 0. The same goes for Keep Logo Colors of a Logo
+/// Cutout. A file that has them decides itself.
 fn saved_keys(mut def: shared::EffectDef) -> shared::EffectDef {
+    if def.id == "logo_cutout"
+        && let Some(p) = def.params.iter_mut().find(|p| p.id == "keep_colors")
+    {
+        p.default = shared::ParamValue::Bool(false);
+    }
     if matches!(def.id.as_str(), "color_key" | "luma_key") {
         for p in &mut def.params {
             match p.id.as_str() {
@@ -1897,7 +1905,7 @@ mod tests {
     #[test]
     fn an_otio_file_that_only_names_a_key_gets_one_that_removes_no_more_than_before() {
         use serde_json::json;
-        for (name, id) in [("Luma Key", "luma_key"), ("Color Key", "color_key")] {
+        for (name, id) in [("Luma Key", "luma_key"), ("Color Key", "color_key"), ("Logo Cutout", "logo_cutout")] {
             let (clip, _) = import_external_otio(1, "Video", json!(1.0), json!([{"OTIO_SCHEMA": "Effect.1", "effect_name": name}]), json!({}));
             let e = clip.effect(id).unwrap();
             for pd in &e.def().unwrap().params {
