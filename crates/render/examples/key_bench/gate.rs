@@ -1,5 +1,5 @@
 //! `--gate`: each step's targets as caps, one line per check, and a non-zero exit when one is
-//! missed. The figures of the keys before the newer looks come from the same run.
+//! missed or a time could not be measured. The figures of the keys before the newer looks come from the same run.
 
 use std::time::Instant;
 
@@ -362,9 +362,14 @@ fn load() -> String {
         .unwrap_or_else(|| "unknown".into())
 }
 
-/// Median times of 15 runs on a 1920x1080 4:2:0 frame, the key before the newer look and the key
-/// as it is, taken in turn. Returns the ratio of the two for each key.
-pub fn times(cases: &[Case]) -> Vec<(&'static str, f32)> {
+/// How far from 1 the time of a key against itself may be for its time check to say anything.
+const CONTROL: f32 = 0.1;
+
+/// Median times of 15 runs on a 1920x1080 4:2:0 frame: the key before the newer look, the key as it
+/// is, and the key before once more as a control, taken in turn, each going first in a third of the
+/// rounds. Returns for each key the ratio of the key as it is to the key before, and of the control
+/// to the key before, which is 1 on a machine whose load holds still.
+pub fn times(cases: &[Case]) -> Vec<(&'static str, f32, f32)> {
     const FW: usize = 1920;
     const FH: usize = 1080;
     let Some(c) = cases.iter().find(|c| c.scene.name == "he_noisy_uneven").or_else(|| cases.first()) else { return Vec::new() };
@@ -372,7 +377,11 @@ pub fn times(cases: &[Case]) -> Vec<(&'static str, f32)> {
     let small = c.scene.composite();
     let big: Vec<Rgb> = (0..FW * FH).map(|i| small[(i / FW / 3) * W + (i % FW) / 3]).collect();
     let src = store::decode(&store::store_sized(&big, FW, FH, Store::Yuv420));
-    println!("\nTIME per 1920x1080 frame, {} threads, load average {}; before the newer look / now, taken in turn", rayon::current_num_threads(), load());
+    println!(
+        "\nTIME per 1920x1080 frame, {} threads, load average {}; before the newer look / now / before again (control), taken in turn",
+        rayon::current_num_threads(),
+        load()
+    );
     let timed = |e: &filmcraft_project::EffectInstance| {
         // `render` copies the source; take that copy's own time away
         let t = Instant::now();
@@ -387,11 +396,19 @@ pub fn times(cases: &[Case]) -> Vec<(&'static str, f32)> {
         .into_iter()
         .filter_map(|key| {
             let e = gated(key, c)?;
-            let (mut old, mut new): (Vec<f32>, Vec<f32>) = (0..15).map(|_| (timed(&before(&e)), timed(&e))).unzip();
-            old.sort_by(f32::total_cmp);
-            new.sort_by(f32::total_cmp);
-            let (o, n) = (*old.get(7)?, *new.get(7)?);
-            println!("{key:11} {o:6.1} ms (best {:.1}) / {n:6.1} ms (best {:.1})", old.first()?, new.first()?);
+            let runs = [before(&e), e.clone(), before(&e)];
+            let mut taken = [Vec::new(), Vec::new(), Vec::new()];
+            for round in 0..15 {
+                for i in (0..3).map(|k| (round + k) % 3) {
+                    taken[i].push(timed(&runs[i]));
+                }
+            }
+            for t in &mut taken {
+                t.sort_by(f32::total_cmp);
+            }
+            let [old, new, again] = &taken;
+            let (o, n, c) = (*old.get(7)?, *new.get(7)?, *again.get(7)?);
+            println!("{key:11} {o:6.1} ms (best {:.1}) / {n:6.1} ms (best {:.1}) / {c:6.1} ms (best {:.1})", old.first()?, new.first()?, again.first()?);
             if key == "color_key" {
                 for id in ["thin", "feather"] {
                     let mut with = e.clone();
@@ -401,7 +418,7 @@ pub fn times(cases: &[Case]) -> Vec<(&'static str, f32)> {
                     println!("{key:11} with {id} 5: {:6.1} ms (best {:.1})", t.get(7)?, t.first()?);
                 }
             }
-            Some((key, n / o.max(0.001)))
+            Some((key, n / o.max(0.001), c / o.max(0.001)))
         })
         .collect()
 }
@@ -427,11 +444,17 @@ pub fn run(cases: &[Case], step: Option<u8>) -> bool {
         ultra_key(&mut checks, cases);
     }
     let ratios = times(cases);
+    let mut unmeasured = 0;
     for (key, step, cap) in [("color_key", 4, 1.7), ("luma_key", 5, 3.5), ("ultra_key", 6, 1.2)] {
         if let Some(r) = ratios.iter().find(|r| r.0 == key).filter(|_| wanted(step)) {
-            checks.at_most(step, &format!("{key}, time against the key before"), r.1, cap);
+            if (r.2 - 1.0).abs() > CONTROL {
+                unmeasured += 1;
+                println!("SKIP step {step} | {key}, time against the key before: not measured (the key against itself gave {:.3})", r.2);
+            } else {
+                checks.at_most(step, &format!("{key}, time against the key before"), r.1, cap);
+            }
         }
     }
-    println!("\n{} checks, {} missed", checks.all, checks.missed);
-    checks.all > 0 && checks.missed == 0
+    println!("\n{} checks, {} missed, {unmeasured} time checks not measured", checks.all, checks.missed);
+    checks.all > 0 && checks.missed == 0 && unmeasured == 0
 }
