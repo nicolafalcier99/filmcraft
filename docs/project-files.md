@@ -38,6 +38,17 @@ writing them is `crates/format` (`filmcraft-format`); the engine's `file.*` comm
   and with it the real picture size; a file that merely comes back at its old path does not
   change it. `null` anywhere else is a damaged file.
 
+### Color Key and Luma Key in older projects
+
+New Color Key and Luma Key effects have Remove Fringe on: they solve the soft edge and take the
+removed colour out of it. A new Color Key starts with Color Tolerance 60, a new Luma Key with
+Threshold 40 and Cutoff 20, so both remove something as soon as they are applied.
+
+A key saved before this has no Remove Fringe switch and keeps its earlier picture. Effect
+Controls shows the switch turned off. Color Key's Edge Thin works only with the switch on.
+Turn it on, or Reset the effect, to get the new edge. An FCPXML file without the switch imports
+with it off.
+
 ### Light Leaks in older projects
 
 New Light Leaks effects draw two animated washes, a drifting band and a diagonal streak.

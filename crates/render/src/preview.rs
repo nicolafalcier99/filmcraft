@@ -56,8 +56,9 @@ pub const HASH_VERSION: &str = "filmcraft-preview-v1";
 const SHUTTER_VERSION: u32 = 7;
 
 /// Bump when keyed pictures change. It goes only into the hash of a segment that draws a key.
-/// 2: Ultra Key suppresses spill at its soft edge only, and the keys keep values above white.
-const KEYER_VERSION: u32 = 2;
+/// 2: Ultra Key suppresses spill at its soft edge only, and the keys keep values above white. 3: Color Key and Luma
+/// Key solve their edge under Remove Fringe, and Logo Cutout counts as a key.
+const KEYER_VERSION: u32 = 3;
 
 /// Bump when previews read the video of files in another way. It goes only into the hash of a segment that shows some
 /// ([`shows_file`]), and not in an HDR / wide-gamut sequence, whose previews read it as before. 2: subsampled chroma is

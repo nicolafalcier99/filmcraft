@@ -619,10 +619,11 @@ pub(crate) fn standard_effects(item: &TrackItem) -> impl Iterator<Item = &filmcr
     item.effects.iter().filter(|e| e.def().is_some_and(|d| !d.intrinsic) && !filmcraft_project::graphic::is_layer(e))
 }
 
-/// Whether `e` is a key that is on: it removes part of a picture and leaves the rest as it was, except
-/// where Ultra Key suppresses spill or its Color Correction is off the defaults.
+/// Whether `e` is a key that is on: it removes part of a picture. The colours of what stays can change at its soft
+/// edge (Remove Fringe, Ultra Key's spill suppression), with Ultra Key's Color Correction, and with Logo Cutout's
+/// Remove Fringe.
 pub(crate) fn is_keyer(e: &filmcraft_project::EffectInstance) -> bool {
-    e.enabled && matches!(e.effect.as_str(), "color_key" | "luma_key" | "ultra_key")
+    e.enabled && matches!(e.effect.as_str(), "color_key" | "luma_key" | "ultra_key" | "logo_cutout")
 }
 
 /// Whether a key can have removed part of what `e`, an effect of `item` in `seq`, gets at `t`

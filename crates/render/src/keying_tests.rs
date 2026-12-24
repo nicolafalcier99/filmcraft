@@ -583,8 +583,13 @@ fn ultra_key_suppresses_spill_beside_screen_an_earlier_key_removed() {
     let held = with_params("posterize_time", &[("rate", fl(12.0))]);
     let between = with_params("invert", &[("blend", fl(100.0))]);
     let keyed = || screen(&[screen_gone()]);
+    let cutout = with_params(
+        "logo_cutout",
+        &[("background", ParamValue::Choice(2)), ("color", colour(SCREEN)), ("threshold", fl(40.0)), ("unmultiply", ParamValue::Bool(false))],
+    );
     for (what, s) in [
         ("on the clip", screen(&[screen_gone(), ultra_colours()])),
+        ("after a Logo Cutout", screen(&[cutout, ultra_colours()])),
         ("with an effect between them", screen(&[screen_gone(), between, ultra_colours()])),
         ("in a held picture", screen(&[screen_gone(), ultra_colours(), held.clone()])),
         ("on an adjustment layer", under_adjustment(screen(&[]), &[screen_gone(), ultra_colours()])),

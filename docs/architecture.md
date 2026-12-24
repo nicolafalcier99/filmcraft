@@ -372,7 +372,7 @@ file ──► codecs (MP4/MOV, MKV, audio)        demux + decode, GOP-aware see
   picture. What was transparent before Ultra Key counts as removed only when a key that is on (or on
   a clip a Track Matte Key with a matte) can have removed it: one before Ultra Key on the same clip
   or adjustment layer, one at work at that time in the nested sequence the clip shows, or for an
-  adjustment layer one at work on the tracks below it. All that is transparent counts then, the
+  adjustment layer one at work on the tracks below it. Logo Cutout counts as a key here. All that is transparent counts then, the
   clip's own transparency included. Every media clip and subclip the CPU draws into
   a plan, also inside a nested sequence, reads its subsampled chroma bilinearly, as the shader does
   (`RenderOptions::smooth_chroma`), so one copy of a clip that a key shows through another has the
