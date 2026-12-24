@@ -833,6 +833,44 @@ fn a_remixed_clip_made_longer_is_silent_past_its_plan() {
     d.settle();
     let made = d.height(clip, 0.75, 0.95);
     assert!(made < 0.05, "once made: {made}");
+
+    // trimmed shorter and pulled longer again, it plays the rest of its plan: the tone, while dragged as once made
+    let dir = tempfile::tempdir().unwrap();
+    let (mut d, clip) = remixed(&dir);
+    d.lengthen(clip, "out", -25);
+    d.settle();
+    let at = d.hold_edge(clip, "out", 1.0, 100.0);
+    let held = d.height(clip, 0.8, 0.95);
+    assert!(held > 0.3, "the rest of the plan, while dragged: {held}");
+    d.let_go(at);
+    d.settle();
+    let made = d.height(clip, 0.8, 0.95);
+    assert!(made > 0.3, "the rest of the plan, once made: {made}");
+}
+
+/// Back at neutral a clip draws its source, and the next change does not bring back the wave from before that.
+#[test]
+fn a_change_after_neutral_does_not_show_an_earlier_wave() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut d, item) = Driver::with_stereo(&dir, 4.0, |i| [tone(i, 440.0), 0.0]);
+    let clip = d.place(&item, "A1", 0.0);
+    d.view(0.0, 5.0);
+    d.wait_until("the source's waveform", |d| d.height(clip, 0.2, 0.8) > 0.2);
+    let dry = d.shown_height(clip);
+    // all to the silent side
+    d.set(clip, "panner", "balance", 100.0);
+    d.settle();
+    let flat = d.shown_height(clip);
+    assert!(flat < 0.1 * dry, "the premise: {flat} of {dry}");
+    d.set(clip, "panner", "balance", 0.0);
+    d.frames(1);
+    d.set(clip, "panner", "balance", -5.0);
+    let next = d.shown_height(clip);
+    assert!(next > 0.8 * dry, "on the next frame: {next} of {dry}");
+    // back at the setting the kept wave is of, it is there at once
+    d.set(clip, "panner", "balance", 100.0);
+    let again = d.shown_height(clip);
+    assert!(again < 0.1 * dry, "{again} of {dry}");
 }
 
 /// A part cut from a remixed clip, or a trimmed one, plays the plan from its own start.
@@ -1008,7 +1046,8 @@ fn clips_of_a_multi_camera_source_show_the_camera_they_play() {
 }
 
 /// A source that plays its first camera or all of them sounds the same whichever angle a clip shows: switching it keeps
-/// the wave, and reads nothing again, also for a part cut to another camera.
+/// the wave on show and reads the source's peak list no second time, also for a part cut to another camera. (A clip with
+/// effects makes its wave again, while the old one stays on show.)
 #[test]
 fn switching_the_camera_of_a_source_that_keeps_its_sound_keeps_the_wave() {
     use filmcraft_project::multicam::MulticamAudio;

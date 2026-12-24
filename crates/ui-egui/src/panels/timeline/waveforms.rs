@@ -976,8 +976,9 @@ impl Waveform {
                 _ => peaks.max * now,
             })
         });
-        // Boosted by the source's level, not by what the effects make of it: a lower level shows. A raise shows only while
-        // the boosted wave is below full height: at full height the boost gives way as the level rises.
+        // With Boost Quiet on, a level change made by an effect shows while the level after the effects is below the
+        // source's own. Above that the boost gives way, up to full height: neither a raise nor a cut shows there.
+        // Clip gain and Volume are multiplied in afterwards and always change the height.
         let gain = waveform_display_gain(peaks.max, drawn, it.gain_db, self.boost_quiet);
         let gain = if filmcraft_render::audio::muted(it) { 0.0 } else { gain };
         let remixed = filmcraft_render::remix::is_remixed(it);
@@ -1002,7 +1003,7 @@ impl Waveform {
                         } else if let Some((past, at, until)) = e.wave.beside(at, until) {
                             (read(past, None, at, until), level)
                         } else if remixed {
-                            // a remix plays nothing past its plan, and its media in order says nothing about it
+                            // past its plan a remix plays nothing, and its media in order says nothing about it
                             ((0.0, 0.0), 1.0)
                         } else {
                             // further than any sound after the effects was read: the source, as much louder or
@@ -1154,8 +1155,8 @@ fn ink(fill: Color32) -> Color32 {
 /// The gain a clip's waveform is drawn with: the clip's own, so its height is the level that is heard, 0 dB full, and a
 /// quiet recording looks quiet. With `boost_quiet` (View ▸ Boost Quiet Audio Waveforms) the source is also brought
 /// towards full scale, by at most +12 dB, so a near-silent track (room tone at −50 dBFS) does not look like a loud one.
-/// The boost alone never takes `drawn_peak`, the loudest of what is drawn (after the effects), past full scale: so a
-/// raise of a wave the boost already brings to full height does not change its height.
+/// The boost alone never takes `drawn_peak`, the loudest of what is drawn (after the effects), past full scale: so while
+/// the boosted wave is at full height, a level change made by the effects that leaves it there, up or down, does not show.
 fn waveform_display_gain(source_peak: f32, drawn_peak: f32, clip_gain_db: f64, boost_quiet: bool) -> f32 {
     const MAX_BOOST: f32 = 3.981_072; // +12 dB
     let full = |peak: f32| 1.0 / peak.max(1e-9);
@@ -1216,36 +1217,60 @@ impl Spans {
 /// samples from `k·256·sr/48000` to the next peak's, so a painter that reads 256/48000 s a peak finds a sound where it is
 /// at 44.1 kHz too, not later and later.
 /// `None` when a read fails.
-pub(super) fn grid_peaks(sr: u32, samples: i64, mut read: impl FnMut(i64, usize) -> Option<Vec<Vec<f32>>>) -> Option<Vec<(f32, f32)>> {
-    let sr = u64::from(sr.max(1));
-    let edge = |k: u64| k.saturating_mul(256).saturating_mul(sr) / 48_000;
-    let total = u64::try_from(samples).unwrap_or(0).min(edge(MAX_PEAKS as u64));
-    let chunk = edge(750).max(1);
-    let mut out = Vec::with_capacity(usize::try_from(total / edge(1).max(1) + 1).unwrap_or(0).min(INITIAL_PEAKS));
-    let (mut spans, mut next, mut at) = (Spans::default(), edge(1).max(1), 0u64);
-    while at < total {
-        let n = chunk.min(total - at);
-        let block = read(i64::try_from(at).ok()?, usize::try_from(n).ok()?)?;
-        let end = at + n;
-        let mut done = 0usize;
-        while at < end {
-            if at >= next {
-                out.push(spans.finish());
-                next = edge(out.len() as u64 + 1).max(next + 1);
-            }
-            let run = usize::try_from(next.min(end) - at).ok()?;
-            for (c, samples) in block.iter().enumerate() {
-                // a short read is silence where it falls short
-                spans.take(c, samples.get(done..(done + run).min(samples.len())).unwrap_or_default());
-            }
-            done += run;
-            at += run as u64;
+pub(super) fn grid_peaks(sr: u32, samples: i64, read: impl FnMut(i64, usize) -> Option<Vec<Vec<f32>>>) -> Option<Vec<(f32, f32)>> {
+    let mut grid = Grid::default();
+    grid.fill(sr, samples, read).then_some(grid.peaks)
+}
+
+/// The peaks of [`grid_peaks`] as far as they are made, so a read that was put off can be gone on from.
+#[derive(Default)]
+pub(super) struct Grid {
+    pub(super) peaks: Vec<(f32, f32)>,
+    /// The samples taken since the last peak, the sample the next one ends before, and the first sample not read yet.
+    spans: Spans,
+    next: u64,
+    at: u64,
+}
+
+impl Grid {
+    /// Reads on up to `samples` samples, as [`grid_peaks`] does. `false` when a read fails: what was made before it is
+    /// kept, and the next call starts with that read.
+    pub(super) fn fill(&mut self, sr: u32, samples: i64, mut read: impl FnMut(i64, usize) -> Option<Vec<Vec<f32>>>) -> bool {
+        let sr = u64::from(sr.max(1));
+        let edge = |k: u64| k.saturating_mul(256).saturating_mul(sr) / 48_000;
+        let total = u64::try_from(samples).unwrap_or(0).min(edge(MAX_PEAKS as u64));
+        let chunk = edge(750).max(1);
+        if self.at == 0 {
+            self.peaks.reserve(usize::try_from(total / edge(1).max(1) + 1).unwrap_or(0).min(INITIAL_PEAKS));
+            self.next = edge(1).max(1);
         }
+        while self.at < total {
+            let n = chunk.min(total - self.at);
+            let (Ok(start), Ok(frames)) = (i64::try_from(self.at), usize::try_from(n)) else { return false };
+            let Some(block) = read(start, frames) else { return false };
+            let end = self.at + n;
+            let mut done = 0usize;
+            while self.at < end {
+                if self.at >= self.next {
+                    self.peaks.push(self.spans.finish());
+                    self.next = edge(self.peaks.len() as u64 + 1).max(self.next + 1);
+                }
+                let run = (self.next.min(end) - self.at) as usize;
+                for (c, samples) in block.iter().enumerate() {
+                    // a short read is silence where it falls short
+                    self.spans.take(c, samples.get(done..(done + run).min(samples.len())).unwrap_or_default());
+                }
+                done += run;
+                self.at += run as u64;
+            }
+        }
+        // the last peak, once: `next` is 0 after it
+        if total > 0 && self.next > 0 {
+            self.peaks.push(self.spans.finish());
+            self.next = 0;
+        }
+        true
     }
-    if total > 0 {
-        out.push(spans.finish());
-    }
-    Some(out)
 }
 
 /// How a source-peak scan ended.
