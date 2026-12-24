@@ -24,7 +24,7 @@ use craft::host::queue::Priority;
 use filmcraft_engine::MediaPool;
 use filmcraft_project::{ClipId, MediaRef, Project, TrackItem};
 use filmcraft_render::SourceProvider;
-use filmcraft_render::clip_sound::{ClipSound, same_sound, sound_key};
+use filmcraft_render::clip_sound::{ClipSound, same_sound, same_treatment, sound_key};
 use filmcraft_time::Tick;
 
 use super::waveforms::{Grid, Lane, Peaks, Repaint, stream_of};
@@ -174,9 +174,10 @@ type Part = [Grid; 2];
 pub(super) struct EffectWaves {
     /// A clip and those cut or copied from it can have one wave between them.
     shown: HashMap<ClipId, Arc<Wave>>,
-    /// The wave a clip had when it was last painted with nothing that shapes its sound: it is shown again only for the
-    /// sound it was made from, not while another is made. Once shown for that sound again, it is no longer noted here.
-    passed: Mutex<HashMap<ClipId, Weak<Wave>>>,
+    /// The wave a clip had when it was painted with nothing that shapes its sound, and the clip as it was last painted
+    /// with its effects. It is shown again only for the sound it was made from, or once the clip has those effects and
+    /// settings again (trimmed or cut meanwhile or not); after another value it is not. Then it is no longer noted here.
+    passed: Mutex<HashMap<ClipId, (Weak<Wave>, TrackItem)>>,
     watched: Mutex<HashMap<ClipId, Watch>>,
     pass: u64,
     sent: AtomicU64,
@@ -271,7 +272,7 @@ impl EffectWaves {
                 }
             }
         }
-        self.passed.get_mut().unwrap_or_else(|e| e.into_inner()).retain(|_, wave| wave.strong_count() > 0);
+        self.passed.get_mut().unwrap_or_else(|e| e.into_inner()).retain(|_, (wave, _)| wave.strong_count() > 0);
         // a wave two clips have is counted once, and its memory is free when the last of them lets it go
         let mut counted = HashSet::new();
         let mut bytes = shown.values().filter(|wave| counted.insert(Arc::as_ptr(wave))).map(|wave| wave.bytes()).sum::<usize>();
@@ -303,8 +304,13 @@ impl EffectWaves {
 
     /// Notes that `clip` is painted with nothing that shapes its sound: its wave is of a sound it no longer has.
     pub(super) fn pass_over(&self, clip: ClipId) {
-        if let Some(wave) = self.shown.get(&clip) {
-            self.passed.lock().unwrap_or_else(|e| e.into_inner()).insert(clip, Arc::downgrade(wave));
+        let Some(wave) = self.shown.get(&clip) else { return };
+        let watched = self.watched.lock().unwrap_or_else(|e| e.into_inner());
+        let mut passed = self.passed.lock().unwrap_or_else(|e| e.into_inner());
+        // the first pass over a wave has the clip as it was with its effects
+        if passed.get(&clip).is_none_or(|(old, _)| !std::ptr::eq(old.as_ptr(), Arc::as_ptr(wave))) {
+            let effected = watched.get(&clip).map_or(&wave.clip, |watch| &watch.clip);
+            passed.insert(clip, (Arc::downgrade(wave), effected.clone()));
         }
     }
 
@@ -393,16 +399,20 @@ impl EffectWaves {
         } else if watch.failed && (nested || linked) {
             app.tl.peaks.retry.want();
         }
-        // a wave passed over while the clip was as its source is only for the very sound it was made from
+        // a wave passed over while the clip was as its source is for the very sound it was made from, or for the effects
+        // the clip had then
         let passed = self.passed.lock().unwrap_or_else(|e| e.into_inner()).get(&it.id).cloned();
-        let usable = |wave: &&Arc<Wave>| wave.key == key || passed.as_ref().is_none_or(|old| !std::ptr::eq(old.as_ptr(), Arc::as_ptr(wave)));
+        let noted = |wave: &Arc<Wave>| passed.as_ref().is_some_and(|(old, _)| std::ptr::eq(old.as_ptr(), Arc::as_ptr(wave)));
+        let as_then = passed.as_ref().is_some_and(|(_, then)| same_treatment(then, it));
+        let usable = |wave: &&Arc<Wave>| wave.key == key || as_then || !noted(wave);
         let own = self.shown.get(&it.id).filter(|wave| wave.clip.item == it.item && wave.is_of(media)).filter(usable);
         let have = own.or_else(|| self.shown.values().filter(usable).find(|wave| wave.has_sound_of(project, it) && wave.is_of(media)));
         if own.is_none() {
             watch.lent = have.cloned();
         }
-        // back at the sound a wave was made from: it is the clip's old one again, to stay while the next is made
-        if have.is_some_and(|wave| wave.key == key) {
+        // back at the sound a wave was made from, or at the effects it was passed over with: it is the clip's old one
+        // again, to stay while the next is made
+        if have.is_some_and(|wave| wave.key == key || noted(wave)) {
             self.passed.lock().unwrap_or_else(|e| e.into_inner()).remove(&it.id);
         }
         let shown = have.map(|wave| Shown { wave, current: wave.key == key && wave.clip.id == it.id });

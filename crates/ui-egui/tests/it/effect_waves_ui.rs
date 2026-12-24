@@ -1126,3 +1126,61 @@ fn a_change_inside_a_source_reaches_the_camera_out_of_view() {
     });
     d.wait_until("the other track's waveform", |d| d.height(parts[1], 0.2, 0.8) > 2.0 * quiet);
 }
+
+/// A wave settled after a low-pass on a high tone: the clip, its height dry and wet, and where the effect stands.
+fn low_passed(dir: &tempfile::TempDir) -> (Driver, u64, f32, f32, usize) {
+    let (mut d, item) = Driver::with_sound(dir, 200.0, |i| tone(i, 8_000.0));
+    let clip = d.place(&item, "A1", 0.0);
+    // long, so that a new wave is not made within a frame or two; shorter than its media, so it can be made longer
+    d.lengthen(clip, "out", -2_000);
+    d.view(0.0, 160.0);
+    d.wait_until("the source's waveform", |d| d.height(clip, 0.2, 0.8) > 0.2);
+    let dry = d.shown_height(clip);
+    d.apply(clip, "lowpass", &[("cutoff", 600.0)]);
+    d.settle();
+    let wet = d.shown_height(clip);
+    assert!(wet < 0.2 * dry, "the premise: {wet} of {dry}");
+    let at = d.item(clip).effects.iter().position(|e| e.effect == "lowpass").unwrap();
+    (d, clip, dry, wet, at)
+}
+
+/// The effects of a clip switched off and on again keep its wave, also when the clip was cut or trimmed in between.
+#[test]
+fn effects_off_and_on_around_a_cut_or_a_trim_keep_the_wave() {
+    for delta in [None, Some(-50), Some(50)] {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut d, clip, dry, wet, at) = low_passed(&dir);
+        d.exec("effects.toggleEnabled", json!({"clip": clip, "index": at}));
+        d.frames(1);
+        match delta {
+            None => d.exec("timeline.razor", json!({"clip": clip, "time": ticks(60.0)})),
+            Some(frames) => d.exec("timeline.trim", json!({"clip": clip, "edge": "out", "mode": "regular", "deltaFrames": frames})),
+        };
+        d.frames(1);
+        let parts = d.clips();
+        assert_eq!(parts.len(), if delta.is_none() { 2 } else { 1 }, "the premise");
+        for part in &parts {
+            let at = d.item(*part).effects.iter().position(|e| e.effect == "lowpass").unwrap();
+            d.exec("effects.toggleEnabled", json!({"clip": part, "index": at}));
+        }
+        for part in parts {
+            let next = d.shown_height(part);
+            assert!((next - wet).abs() < 0.05 * dry, "trim {delta:?}, part {part}: {next}, not {wet} (dry {dry})");
+        }
+        assert!(!d.harness.state().tl.peaks.effects_settled(), "the premise: the new wave is not made yet");
+    }
+}
+
+/// The same while the wave of a new value is not made yet: the older wave stays on show.
+#[test]
+fn effects_off_and_on_before_the_new_wave_is_made_keep_the_old_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut d, clip, dry, wet, at) = low_passed(&dir);
+    d.set(clip, "lowpass", "cutoff", 1_000.0);
+    d.frames(1);
+    d.exec("effects.toggleEnabled", json!({"clip": clip, "index": at}));
+    d.frames(1);
+    d.exec("effects.toggleEnabled", json!({"clip": clip, "index": at}));
+    let next = d.shown_height(clip);
+    assert!((next - wet).abs() < 1e-3, "on the next frame: {next}, not {wet} (dry {dry})");
+}

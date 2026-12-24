@@ -138,7 +138,13 @@ pub fn sound_key(rate: u32, width: usize, it: &TrackItem) -> u64 {
     (h.0 ^ (h.0 >> 64)) as u64
 }
 
+/// Whether two clips treat their sound alike: the same effects with the same settings, Channel Volume and Panner. What
+/// each plays of its item is left out.
+pub fn same_treatment(a: &TrackItem, b: &TrackItem) -> bool {
+    audio::placing(a) == audio::placing(b) && shaping(a).eq(shaping(b))
+}
+
 /// Whether [`sound_key`] is the same for two clips at one rate and width, told without writing out their effects.
 pub fn same_sound(a: &TrackItem, b: &TrackItem) -> bool {
-    played(a) == played(b) && audio::placing(a) == audio::placing(b) && shaping(a).eq(shaping(b))
+    played(a) == played(b) && same_treatment(a, b)
 }
