@@ -370,10 +370,12 @@ file ──► codecs (MP4/MOV, MKV, audio)        demux + decode, GOP-aware see
   grid's colour. These pixels are those of the rendered size: a mid-grey line of 3 to 4 pixels beside a
   brighter object can look thinner in a half-size preview than in the export, which is the correct one.
   In a reduced preview the matte of a soft edge wider than about 24 pixels can also differ from the
-  export's by about 0.2 in places. Luma Key takes a grey between Cutoff and Threshold near a brighter
-  object for that object's soft edge: it shows it brighter than it was, and a part 2 or more pixels
+  export's by about 0.2 in places. Luma Key takes a grey, or a colour not far off the greys (a brown or
+  a muted tone, a dark green or teal too), with a brightness between Cutoff and Threshold near a
+  brighter object for that object's soft edge: it shows it brighter than it was, and a part 2 or more pixels
   apart jumps back to its own value when it reaches Threshold, while one joined to the object or 1
-  pixel away can show brighter above Threshold too. Values above
+  pixel away can show brighter above Threshold too. With Key Out Brights this is mirrored: a light
+  tone near a darker object is shown darker. Values above
   white are not clamped. A pixel the solve leaves fully solid keeps its colour; one that Edge Thin or
   Edge Feather brings back takes the kept colour.
   Two parts of Ultra Key change the colours it keeps. Color Correction, with
