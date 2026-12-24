@@ -42,7 +42,8 @@ writing them is `crates/format` (`filmcraft-format`); the engine's `file.*` comm
 
 New Color Key and Luma Key effects have Remove Fringe on: they solve the soft edge and take the
 removed colour out of it. A new Color Key starts with Color Tolerance 60, a new Luma Key with
-Threshold 40 and Cutoff 20, so both remove something as soon as they are applied.
+Threshold 40 and Cutoff 20. So a new Luma Key removes the darks as soon as it is applied, and a new
+Color Key removes the picked colour as soon as one is picked.
 
 A key saved before this has no Remove Fringe switch and keeps its earlier picture. Effect
 Controls shows the switch turned off. Color Key's Edge Thin works only with the switch on.
