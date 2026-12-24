@@ -175,8 +175,9 @@ pub(super) struct EffectWaves {
     /// A clip and those cut or copied from it can have one wave between them.
     shown: HashMap<ClipId, Arc<Wave>>,
     /// The wave a clip had when it was painted with nothing that shapes its sound, and the clip as it was last painted
-    /// with its effects. It is shown again only for the sound it was made from, or once the clip has those effects and
-    /// settings again (trimmed or cut meanwhile or not); after another value it is not. Then it is no longer noted here.
+    /// with its effects. It is shown again only for the sound it was made from, or once the clip has the effects and
+    /// settings it was made with or those the clip was last painted with (trimmed or cut meanwhile or not); after another
+    /// value it is not. Then it is no longer noted here.
     passed: Mutex<HashMap<ClipId, (Weak<Wave>, TrackItem)>>,
     watched: Mutex<HashMap<ClipId, Watch>>,
     pass: u64,
@@ -399,19 +400,20 @@ impl EffectWaves {
         } else if watch.failed && (nested || linked) {
             app.tl.peaks.retry.want();
         }
-        // a wave passed over while the clip was as its source is for the very sound it was made from, or for the effects
-        // the clip had then
+        // a wave passed over while the clip was as its source is for the very sound it was made from, for the effects it
+        // was made with, or for those the clip had then
         let passed = self.passed.lock().unwrap_or_else(|e| e.into_inner()).get(&it.id).cloned();
         let noted = |wave: &Arc<Wave>| passed.as_ref().is_some_and(|(old, _)| std::ptr::eq(old.as_ptr(), Arc::as_ptr(wave)));
         let as_then = passed.as_ref().is_some_and(|(_, then)| same_treatment(then, it));
-        let usable = |wave: &&Arc<Wave>| wave.key == key || as_then || !noted(wave);
+        // the effects are compared only for a noted wave
+        let usable = |wave: &&Arc<Wave>| !noted(wave) || as_then || wave.key == key || same_treatment(&wave.clip, it);
         let own = self.shown.get(&it.id).filter(|wave| wave.clip.item == it.item && wave.is_of(media)).filter(usable);
         let have = own.or_else(|| self.shown.values().filter(usable).find(|wave| wave.has_sound_of(project, it) && wave.is_of(media)));
         if own.is_none() {
             watch.lent = have.cloned();
         }
-        // back at the sound a wave was made from, or at the effects it was passed over with: it is the clip's old one
-        // again, to stay while the next is made
+        // back at a sound or at effects the wave is usable for: it is the clip's old one again, to stay while the next is
+        // made
         if have.is_some_and(|wave| wave.key == key || noted(wave)) {
             self.passed.lock().unwrap_or_else(|e| e.into_inner()).remove(&it.id);
         }

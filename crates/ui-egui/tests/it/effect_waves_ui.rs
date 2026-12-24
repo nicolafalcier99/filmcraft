@@ -1184,3 +1184,42 @@ fn effects_off_and_on_before_the_new_wave_is_made_keep_the_old_one() {
     let next = d.shown_height(clip);
     assert!((next - wet).abs() < 1e-3, "on the next frame: {next}, not {wet} (dry {dry})");
 }
+
+/// Two effects switched off one after the other, a cut or a trim, and both on again: the wave made with both is back.
+#[test]
+fn two_effects_off_and_on_around_a_cut_or_a_trim_keep_the_wave() {
+    for delta in [None, Some(-50), Some(50)] {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut d, clip, dry, _, _) = low_passed(&dir);
+        d.apply(clip, "highpass", &[("cutoff", 100.0)]);
+        d.settle();
+        let wet = d.shown_height(clip);
+        assert!(wet < 0.2 * dry, "the premise: {wet} of {dry}");
+        let toggle = |d: &mut Driver, clip: u64, effect: &str| {
+            let at = d.item(clip).effects.iter().position(|e| e.effect == effect).unwrap();
+            d.exec("effects.toggleEnabled", json!({"clip": clip, "index": at}));
+        };
+        for effect in ["lowpass", "highpass"] {
+            toggle(&mut d, clip, effect);
+            d.frames(1);
+        }
+        match delta {
+            None => d.exec("timeline.razor", json!({"clip": clip, "time": ticks(60.0)})),
+            Some(frames) => d.exec("timeline.trim", json!({"clip": clip, "edge": "out", "mode": "regular", "deltaFrames": frames})),
+        };
+        d.frames(1);
+        let parts = d.clips();
+        assert_eq!(parts.len(), if delta.is_none() { 2 } else { 1 }, "the premise");
+        for effect in ["lowpass", "highpass"] {
+            for part in &parts {
+                toggle(&mut d, *part, effect);
+            }
+            d.frames(1);
+        }
+        for part in parts {
+            let next = d.shown_height(part);
+            assert!((next - wet).abs() < 0.05 * dry, "trim {delta:?}, part {part}: {next}, not {wet} (dry {dry})");
+        }
+        assert!(!d.harness.state().tl.peaks.effects_settled(), "the premise: the new wave is not made yet");
+    }
+}
