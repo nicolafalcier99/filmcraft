@@ -976,9 +976,9 @@ impl Waveform {
                 _ => peaks.max * now,
             })
         });
-        // With Boost Quiet on, a level change made by an effect shows while the level after the effects is below the
-        // source's own. Above that the boost gives way, up to full height: neither a raise nor a cut shows there.
-        // Clip gain and Volume are multiplied in afterwards and always change the height.
+        // With Boost Quiet on, a level change made by an effect does not show while the boosted wave is at full height
+        // before and after it; below full height it shows, up or down. Clip gain and Volume are multiplied in
+        // afterwards and always change the height.
         let gain = waveform_display_gain(peaks.max, drawn, it.gain_db, self.boost_quiet);
         let gain = if filmcraft_render::audio::muted(it) { 0.0 } else { gain };
         let remixed = filmcraft_render::remix::is_remixed(it);
