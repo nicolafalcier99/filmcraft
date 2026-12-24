@@ -618,6 +618,9 @@ impl ct::TimelineModel for SequenceModel<'_> {
 
     fn transitions(&self, track: ct::TrackId, visible: TimeRange) -> Vec<TransitionInfo> {
         let pid = TrackId(track.0);
+        if self.seq.track(pid).is_some_and(|tr| super::transitions_hidden(self.app, tr.kind == filmcraft_project::TrackKind::Video)) {
+            return Vec::new();
+        }
         let preview = &self.app.tl.preview;
         let (running, copying) = (preview.is_running(), preview.copying());
         let mut out = Vec::new();

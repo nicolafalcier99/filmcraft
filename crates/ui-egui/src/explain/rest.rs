@@ -1278,9 +1278,9 @@ fn settings(key: &str) -> Option<Explain> {
             "Chooses frames or seconds for this default length. While Edit Audio Between Frames is on, seconds are not rounded to whole frames."
         )),
         "settings.timeline.showEffectControls" => Explain::new(tl!("Opens the Effect Controls panel when you click a clip or transition.")),
-        "settings.timeline.hideZoomedKeyframes" => {
-            Explain::new(tl!("Hides the keyframe points on clips when you zoom out past the Zoom Limit. The Pen tool still shows them, except on low tracks."))
-        }
+        "settings.timeline.hideZoomedKeyframes" => Explain::new(tl!(
+            "Zoomed out past the Zoom Limit, clips show no keyframe points, and low tracks no transitions. The Pen tool still shows keyframes, except on low tracks."
+        )),
         "settings.timeline.keyframeZoomLimit" => {
             Explain::new(tl!("How wide one second must be drawn for keyframe points to show. A higher number hides them sooner."))
                 .needs(tl!("Turn on the setting above first."))

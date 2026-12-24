@@ -190,6 +190,14 @@ pub(crate) fn keys_hidden(app: &FilmcraftApp) -> bool {
     app.session.prefs.timeline.hides_keyframes_at(app.ui.timeline.time.points_per_second) && app.ui.tool != Tool::Pen && app.key_drag.is_none()
 }
 
+/// Whether the Timeline leaves the transitions of its `video` or audio tracks out: on a small track, whose transitions
+/// are thin bars, zoomed out to the same limit as the keyframes'. A press there is the clip's.
+pub(crate) fn transitions_hidden(app: &FilmcraftApp, video: bool) -> bool {
+    let view = &app.ui.timeline;
+    let height = if video { view.video_track_h } else { view.audio_track_h };
+    height < SMALL_TRACK_BELOW && app.session.prefs.timeline.hides_keyframes_at(view.time.points_per_second)
+}
+
 /// What a drag of a value line grabbed.
 #[derive(Clone, Default)]
 pub(crate) struct LineGrab {

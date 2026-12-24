@@ -405,7 +405,7 @@ pub struct TimelinePrefs {
     /// targeted tracks (#3089: persisted, so it survives a restart like the sibling toggles).
     pub selection_follows_playhead: bool,
     /// "Hide Keyframes When Zoomed Out". Zoomed out, the keyframes on the Timeline stand on one another: at
-    /// [`Self::keyframe_zoom_limit`] and further out, clips and track lines show without them.
+    /// [`Self::keyframe_zoom_limit`] and further out, clips and track lines show without them, and small tracks without their transitions.
     pub hide_zoomed_keyframes: bool,
     /// The zoom that switch works from, in points per second of the Timeline.
     pub keyframe_zoom_limit: f64,

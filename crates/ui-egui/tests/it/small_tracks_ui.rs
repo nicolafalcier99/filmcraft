@@ -179,6 +179,44 @@ fn a_small_track_paints_no_empty_part_of_a_nest() {
     assert_eq!(shaded(36), 0);
 }
 
+/// Zoomed out to the limit of Settings ▸ Timeline ▸ Hide Keyframes When Zoomed Out, a small track leaves its transitions'
+/// bars out too, and a press where one stood is the clip's. A taller track keeps its transitions, and so does a small one
+/// with that switch off.
+#[test]
+fn a_small_tracks_transition_bars_leave_when_zoomed_out() {
+    let mut d = Driver::demo();
+    let seq = d.exec("sequence.inspect", json!({}));
+    let clip = |track: &str| seq[track][0]["items"][1]["clip"].as_u64().expect("a clip");
+    let (video, audio) = (clip("video"), clip("audio"));
+    d.exec("sequence.applyVideoTransition", json!({"effect": "Cross Dissolve", "clip": video, "edge": "in"}));
+    d.exec("sequence.applyAudioTransition", json!({"effect": "Constant Power", "clip": audio, "edge": "in"}));
+    let ids: Vec<u64> = {
+        let seq = d.harness.state().session.active_sequence().unwrap();
+        [&seq.video_tracks[0], &seq.audio_tracks[0]].map(|t| t.transitions.last().expect("the transition").id.0).to_vec()
+    };
+    let view = |d: &mut Driver, height: u32, pps: f64| -> Vec<Option<egui::Rect>> {
+        d.ok("ui.set", json!({"timeline": {"pps": pps, "scroll": 0.0}}));
+        d.heights(height);
+        let rect = |id: &u64| d.element_rect(&format!("timeline.transition.{id}"));
+        let rects: Vec<_> = ids.iter().map(rect).collect();
+        rects.into_iter().map(|r| r.map(|[x, y, w, h]| egui::Rect::from_min_size(egui::pos2(x as f32, y as f32), egui::vec2(w as f32, h as f32)))).collect()
+    };
+    let shown = |rects: &[Option<egui::Rect>]| rects.iter().map(Option::is_some).collect::<Vec<_>>();
+    let closer = view(&mut d, 36, 14.5);
+    assert_eq!(shown(&closer), [true, true], "closer than the limit the bars stand");
+    let bar = closer[0].expect("the video bar").center();
+    assert_eq!(shown(&view(&mut d, 36, 14.0)), [false, false], "at the limit they are gone");
+    d.harness.state_mut().session.state.transition_selection.clear();
+    d.exec("timeline.select", json!({"clips": []}));
+    crate::support::pointer_drag(&mut d, bar, bar, 1);
+    let state = &d.harness.state().session.state;
+    assert!(state.transition_selection.is_empty(), "nothing unseen is picked");
+    assert!(!state.selection.is_empty(), "the press is the clip's");
+    assert_eq!(shown(&view(&mut d, 37, 14.0)), [true, true], "a taller track keeps them");
+    d.exec("prefs.set", json!({"key": "timeline.hideZoomedKeyframes", "value": false}));
+    assert_eq!(shown(&view(&mut d, 36, 14.0)), [true, true], "the switch keeps them");
+}
+
 /// The empty-part shades painted in `body`.
 fn shades(d: &Driver, body: egui::Rect) -> usize {
     fn each(shape: &egui::Shape, body: egui::Rect, seen: &mut usize) {

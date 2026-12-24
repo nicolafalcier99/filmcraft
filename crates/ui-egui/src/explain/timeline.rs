@@ -55,7 +55,7 @@ fn toolbar(key: &str) -> Option<Explain> {
         "timeline.settings.showAudioNames" => Explain::new(tl!("Shows or hides the names on audio clips.")),
         "timeline.settings.showThroughEdits" => Explain::new(tl!("Marks cuts where the two parts still continue each other, so nothing changes at that cut.")),
         "timeline.settings.hideKeyframesFromZoom" => {
-            Explain::new(tl!("Hides the keyframe points on clips at this zoom and when you zoom out further. Zoom in to see them again."))
+            Explain::new(tl!("Hides keyframe points, and transitions on low tracks, at this zoom and when you zoom out further. Zoom in to see them again."))
         }
         "timeline.settings.showDuplicateFrameMarkers" => Explain::new(tl!("Marks clips that show the same source pictures more than once.")),
         "timeline.settings.expandAll" => Explain::new(tl!("Sets all video and audio tracks to the same tall height.")),
