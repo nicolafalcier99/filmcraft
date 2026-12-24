@@ -217,7 +217,7 @@ fn picture_canvas(app: &mut FilmcraftApp, ui: &mut egui::Ui, picture: PicturePas
         kurbo::{Point, Rect as DocRect},
     };
     use craft::ui::canvas::{
-        AppPaint, Canvas, HandTool, NavigationOptions, RasterDisplay, Rulers, Snap, ToolHost, ViewCommands, ViewFit, WheelScheme, canvas_space,
+        AppPaint, Canvas, HandTool, MiddlePress, NavigationOptions, RasterDisplay, Rulers, Snap, ToolHost, ViewCommands, ViewFit, WheelScheme, canvas_space,
         pass_momentary_keys_on, tool_pass,
     };
     use craft::ui::canvas_controls::{Guides, SafeMargins};
@@ -276,6 +276,8 @@ fn picture_canvas(app: &mut FilmcraftApp, ui: &mut egui::Ui, picture: PicturePas
     let targets = SnapTargets::new().with_document(&options, doc, guides.iter().map(|g| (g.along, g.position)), None);
     let mut navigation = NavigationOptions::default();
     navigation.wheel = WheelScheme::Zoom;
+    // the held mouse wheel moves the picture under a selected clip's handles too
+    navigation.middle_press = MiddlePress::CanvasOverControls;
     navigation.modifier_wheel_zooms = which == Which::Source;
     // A picture smaller than its room stands in the centre, except where a hand drags it; there it stays until Fit or a
     // chosen magnification centres it again. The drag stops where a part of the picture is still in view.

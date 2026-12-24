@@ -470,3 +470,63 @@ fn a_held_mouse_wheel_moves_the_monitors_picture() {
     }
     assert!(wrong.is_empty(), "the picture follows the pointer by 30, 18:\n{}", wrong.join("\n"));
 }
+
+/// The held wheel moves the Program picture whatever lies over it: the handles of a selected clip's Motion or Corner Pin
+/// (their middle and a corner), a selected title or a guide, while playing, and with the small turn a press gives the
+/// wheel. Nothing in the project changes.
+#[test]
+fn a_held_mouse_wheel_moves_the_picture_under_what_lies_over_it() {
+    let mut wrong = Vec::new();
+    for case in ["nothing selected", "clip selected", "motion", "corner_pin", "title", "guide", "playing", "wheel turned"] {
+        for place in [(0.5, 0.5), (0.003, 0.003), (0.3, 0.7)] {
+            let mut d = Driver::demo();
+            let clip = d.app().session.active_sequence().unwrap().video_tracks[0].items[0].clone();
+            d.exec("playhead.set", json!({"time": clip.start.0 + clip.duration.0 / 2}));
+            d.exec("timeline.select", json!({"clips": if case == "nothing selected" { vec![] } else { vec![clip.id.0] }}));
+            match case {
+                "motion" => drop(d.exec("effects.select", json!({"clip": clip.id.0, "effect": "motion"}))),
+                "corner_pin" => {
+                    d.exec("effects.apply", json!({"clips": [clip.id.0], "effect": "corner_pin"}));
+                    d.exec("effects.select", json!({"clip": clip.id.0, "effect": "corner_pin"}));
+                }
+                "title" => drop(d.exec("graphics.newText", json!({"text": "A title across the picture"}))),
+                "guide" => {
+                    let position = 1920.0 * place.0;
+                    d.ok("ui.menu.invoke", json!({"id": "view.addGuide", "params": {"orientation": "vertical", "position": position}}));
+                }
+                "playing" => drop(d.exec("playback.forward", json!({}))),
+                _ => {}
+            }
+            d.frames(4);
+            let picture = d.rect("program.picture");
+            let at = egui::pos2((picture[0] + picture[2] * place.0) as f32, (picture[1] + picture[3] * place.1) as f32);
+            let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Middle, pressed, modifiers: egui::Modifiers::NONE };
+            let project = serde_json::to_value(&d.app().session.project).unwrap();
+            let guides = d.app().ui.program.guides.iter().map(|guide| guide.position).collect::<Vec<_>>();
+            let mut events = vec![egui::Event::PointerMoved(at), button(at, true)];
+            if case == "wheel turned" {
+                events.push(egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, 2.0),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Unknown,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+            events.extend((1..=6).map(|n| egui::Event::PointerMoved(at + egui::vec2(5.0, 3.0) * n as f32)));
+            events.push(button(at + egui::vec2(30.0, 18.0), false));
+            for event in events {
+                d.harness.input_mut().events.push(event);
+                d.harness.step();
+            }
+            d.frames(4);
+            let moved = d.app().ui.program.pan;
+            if (moved[0] - 30.0).abs() > 3.0 || (moved[1] - 18.0).abs() > 3.0 {
+                wrong.push(format!("{case} at {place:?}: moved {moved:?}, zoom {:?}", d.app().ui.program.zoom));
+            }
+            assert!(serde_json::to_value(&d.app().session.project).unwrap() == project, "{case} at {place:?} changed the project");
+            assert_eq!(d.app().ui.program.guides.iter().map(|guide| guide.position).collect::<Vec<_>>(), guides, "{case} at {place:?}");
+        }
+    }
+    assert!(wrong.is_empty(), "the picture follows the pointer by 30, 18:\n{}", wrong.join("\n"));
+}
