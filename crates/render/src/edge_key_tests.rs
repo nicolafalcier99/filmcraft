@@ -643,3 +643,29 @@ fn a_noisy_or_antialiased_thin_part_is_kept_beside_a_brighter_object() {
         }
     }
 }
+
+/// Away from an edge the solve only takes away: between Cutoff and Threshold nothing comes out brighter than it was.
+#[test]
+fn luma_key_brightens_nothing_away_from_an_edge() {
+    for level in [0.205, 0.21, 0.22, 0.25, 0.3] {
+        let grey = [level; 3];
+        // alone, and in a wide frame far from both the white and the black
+        let alone = picture(W, H, |_, _| opaque(grey));
+        let wide = picture(1920, 48, |x, _| {
+            opaque(if x < 100 {
+                WHITE
+            } else if x >= 1800 {
+                [0.1; 3]
+            } else {
+                grey
+            })
+        });
+        for (src, columns) in [(&alone, 0..W), (&wide, 400..1500)] {
+            let out = keyed(src, &luma(&[]));
+            for x in columns {
+                let (p, s) = (pixel(&out, x, 24), pixel(src, x, 24));
+                assert!((0..3).all(|k| p[k] <= s[k] + 1e-4), "grey {level} at {x} of {}: {p:?} from {s:?}", src.w);
+            }
+        }
+    }
+}

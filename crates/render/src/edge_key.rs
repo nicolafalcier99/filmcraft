@@ -755,13 +755,21 @@ fn solve(
             let thin_part = 1.0 - (a / 0.3).min(1.0);
             // Thin and Feather can raise this pixel's matte later, so the division by a small `a` must not stand
             // anywhere: it leans on what stays, or on the pixel's own colour where nothing does. Without them the
-            // matte multiplies the division away, away from the edge too.
+            // matte multiplies the division away, but only for colours solved in linear light. Solved in display
+            // values, `out` turns a large quotient linear and so far larger, which the matte does not take back:
+            // there the division stands only as far as the pixel is at an edge.
+            let unmixed = match look.by_brightness {
+                None => 1.0,
+                Some(_) if front[3] > 0.0 => band,
+                Some(_) => 0.0,
+            };
             let (to, lean) = match front[3] > 0.0 {
                 true => ([front[0], front[1], front[2]], if post { thin_part } else { thin_part * band }),
                 false => (v, if post { thin_part } else { 0.0 }),
             };
             std::array::from_fn(|k| {
                 let u = ((v[k] - (1.0 - a) * back[k]) / a.max(1e-3)).max(0.0);
+                let u = v[k] + (u - v[k]) * unmixed;
                 u + (to[k] - u) * lean
             })
         };
