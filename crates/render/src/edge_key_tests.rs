@@ -119,11 +119,24 @@ fn a_saved_color_key_scales_each_pixel_as_before_and_the_switch_off_is_the_same(
     let mut off = settings.to_vec();
     off.push(("fringe", ParamValue::Bool(false)));
     assert_eq!(old.px, keyed(&src, &key(SCREEN, &off)).px);
+    // the old ramp on the distance to the picked colour, from Tolerance 30 and Feather 40
+    let ycc = |c: [f32; 3]| filmcraft_color::rgb_to_ycbcr(c[0], c[1], c[2], filmcraft_color::Matrix::Bt709);
+    let picked = ycc(SCREEN);
+    let (tol, soft) = (30.0 / 255.0 * 0.6 + 0.01, 40.0 / 50.0 * 0.2 + 0.01);
     for (p, s) in old.px.as_chunks::<4>().0.iter().zip(src.px.as_chunks::<4>().0) {
-        for k in 0..3 {
-            assert!((p[k] - s[k] * p[3]).abs() < 1e-6, "{p:?} is not {s:?} scaled");
+        let c = ycc([0, 1, 2].map(|k| filmcraft_color::linear_to_srgb(s[k])));
+        let d = (c[1] - picked[1]).hypot(c[2] - picked[2]) + (c[0] - picked[0]).abs() * 0.15;
+        let a = ((d - tol) / soft).clamp(0.0, 1.0);
+        for k in 0..4 {
+            assert!((p[k] - s[k] * a).abs() < 1e-5, "{p:?} is not {s:?} times {a}");
         }
     }
+    // saved without its tolerance too, it keys as at 0, as its default was then
+    let mut bare = saved(SCREEN, &settings);
+    bare.params.remove("tolerance");
+    let mut zero = settings.to_vec();
+    zero[0] = ("tolerance", ParamValue::Float(0.0));
+    assert_eq!(keyed(&src, &bare).px, keyed(&src, &saved(SCREEN, &zero)).px);
 }
 
 #[test]
@@ -149,7 +162,9 @@ fn edge_thin_shrinks_and_grows_and_a_grown_edge_keeps_the_screen_out() {
     let none = keyed(&src, &key(SCREEN, &[]));
     assert!(kept(&thin(2.0)) < kept(&none));
     assert!(kept(&thin(-2.0)) > kept(&none));
-    assert_eq!(thin(0.0).px, none.px);
+    // every half step takes some more away
+    let steps: Vec<f32> = (-4..=4).map(|t| kept(&thin(f64::from(t) / 2.0))).collect();
+    assert!(steps.windows(2).all(|w| w[0] > w[1]), "{steps:?}");
     // a pixel outside the disc that growing brings in has the disc's colour, not the screen's
     let grown = thin(-4.0);
     let p = pixel(&grown, 48 + 24, 32);
@@ -185,13 +200,19 @@ fn a_half_size_preview_is_close_to_the_full_result_halved() {
             [0, 1, 2, 3].map(|k| p.iter().map(|p| p[k]).sum::<f32>() / 4.0)
         })
     };
+    let apart = |src: &Image, e: &EffectInstance| {
+        let full = half(&keyed(src, e));
+        let small = keyed_at(&half(src), e, 0.5);
+        full.px.iter().zip(&small.px).map(|(a, b)| (a - b).abs()).sum::<f32>() / small.px.len() as f32
+    };
     for thin in [0.0, 3.0] {
-        let e = key(SCREEN, &[("thin", ParamValue::Float(thin))]);
-        let full = half(&keyed(&src, &e));
-        let small = keyed_at(&half(&src), &e, 0.5);
-        let apart = full.px.iter().zip(&small.px).map(|(a, b)| (a - b).abs()).sum::<f32>() / small.px.len() as f32;
-        assert!(apart < 0.02, "Edge Thin {thin}: {apart}");
+        let got = apart(&src, &key(SCREEN, &[("thin", ParamValue::Float(thin))]));
+        assert!(got < 0.02, "Edge Thin {thin}: {got}");
     }
+    let got = apart(&src, &key(SCREEN, &[("feather", ParamValue::Float(10.0))]));
+    assert!(got < 0.005, "Edge Feather 10: {got}");
+    let got = apart(&over(WHITE, BLACK, stroke), &luma(&[]));
+    assert!(got < 0.02, "Luma Key: {got}");
 }
 
 #[test]
@@ -286,6 +307,96 @@ fn a_grid_spread_in_bands_is_the_grid_spread_whole() {
             assert!(whole.iter().zip(&bands).all(|(a, b)| a.to_bits() == b.to_bits()), "{cells} cells, seeds from row {first}");
         }
     }
+}
+
+/// The pyramid that fills the colours in must reach every cell, whatever multiple of 256 px an edge lies at.
+#[test]
+fn a_colour_brought_back_on_a_wide_frame_is_the_subjects_wherever_the_edge_lies() {
+    let skin = lin(SKIN);
+    for edge in [1000, 1024, 1100, 1280] {
+        let src = picture(1920, 48, |x, _| opaque(if x < edge { SKIN } else { SCREEN }));
+        for params in [("feather", ParamValue::Float(10.0)), ("thin", ParamValue::Float(-5.0))] {
+            let out = keyed(&src, &key(SCREEN, std::slice::from_ref(&params)));
+            for beyond in [1, 4] {
+                let p = pixel(&out, edge + beyond, 24);
+                assert!(p[3] > 0.0, "{params:?}, edge {edge}, {beyond} out: {p:?}");
+                for k in 0..3 {
+                    let got = filmcraft_color::linear_to_srgb(p[k] / p[3]);
+                    let want = filmcraft_color::linear_to_srgb(skin[k]);
+                    assert!((got - want).abs() < 2.0 / 255.0, "{params:?}, edge {edge}, {beyond} out, channel {k}: {got} against {want}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn key_out_brights_leaves_flat_grey_flat_far_from_white_on_a_wide_frame() {
+    let grey = [0.7; 3];
+    let src = picture(1920, 48, |x, _| opaque(if x < 200 { WHITE } else { grey }));
+    let out = keyed(&src, &luma(&[("invert", ParamValue::Bool(true))]));
+    let want = pixel(&out, 1900, 24);
+    for x in 300..1920 {
+        let p = pixel(&out, x, 24);
+        assert!(p.iter().zip(want).all(|(a, b)| (a - b).abs() < 2e-3), "at {x}: {p:?} against {want:?}");
+    }
+}
+
+/// A green screen whose far corner just reaches the first matte's ramp, with noise of one step.
+fn noisy_screen(w: usize, h: usize, subject: bool) -> Image {
+    let ycc = |c: [f32; 3]| filmcraft_color::rgb_to_ycbcr(c[0], c[1], c[2], filmcraft_color::Matrix::Bt709);
+    let distance = |c: [f32; 3]| {
+        let (c, p) = (ycc(c), ycc(SCREEN));
+        (c[1] - p[1]).hypot(c[2] - p[2]) + (c[0] - p[0]).abs() * 0.15
+    };
+    let at = |t: f32| [SCREEN[0] + 0.5 * t, SCREEN[1], SCREEN[2] + t];
+    // Tolerance 60, and part of the way up its ramp
+    let most = 60.0 / 255.0 * 0.6 + 0.01 + 0.004;
+    let far = (1..2000).map(|i| i as f32 / 2000.0).take_while(|&t| distance(at(t)) <= most).last().unwrap();
+    picture(w, h, |x, y| {
+        if subject && x < 40 {
+            return opaque(SKIN);
+        }
+        let noise = [-1.0, 0.0, 1.0][(x * 7 + y * 13 + x * y) % 3] / 255.0;
+        let corner = (x as f32 / (w - 1) as f32) * (y as f32 / (h - 1) as f32);
+        let c = at(far * corner);
+        opaque([c[0] + noise, c[1] - noise, c[2] + noise])
+    })
+}
+
+#[test]
+fn growing_or_feathering_a_noisy_screen_makes_nothing_brighter_than_it_was() {
+    for subject in [false, true] {
+        let src = noisy_screen(640, 96, subject);
+        let brightest = |i: &Image| i.px.as_chunks::<4>().0.iter().flat_map(|p| [p[0], p[1], p[2]]).fold(0.0, f32::max);
+        for params in [("thin", ParamValue::Float(-2.0)), ("feather", ParamValue::Float(10.0))] {
+            let out = keyed(&src, &key(SCREEN, std::slice::from_ref(&params)));
+            assert!(brightest(&out) <= brightest(&src) + 1e-4, "{params:?}, subject {subject}: {} against {}", brightest(&out), brightest(&src));
+        }
+    }
+}
+
+#[test]
+fn edge_thin_and_feather_leave_the_border_of_a_cropped_picture_alone() {
+    // no screen colour anywhere, and a transparent strip as a Crop leaves
+    let src = picture(W, H, |x, _| if x < 20 { [0.0; 4] } else { opaque(SKIN) });
+    for params in [("feather", ParamValue::Float(10.0)), ("thin", ParamValue::Float(5.0)), ("thin", ParamValue::Float(-5.0))] {
+        assert_eq!(keyed(&src, &key(SCREEN, std::slice::from_ref(&params))).px, src.px, "{params:?}");
+    }
+    // screen beside the strip is still removed
+    let cut = picture(W, H, |x, _| {
+        if x < 20 {
+            [0.0; 4]
+        } else if x < 50 {
+            opaque(SKIN)
+        } else {
+            opaque(SCREEN)
+        }
+    });
+    let out = keyed(&cut, &key(SCREEN, &[("feather", ParamValue::Float(10.0))]));
+    assert_eq!(pixel(&out, 20, 30), pixel(&cut, 20, 30));
+    // up to what the blur's running sum leaves behind
+    assert!(pixel(&out, 90, 30)[3] < 1e-6);
 }
 
 // Luma Key with Remove Fringe.

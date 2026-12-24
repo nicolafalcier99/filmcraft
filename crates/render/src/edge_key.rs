@@ -10,6 +10,7 @@
 //! reaches farther and has no Thin or Feather.
 
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use filmcraft_color::{Matrix, linear_to_srgb, luma709, rgb_to_ycbcr, srgb_to_linear};
 use filmcraft_frame::pool;
@@ -183,7 +184,9 @@ impl Field {
     fn filled(cells: Vec<[f32; 4]>, w: usize, h: usize) -> Self {
         let mut levels = Vec::new();
         let (mut top, mut tw, mut th) = (cells, w, h);
-        while (tw > 1 || th > 1) && levels.len() < 6 {
+        // down to one cell, so that every cell gets a colour as soon as the frame has one: a cell left without reads as
+        // black mixed into its neighbour's colour
+        while tw > 1 || th > 1 {
             let (nw, nh) = (tw.div_ceil(2), th.div_ceil(2));
             let mut next = vec![[0.0f32; 4]; nw * nh];
             next.par_chunks_mut(nw).with_min_len(16).zip(top.par_chunks(tw * 2)).for_each(|(out, rows)| {
@@ -343,6 +346,8 @@ fn solve(
     let mut cells = pool::take_f32_overwritten(cw * ch * SIDES);
     let mut near_solid = vec![0.0f32; cw * ch];
     let mut near_removed = vec![0.0f32; cw * ch];
+    // whether some pixel has no colour of its own, as beside a Crop: Thin and Feather must not read those as removed
+    let holes = AtomicBool::new(false);
     matte
         .par_chunks_mut(w * cell)
         .zip(cells.par_chunks_mut(cw * SIDES))
@@ -359,6 +364,7 @@ fn solve(
                         let Some(c) = straight(p) else {
                             // the matte is a used one: every pixel is written
                             *m = 0.0;
+                            holes.store(true, Ordering::Relaxed);
                             continue;
                         };
                         let (a, d) = first(c);
@@ -475,10 +481,17 @@ fn solve(
             // grown or feathered back, it shows what stays and not the backing
             [front[0], front[1], front[2]]
         } else {
-            let lean = if front[3] > 0.0 { (1.0 - (a / 0.3).min(1.0)) * band } else { 0.0 };
+            let thin_part = 1.0 - (a / 0.3).min(1.0);
+            // Thin and Feather can raise this pixel's matte later, so the division by a small `a` must not stand
+            // anywhere: it leans on what stays, or on the pixel's own colour where nothing does. Without them the
+            // matte multiplies the division away, away from the edge too.
+            let (to, lean) = match front[3] > 0.0 {
+                true => ([front[0], front[1], front[2]], if post { thin_part } else { thin_part * band }),
+                false => (v, if post { thin_part } else { 0.0 }),
+            };
             std::array::from_fn(|k| {
                 let u = ((v[k] - (1.0 - a) * back[k]) / a.max(1e-3)).max(0.0);
-                u + (front[k] - u) * lean
+                u + (to[k] - u) * lean
             })
         };
         let colour = out(colour);
@@ -524,8 +537,7 @@ fn solve(
         pool::recycle_f32(cells);
         return;
     }
-    thin(&mut matte, w, h, look.thin * px_scale);
-    blur(&mut matte, w, h, sigma);
+    filter_covered(&mut matte, w, h, look.thin * px_scale, sigma, holes.into_inner().then_some(&img.px));
     img.px.par_chunks_mut(4).zip(matte.par_iter()).for_each(|(p, &a)| {
         if a < 1.0 && p[3] > 0.0 {
             for v in p {
@@ -535,6 +547,37 @@ fn solve(
     });
     pool::recycle_f32(matte);
     pool::recycle_f32(cells);
+}
+
+/// Thin, then Feather, on the matte. `holes`, the picture's pixels when some of them have no coverage, keeps those
+/// out of both: they were transparent before the key, so no edge of the key lies there.
+fn filter_covered(matte: &mut [f32], w: usize, h: usize, t: f32, sigma: f32, holes: Option<&Vec<f32>>) {
+    let Some(px) = holes else {
+        thin(matte, w, h, t);
+        blur(matte, w, h, sigma);
+        return;
+    };
+    let set = |matte: &mut [f32], value: f32| {
+        matte.par_iter_mut().zip(px.par_chunks(4)).for_each(|(m, p)| {
+            if straight(p).is_none() {
+                *m = value;
+            }
+        });
+    };
+    // neutral for the smallest when shrinking, for the largest when growing
+    set(matte, if t > 0.0 { 1.0 } else { 0.0 });
+    thin(matte, w, h, t);
+    if sigma.is_nan() || sigma <= 0.0 {
+        return;
+    }
+    // the blur of the covered pixels' matte over the blur of the coverage
+    set(matte, 0.0);
+    let mut cover = pool::take_f32_overwritten(w * h);
+    cover.par_iter_mut().zip(px.par_chunks(4)).for_each(|(c, p)| *c = f32::from(straight(p).is_some()));
+    blur(matte, w, h, sigma);
+    blur(&mut cover, w, h, sigma);
+    matte.par_iter_mut().zip(cover.par_iter()).for_each(|(m, &c)| *m = if c > 0.0 { (*m / c).min(1.0) } else { 0.0 });
+    pool::recycle_f32(cover);
 }
 
 /// Writes `m` into `out` with its rows as columns, a few at a time so that each row read is used for

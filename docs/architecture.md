@@ -352,8 +352,9 @@ file ──► codecs (MP4/MOV, MKV, audio)        demux + decode, GOP-aware see
   without the switch) solve their soft edge: the colours surely kept and surely removed are gathered
   on a coarse grid, a pixel near both gets its coverage from where its colour lies between them, and
   the removed colour's share is taken out of it, so there the edge differs from the clip below. Color
-  Key solves in linear light; its Edge Thin and Edge Feather shrink, grow or blur that matte and need
-  the switch. Luma Key solves in display values, from its own ramp between Cutoff and Threshold, with
+  Key solves in linear light; its Edge Thin and Edge Feather shrink, grow or blur that matte. Only
+  Edge Thin needs the switch: with it off, Edge Feather widens the key's ramp instead of blurring the
+  matte. Pixels that were transparent before the key take no part in the shrinking or blurring. Luma Key solves in display values, from its own ramp between Cutoff and Threshold, with
   a longer reach. Values above white are not clamped. A pixel left fully solid is not touched.
   Two parts of Ultra Key change the colours it keeps. Color Correction, with
   Saturation, Hue or Luminance off its default, works on every pixel that stays and limits it to
