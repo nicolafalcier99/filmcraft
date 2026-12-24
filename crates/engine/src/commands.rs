@@ -5596,12 +5596,14 @@ fn release_edit_points(s: &mut Session) {
     s.trim_play.around = None;
 }
 
-/// Stores the values of an Ultra Key preset, without keyframes.
+/// Stores the values of an Ultra Key preset in the sliders that stand still. An animated one keeps its keyframes, which
+/// it follows under every preset.
 fn write_ultra_key_rows(e: &mut filmcraft_project::EffectInstance, rows: &[(&str, f64)]) {
     for (id, value) in rows {
         if let Some(p) = e.param_mut(id) {
-            p.value = ParamValue::Float(*value);
-            p.keyframes.clear();
+            if !p.is_animated() {
+                p.value = ParamValue::Float(*value);
+            }
         } else {
             e.params.insert((*id).to_string(), filmcraft_project::Param::new(ParamValue::Float(*value)));
         }
@@ -5624,8 +5626,7 @@ fn leave_ultra_key_preset(e: &mut filmcraft_project::EffectInstance, pid: &str) 
     let Some(rows) = filmcraft_project::effect::ultra_key_setting(setting).filter(|rows| rows.iter().any(|(id, _)| *id == pid)) else {
         return;
     };
-    let still: Vec<_> = rows.iter().copied().filter(|(id, _)| !e.param(id).is_some_and(filmcraft_project::Param::is_animated)).collect();
-    write_ultra_key_rows(e, &still);
+    write_ultra_key_rows(e, rows);
     add_missing_param(e, "setting");
     if let Some(p) = e.param_mut("setting") {
         p.value = ParamValue::Choice(CUSTOM);

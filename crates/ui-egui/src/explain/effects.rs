@@ -644,7 +644,7 @@ fn keying(effect: &str, id: &str) -> Option<Explain> {
             "Composite is the result, Alpha Channel shows in white what stays, Color Channel removes nothing. Set it back to Composite: exports show it too."
         ),
         ("ultra_key", "setting") => {
-            tl!("All but Custom fill the sliders from Transparency to Luma with ready values and delete their keyframes. Moving one sets this to Custom.")
+            tl!("All but Custom fill the sliders from Transparency to Luma with ready values, except those with keyframes. Moving one sets this to Custom.")
         }
         ("ultra_key", "transparency") => tl!("A higher number makes the screen more see-through. Changing it sets Setting to Custom."),
         ("ultra_key", "highlight") => tl!("A higher number keeps more of what is brighter than Key Color. Changing it sets Setting to Custom."),

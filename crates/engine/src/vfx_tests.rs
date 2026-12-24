@@ -859,3 +859,26 @@ fn deleting_the_last_keyframe_under_an_ultra_key_preset_keeps_its_value() {
     assert_rows(&s, clip, key, 1, "spill");
     assert_eq!(picture(&s), before);
 }
+
+/// Choosing a preset gives its values to the sliders that stand still. An animated one keeps its keyframes, which it
+/// follows under every preset, whatever Setting it was animated under.
+#[test]
+fn choosing_an_ultra_key_preset_keeps_the_keyframes() {
+    let (mut s, clip, key) = keyed_greens();
+    for setting in 0..3 {
+        set_ultra(&mut s, clip, key, "setting", json!(3));
+        for id in ULTRA_SLIDERS {
+            set_ultra(&mut s, clip, key, id, json!(away(setting, id)));
+        }
+        plant_keys(&mut s, clip, key, &["pedestal"]);
+        let animated = instance(&s, clip, key).params["pedestal"].clone();
+        let project = s.project.to_json();
+        set_ultra(&mut s, clip, key, "setting", json!(setting));
+        assert_eq!(setting_of(&s, clip, key), ParamValue::Choice(setting));
+        assert_eq!(instance(&s, clip, key).params["pedestal"], animated, "setting {setting}");
+        assert_rows(&s, clip, key, setting, "pedestal");
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(s.project.to_json(), project, "one undo");
+        s.execute("effects.toggleAnimation", json!({"clip": clip, "effect": key, "param": "pedestal"})).unwrap();
+    }
+}

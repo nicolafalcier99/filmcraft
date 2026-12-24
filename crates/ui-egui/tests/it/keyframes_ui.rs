@@ -1497,3 +1497,41 @@ fn a_keyframe_a_trim_left_past_the_clip_shows_in_its_value_graph() {
         assert_eq!(picked, [key], "{edge}: the click selects it");
     }
 }
+
+/// Ultra Key as a user works it in Effect Controls: the stopwatch of Choke, a second keyframe with another value, then
+/// a ready Setting. The key goes on changing over time.
+#[test]
+fn choke_keyframes_go_on_under_a_ready_ultra_key_setting() {
+    let (mut d, clip) = Driver::demo();
+    // greens that stand still, so that only the keyframes change the picture
+    d.exec("effects.apply", json!({"clips": [clip.id], "effect": "four_color_gradient"}));
+    for (param, color) in [("c1", "#00cc33"), ("c2", "#8ce673"), ("c3", "#005919"), ("c4", "#809980")] {
+        d.exec("effects.setParam", json!({"clip": clip.id, "effect": "four_color_gradient", "param": param, "value": color}));
+    }
+    d.exec("effects.apply", json!({"clips": [clip.id], "effect": "ultra_key"}));
+    let row = |part: &str| format!("effectControls.ultra_key.{part}");
+    let picture = |d: &Driver, at: f64| -> Vec<u32> {
+        d.harness.state().session.render_program_at(0.25, Tick::from_seconds_f64(at)).unwrap().px.iter().map(|v| v.to_bits()).collect()
+    };
+    d.exec("playhead.set", json!({"seconds": 0.0}));
+    d.reveal(&row("choke.stopwatch"));
+    d.click(&row("choke.stopwatch"));
+    d.exec("playhead.set", json!({"seconds": 1.0}));
+    d.click(&row("choke"));
+    d.ok("ui.key", json!({"key": "Cmd+A"}));
+    d.frames(2);
+    d.ok("ui.type", json!({"text": "80"}));
+    d.frames(2);
+    d.ok("ui.key", json!({"key": "Enter"}));
+    d.frames(3);
+    let keys = d.parameter(&clip, "ultra_key", "choke").keyframes;
+    assert_eq!(keys.iter().map(|k| k.value.as_f64()).collect::<Vec<_>>(), [Some(0.0), Some(80.0)]);
+    assert_ne!(picture(&d, 0.0), picture(&d, 1.0));
+
+    d.reveal(&row("setting"));
+    d.click(&row("setting"));
+    d.click(&row("setting.option.2"));
+    assert_eq!(d.parameter(&clip, "ultra_key", "setting").value, filmcraft_project::ParamValue::Choice(2));
+    assert_eq!(d.parameter(&clip, "ultra_key", "choke").keyframes, keys, "the keyframes are still there");
+    assert_ne!(picture(&d, 0.0), picture(&d, 1.0), "the picture still changes over time");
+}
