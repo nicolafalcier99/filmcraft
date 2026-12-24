@@ -852,11 +852,10 @@ fn export_button(key: &str) -> Option<Explain> {
         "export.scaling" => Explain::new(tl!("Chooses what happens when the picture shape differs: fit with bars, fill or stretch.")),
         "export.sendToQueue" => Explain::new(tl!("Adds this export to the waiting list. If the list is already running, it starts by itself."))
             .needs(tl!("Wait until the export is done, or correct the range.")),
-        "export.button" => Explain::new(tl!("Saves the file now and replaces one with the same name without asking. While it runs, click again to cancel."))
+        "export.button" => Explain::new(tl!("Saves the file now. Asks before it replaces one with the same name. While it runs, click again to cancel."))
             .needs(tl!("Wait for the list to finish, or correct the range.")),
-        "export.queue.start" => {
-            Explain::new(tl!("Starts the waiting exports, one after another.")).needs(tl!("Add an export to the list first, or wait for the running ones."))
-        }
+        "export.queue.start" => Explain::new(tl!("Starts the waiting exports, one after another. Asks before it replaces a file."))
+            .needs(tl!("Add an export to the list first, or wait for the running ones.")),
         "export.queue.stop" => Explain::new(tl!("Stops starting new exports. The one running now still finishes.")).needs(tl!("The list is not running now.")),
         "export.queue.clear" => {
             Explain::new(tl!("Removes finished, failed and cancelled jobs from the list. Your files stay.")).needs(tl!("Nothing in the list has ended yet."))
@@ -864,7 +863,7 @@ fn export_button(key: &str) -> Option<Explain> {
         "quickExport.location" => Explain::new(tl!("Lets you choose the folder and name for the file.")),
         "quickExport.versionNumber" => Explain::new(tl!("Adds a number to the file name, so an older export is not replaced."))
             .needs(tl!("Not for picture sequences, or while an export runs.")),
-        "quickExport.go" => Explain::new(tl!("Exports the sequence now with the chosen settings. A file with the same name is replaced without asking.")),
+        "quickExport.go" => Explain::new(tl!("Exports the sequence now with the chosen settings. Asks before it replaces a file with the same name.")),
         "presetManager.favoritesOnly" => Explain::new(tl!("Lists only the presets you marked with a star.")),
         "presetManager.import" => Explain::new(tl!("Loads export presets from a file on your computer. Your own presets with the same names are replaced.")),
         "presetManager.export" => Explain::new(tl!("Saves the selected preset to a file, to share or keep.")).needs(tl!("Select a preset first.")),
@@ -875,9 +874,8 @@ fn export_button(key: &str) -> Option<Explain> {
         k if like("presetManager.item.*.mark", k) => {
             Explain::new(tl!("Puts this preset in the Favorites group at the top of the Preset menu, or takes it out. The preset itself does not change."))
         }
-        "presetManager.save" => {
-            Explain::new(tl!("Saves the current export settings as a preset. Your own preset with the same name is replaced.")).needs(tl!("Type a name first."))
-        }
+        "presetManager.save" => Explain::new(tl!("Saves the current export settings as a preset. Asks before it replaces your own preset with the same name."))
+            .needs(tl!("Type a name first.")),
         k if like("export.queue.item.*.up", k) => {
             Explain::new(tl!("Moves this export one place earlier in the list.")).needs(tl!("It is first already, or it is running."))
         }

@@ -390,7 +390,7 @@ fn preset_manager_search_favourite_save_apply() {
     assert!(!d.ok("ui.inspect", json!({}))["dialogs"].as_array().unwrap().iter().any(|dialog| dialog["key"] == "presetManager"));
 }
 
-/// Retry from a row shows the engine's warning: a typed version number replaces a file made at its name since.
+/// Retry from a row asks before it replaces a file made at the export's name since, and shows the engine's warning.
 #[test]
 fn queue_panel_retry_says_what_it_replaces() {
     let mut d = Driver::new("queue-retry-warning");
@@ -402,6 +402,9 @@ fn queue_panel_retry_says_what_it_replaces() {
     std::fs::write(d.path("clip_r3.gif"), b"made meanwhile").unwrap();
     d.frames(2);
     d.click(&format!("export.queue.item.{id}.retry"));
+    assert!(d.harness.query_all_by_label_contains("“clip_r3.gif” already exists").next().is_some());
+    assert_eq!(d.queue()[0]["status"], "cancelled", "nothing runs before the answer");
+    d.click("export.replace.ok");
     let status = d.app().ui.status.clone();
     assert!(status.contains("clip_r3.gif"), "{status}");
     d.exec("export.queue.cancel", json!({"wait": true}));
@@ -608,6 +611,121 @@ fn send_to_queue_asks_or_says_that_it_numbers_the_name() {
     assert!(d.has("export.warnings.close"), "the new name is told");
     d.click("export.warnings.close");
     assert!(!d.has("export.warnings.close"));
+}
+
+/// With a typed version number the file written is the numbered one: Send to Queue asks about that file, also when the
+/// queue holds the name without the number.
+#[test]
+fn send_to_queue_asks_about_the_name_with_its_version_number() {
+    let mut d = Driver::new("replace-queue-version");
+    short_wave(&mut d);
+    d.click("export.sendToQueue");
+    assert_eq!(d.queue().len(), 1);
+    std::fs::write(d.path("clip_r3.wav"), b"earlier").unwrap();
+    d.click("export.versionNumber");
+    d.app().ui.export.version_typed = Some(3);
+    d.frames(2);
+    d.click("export.sendToQueue");
+    assert!(d.harness.query_all_by_label_contains("“clip_r3.wav” already exists").next().is_some(), "{}", d.app().ui.status);
+    d.click("export.replace.cancel");
+    assert_eq!(d.queue().len(), 1);
+    d.click("export.sendToQueue");
+    d.click("export.replace.ok");
+    assert_eq!(d.queue().len(), 2);
+    assert!(!d.has("export.warnings.close"), "the user has agreed to that file");
+}
+
+/// The answer is for the files the question named: one that is there only since is told.
+#[test]
+fn a_file_the_question_did_not_name_is_told() {
+    let mut d = Driver::new("replace-not-named");
+    d.exec("captions.add", json!({"seconds": 0.0, "durationSeconds": 0.2, "text": "Hello"}));
+    short_wave(&mut d);
+    d.click("export.versionNumber");
+    d.app().ui.export.version_typed = Some(3);
+    d.app().ui.export.settings.caption_sidecar = Some("srt".into());
+    std::fs::write(d.path("clip_r3.wav"), b"earlier").unwrap();
+    d.frames(2);
+    d.click("export.sendToQueue");
+    assert!(d.has("export.replace.ok"));
+    std::fs::write(d.path("clip_r3.srt"), b"made meanwhile").unwrap();
+    d.click("export.replace.ok");
+    assert!(d.has("export.warnings.close"), "clip_r3.srt was not in the question");
+    let told: Vec<String> = d.app().ui.export_warnings.iter().map(|told| told.warning.clone()).collect();
+    assert!(told.len() == 1 && told[0].contains("clip_r3.srt"), "{told:?}");
+}
+
+/// Files made while their exports waited in the queue: Start asks once, naming all of them. Cancel starts nothing;
+/// Replace starts the queue, and a retry of such an export does not ask again. The start command never asks.
+#[test]
+fn starting_the_queue_asks_about_files_made_while_it_waited() {
+    let mut d = Driver::new("replace-start");
+    for name in ["one", "two", "three"] {
+        short_wave(&mut d);
+        d.ok("ui.set", json!({"export": {"fileName": name}}));
+        d.frames(2);
+        d.click("export.sendToQueue");
+    }
+    assert!(d.queue().len() == 3 && !d.has("export.replace.ok"));
+    for name in ["one.wav", "three.wav"] {
+        std::fs::write(d.path(name), b"earlier").unwrap();
+    }
+    d.click("export.queue.start");
+    assert!(d.harness.query_all_by_label_contains("“one.wav” already exists").next().is_some(), "the question names the first file");
+    assert!(d.harness.query_all_by_label_contains("three.wav").any(|node| node.accesskit_node().label().is_some_and(|text| text.contains("replaced too"))));
+    d.snapshot("export-replace-queue");
+    d.click("export.replace.cancel");
+    d.frames(5);
+    assert!(d.queue().iter().all(|item| item["status"] == "ready") && !d.app().session.export_queue.running);
+    assert_eq!(std::fs::read(d.path("one.wav")).unwrap(), b"earlier");
+
+    d.click("export.queue.start");
+    d.click("export.replace.ok");
+    d.wait_until("the queue", |d| !d.app().session.export_queue.is_active());
+    assert!(d.queue().iter().all(|item| item["status"] == "done"), "{:?}", d.queue());
+    assert!(std::fs::read(d.path("three.wav")).unwrap().starts_with(b"RIFF"));
+    let id = d.queue()[0]["id"].clone();
+    d.frames(2);
+    d.click(&format!("export.queue.item.{id}.retry"));
+    assert!(!d.has("export.replace.ok"), "the file is its own");
+    d.wait_until("the retry", |d| !d.app().session.export_queue.is_active());
+
+    let queued = d.exec("export.queue.add", json!({"path": d.path("four.wav"), "preset": "Waveform Audio 48 kHz 16-bit"}));
+    std::fs::write(d.path("four.wav"), b"earlier").unwrap();
+    d.exec("export.queue.start", json!({"wait": true}));
+    d.frames(2);
+    assert!(!d.has("export.replace.ok"), "a command does not ask");
+    assert!(d.queue().iter().any(|item| item["id"] == queued["added"][0] && item["status"] == "done"));
+}
+
+/// What the user agreed to as the export was queued is not asked about again, neither at Start nor when it is retried
+/// after it was cancelled.
+#[test]
+fn a_replacement_agreed_to_when_queued_is_asked_once() {
+    let mut d = Driver::new("replace-agreed");
+    let file = short_wave(&mut d);
+    std::fs::write(&file, b"earlier").unwrap();
+    d.click("export.sendToQueue");
+    d.click("export.replace.ok");
+    let id = d.queue()[0]["id"].clone();
+    d.frames(2);
+    d.click(&format!("export.queue.item.{id}.cancel"));
+    d.frames(2);
+    d.click(&format!("export.queue.item.{id}.retry"));
+    assert!(!d.has("export.replace.ok"), "agreed to already");
+    d.wait_until("the retry", |d| !d.app().session.export_queue.is_active());
+    assert!(std::fs::read(&file).unwrap().starts_with(b"RIFF"));
+
+    short_wave(&mut d);
+    d.ok("ui.set", json!({"export": {"fileName": "other"}}));
+    std::fs::write(d.path("other.wav"), b"earlier").unwrap();
+    d.frames(2);
+    d.click("export.sendToQueue");
+    d.click("export.replace.ok");
+    d.click("export.queue.start");
+    assert!(!d.has("export.replace.ok"), "agreed to already");
+    d.wait_until("the queue", |d| !d.app().session.export_queue.is_active());
+    assert!(std::fs::read(d.path("other.wav")).unwrap().starts_with(b"RIFF"));
 }
 
 /// Enter does not replace anything: Cancel is the default answer, for a file and for a preset.

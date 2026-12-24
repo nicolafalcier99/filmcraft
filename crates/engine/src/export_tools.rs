@@ -1852,6 +1852,17 @@ fn queue_list(s: &mut Session, _: &Value) -> Result<Value> {
     Ok(json!({"running": s.export_queue.running, "items": queue_list_json(s)}))
 }
 
+/// The names of the files there now that starting the queue would replace, for each export that would: the ones that wait,
+/// and the ended one `retry` as [`queue_retry`] would run it. Not of an export that has made its file already, whose own
+/// it is, nor of one that makes its files only where none is.
+pub fn queue_replaces(s: &Session, retry: Option<u64>) -> Vec<(u64, Vec<String>)> {
+    let numbered = |i: &QueueItem| i.settings.exclusive_output || s.export_queue.given.iter().any(|(_, holder)| *holder == Some(i.id));
+    let renamed = |i: &QueueItem| i.status != QueueStatus::Ready && QueueClaims::of(s, Some(i.id)).free_path(s, &i.project, i.sequence, &i.settings).is_some();
+    let runs = s.export_queue.items.iter().filter(|i| i.status == QueueStatus::Ready || retry == Some(i.id));
+    let replaces = runs.filter(|i| !i.started && !numbered(i) && !renamed(i)).map(|i| (i.id, replaced_files(s, &i.project, i.sequence, &i.settings)));
+    replaces.filter(|(_, files)| !files.is_empty()).collect()
+}
+
 fn queue_start(s: &mut Session, p: &Value) -> Result<Value> {
     if !s.export_queue.items.iter().any(|i| matches!(i.status, QueueStatus::Ready | QueueStatus::Encoding)) {
         return Err(bad("export.queue.start", "nothing to export: the queue has no ready items"));
