@@ -13,9 +13,9 @@
 //! Across a soft edge the distance still rises farther out, and the grid's F stays. This looks in
 //! every direction, so a part with something farther from the key anywhere within 16 pixels, along
 //! itself or across a gap of a pixel or two, can still be see-through at its outline; in linear light a dark part
-//! beside a much brighter one can almost disappear there. Luma Key takes a grey, or a colour not far off the greys (a
-//! brown or a muted tone, a dark green or teal too), with a brightness between Cutoff and Threshold near a brighter
-//! object for that object's soft edge, and shows it brighter than it was. With Key Out Brights this is mirrored: a
+//! beside a much brighter one can almost disappear there. Luma Key takes a grey, a colour not far off the greys (a
+//! brown or a muted tone, a dark green or teal too), or a darker tone of the brighter object's own colour, with a
+//! brightness between Cutoff and Threshold near that object for its soft edge, and shows it brighter than it was. With Key Out Brights this is mirrored: a
 //! light tone near a darker object is shown darker.
 //!
 //! Color Key solves in linear light. Luma Key solves in display values, has its own first matte,

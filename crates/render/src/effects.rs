@@ -1104,7 +1104,7 @@ mod tests {
     /// is 25 % from white, below the Cutoff, so it is keyed out (alpha 0), not left at 0.25.
     #[test]
     fn luma_key_inverted_thresholds_are_measured_from_white() {
-        // `fringe` absent: the ramp of a saved project; present: the solve under Remove Fringe
+        // `fringe` false: the switch absent, as in a saved project; true: the solve under Remove Fringe
         let alpha_at = |srgb: f32, invert: bool, fringe: bool| {
             let l = srgb_to_linear(srgb);
             let mut img = Image::filled(1, 1, [l, l, l, 1.0]);
@@ -1112,7 +1112,9 @@ mod tests {
             e.params.get_mut("threshold").unwrap().value = ParamValue::Float(80.0);
             e.params.get_mut("cutoff").unwrap().value = ParamValue::Float(60.0);
             e.params.get_mut("invert").unwrap().value = ParamValue::Bool(invert);
-            if !fringe {
+            if fringe {
+                e.params.get_mut("fringe").unwrap().value = ParamValue::Bool(true);
+            } else {
                 e.params.remove("fringe");
             }
             apply(&mut img, &e, &cx());
@@ -1146,7 +1148,9 @@ mod tests {
                     e.params.remove("invert");
                 }
             }
-            if !fringe {
+            if fringe {
+                e.params.get_mut("fringe").unwrap().value = ParamValue::Bool(true);
+            } else {
                 e.params.remove("fringe");
             }
             apply(&mut img, &e, &cx());

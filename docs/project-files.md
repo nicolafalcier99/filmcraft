@@ -47,7 +47,8 @@ Color Key removes the picked colour as soon as one is picked.
 
 A key saved before this has no Remove Fringe switch and keeps its earlier picture. Effect
 Controls shows the switch turned off. Color Key's Edge Thin works only with the switch on.
-Turn it on, or Reset the effect, to get the new edge. An FCPXML or FCP7 XML file without the
+Turn it on to get the new edge. Reset turns it on for a Color Key and off for a Luma Key, and puts
+the other settings back to their new start values. An FCPXML or FCP7 XML file without the
 switch imports with it off. So does a `.prfpset` preset, which has no such switch, and an OTIO
 file that only names the effect. A tolerance or threshold that any of these files leaves out is 0.
 
