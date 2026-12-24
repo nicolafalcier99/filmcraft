@@ -4992,7 +4992,8 @@ fn build() -> Vec<CommandSpec> {
                         _ => None,
                     }
                     .ok_or_else(|| bad("effects.toggleAnimation", "no such effect"))?;
-                    if !e.param_applies(&pid) {
+                    // keys a file holds for a parameter that does nothing can still be switched off
+                    if !e.param_applies(&pid) && !e.params.get(&pid).is_some_and(filmcraft_project::Param::is_animated) {
                         return Err(bad("effects.toggleAnimation", why_ignored(e, &pid)));
                     }
                     // a parameter an older instance lacks (added to the effect later) starts from the

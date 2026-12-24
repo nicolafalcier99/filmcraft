@@ -465,6 +465,18 @@ fn color_key_edge_thin_needs_remove_fringe() {
         let err = s.execute(cmd, json!({"clip": clip, "effect": idx, "param": "thin"})).unwrap_err();
         assert!(err.to_string().contains("Remove Fringe"), "{cmd}: {err}");
     }
+    // keys a file holds for it can still be removed; after that, none are made
+    s.edit_sequence("Old keys", |q, _, _| {
+        let (_, it) = q.find_item_mut(ClipId(clip)).unwrap();
+        it.effects[idx].params.get_mut("thin").unwrap().put_keyframe(filmcraft_time::Tick(0), filmcraft_project::ParamValue::Float(2.0));
+        Ok(())
+    })
+    .unwrap();
+    let toggle = json!({"clip": clip, "effect": idx, "param": "thin"});
+    s.execute("effects.toggleAnimation", toggle.clone()).unwrap();
+    assert_eq!(s.active_sequence().unwrap().find_item(ClipId(clip)).unwrap().1.effects[idx].params["thin"].keyframes.len(), 0);
+    let err = s.execute("effects.toggleAnimation", toggle).unwrap_err();
+    assert!(err.to_string().contains("Remove Fringe"), "{err}");
     s.execute("effects.setParam", json!({"clip": clip, "effect": idx, "param": "fringe", "value": true})).unwrap();
     s.execute("effects.setParam", thin).unwrap();
     // a key saved with a Thin and no switch: Reset of the whole effect turns the switch on and clears it
