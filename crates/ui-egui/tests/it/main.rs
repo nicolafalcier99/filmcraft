@@ -89,6 +89,7 @@ mod playback_clock_ui;
 mod playhead_scrub_snap_ui;
 mod playhead_step_ui;
 mod plugins_ui;
+mod pointer_after_drag_ui;
 mod preview_resolution_ui;
 mod project_panel_ui;
 mod rate_stretch_group_ui;
