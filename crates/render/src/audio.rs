@@ -9,11 +9,12 @@
 //! speakers ([`filmcraft_audio_dsp::channels`]). The clip Panner (stereo balance) does not apply to
 //! 5.1 clips, and Channel Volume's left/right levels apply to L and R.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 
 use filmcraft_audio_dsp::channels::{self as chans, Layout, Mixdown};
 use filmcraft_frame::AudioBuffer;
-use filmcraft_project::{AudioChannels, Project, Sequence, Track, TrackId, TrackItem};
+use filmcraft_project::{AudioChannels, EffectInstance, Project, Sequence, Track, TrackId, TrackItem};
 use filmcraft_time::{TICKS_PER_SECOND, Tick, TimeRange};
 
 use crate::audio_fx::{Chain, SAVED_STATES, SavedChains};
@@ -35,6 +36,14 @@ pub fn db_to_gain(db: f64) -> f32 {
 /// downmix. Export and playback use [`mix_sequence_layout`] for other channel counts.
 pub fn mix_sequence(project: &Project, seq: &Sequence, start: i64, frames: usize, sources: &dyn SourceProvider) -> AudioBuffer {
     to_layout(crate::mixer::mix_graph(project, seq, start, frames, sources, None), Layout::Stereo, Mixdown::FrontRear)
+}
+
+/// [`mix_sequence`] for drawing a waveform. The running effects of its mixer graph (tracks, submixes and Mix) are its
+/// own, so two mixes that differ in which tracks are muted (the cameras of a multi-camera source) do not go on with each
+/// other's. Those of the clips inside are shared with every reader, see [`crate::clip_sound`].
+pub fn mix_for_waveform(project: &Project, seq: &Sequence, start: i64, frames: usize, sources: &dyn SourceProvider) -> AudioBuffer {
+    let scope = MixScope { waveform: true, ..MixScope::default() };
+    to_layout(crate::mixer::mix_graph_at(project, seq, start, frames, sources, None, scope), Layout::Stereo, Mixdown::FrontRear)
 }
 
 /// The sequence mix in `layout` (mono, stereo or 5.1): a 5.1 Mix is downmixed with `mixdown`
@@ -103,11 +112,13 @@ pub(crate) struct MixScope {
     pub states: usize,
     /// Read for playback or its meters ([`crate::mixer::LiveMix`]), not for a render.
     pub live: bool,
+    /// Read to draw a waveform: its graph states are kept apart from those of playback and renders.
+    pub waveform: bool,
 }
 
 impl Default for MixScope {
     fn default() -> Self {
-        MixScope { depth: 0, states: SAVED_STATES, live: false }
+        MixScope { depth: 0, states: SAVED_STATES, live: false, waveform: false }
     }
 }
 
@@ -225,6 +236,62 @@ pub fn pan_gains(pan: f32) -> (f32, f32) {
     ((a.cos() * k).min(1.0), (a.sin() * k).min(1.0))
 }
 
+/// Whether Essential Sound ▸ Mute silences the clip, whatever its effects and gains are.
+pub fn muted(item: &TrackItem) -> bool {
+    item.essential.as_ref().is_some_and(|e| e.mute)
+}
+
+/// The clip's Channel Volume, unless it is off or bypassed.
+fn channel_volume(item: &TrackItem) -> Option<&EffectInstance> {
+    item.effect("channel_volume").filter(|e| e.enabled && !e.param("bypass").and_then(|p| p.value.as_bool()).unwrap_or(false))
+}
+
+/// The clip's Panner, unless it is off.
+fn panner(item: &TrackItem) -> Option<&EffectInstance> {
+    item.effect("panner").filter(|e| e.enabled)
+}
+
+/// The gains of Channel Volume `effect` on the left and right channel at media time `at`.
+fn channel_volume_gains(effect: Option<&EffectInstance>, at: Tick) -> (f32, f32) {
+    effect.map(|e| (db_to_gain(e.f64_at("left", at)), db_to_gain(e.f64_at("right", at)))).unwrap_or((1.0, 1.0))
+}
+
+/// The settings of the clip's Channel Volume and of its Panner, each only while it is away from the middle at some time:
+/// the sound's channels are then not as loud as they are after the effects. `None` while both leave them alone.
+pub(crate) fn placing(item: &TrackItem) -> Option<impl PartialEq + serde::Serialize + '_> {
+    let away = |e: &&EffectInstance, ids: &[&str]| ids.iter().any(|id| e.param(id).is_some_and(|p| p.is_animated() || p.value.as_f64() != Some(0.0)));
+    let volume = channel_volume(item).filter(|e| away(e, &["left", "right"])).map(|e| &e.params);
+    let pan = panner(item).filter(|e| away(e, &["balance"])).map(|e| &e.params);
+    (volume.is_some() || pan.is_some()).then_some((volume, pan))
+}
+
+/// Puts the clip's Channel Volume and Panner on `channels`, the channels `carriers` of its sound on a track `w` wide from
+/// timeline sample `from` at rate `sr`, as [`mix_item`] puts them on what it plays.
+pub(crate) fn place(item: &TrackItem, channels: &mut [Vec<f32>], carriers: &[usize], w: usize, from: i64, sr: u32) {
+    let (volume, pan) = (channel_volume(item), panner(item));
+    let frames = channels.first().map_or(0, Vec::len);
+    let mut at = 0;
+    while at < frames {
+        // on the grid of 64 samples the mixer changes its gains on
+        let block = from.saturating_add(at as i64).div_euclid(64);
+        let end = usize::try_from((block + 1) * 64 - from).unwrap_or(frames).min(frames);
+        let mt = item.source_time_at(Tick::from_units(block * 64, i64::from(sr)));
+        let (cl, cr) = channel_volume_gains(volume, mt);
+        let (pl, pr) = pan.map_or((1.0, 1.0), |e| pan_gains((e.f64_at("balance", mt) / 100.0) as f32));
+        for (samples, carrier) in channels.iter_mut().zip(carriers) {
+            let gain = match (w, *carrier) {
+                (2, 0) => cl * pl,
+                (2, _) => cr * pr,
+                (_, chans::L) => cl,
+                (_, chans::R) => cr,
+                _ => 1.0,
+            };
+            samples.iter_mut().take(end).skip(at).for_each(|v| *v *= gain);
+        }
+        at = end.max(at + 1);
+    }
+}
+
 /// `timing` is the clip as stored: keyframed volume and pan are evaluated on its media time, not on
 /// `item`'s, whose `source_in` a transition's handles have shifted.
 fn mix_item(project: &Project, item: &TrackItem, timing: &TrackItem, win: Window, sources: &dyn SourceProvider, out: &mut AudioBuffer, live: &ClipLive) {
@@ -236,7 +303,7 @@ fn mix_item(project: &Project, item: &TrackItem, timing: &TrackItem, win: Window
     if a1 <= a0 {
         return;
     }
-    if item.essential.as_ref().is_some_and(|e| e.mute) {
+    if muted(item) {
         return;
     }
     let w = out.channels.len();
@@ -245,8 +312,8 @@ fn mix_item(project: &Project, item: &TrackItem, timing: &TrackItem, win: Window
     // gains: clip gain × Volume (keyframed, per 64-sample block) × channel volume × panner
     let clip_gain = db_to_gain(item.gain_db);
     let vol = item.effect("volume").filter(|e| e.enabled && !e.param("bypass").and_then(|p| p.value.as_bool()).unwrap_or(false));
-    let chv = item.effect("channel_volume").filter(|e| e.enabled && !e.param("bypass").and_then(|p| p.value.as_bool()).unwrap_or(false));
-    let pan = item.effect("panner").filter(|e| e.enabled);
+    let chv = channel_volume(item);
+    let pan = panner(item);
     let off = (a0 - start) as usize;
     // Gains change on an absolute 64-sample grid, so the output does not depend on how callers cut
     // the timeline into requests.
@@ -260,7 +327,7 @@ fn mix_item(project: &Project, item: &TrackItem, timing: &TrackItem, win: Window
             None if live.vol.is_some() => db_to_gain(level(0.0)),
             None => 1.0,
         };
-        let (cl, cr) = chv.map(|e| (db_to_gain(e.f64_at("left", mt)), db_to_gain(e.f64_at("right", mt)))).unwrap_or((1.0, 1.0));
+        let (cl, cr) = channel_volume_gains(chv, mt);
         let balance = |auto: f64| live.pan.map(|o| o.at(t_tl, auto)).unwrap_or(auto);
         let (pl, pr) = match pan {
             Some(e) => pan_gains((balance(e.f64_at("balance", mt)) / 100.0) as f32),
@@ -292,18 +359,25 @@ fn mix_item(project: &Project, item: &TrackItem, timing: &TrackItem, win: Window
 }
 
 /// The sound of `item` after speed/reverse and clip effects, before clip gain, Volume and Panner, for the timeline samples
-/// of `win` (inside the clip) as `w` channels. `None` when the clip has no sound. `own` is the effect chain of a reader
-/// that keeps its own; without it the chain comes from the cache the mixer's readers share.
+/// of `win` (inside the clip) as `w` channels, for a waveform. `None` when the clip has no sound. `own` keeps this
+/// reader's effect chain, and notes a read of the clip's own media that failed.
 pub(crate) fn effected_clip(
     project: &Project,
     item: &TrackItem,
     win: Window,
     sources: &dyn SourceProvider,
     w: usize,
-    depth: u32,
-    own: Option<&mut Option<Chain>>,
+    own: &mut OwnReader,
 ) -> Option<Vec<Vec<f32>>> {
-    effected_in(project, item, win, sources, w, MixScope { depth, ..MixScope::default() }, own)
+    effected_in(project, item, win, sources, w, MixScope { waveform: true, ..MixScope::default() }, Some(own))
+}
+
+/// What a reader of one clip keeps to itself.
+#[derive(Default)]
+pub(crate) struct OwnReader {
+    pub chain: Option<Chain>,
+    /// A read of the clip's media failed: what was made of it has silence in its place.
+    pub failed: Cell<bool>,
 }
 
 /// [`effected_clip`] for a clip read by a mix in `scope`.
@@ -314,9 +388,13 @@ fn effected_in(
     sources: &dyn SourceProvider,
     w: usize,
     scope: MixScope,
-    own: Option<&mut Option<Chain>>,
+    own: Option<&mut OwnReader>,
 ) -> Option<Vec<Vec<f32>>> {
     let sr = win.sr;
+    let (own, failed) = match own {
+        Some(OwnReader { chain, failed }) => (Some(chain), Some(&*failed)),
+        None => (None, None),
+    };
     if let Some(nested) = project.sequence(item.item) {
         // Past the depth limit a nest is silent, like its picture is empty, so a sequence that
         // contains itself (a damaged project; the editor refuses to make one) cannot recurse
@@ -341,7 +419,14 @@ fn effected_in(
         return None;
     }
     let saved = SavedChains { source: Some(&src), states: scope.states };
-    Some(effected(item, &|m0, len| src.audio_stream(item.audio_stream, m0, len, sr).ok(), win, w, saved, own))
+    let read = |m0: i64, len: usize| {
+        let read = src.audio_stream(item.audio_stream, m0, len, sr);
+        if let (Err(_), Some(failed)) = (&read, failed) {
+            failed.set(true);
+        }
+        read.ok()
+    };
+    Some(effected(item, &read, win, w, saved, own))
 }
 
 /// `len` samples of a nested sequence's mix starting at sample `m0` of its own time, counted at
@@ -391,7 +476,7 @@ fn nested_mix(project: &Project, nested: &Sequence, win: Window, sources: &dyn S
 pub(crate) type SourceAudio<'a> = &'a dyn Fn(i64, usize) -> Option<AudioBuffer>;
 
 /// The clip's audio after speed/reverse and clip effects (before clip gain, Volume and Panner) for
-/// the timeline samples of `win`, `w` channels; `own` as in [`effected_clip`], else `saved` says which shared chains.
+/// the timeline samples of `win`, `w` channels; `own` is the chain of a reader that keeps its own, else `saved` says which shared chains.
 fn effected(item: &TrackItem, src: SourceAudio, win: Window, w: usize, saved: SavedChains<'_>, own: Option<&mut Option<Chain>>) -> Vec<Vec<f32>> {
     let Window { start: a0, frames: n, sr } = win;
     let read = |x0: i64, len: usize| raw_channels(item, src, x0, len, sr, w);

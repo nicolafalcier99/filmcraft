@@ -1,9 +1,10 @@
-//! The sound of one clip after its speed, reverse and audio effects, for its waveform.
+//! The sound of one clip after its speed, reverse, audio effects, Channel Volume and Panner, for its waveform.
 //!
-//! It is what the mixer plays of the clip before clip gain, Volume, Channel Volume, Panner, transitions and the track: the
-//! same reads, effects, pre-roll and latency compensation ([`crate::audio`], [`crate::audio_fx`]). The mixer applies
-//! those gains after every effect, wherever Volume stands in the rack, so a painter multiplies them in and a change of
-//! Volume needs no new sound.
+//! It is what the mixer plays of the clip before clip gain, Volume, Essential Sound ▸ Mute, transitions and the track: the
+//! same reads, effects, pre-roll and latency compensation ([`crate::audio`], [`crate::audio_fx`]). Clip gain and Volume
+//! are one gain for every channel, applied after every effect wherever Volume stands in the rack, so a painter multiplies
+//! them in and a change of Volume needs no new sound. Channel Volume and the Panner treat each channel on its own, which
+//! one shape for all channels cannot take back, so they are in the samples.
 //!
 //! A reader keeps the chain of the clip's own effects to itself, so drawing a waveform neither takes nor pushes out the
 //! chain a playing clip goes on with. The clips inside a nested sequence are mixed as the mixer does it, through the
@@ -13,8 +14,7 @@ use filmcraft_audio_dsp::channels as chans;
 use filmcraft_project::{ClipId, ItemId, Project, TrackItem};
 
 use crate::SourceProvider;
-use crate::audio::{self, Window};
-use crate::audio_fx::Chain;
+use crate::audio::{self, OwnReader, Window};
 
 /// The most samples of its source one step reads: a clip played fast reads many for each of its own.
 const STEP: f64 = 48_000.0;
@@ -28,7 +28,7 @@ pub struct ClipSound<'a> {
     width: usize,
     /// The channels the clip's own sound is on.
     carriers: Vec<usize>,
-    chain: Option<Chain>,
+    own: OwnReader,
 }
 
 impl<'a> ClipSound<'a> {
@@ -54,7 +54,7 @@ impl<'a> ClipSound<'a> {
             (6, 2) => vec![chans::L, chans::R],
             _ => (0..width).collect(),
         };
-        Some(ClipSound { project, item, sources, rate: audio::bounded_sample_rate(seq.settings.sample_rate), width, carriers, chain: None })
+        Some(ClipSound { project, item, sources, rate: audio::bounded_sample_rate(seq.settings.sample_rate), width, carriers, own: OwnReader::default() })
     }
 
     /// Samples a second.
@@ -82,7 +82,8 @@ impl<'a> ClipSound<'a> {
     /// `frames` samples from sample `start` of the clip, of each channel the clip's own sound is on (on a 5.1 track a
     /// mono clip is on the centre alone); silent before the clip and past its end. A read that starts where the last one
     /// ended goes on with the clip's running effects, any other lets them settle first, as playback started there does.
-    /// `None` when the clip has no sound to read.
+    /// `None` when the clip has no sound to read, or its own media could not be read: the silence in its place is not the
+    /// clip's sound. (Media that fails inside a nested sequence is silent here, as the mixer plays it.)
     pub fn read(&mut self, start: i64, frames: usize) -> Option<Vec<Vec<f32>>> {
         let mut out = vec![vec![0.0f32; frames]; self.carriers.len()];
         let first = self.span().0;
@@ -92,7 +93,12 @@ impl<'a> ClipSound<'a> {
         while at < end {
             let n = step.min(end - at);
             let win = Window { start: first + at, frames: n as usize, sr: self.rate };
-            let read = audio::effected_clip(self.project, self.item, win, self.sources, self.width, 0, Some(&mut self.chain))?;
+            let read = audio::effected_clip(self.project, self.item, win, self.sources, self.width, &mut self.own)?;
+            if self.own.failed.replace(false) {
+                // the chain has run over silence
+                self.own.chain = None;
+                return None;
+            }
             let to = (at - start) as usize;
             for (dst, src) in out.iter_mut().zip(self.carriers.iter().filter_map(|c| read.get(*c))) {
                 for (d, s) in dst.iter_mut().skip(to).zip(src) {
@@ -100,6 +106,9 @@ impl<'a> ClipSound<'a> {
                 }
             }
             at += n;
+        }
+        if audio::placing(self.item).is_some() {
+            audio::place(self.item, &mut out, &self.carriers, self.width, first.saturating_add(start), self.rate);
         }
         Some(out)
     }
@@ -117,18 +126,25 @@ fn played(it: &TrackItem) -> impl PartialEq + serde::Serialize + '_ {
     ((it.item, it.audio_stream, &it.source_channels, &it.multicam), part)
 }
 
-/// A key that changes when the sound a [`ClipSound`] of clip `it` reads does: with its effects and their settings, what
-/// it plays of its item and how, and the `rate` and `width` (channels) of the track it is played at. It stays the same
-/// when the clip moves, and with its gain, Volume, Channel Volume and Panner. A change inside the item itself (a file read
-/// again, an edit in a nested sequence) is not in it.
+/// A key that changes when the sound a [`ClipSound`] of clip `it` reads does: with its effects and their settings, its
+/// Channel Volume and Panner, what it plays of its item and how, and the `rate` and `width` (channels) of the track it is
+/// played at. It stays the same when the clip moves, and with its gain and Volume. A change inside the item itself (a
+/// file read again, an edit in a nested sequence) is not in it.
 pub fn sound_key(rate: u32, width: usize, it: &TrackItem) -> u64 {
     let mut h = crate::preview::Fnv128::new();
     h.json(&(rate, width, shaping(it).collect::<Vec<_>>()));
     h.json(&played(it));
+    h.json(&audio::placing(it));
     (h.0 ^ (h.0 >> 64)) as u64
+}
+
+/// Whether two clips treat their sound alike: the same effects with the same settings, Channel Volume and Panner. What
+/// each plays of its item is left out.
+pub fn same_treatment(a: &TrackItem, b: &TrackItem) -> bool {
+    audio::placing(a) == audio::placing(b) && shaping(a).eq(shaping(b))
 }
 
 /// Whether [`sound_key`] is the same for two clips at one rate and width, told without writing out their effects.
 pub fn same_sound(a: &TrackItem, b: &TrackItem) -> bool {
-    played(a) == played(b) && shaping(a).eq(shaping(b))
+    played(a) == played(b) && same_treatment(a, b)
 }

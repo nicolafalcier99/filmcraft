@@ -3,27 +3,31 @@
 //!
 //! A clip gets one when the painter shows it, and a new one when its sound changes; the old one stays on show until the
 //! new one is ready, and the source's own waveform while there is none. A clip cut or copied from another starts with that
-//! one's wave, which stays its old one however soon the other gets a new wave. A change is waited out for [`SETTLE`] first, so a
+//! one's wave, which stays its old one however soon the other gets a new wave (a cut part of a remixed clip does not:
+//! only a whole copy of one does). A change is waited out for [`SETTLE`] first, so a
 //! value dragged through a hundred steps makes one new wave, not a hundred. Volume is no part of the sound here: the mixer applies
-//! it after the effects, and the painter multiplies it in.
+//! it after the effects, and the painter multiplies it in. Channel Volume and the Panner are part of it.
 //!
 //! Once a clip has its wave, the sound up to [`ROOM`] seconds past each of its edges is read too, behind the waves still
 //! waited for: it is what a trim that makes the clip longer shows before the new wave is made. A change of timing alone
-//! (a trim, a new speed) is not waited out.
+//! (a trim, a new speed) is not waited out. Of a remixed clip only the rest of its plan past the Out edge is read.
+//!
+//! A read that is put off because media data is still loading (the web build) keeps what was made before it, and the
+//! next try goes on from there.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
 use craft::host::queue::Priority;
 use filmcraft_engine::MediaPool;
 use filmcraft_project::{ClipId, MediaRef, Project, TrackItem};
 use filmcraft_render::SourceProvider;
-use filmcraft_render::clip_sound::{ClipSound, same_sound, sound_key};
+use filmcraft_render::clip_sound::{ClipSound, same_sound, same_treatment, sound_key};
 use filmcraft_time::Tick;
 
-use super::waveforms::{Lane, Peaks, Repaint, grid_peaks};
+use super::waveforms::{Grid, Lane, Peaks, Repaint, stream_of};
 use super::{FilmcraftApp, ItemId};
 
 /// Seconds a clip's sound stays as it is before its wave is made again.
@@ -86,6 +90,10 @@ impl Wave {
     /// How far into the wave's sound (seconds) clip `it` is at timeline time `t`: where the wave has the same moment of the
     /// media, so a wave made before a trim or a new speed still lies on the sound.
     pub(super) fn position(&self, it: &TrackItem, t: Tick) -> f64 {
+        // a remixed clip plays pieces of its media in an order of their own: only the time in the clip says where it is
+        if filmcraft_render::remix::is_remixed(it) {
+            return (t - it.start).seconds();
+        }
         let made = &self.clip;
         if (made.source_in, made.duration, made.reverse) == (it.source_in, it.duration, it.reverse) && made.speed == it.speed {
             return (t - it.start).seconds();
@@ -106,12 +114,16 @@ impl Wave {
     }
 
     /// Whether the wave has the sound of `it`, a clip without a wave of its own yet: it was cut or copied from the
-    /// wave's clip.
-    fn has_sound_of(&self, it: &TrackItem) -> bool {
+    /// wave's clip. A remix is lent only to a clip that plays all of it as that one does: where a part of one lies cannot
+    /// be told from the media it plays.
+    fn has_sound_of(&self, project: &Project, it: &TrackItem) -> bool {
         let made = &self.clip;
         let (from, to) = (it.source_in, it.source_out());
         (made.item, made.audio_stream, made.reverse) == (it.item, it.audio_stream, it.reverse)
             && made.source_channels == it.source_channels
+            // of a multi-camera source: the same cameras heard, whatever angle the two show
+            && stream_of(project, made) == stream_of(project, it)
+            && (!filmcraft_render::remix::is_remixed(it) || (made.source_in, made.duration, made.speed) == (it.source_in, it.duration, it.speed))
             && made.source_in <= from
             && to <= made.source_out() + Tick(1)
             && made.effects == it.effects
@@ -149,13 +161,24 @@ struct Watch {
     asked: u64,
     /// The wave of the clip this one was cut or copied from, to be kept as its own until its own is made.
     lent: Option<Arc<Wave>>,
+    /// What the jobs for the wave and for the sound past the edges had made when a read was put off.
+    part: Part,
+    room_part: Part,
 }
+
+/// The peaks a job has made so far: of the wave in the first, or of the sound before and after the clip.
+type Part = [Grid; 2];
 
 /// The waves of the Timeline's clips with effects.
 #[derive(Default)]
 pub(super) struct EffectWaves {
     /// A clip and those cut or copied from it can have one wave between them.
     shown: HashMap<ClipId, Arc<Wave>>,
+    /// The wave a clip had when it was painted with nothing that shapes its sound, and the clip as it was last painted
+    /// with its effects. It is shown again only for the sound it was made from, or once the clip has the effects and
+    /// settings it was made with or those the clip was last painted with (trimmed or cut meanwhile or not); after another
+    /// value it is not. Then it is no longer noted here.
+    passed: Mutex<HashMap<ClipId, (Weak<Wave>, TrackItem)>>,
     watched: Mutex<HashMap<ClipId, Watch>>,
     pass: u64,
     sent: AtomicU64,
@@ -168,6 +191,26 @@ pub(super) struct EffectWaves {
 enum Made {
     Wave(Box<Wave>),
     Room(Box<Room>),
+    /// It waited for media data that is still loading (the web build), and goes on after a wait from what it had made.
+    Deferred(Box<Part>),
+}
+
+/// What `read` makes from `part`, or [`Made::Deferred`] when a read in it was put off.
+fn unless_deferred(mut part: Part, read: impl FnOnce(&mut Part) -> Option<Made>) -> Option<Made> {
+    let _ = filmcraft_media::pending::take();
+    read(&mut part).or_else(|| filmcraft_media::pending::is_set().then(|| Made::Deferred(Box::new(part))))
+}
+
+/// [`Grid::fill`] with `sound` from sample `from` on. It stops at the first read put off, also one inside a nested
+/// sequence, which is silent there instead of failing.
+fn fill(grid: &mut Grid, sound: &mut ClipSound, from: i64, samples: i64, cancelled: &dyn Fn() -> bool) -> bool {
+    let rate = sound.sample_rate();
+    grid.fill(rate, samples, |start, n| {
+        if cancelled() {
+            return None;
+        }
+        sound.read(from + start, n).filter(|_| !filmcraft_media::pending::is_set())
+    })
 }
 
 /// Puts what a job read of `clip` on show.
@@ -183,6 +226,7 @@ fn keep(shown: &mut HashMap<ClipId, Arc<Wave>>, clip: ClipId, key: u64, made: Ma
                 let _ = wave.room.set(*room);
             }
         }
+        Made::Deferred(_) => {}
     }
 }
 
@@ -212,6 +256,15 @@ impl EffectWaves {
         while let Some(done) = queue.try_recv() {
             let (clip, room) = done.key;
             match done.result {
+                (key, Some(Made::Deferred(made))) => {
+                    if let Some(watch) = watched.get_mut(&clip) {
+                        let (sent, part) = if room { (&mut watch.room_sent, &mut watch.room_part) } else { (&mut watch.sent, &mut watch.part) };
+                        if *sent == Some(key) {
+                            // sent again once it has waited as a changed sound does
+                            (*sent, *part, watch.since) = (None, *made, ctx.input(|i| i.time));
+                        }
+                    }
+                }
                 (key, Some(made)) => keep(shown, clip, key, made),
                 (key, None) => {
                     if let Some(watch) = watched.get_mut(&clip).filter(|_| !room) {
@@ -220,6 +273,7 @@ impl EffectWaves {
                 }
             }
         }
+        self.passed.get_mut().unwrap_or_else(|e| e.into_inner()).retain(|_, (wave, _)| wave.strong_count() > 0);
         // a wave two clips have is counted once, and its memory is free when the last of them lets it go
         let mut counted = HashSet::new();
         let mut bytes = shown.values().filter(|wave| counted.insert(Arc::as_ptr(wave))).map(|wave| wave.bytes()).sum::<usize>();
@@ -247,6 +301,18 @@ impl EffectWaves {
         }
         self.shown.retain(|_, wave| wave.clip.item != item);
         watched.retain(|_, watch| watch.clip.item != item);
+    }
+
+    /// Notes that `clip` is painted with nothing that shapes its sound: its wave is of a sound it no longer has.
+    pub(super) fn pass_over(&self, clip: ClipId) {
+        let Some(wave) = self.shown.get(&clip) else { return };
+        let watched = self.watched.lock().unwrap_or_else(|e| e.into_inner());
+        let mut passed = self.passed.lock().unwrap_or_else(|e| e.into_inner());
+        // the first pass over a wave has the clip as it was with its effects
+        if passed.get(&clip).is_none_or(|(old, _)| !std::ptr::eq(old.as_ptr(), Arc::as_ptr(wave))) {
+            let effected = watched.get(&clip).map_or(&wave.clip, |watch| &watch.clip);
+            passed.insert(clip, (Arc::downgrade(wave), effected.clone()));
+        }
     }
 
     /// The peaks on show of `clip` after its effects.
@@ -304,6 +370,8 @@ impl EffectWaves {
             room_sent: None,
             asked: self.pass,
             lent: None,
+            part: Part::default(),
+            room_part: Part::default(),
         });
         // a trim or a new speed is one change, not a value on its way
         let timing = known.is_none() && watch.played == played && watch.clip.effects == it.effects;
@@ -313,7 +381,7 @@ impl EffectWaves {
         (watch.revision, watch.asked) = (revision, self.pass);
         if watch.key != key {
             (watch.key, watch.since, watch.failed) = (key, if timing { f64::NEG_INFINITY } else { now }, false);
-            watch.room_sent = None;
+            (watch.room_sent, watch.part, watch.room_part) = (None, Part::default(), Part::default());
             // the job on its way makes a sound the clip no longer has
             if watch.sent.take().is_some() {
                 queue.reprioritize(|(clip, _), priority| (*clip != it.id).then_some(priority));
@@ -332,24 +400,48 @@ impl EffectWaves {
         } else if watch.failed && (nested || linked) {
             app.tl.peaks.retry.want();
         }
-        let own = self.shown.get(&it.id).filter(|wave| wave.clip.item == it.item && wave.is_of(media));
-        let have = own.or_else(|| self.shown.values().find(|wave| wave.has_sound_of(it) && wave.is_of(media)));
+        // a wave passed over while the clip was as its source is for the very sound it was made from, for the effects it
+        // was made with, or for those the clip had then
+        let passed = self.passed.lock().unwrap_or_else(|e| e.into_inner()).get(&it.id).cloned();
+        let noted = |wave: &Arc<Wave>| passed.as_ref().is_some_and(|(old, _)| std::ptr::eq(old.as_ptr(), Arc::as_ptr(wave)));
+        let as_then = passed.as_ref().is_some_and(|(_, then)| same_treatment(then, it));
+        // the effects are compared only for a noted wave
+        let usable = |wave: &&Arc<Wave>| !noted(wave) || as_then || wave.key == key || same_treatment(&wave.clip, it);
+        let own = self.shown.get(&it.id).filter(|wave| wave.clip.item == it.item && wave.is_of(media)).filter(usable);
+        let have = own.or_else(|| self.shown.values().filter(usable).find(|wave| wave.has_sound_of(project, it) && wave.is_of(media)));
         if own.is_none() {
             watch.lent = have.cloned();
+        }
+        // back at a sound or at effects the wave is usable for: it is the clip's old one again, to stay while the next is
+        // made
+        if have.is_some_and(|wave| wave.key == key || noted(wave)) {
+            self.passed.lock().unwrap_or_else(|e| e.into_inner()).remove(&it.id);
         }
         let shown = have.map(|wave| Shown { wave, current: wave.key == key && wave.clip.id == it.id });
         if let Some(Shown { wave, current: true }) = shown {
             // As for the wave itself: a file that is not open yet is not opened here, on the interface thread.
             let readable = || nested || (app.session.media.is_open(project, it.item) && app.session.source(it.item).is_some());
-            if !wave.has_room() && watch.room_sent != Some(key) && readable() {
+            // a remix that ends where its plan does has nothing past its edges
+            let nothing_past = filmcraft_render::remix::is_remixed(it) && plan_past(it) == Tick::ZERO;
+            if !wave.has_room() && watch.room_sent != Some(key) && !nothing_past && readable() {
+                let left = watch.since + SETTLE - now;
+                if left > 0.0 {
+                    ctx.request_repaint_after(Duration::from_secs_f64(left));
+                    return shown;
+                }
                 watch.room_sent = Some(key);
                 let (project, clip) = (project.clone(), it.clone());
                 let provider = app.session.media.provider(project.clone(), app.session.services.clone()).stop_on_failed_links(Default::default());
                 let wake = Repaint::of(ctx);
+                let part = std::mem::take(&mut watch.room_part);
                 queue.submit((it.id, true), Priority::BACKGROUND, move |cancel| {
                     let _wake = wake;
-                    let room = read_room(&project, sequence, &clip, &provider, &|| cancel.is_cancelled() || provider.link_failure().is_some());
-                    (key, room.filter(|_| provider.link_failure().is_none()).map(|room| Made::Room(Box::new(room))))
+                    let made = unless_deferred(part, |part| {
+                        let cancelled = || cancel.is_cancelled() || provider.link_failure().is_some();
+                        let room = read_room(&project, sequence, &clip, &provider, part, &cancelled);
+                        room.map(|room| Made::Room(Box::new(room)))
+                    });
+                    (key, made.filter(|_| provider.link_failure().is_none()))
                 });
             }
             return shown;
@@ -374,46 +466,81 @@ impl EffectWaves {
         let wake = Repaint::of(ctx);
         // of the clips in sight the short ones first, so a long recording does not keep the others waiting
         let minutes = (it.duration.seconds() / 60.0).clamp(0.0, 90.0) as u32;
+        let part = std::mem::take(&mut watch.part);
         queue.submit((it.id, false), Priority(Priority::VISIBLE.0 - minutes), move |cancel| {
             let _wake = wake;
-            let made = read_wave(&project, sequence, clip, &provider, key, &|| cancel.is_cancelled() || provider.link_failure().is_some());
-            (key, made.filter(|_| provider.link_failure().is_none()).map(|wave| Made::Wave(Box::new(wave))))
+            let made = unless_deferred(part, |[part, _]| {
+                let cancelled = || cancel.is_cancelled() || provider.link_failure().is_some();
+                let wave = read_wave(&project, sequence, clip, &provider, key, part, &cancelled);
+                wave.map(|wave| Made::Wave(Box::new(wave)))
+            });
+            (key, made.filter(|_| provider.link_failure().is_none()))
         });
         shown
     }
 }
 
-/// The wave of `clip` of sequence `sequence`, `None` when its sound cannot be read or `cancelled` says so.
-fn read_wave(project: &Project, sequence: ItemId, clip: TrackItem, sources: &dyn SourceProvider, key: u64, cancelled: &dyn Fn() -> bool) -> Option<Wave> {
-    let mut sound = ClipSound::of(project, sequence, clip.id, sources)?;
-    let rate = sound.sample_rate();
-    let media = project.resolve_media(clip.item).map(|(root, m, _)| (root, m.media.clone()));
-    let list = grid_peaks(rate, sound.len(), |start, n| if cancelled() { None } else { sound.read(start, n) })?;
-    Some(Wave { key, clip, media, rate, peaks: Peaks::new(list), room: OnceLock::new() })
+/// How much of its plan a remixed clip has left past its Out edge.
+fn plan_past(it: &TrackItem) -> Tick {
+    let plan = filmcraft_render::remix::Remix::of(it).map_or(Tick::ZERO, |remix| remix.len());
+    (plan - it.duration).max(Tick::ZERO)
 }
 
-/// The sound `clip` of sequence `sequence` would play past its edges, as far as [`ROOM`] and its media go.
-fn read_room(project: &Project, sequence: ItemId, clip: &TrackItem, sources: &dyn SourceProvider, cancelled: &dyn Fn() -> bool) -> Option<Room> {
-    let length = project.item(clip.item).map(|item| item.duration()).filter(|length| *length > Tick::ZERO);
-    let past = length.map(|length| length - clip.source_out());
-    // a reversed clip starts at the end of what it plays
-    let (head, tail) = if clip.reverse { (past, Some(clip.source_in)) } else { (Some(clip.source_in), past) };
-    let speed = clip.speed.abs().max(1e-6);
-    let room = |media: Option<Tick>| Tick::from_seconds_f64(media.map_or(ROOM, |media| (media.seconds() / speed).clamp(0.0, ROOM)));
-    let (head, tail) = (room(head), room(tail));
+/// The wave of `clip` of sequence `sequence`, `None` when its sound cannot be read or `cancelled` says so. `part` holds
+/// what an earlier try made of it.
+fn read_wave(
+    project: &Project,
+    sequence: ItemId,
+    clip: TrackItem,
+    sources: &dyn SourceProvider,
+    key: u64,
+    part: &mut Grid,
+    cancelled: &dyn Fn() -> bool,
+) -> Option<Wave> {
+    let mut sound = ClipSound::of(project, sequence, clip.id, sources)?;
+    let (rate, length) = (sound.sample_rate(), sound.len());
+    let media = project.resolve_media(clip.item).map(|(root, m, _)| (root, m.media.clone()));
+    if !fill(part, &mut sound, 0, length, cancelled) {
+        return None;
+    }
+    let peaks = Peaks::new(std::mem::take(&mut part.peaks));
+    Some(Wave { key, clip, media, rate, peaks, room: OnceLock::new() })
+}
+
+/// The sound `clip` of sequence `sequence` would play past its edges, as far as [`ROOM`] and its media go; of a remixed
+/// clip the rest of its plan past the Out edge. `part` holds what an earlier try made of it.
+fn read_room(
+    project: &Project,
+    sequence: ItemId,
+    clip: &TrackItem,
+    sources: &dyn SourceProvider,
+    part: &mut Part,
+    cancelled: &dyn Fn() -> bool,
+) -> Option<Room> {
+    let (head, tail) = if filmcraft_render::remix::is_remixed(clip) {
+        // the plan counts from the clip's start, so the In edge stays where it is
+        (Tick::ZERO, plan_past(clip))
+    } else {
+        let length = project.item(clip.item).map(|item| item.duration()).filter(|length| *length > Tick::ZERO);
+        let past = length.map(|length| length - clip.source_out());
+        // a reversed clip starts at the end of what it plays
+        let (head, tail) = if clip.reverse { (past, Some(clip.source_in)) } else { (Some(clip.source_in), past) };
+        let speed = clip.speed.abs().max(1e-6);
+        let room = |media: Option<Tick>| Tick::from_seconds_f64(media.map_or(ROOM, |media| (media.seconds() / speed).clamp(0.0, ROOM)));
+        (room(head), room(tail))
+    };
     let mut wider = clip.clone();
     filmcraft_edit::move_edge(&mut wider, filmcraft_edit::Edge::In, Tick::ZERO - head, false);
     filmcraft_edit::move_edge(&mut wider, filmcraft_edit::Edge::Out, tail, true);
     let mut sound = ClipSound::of_item(project, sequence, &wider, sources)?;
     let (rate, length) = (sound.sample_rate(), sound.len());
-    let mut part = |from: i64, samples: i64| {
-        let list = grid_peaks(rate, samples, |start, n| if cancelled() { None } else { sound.read(from + start, n) })?;
-        Some(Peaks::new(list))
-    };
     let samples = |t: Tick| t.to_units_floor(i64::from(rate));
-    let before = part(0, samples(head))?;
-    let after = part(length - samples(tail), samples(tail))?;
-    Some(Room { head: head.seconds(), tail: tail.seconds(), before, after })
+    let [before, after] = part;
+    if !fill(before, &mut sound, 0, samples(head), cancelled) || !fill(after, &mut sound, length - samples(tail), samples(tail), cancelled) {
+        return None;
+    }
+    let peaks = |grid: &mut Grid| Peaks::new(std::mem::take(&mut grid.peaks));
+    Some(Room { head: head.seconds(), tail: tail.seconds(), before: peaks(before), after: peaks(after) })
 }
 
 #[cfg(test)]
@@ -497,6 +624,254 @@ mod tests {
         assert!(wave.iter().any(|(_, high)| *high > 0.0));
     }
 
+    /// A source of constant sound whose reads fail: the first one only, as data still loading, or every one for good.
+    struct Unread {
+        info: filmcraft_media::MediaInfo,
+        deferred: std::sync::atomic::AtomicBool,
+        broken: bool,
+    }
+
+    impl filmcraft_media::MediaSource for Unread {
+        fn info(&self) -> &filmcraft_media::MediaInfo {
+            &self.info
+        }
+        fn video_frame(&self, _: filmcraft_media::FrameRequest) -> filmcraft_media::Result<Arc<filmcraft_frame::VideoFrame>> {
+            Err(filmcraft_media::MediaError::NoStream("video"))
+        }
+        fn audio(&self, _: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+            if self.broken {
+                return Err(filmcraft_media::MediaError::Decode("broken".into()));
+            }
+            if self.deferred.swap(false, Ordering::Relaxed) {
+                return Err(filmcraft_media::MediaError::Io(filmcraft_media::pending::would_block().to_string()));
+            }
+            Ok(filmcraft_frame::AudioBuffer { sample_rate, channels: vec![vec![0.5; frames]; 2] })
+        }
+        fn audio_stream(&self, _: usize, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+            self.audio(start, frames, sample_rate)
+        }
+    }
+
+    /// A clip with only a Panner whose sound cannot be read has no wave, not a flat one: a deferred read is tried again
+    /// after a wait, a broken one is not tried every pass.
+    #[test]
+    fn a_wave_of_a_failed_read_is_not_kept() {
+        for broken in [false, true] {
+            let ctx = egui::Context::default();
+            craft::host::Host::builder(craft::host::AppInfo { id: "filmcraft", name: "FilmCraft", version: "0" })
+                .jobs(Arc::new(craft::host::InlineJobs))
+                .install(&ctx);
+            let mut session = filmcraft_engine::Session::default();
+            session.execute("file.openDemoProject", serde_json::json!({})).unwrap();
+            let mut app = FilmcraftApp::new(session, &ctx);
+            let sequence = app.session.state.active_sequence.unwrap();
+            let mut it = app.session.active_sequence().and_then(|q| q.audio_tracks.iter().flat_map(|t| &t.items).next()).cloned().unwrap();
+            let project = Arc::make_mut(&mut app.session.project);
+            let stored = project.sequence_mut(sequence).unwrap().audio_tracks.iter_mut().flat_map(|t| &mut t.items).find(|i| i.id == it.id).unwrap();
+            stored.effect_mut("panner").unwrap().param_mut("balance").unwrap().value = filmcraft_project::ParamValue::Float(30.0);
+            it = stored.clone();
+            let item = app.session.project.resolve_media(it.item).unwrap().0;
+            let info = app.session.source(item).unwrap().info().clone();
+            app.session.media.insert(item, Arc::new(Unread { info, deferred: true.into(), broken }));
+            let mut time = 0.0;
+            let mut pass = |app: &mut FilmcraftApp, later: f64| {
+                time += later;
+                let mut output = ctx.run_ui(egui::RawInput { time: Some(time), ..Default::default() }, |ui| {
+                    app.tl.peaks.effects.pump(ui.ctx());
+                    app.tl.peaks.effects.request(app, ui.ctx(), (sequence, (48_000, 2)), &it);
+                });
+                output.textures_delta.clear();
+            };
+            pass(&mut app, 0.0);
+            pass(&mut app, 0.0);
+            assert!(app.tl.peaks.effect_peaks(it.id).is_none(), "silence is not its wave (broken {broken})");
+            assert_eq!(app.tl.peaks.effects.sent(), 1, "not tried every pass (broken {broken})");
+            for _ in 0..4 {
+                pass(&mut app, 1.0);
+            }
+            if broken {
+                assert!(app.tl.peaks.effect_peaks(it.id).is_none(), "nothing to draw of a broken file");
+                assert_eq!(app.tl.peaks.effects.sent(), 1, "a broken read is not repeated");
+            } else {
+                let wave = app.tl.peaks.effect_peaks(it.id).expect("the wave, once the data is here");
+                assert!(wave.iter().all(|(_, high)| *high > 0.1), "right from its first moment");
+                assert_eq!(app.tl.peaks.effects.sent(), 2);
+            }
+        }
+    }
+
+    /// A source whose level changes each second, which puts off the first read that reaches each of `later`, and
+    /// notes where every read starts.
+    struct Spotty {
+        info: filmcraft_media::MediaInfo,
+        later: Mutex<Vec<i64>>,
+        reads: Arc<Mutex<Vec<i64>>>,
+    }
+
+    impl filmcraft_media::MediaSource for Spotty {
+        fn info(&self) -> &filmcraft_media::MediaInfo {
+            &self.info
+        }
+        fn video_frame(&self, _: filmcraft_media::FrameRequest) -> filmcraft_media::Result<Arc<filmcraft_frame::VideoFrame>> {
+            Err(filmcraft_media::MediaError::NoStream("video"))
+        }
+        fn audio(&self, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+            self.reads.lock().unwrap().push(start);
+            let mut later = self.later.lock().unwrap();
+            if let Some(i) = later.iter().position(|at| (start..start + frames as i64).contains(at)) {
+                later.remove(i);
+                return Err(filmcraft_media::MediaError::Io(filmcraft_media::pending::would_block().to_string()));
+            }
+            let samples: Vec<f32> = (start..start + frames as i64).map(|i| (i.div_euclid(48_000).rem_euclid(7) + 1) as f32 * 0.1).collect();
+            Ok(filmcraft_frame::AudioBuffer { sample_rate, channels: vec![samples; 2] })
+        }
+        fn audio_stream(&self, _: usize, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+            self.audio(start, frames, sample_rate)
+        }
+    }
+
+    /// The wave of a clip of 14 s with a Panner, whose source puts off a read at each of `later`; a nest of that sound
+    /// with `nested`. The wave, where the reads started and how many jobs were sent.
+    fn spotty_wave(later: &[i64], nested: bool) -> (Vec<(f32, f32)>, Vec<i64>, u64) {
+        let ctx = egui::Context::default();
+        craft::host::Host::builder(craft::host::AppInfo { id: "filmcraft", name: "FilmCraft", version: "0" })
+            .jobs(Arc::new(craft::host::InlineJobs))
+            .install(&ctx);
+        let mut session = filmcraft_engine::Session::default();
+        session.execute("file.openDemoProject", serde_json::json!({})).unwrap();
+        let mut app = FilmcraftApp::new(session, &ctx);
+        let sequence = app.session.state.active_sequence.unwrap();
+        let clip = app.session.active_sequence().and_then(|q| q.audio_tracks.iter().flat_map(|t| &t.items).next()).cloned().unwrap();
+        let item = app.session.project.resolve_media(clip.item).unwrap().0;
+        let info = app.session.source(item).unwrap().info().clone();
+        let project = Arc::make_mut(&mut app.session.project);
+        let inner = nested.then(|| {
+            let settings = project.sequence(sequence).unwrap().settings.clone();
+            let inner = project.new_sequence("inner", settings, 0, 1, None);
+            let mut sound = clip.clone();
+            (sound.id, sound.start, sound.source_in, sound.duration) = (ClipId(90_000), Tick::ZERO, Tick::ZERO, seconds(14.0));
+            project.sequence_mut(inner).unwrap().audio_tracks[0].items.push(sound);
+            inner
+        });
+        let stored = project.sequence_mut(sequence).unwrap().audio_tracks.iter_mut().flat_map(|t| &mut t.items).find(|i| i.id == clip.id).unwrap();
+        (stored.source_in, stored.duration, stored.item) = (Tick::ZERO, seconds(14.0), inner.unwrap_or(stored.item));
+        stored.effect_mut("panner").unwrap().param_mut("balance").unwrap().value = filmcraft_project::ParamValue::Float(30.0);
+        let it = stored.clone();
+        let reads = Arc::new(Mutex::new(Vec::new()));
+        app.session.media.insert(item, Arc::new(Spotty { info, later: Mutex::new(later.to_vec()), reads: reads.clone() }));
+        for pass in 0..12 {
+            let mut output = ctx.run_ui(egui::RawInput { time: Some(f64::from(pass)), ..Default::default() }, |ui| {
+                app.tl.peaks.effects.pump(ui.ctx());
+                app.tl.peaks.effects.request(&app, ui.ctx(), (sequence, (48_000, 2)), &it);
+            });
+            output.textures_delta.clear();
+        }
+        let wave = app.tl.peaks.effect_peaks(it.id).expect("a wave").to_vec();
+        let reads = reads.lock().unwrap().clone();
+        (wave, reads, app.tl.peaks.effects.sent())
+    }
+
+    /// A read put off late in a long clip goes on from there: what was made before it is kept and not read again.
+    #[test]
+    fn a_put_off_wave_goes_on_where_it_stopped() {
+        for nested in [false, true] {
+            let (whole, once, _) = spotty_wave(&[], nested);
+            let (wave, reads, sent) = spotty_wave(&[5 * 48_000, 9 * 48_000, 13 * 48_000], nested);
+            assert_eq!(sent, 4, "three reads put off (nested {nested})");
+            assert!(wave == whole, "full and right (nested {nested})");
+            let early = |reads: &[i64]| reads.iter().filter(|start| **start < 4 * 48_000).count();
+            assert_eq!(early(&reads), early(&once), "the first seconds are read once (nested {nested})");
+        }
+    }
+
+    /// A remix of `clip`'s 4 s, its halves changed about.
+    fn remix(it: &mut TrackItem) {
+        use filmcraft_render::remix::{Remix, TickPiece};
+        let half = Tick(it.duration.0 / 2);
+        let pieces = vec![TickPiece { src: it.source_in + half, len: half }, TickPiece { src: it.source_in, len: half }];
+        Remix { target: it.duration, segments: 50.0, variations: 50.0, original: it.duration, xfade: Tick::ZERO, pieces }.store(it);
+    }
+
+    /// A copy of a remixed clip is lent its wave; a part of one is not, and a trimmed one's wave stays at the time in the
+    /// clip, where the plan puts it, not at the media time.
+    #[test]
+    fn a_remixed_wave_is_lent_to_a_whole_copy_and_placed_by_the_time_in_the_clip() {
+        let project = Project::new("p");
+        let mut made = clip();
+        remix(&mut made);
+        let wave = wave(made.clone(), 750);
+        let mut copy = made.clone();
+        (copy.id, copy.start) = (ClipId(9_000), seconds(60.0));
+        assert!(wave.has_sound_of(&project, &copy), "a copy");
+        let mut part = copy.clone();
+        (part.source_in, part.duration) = (seconds(11.0), seconds(3.0));
+        assert!(!wave.has_sound_of(&project, &part), "a part");
+        let mut faster = copy.clone();
+        faster.speed = 2.0;
+        assert!(!wave.has_sound_of(&project, &faster), "another speed");
+        let mut trimmed = made.clone();
+        (trimmed.start, trimmed.source_in, trimmed.duration) = (seconds(21.0), seconds(11.0), seconds(3.0));
+        assert!((wave.position(&trimmed, seconds(22.0)) - 1.0).abs() < 1e-6, "by the time in the clip");
+    }
+
+    /// Clips of a multi-camera source are lent a wave only where the same cameras are heard: of a source that switches
+    /// audio those of the same angle, of one that does not any of them.
+    #[test]
+    fn a_wave_is_lent_between_the_angles_that_sound_the_same() {
+        use filmcraft_project::multicam::{Camera, MulticamAudio, MulticamSel, MulticamSource};
+        let mut project = Project::new("p");
+        let source = project.new_sequence("cameras", Default::default(), 0, 2, None);
+        for audio in [MulticamAudio::SwitchAudio, MulticamAudio::Camera1, MulticamAudio::AllCameras] {
+            let sequence = project.sequence_mut(source).unwrap();
+            let cameras = sequence.audio_tracks.iter().zip(900..).map(|(track, video)| Camera {
+                name: "camera".into(),
+                video_track: Some(filmcraft_project::TrackId(video)),
+                audio_tracks: vec![track.id],
+                enabled: true,
+                source: None,
+            });
+            sequence.multicam = Some(MulticamSource { cameras: cameras.collect(), audio, sync: String::new() });
+            let mut made = clip();
+            (made.item, made.multicam) = (source, Some(MulticamSel { enabled: true, angle: 0 }));
+            let mut other = made.clone();
+            (other.id, other.multicam) = (ClipId(9_000), Some(MulticamSel { enabled: true, angle: 1 }));
+            let lent = wave(made, 750).has_sound_of(&project, &other);
+            assert_eq!(lent, audio != MulticamAudio::SwitchAudio, "{audio:?}");
+        }
+    }
+
+    /// A remix plays nothing past its plan: of a remixed clip that ends there no sound past its edges is read.
+    #[test]
+    fn a_remixed_clip_reads_no_sound_past_its_edges() {
+        let ctx = egui::Context::default();
+        craft::host::Host::builder(craft::host::AppInfo { id: "filmcraft", name: "FilmCraft", version: "0" })
+            .jobs(std::sync::Arc::new(craft::host::InlineJobs))
+            .install(&ctx);
+        let mut session = filmcraft_engine::Session::default();
+        session.execute("file.openDemoProject", serde_json::json!({})).unwrap();
+        let mut app = FilmcraftApp::new(session, &ctx);
+        let sequence = app.session.state.active_sequence.unwrap();
+        let q = app.session.active_sequence().unwrap();
+        let mut it = q.audio_tracks.iter().flat_map(|t| &t.items).next().cloned().expect("an audio clip");
+        let remix = filmcraft_render::remix::Remix {
+            target: it.duration,
+            segments: 50.0,
+            variations: 50.0,
+            original: it.duration,
+            xfade: Tick::ZERO,
+            pieces: vec![filmcraft_render::remix::TickPiece { src: it.source_in, len: it.duration }],
+        };
+        remix.store(&mut it);
+        app.session.source(it.item).expect("the media");
+        for _ in 0..3 {
+            app.tl.peaks.effects.pump(&ctx);
+            app.tl.peaks.effects.request(&app, &ctx, (sequence, (48_000, 2)), &it);
+        }
+        let waves = &app.tl.peaks.effects;
+        assert!(waves.shown.get(&it.id).is_some_and(|wave| !wave.has_room()), "a wave, and nothing past it");
+        assert!(waves.watched.lock().unwrap().get(&it.id).is_some_and(|watch| watch.room_sent.is_none()));
+    }
+
     /// Over the budget the waves out of sight go; those on show stay, however much they take.
     #[test]
     fn waves_out_of_sight_are_dropped_over_the_budget() {
@@ -523,6 +898,8 @@ mod tests {
             room_sent: None,
             asked: 1,
             lent: None,
+            part: Part::default(),
+            room_part: Part::default(),
         };
         waves.watched.get_mut().unwrap().insert(ClipId(2), watch);
         waves.pump_to(&ctx, 2 * one);

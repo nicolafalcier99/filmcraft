@@ -137,7 +137,7 @@ impl SampleCache {
         let project = &app.session.project;
         let sequence = project.sequence(item);
         let (stream, content, rate, duration) = match sequence {
-            Some(seq) => (0, app.tl.peaks.sequence_content(app, item), seq.settings.sample_rate, seq.duration()),
+            Some(seq) => (if seq.multicam.is_some() { stream } else { 0 }, app.tl.peaks.sequence_content(app, item), seq.settings.sample_rate, seq.duration()),
             None => {
                 let media = project.resolve_media(item)?.1;
                 // a file read again after it changed, or relinked, is another sound: its blocks are read again
@@ -152,8 +152,8 @@ impl SampleCache {
                 // a failed read of a linked composition is heard as silence: watched, so that it is not drawn as such
                 let provider = app.session.media.provider(project.clone(), app.session.services.clone()).stop_on_failed_links(Default::default());
                 return Some(Box::new(move || {
-                    let seq = project.sequence(item)?;
-                    let channels = filmcraft_render::audio::mix_sequence(&project, seq, start, FRAMES, &provider).channels;
+                    let seq = super::waveforms::heard(project.sequence(item)?, stream);
+                    let channels = filmcraft_render::audio::mix_for_waveform(&project, &seq, start, FRAMES, &provider).channels;
                     provider.link_failure().is_none().then_some(channels)
                 }));
             }
@@ -182,8 +182,9 @@ impl SampleCache {
             let project = app.session.project.clone();
             let provider = app.session.media.provider(project.clone(), app.session.services.clone()).stop_on_failed_links(Default::default());
             Some(Box::new(move || {
+                let _ = filmcraft_media::pending::take();
                 let channels = ClipSound::of(&project, sequence, clip, &provider)?.read(start, FRAMES)?;
-                provider.link_failure().is_none().then_some(channels)
+                (provider.link_failure().is_none() && !filmcraft_media::pending::is_set()).then_some(channels)
             }))
         })?;
         Some(samples)
