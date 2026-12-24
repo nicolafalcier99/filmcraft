@@ -545,6 +545,149 @@ fn closing_a_gap_moves_sync_locked_captions_by_the_ripple_delete_rule() {
     assert_eq!(fx.caption_spans(unsynced), before_unsynced);
 }
 
+/// A picture gap at 20..40 with the sounds `sounds` (audio track, start, duration, linked to the picture after the gap)
+/// and the captions `captions`, closed by [`close_gap`] and by [`ripple_delete_items`] of a clip that fills it. Gives
+/// where the captions are then, which is the same.
+fn captions_after_a_picture_gap(sounds: &[(usize, i64, i64, bool)], captions: &[(i64, i64, &str)], set: impl Fn(&mut Fx)) -> Vec<(i64, i64, String)> {
+    let results = [false, true].map(|delete_the_clip| {
+        let mut fx = Fx::new();
+        let v1 = fx.v(0);
+        fx.put(v1, 0, 20, 0);
+        let filler = fx.put(v1, 20, 20, 0);
+        let after = fx.put(v1, 40, 80, 0);
+        for &(track, start, dur, linked) in sounds {
+            let track = fx.a(track);
+            let sound = fx.put(track, start, dur, 0);
+            if linked {
+                for id in [after, sound] {
+                    fx.seq.find_item_mut(id).unwrap().1.link = Some(77);
+                }
+            }
+        }
+        let c1 = fx.add_caption_track("C1", CaptionFormat::Subtitle);
+        for &(start, dur, text) in captions {
+            fx.add_caption(c1, start, dur, text);
+        }
+        set(&mut fx);
+        if delete_the_clip {
+            ripple_delete_items(&mut fx.seq, &[filler]).unwrap();
+        } else {
+            delete_items(&mut fx.seq, &[filler]);
+            close_gap(&mut fx.seq, v1, f(30)).unwrap();
+        }
+        assert_eq!(fx.spans(v1), vec![(0, 20), (20, 80)], "the picture closed");
+        fx.seq.check().unwrap();
+        fx.caption_spans(c1)
+    });
+    assert_eq!(results[0], results[1], "closing the gap and ripple deleting a clip in it follow one rule");
+    results[0].clone()
+}
+
+fn caps(captions: &[(i64, i64, &str)]) -> Vec<(i64, i64, String)> {
+    captions.iter().map(|&(start, dur, text)| (start, dur, text.to_string())).collect()
+}
+
+/// The gap is in the picture only: the talk under the captions runs on, so they stay where it is, whole.
+#[test]
+fn captions_stay_with_a_voice_that_runs_through_a_picture_gap() {
+    let words = [(15, 10, "into"), (26, 8, "inside"), (36, 8, "out of"), (50, 10, "after")];
+    assert_eq!(captions_after_a_picture_gap(&[(0, 0, 120, false)], &words, |_| ()), caps(&words));
+    // sounds that would follow the picture, held in place by a lock or with Sync Lock off
+    for locked in [true, false] {
+        let sounds = [(0, 0, 22, false), (0, 24, 12, false), (0, 36, 40, false)];
+        let got = captions_after_a_picture_gap(&sounds, &words, |fx| {
+            let a1 = fx.a(0);
+            let track = fx.seq.track_mut(a1).unwrap();
+            (track.locked, track.sync_lock) = (locked, false);
+        });
+        assert_eq!(got, caps(&words), "locked: {locked}");
+    }
+}
+
+/// A sound that starts inside the picture gap (before its picture, by a J-cut) moves with it, and its caption goes along
+/// whole instead of losing the stretch that closed under it. Without a sound the stretch decides, as before.
+#[test]
+fn captions_go_whole_with_a_voice_that_moves_out_of_the_gap() {
+    let words = [(2, 6, "before"), (30, 8, "early"), (38, 10, "across"), (60, 10, "after")];
+    let got = captions_after_a_picture_gap(&[(0, 30, 60, true)], &words, |_| ());
+    assert_eq!(got, caps(&[(2, 6, "before"), (10, 8, "early"), (18, 10, "across"), (40, 10, "after")]));
+}
+
+/// The sound under a caption on the uppermost audio track is its voice: music below it neither holds nor moves it, nor
+/// the captions between the talk.
+#[test]
+fn the_uppermost_sound_under_a_caption_decides() {
+    let words = [(5, 10, "first"), (44, 10, "second"), (58, 6, "over music"), (70, 10, "third")];
+    // talk in pieces, and a music bed that stays
+    let talk = [(0, 2, 15, false), (0, 42, 14, false), (0, 66, 20, false), (1, 0, 120, false)];
+    assert_eq!(captions_after_a_picture_gap(&talk, &words, |_| ()), caps(&[(5, 10, "first"), (24, 10, "second"), (38, 6, "over music"), (50, 10, "third")]));
+    // one long talk that stays, and music that starts after the gap and moves
+    let narration = [(0, 0, 120, false), (1, 42, 40, false)];
+    assert_eq!(captions_after_a_picture_gap(&narration, &words, |_| ()), caps(&words));
+}
+
+/// Where the voice itself closes up, a caption that hangs over into the closed stretch is cut back as before, although
+/// the piece of talk it belongs to stays.
+#[test]
+fn a_caption_is_cut_back_where_its_own_sound_closes() {
+    let talk = [(0, 0, 20, false), (0, 40, 40, false)];
+    let words = [(8, 16, "hangs over"), (45, 10, "after")];
+    assert_eq!(captions_after_a_picture_gap(&talk, &words, |_| ()), caps(&[(8, 12, "hangs over"), (25, 10, "after")]));
+}
+
+/// A caption that moves onto one that stays gives way to it: it takes the free time it lands on, or starts after the
+/// one that stays. None is lost, wherever they land.
+#[test]
+fn a_moved_caption_gives_way_to_one_that_stays() {
+    // the talk on A1 stays, the one on A2 starts after the gap and moves 20 frames
+    let sounds = [(0, 0, 50, false), (1, 52, 60, false)];
+    let at = |words: &[(i64, i64, &str)]| captions_after_a_picture_gap(&sounds, words, |_| ());
+    // it would land on 34..44: the frames before the one that stays are free
+    assert_eq!(at(&[(40, 10, "stays"), (54, 10, "moves")]), caps(&[(34, 6, "moves"), (40, 10, "stays")]));
+    // and on 45..55 here
+    assert_eq!(at(&[(40, 10, "stays"), (65, 10, "moves")]), caps(&[(40, 10, "stays"), (50, 5, "moves")]));
+    for start in 52..80 {
+        for dur in 1..12 {
+            let words = [(41, 3, "one"), (45, 5, "two"), (start, dur, "moves"), (start + dur, 2, "next")];
+            let got = at(&words);
+            assert!(caps(&words[..2]).iter().all(|still| got.contains(still)), "{got:?}");
+            let mut order: Vec<&str> = got.iter().map(|c| c.2.as_str()).collect();
+            assert!(order.iter().position(|t| *t == "moves") < order.iter().position(|t| *t == "next"), "{got:?}");
+            order.sort();
+            assert_eq!(order, ["moves", "next", "one", "two"], "from {start} for {dur}");
+        }
+    }
+}
+
+/// A sound between two frames that stays has no part in how far the picture closes, and its caption keeps its frames.
+#[test]
+fn a_between_frames_voice_that_stays_keeps_its_captions_on_frames() {
+    let half = Tick(R.frame_duration().0 / 2);
+    let words = [(24, 10, "words"), (60, 10, "after")];
+    let got = captions_after_a_picture_gap(&[(0, 10, 100, false)], &words, |fx| {
+        let a1 = fx.a(0);
+        fx.seq.track_mut(a1).unwrap().items[0].start += half;
+    });
+    assert_eq!(got, caps(&words));
+}
+
+/// A gap between two frames in a sound track closes fully when the captions after it are over a sound that stays.
+#[test]
+fn captions_of_a_sound_that_stays_do_not_shorten_a_sound_gap() {
+    let half = Tick(R.frame_duration().0 / 2);
+    let mut fx = Fx::new();
+    let (a1, a2) = (fx.a(0), fx.a(1));
+    fx.put(a1, 0, 100, 0);
+    fx.put(a2, 0, 10, 0);
+    let effect = fx.put(a2, 40, 10, 0);
+    fx.seq.find_item_mut(effect).unwrap().1.start = f(20) + half;
+    let c1 = fx.add_caption_track("C1", CaptionFormat::Subtitle);
+    fx.add_caption(c1, 30, 10, "talk");
+    close_gap(&mut fx.seq, a2, f(15)).unwrap();
+    assert_eq!(fx.seq.find_item(effect).unwrap().1.start, f(10));
+    assert_eq!(fx.caption_spans(c1), caps(&[(30, 10, "talk")]));
+}
+
 /// A gap that ends on a sound's edge between two frames: captions still land on frames, whether one follows the gap
 /// or only reaches across its end. A caption the stretch does not touch has no say, also when it is off the frames.
 #[test]

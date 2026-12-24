@@ -92,9 +92,23 @@ Details of each format and the SCC encoder are in craft-libs' [`crates/captions/
 Tracks are addressed by id or `"C1"`, `"C2"`… (top first). Edits are limited by neighbouring
 captions and a one-frame minimum. Sync-locked caption tracks follow insert, extract, ripple delete and ripple trim
 edits on the media tracks (a caption across an insert point is split). Closing a selected gap, or the
-one `sequence.closeGap` names with `track`, is a ripple delete: on unlocked, sync-locked caption tracks
-a later caption moves with what follows, one inside the closed stretch is removed and one across an edge
-of it is cut back (and removed when less than a frame is left). Close Gap with nothing selected removes and cuts no caption: it closes only time with
+one `sequence.closeGap` names with `track`, is a ripple delete.
+
+A ripple delete keeps the captions of unlocked, sync-locked caption tracks with their **voice**: the sound
+on the uppermost audio track that has sound under at least half of the caption.
+
+- The voice does not move (it runs through the gap, or its track is locked or has Sync Lock off): the
+  caption stays, whole. Only where that audio track closes up too is a caption that hangs over into the
+  closed stretch cut back.
+- The voice moves but starts before the end of the gap (its sound comes before its linked picture): the
+  caption moves with it, whole.
+- The voice starts after the gap and moves, was deleted, or there is none: a later caption moves with what
+  follows, one inside the closed stretch is removed and one across an edge of it is cut back (and removed
+  when less than a frame is left).
+- A sound that lies under the voice of most of its captions, such as music, is no voice.
+- A moved caption that would land on one that stays takes the free time beside it. None is lost.
+
+Ripple trim, insert and extract take captions by time alone. Close Gap with nothing selected removes and cuts no caption: it closes only time with
 no clip and no caption of an unlocked, sync-locked caption track, and moves the later captions of those
 tracks. `Add Edit to All Tracks` (⇧⌘K) also splits captions on unlocked tracks.
 

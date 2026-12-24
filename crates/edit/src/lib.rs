@@ -601,16 +601,18 @@ pub fn ripple_delete_items(seq: &mut Sequence, items: &[ClipId]) -> Result<Vec<T
         return Err(if locked { EditError::Locked } else { EditError::Other("no gap can close: other clips on these tracks cover the deleted time".into()) });
     }
     let mut work = seq.clone();
+    // read before the delete: the captions of a deleted sound go by the stretch that closes, not by the music under it
+    let voices = caption_voices(seq);
     delete_items(&mut work, items);
     let mut closed = Vec::with_capacity(spans.len());
     for span in spans.iter().rev() {
-        let (span, moving) = ripple_plan(&work, *span, |t| affected.contains(&t), follows_ripple)?;
-        if span.duration <= Tick::ZERO {
+        let ripple = ripple_plan(&work, *span, |t| affected.contains(&t), &voices)?;
+        if ripple.closes.duration <= Tick::ZERO {
             continue;
         }
-        move_clips_left(&mut work, &moving, span.duration);
-        close_captions(&mut work, span);
-        closed.push(span);
+        move_clips_left(&mut work, &ripple.moving, ripple.closes.duration);
+        close_captions(&mut work, &ripple);
+        closed.push(ripple.closes);
     }
     if closed.is_empty() && !spans.is_empty() {
         return Err(EditError::Other(SHORTER_THAN_A_FRAME.into()));
@@ -627,14 +629,110 @@ pub fn follows_ripple(track: &CaptionTrack) -> bool {
     !track.locked && track.sync_lock
 }
 
-/// Close `span` on the caption tracks that follow a ripple delete ([`captions::extract_range`]). Captions stand on
-/// frames, so where a sound edge puts the span between two frames they lose the same length from the frame before it.
-/// The captions the stretch touches decide: when one of them is off the frame grid already (after a change of the
-/// sequence's frame rate, or a ripple speed change), the track loses exactly the span, as the clips do. What is left of a caption the stretch took from goes too when it is shorter than a frame.
-fn close_captions(seq: &mut Sequence, span: TimeRange) {
+/// What a ripple does with a caption whose voice ([`caption_voices`]) decides for it. A caption without one loses the
+/// stretch that closes, as the clips do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Follow {
+    /// Its voice does not move: the caption stays too, uncut.
+    Stay,
+    /// Its voice starts inside the stretch or before it (a J-cut) and moves with its picture: the caption moves by the
+    /// same length, uncut.
+    Move,
+}
+
+/// How a ripple closes a gap ([`ripple_plan`]).
+struct Ripple {
+    /// The part of the gap that closes.
+    closes: TimeRange,
+    /// The clips that move left by its length.
+    moving: HashSet<ClipId>,
+    /// The captions that go with their voice.
+    captions: HashMap<ClipId, Follow>,
+}
+
+/// The clips of `track` that share time with `range`, with how much.
+fn shares(track: &Track, range: TimeRange) -> impl Iterator<Item = (&TrackItem, Tick)> {
+    // items are sorted by start and do not overlap
+    let first = track.items.partition_point(|i| i.end() <= range.start);
+    let under = track.items[first..].iter().take_while(move |i| i.start < range.end());
+    under.filter(|i| i.enabled).map(move |i| (i, i.end().min(range.end()) - i.start.max(range.start)))
+}
+
+/// The voice of each caption that a ripple takes along: the sound it is over. The uppermost audio track with sound under
+/// at least half of the caption has it, and there the clip under most of it.
+///
+/// A caption over none, or over too little (the edge of a sound between two frames), is not in the answer. Nor is one
+/// over background only: a clip, such as music, that for most of its captions lies under the sound of a track above.
+fn caption_voices(seq: &Sequence) -> HashMap<ClipId, ClipId> {
+    let mut voices: HashMap<ClipId, ClipId> = HashMap::new();
+    // for each clip under a caption: how many captions have it as their voice, and how many a sound above it
+    let mut uses: HashMap<ClipId, (usize, usize)> = HashMap::new();
+    for caption in seq.caption_tracks.iter().filter(|c| follows_ripple(c)).flat_map(|c| &c.captions) {
+        let mut heard = false;
+        for track in &seq.audio_tracks {
+            let range = TimeRange::new(caption.start, caption.duration);
+            let covered = shares(track, range).fold(Tick::ZERO, |sum, (_, share)| sum + share);
+            let most = shares(track, range).fold(None, |most: Option<(&TrackItem, Tick)>, next| most.filter(|m| m.1 >= next.1).or(Some(next)));
+            let Some((clip, _)) = most.filter(|_| covered >= caption.duration - covered) else { continue };
+            let (voice, below) = uses.entry(clip.id).or_default();
+            if heard {
+                *below += 1;
+            } else {
+                *voice += 1;
+                voices.insert(caption.id, clip.id);
+                heard = true;
+            }
+        }
+    }
+    voices.retain(|_, clip| uses.get(clip).is_none_or(|(voice, below)| voice >= below));
+    voices
+}
+
+/// What closing `gap` does with the captions that have a voice: `moving` are the clips that move, `edited` the tracks the
+/// gap is on. Not in the answer is a caption whose voice starts after the gap and moves, or was deleted, or closes up
+/// itself in the stretch the caption reaches into: it loses the stretch as the clips do.
+fn captions_with_voices(
+    seq: &Sequence,
+    gap: TimeRange,
+    moving: &HashSet<ClipId>,
+    edited: impl Fn(TrackId) -> bool,
+    voices: &HashMap<ClipId, ClipId>,
+) -> HashMap<ClipId, Follow> {
+    if voices.is_empty() {
+        return HashMap::new();
+    }
+    let sounds: HashMap<ClipId, (&Track, &TrackItem)> = seq.audio_tracks.iter().flat_map(|t| t.items.iter().map(move |i| (i.id, (t, i)))).collect();
+    let closes_up: HashSet<TrackId> =
+        seq.audio_tracks.iter().filter(|t| !t.locked && edited(t.id) || t.items.iter().any(|i| moving.contains(&i.id))).map(|t| t.id).collect();
+    let follow = |caption: &Caption| {
+        let (track, voice) = sounds.get(voices.get(&caption.id)?)?;
+        if moving.contains(&voice.id) {
+            return (voice.start < gap.end()).then_some(Follow::Move);
+        }
+        let inside = TimeRange::from_bounds(caption.start.max(gap.start), caption.end().min(gap.end()).max(caption.start.max(gap.start)));
+        let stays = shares(track, inside).filter(|(i, _)| !moving.contains(&i.id)).fold(Tick::ZERO, |sum, (_, share)| sum + share);
+        (!closes_up.contains(&track.id) || stays >= inside.duration - stays).then_some(Follow::Stay)
+    };
+    let captions = seq.caption_tracks.iter().filter(|c| follows_ripple(c)).flat_map(|c| &c.captions);
+    captions.filter_map(|c| Some((c.id, follow(c)?))).collect()
+}
+
+/// Close the stretch of `ripple` on the caption tracks that follow a ripple delete ([`captions::extract_range`]); the
+/// captions that go with their voice do so instead, and none of them is cut or lost ([`give_way`]).
+///
+/// Captions stand on frames, so where a sound edge puts the span between two frames they lose the same length from the
+/// frame before it. The captions the stretch touches decide: when one of them is off the frame grid already (after a
+/// change of the sequence's frame rate, or a ripple speed change), the track loses exactly the span, as the clips do.
+/// What is left of a caption the stretch took from goes too when it is shorter than a frame.
+fn close_captions(seq: &mut Sequence, ripple: &Ripple) {
     let rate = seq.settings.frame_rate;
+    let span = ripple.closes;
     let floored = TimeRange::new(rate.snap(span.start), span.duration);
     for track in seq.caption_tracks.iter_mut().filter(|c| follows_ripple(c)) {
+        let starts: HashMap<ClipId, Tick> = track.captions.iter().map(|c| (c.id, c.start)).collect();
+        let (with_voice, rest): (Vec<Caption>, Vec<Caption>) =
+            std::mem::take(&mut track.captions).into_iter().partition(|c| ripple.captions.contains_key(&c.id));
+        track.captions = rest;
         // later captions move by the same length either way, so they have no say
         let mut touched = track.captions.iter().filter(|c| c.end() > floored.start && c.start < span.end());
         let on_frames = touched.all(|c| on_the_frames(rate, c));
@@ -643,6 +741,51 @@ fn close_captions(seq: &mut Sequence, span: TimeRange) {
         captions::extract_range(track, taken);
         let shortest = shortest_caption(rate);
         track.captions.retain(|c| c.duration >= shortest || !cut.contains(&c.id));
+        if with_voice.is_empty() {
+            continue;
+        }
+        let (mut stay, mut moved): (Vec<Caption>, Vec<Caption>) =
+            std::mem::take(&mut track.captions).into_iter().partition(|c| starts.get(&c.id) == Some(&c.start));
+        for mut caption in with_voice {
+            if ripple.captions.get(&caption.id) == Some(&Follow::Move) {
+                caption.start -= span.duration;
+                moved.push(caption);
+            } else {
+                stay.push(caption);
+            }
+        }
+        stay.sort_by_key(|c| c.start);
+        moved.sort_by_key(|c| c.start);
+        give_way(&stay, &mut moved, shortest);
+        track.captions = stay;
+        track.captions.append(&mut moved);
+        track.sort();
+    }
+}
+
+/// Makes room for `stay` among the `moved` captions, both in time order: a moved one that would lie on one that stays, on
+/// a moved one before it or before the start of the sequence starts later, and ends where the next one that stays
+/// begins. It keeps its end when that leaves at least `shortest`, else its length. None goes.
+fn give_way(stay: &[Caption], moved: &mut [Caption], shortest: Tick) {
+    let mut free = Tick::ZERO;
+    for caption in moved {
+        let mut start = caption.start.max(free);
+        let first = stay.partition_point(|s| s.end() <= start);
+        let mut ahead = stay.iter().skip(first).peekable();
+        let end = loop {
+            if let Some(on) = ahead.next_if(|s| s.start <= start) {
+                start = start.max(on.end());
+                continue;
+            }
+            let wanted = if caption.end() - start >= shortest { caption.end() } else { start + caption.duration };
+            let end = ahead.peek().map_or(wanted, |next| wanted.min(next.start));
+            if end - start >= shortest.min(caption.duration) {
+                break end;
+            }
+            start = ahead.next().map_or(start, |next| next.end());
+        };
+        (caption.start, caption.duration) = (start, end - start);
+        free = end;
     }
 }
 
@@ -676,19 +819,15 @@ pub fn frame_safe_gap(seq: &Sequence, gap: TimeRange, tracks: impl Fn(&Track) ->
 
 /// How a Ripple Delete closes `gap`, which is empty on the `edited` tracks: the part of it that closes and the clips
 /// that move left by its length. It is whole frames when video moves, or when the exact length would leave a caption of
-/// the tracks `captions` picks off the frames: a later one, or at least a frame of one that stands on the frames and
-/// reaches into or past a gap between two frames.
+/// an unlocked, sync-locked caption track off the frames: a later one, or at least a frame of one that stands on the
+/// frames and reaches into or past a gap between two frames. One that stays with its voice (`voices`, [`Follow`]) has no
+/// say.
 ///
 /// On the edited and the sync-locked tracks a clip that starts before the gap stays where it is, also when it runs on
 /// into the gap (a music bed), and a clip that starts in or after it moves. Linked clips stay together: the clip on
 /// the edited track decides, or the first track's one when none is there. Refused when a clip would land on another
 /// one or before the start of the sequence, naming all of them. Locked tracks take no part.
-fn ripple_plan(
-    seq: &Sequence,
-    gap: TimeRange,
-    edited: impl Fn(TrackId) -> bool,
-    captions: impl Fn(&CaptionTrack) -> bool,
-) -> Result<(TimeRange, HashSet<ClipId>)> {
+fn ripple_plan(seq: &Sequence, gap: TimeRange, edited: impl Fn(TrackId) -> bool, voices: &HashMap<ClipId, ClipId>) -> Result<Ripple> {
     let mut tracks: Vec<&Track> = seq.all_tracks().filter(|t| !t.locked && (edited(t.id) || t.sync_lock)).collect();
     tracks.sort_by_key(|t| !edited(t.id));
     // link: the track that decides for it, and its clips there
@@ -715,12 +854,18 @@ fn ripple_plan(
     // stretch taken out from the frame before (`close_captions`) and keeps at least a frame. The others are cut on a
     // frame, go, or are off the frames already.
     let cut = TimeRange::new(rate.snap(gap.start), gap.duration);
+    let captions = captions_with_voices(seq, gap, &moving, &edited, voices);
     let left_off = |x: &Caption| {
+        match captions.get(&x.id) {
+            Some(Follow::Stay) => return false,
+            Some(Follow::Move) => return on_the_frames(rate, x),
+            None => {}
+        }
         let kept = (cut.start - x.start).max(Tick::ZERO) + (x.end() - cut.end());
         x.end() > cut.end() && (x.start >= gap.end() || (on_the_frames(rate, x) && (x.start >= cut.end() || kept >= shortest_caption(rate))))
     };
     let on_frames = tracks.iter().any(|t| t.kind == TrackKind::Video && t.items.iter().any(|i| moving.contains(&i.id)))
-        || seq.caption_tracks.iter().filter(|&c| captions(c)).any(|c| c.captions.iter().any(left_off));
+        || seq.caption_tracks.iter().filter(|c| follows_ripple(c)).any(|c| c.captions.iter().any(left_off));
     // counted from the gap's start: at a rate with no whole-tick frame, N frames can be a tick short of N frame lengths
     let by = if on_frames { whole_frames_from(rate, gap.start, gap.duration) } else { gap.duration };
     let blocked = clips_in_the_way(seq, &tracks, &moving, by);
@@ -733,7 +878,7 @@ fn ripple_plan(
         }
         return Err(EditError::RippleBlocked(text));
     }
-    Ok((TimeRange::from_bounds(gap.end() - by, gap.end()), moving))
+    Ok(Ripple { closes: TimeRange::from_bounds(gap.end() - by, gap.end()), moving, captions })
 }
 
 /// The collisions of moving the `moving` clips of `tracks` left by `by`, in words, one for each clip in the way.
@@ -773,13 +918,14 @@ fn move_clips_left(seq: &mut Sequence, clips: &HashSet<ClipId>, by: Tick) {
 
 /// Close the gap containing `t` on a track (Ripple Delete on a gap): what starts in or after it moves left on every
 /// sync-locked track, and a clip that starts before it stays ([`ripple_plan`]). Captions on unlocked, sync-locked
-/// caption tracks lose the closed stretch, as in a ripple delete of clips: a later one moves, one inside it goes, one
-/// across an edge of it is cut back. Returns the stretch that closed.
+/// caption tracks go with the sound they are over ([`Follow`]), as in a ripple delete of clips; those over none lose the
+/// closed stretch: a later one moves, one inside it goes, one across an edge of it is cut back. Returns the stretch that
+/// closed.
 pub fn close_gap(seq: &mut Sequence, track: TrackId, t: Tick) -> Result<TimeRange> {
-    let (gap, moving) = gap_plan(seq, track, t)?;
-    move_clips_left(seq, &moving, gap.duration);
-    close_captions(seq, gap);
-    Ok(gap)
+    let ripple = gap_plan(seq, track, t)?;
+    move_clips_left(seq, &ripple.moving, ripple.closes.duration);
+    close_captions(seq, &ripple);
+    Ok(ripple.closes)
 }
 
 /// The gap on `track` at `t` that [`close_gap`] would close (its whole frames when video or captions need it,
@@ -787,11 +933,11 @@ pub fn close_gap(seq: &mut Sequence, track: TrackId, t: Tick) -> Result<TimeRang
 /// frame, clips that would land on others). Changes nothing, so menus can grey out Ripple Delete
 /// on a gap that won't close (#2960).
 pub fn closable_gap(seq: &Sequence, track: TrackId, t: Tick) -> Result<TimeRange> {
-    gap_plan(seq, track, t).map(|(gap, _)| gap)
+    gap_plan(seq, track, t).map(|ripple| ripple.closes)
 }
 
-/// [`closable_gap`] with the clips that move.
-fn gap_plan(seq: &Sequence, track: TrackId, t: Tick) -> Result<(TimeRange, HashSet<ClipId>)> {
+/// [`closable_gap`] with the clips that move and what the captions do.
+fn gap_plan(seq: &Sequence, track: TrackId, t: Tick) -> Result<Ripple> {
     let tr = seq.track(track).ok_or(EditError::NoTrack(track))?;
     if tr.locked {
         // the other tracks would move while this one stayed put
@@ -802,11 +948,11 @@ fn gap_plan(seq: &Sequence, track: TrackId, t: Tick) -> Result<(TimeRange, HashS
     }
     let prev_end = tr.items.iter().filter(|i| i.end() <= t).map(|i| i.end()).max().unwrap_or(Tick::ZERO);
     let next_start = tr.items.iter().filter(|i| i.start > t).map(|i| i.start).min().ok_or(EditError::Nothing)?;
-    let (gap, moving) = ripple_plan(seq, TimeRange::from_bounds(prev_end, next_start), |t| t == track, follows_ripple)?;
-    if gap.duration <= Tick::ZERO {
+    let ripple = ripple_plan(seq, TimeRange::from_bounds(prev_end, next_start), |t| t == track, &caption_voices(seq))?;
+    if ripple.closes.duration <= Tick::ZERO {
         return Err(EditError::Other(SHORTER_THAN_A_FRAME.into()));
     }
-    Ok((gap, moving))
+    Ok(ripple)
 }
 
 /// Move items by (track, time) offsets with overwrite (default drag) or insert (Cmd-drag) semantics.
