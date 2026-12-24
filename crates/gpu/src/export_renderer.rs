@@ -492,6 +492,8 @@ mod tests {
                 for (name, value) in params {
                     e.param_mut(name).unwrap().value = value.clone();
                 }
+                // the plain ramp: with Remove Fringe this colour would remove nothing from the picture
+                e.params.remove("fringe");
                 upper.effects.push(e);
                 p.sequence_mut(seq).unwrap().video_tracks[1].items.push(upper);
             }

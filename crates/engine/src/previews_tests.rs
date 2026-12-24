@@ -517,6 +517,8 @@ fn a_rendered_part_of_a_keyed_video_clip_looks_like_the_planned_frame_beside_it(
     for (name, value) in [("color", ParamValue::Color([0.5, 0.4, 0.3, 1.0])), ("tolerance", ParamValue::Float(30.0)), ("feather", ParamValue::Float(50.0))] {
         key.param_mut(name).unwrap().value = value;
     }
+    // the plain ramp, which makes part of this picture see-through; Remove Fringe would leave it whole
+    key.params.remove("fringe");
     clip.effects.push(key);
     p.sequence_mut(seq).unwrap().video_tracks[0].items = vec![clip];
     s.project = Arc::new(p);
@@ -526,6 +528,7 @@ fn a_rendered_part_of_a_keyed_video_clip_looks_like_the_planned_frame_beside_it(
     let plan = plan_frame(&s.project, seq, r.tick_of(5), Default::default(), DeviceCaps::ALL, &sources);
     let FramePlan::Layers { layers, .. } = &plan else { panic!("planned as one image") };
     assert!(layers.iter().all(|l| matches!(l.frame.data, filmcraft_frame::PixelData::RgbaF32(_))), "the key is left to the shader");
+    assert!(execute_cpu(&plan).to_rgba8().chunks(4).any(|p| p[3] < 255), "the key removes something");
     let beside = execute_cpu(&plan).over_black_rgba8();
 
     // frame 6 as a preview renders it, written as it is instead of in ProRes

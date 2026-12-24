@@ -720,6 +720,8 @@ fn gpu_hook_frames_the_cpu_draws_look_like_the_renderers() {
     ] {
         key.param_mut(name).unwrap().value = value;
     }
+    // the plain ramp, which makes part of this picture see-through; Remove Fringe would leave it whole
+    key.params.remove("fringe");
     let v2 = filmcraft_project::TrackId(p.alloc_id());
     let q = p.sequence_mut(seq).unwrap();
     q.video_tracks[0].items[0].effects.push(key);
@@ -751,6 +753,9 @@ fn gpu_hook_frames_the_cpu_draws_look_like_the_renderers() {
             }
             let frame = |f: u32| image::open(tmp(&format!("{name}{f:03}.png"))).unwrap().to_rgba8();
             let first = frame(0);
+            if alpha {
+                assert!(first.pixels().any(|p| p.0[3] < 255), "{name}: the key removes something");
+            }
             for f in 1..4 {
                 let d = first.as_raw().iter().zip(frame(f).as_raw()).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
                 assert!(d <= 1, "{name}: frame {f} is {d} steps from frame 0");

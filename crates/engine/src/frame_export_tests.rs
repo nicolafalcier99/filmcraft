@@ -211,6 +211,8 @@ fn an_exported_frame_reads_video_as_the_planned_frame_does() {
     for (name, value) in [("color", ParamValue::Color([0.5, 0.4, 0.3, 1.0])), ("tolerance", ParamValue::Float(30.0)), ("feather", ParamValue::Float(50.0))] {
         key.param_mut(name).unwrap().value = value;
     }
+    // the plain ramp, which makes part of this picture see-through; Remove Fringe would leave it whole
+    key.params.remove("fringe");
     keyed.effects.push(key);
     let mut unseen = p.make_track_item(item, TrackKind::Video, r.tick_of(12), TimeRange::new(Tick::ZERO, r.tick_of(12)), r).unwrap();
     unseen.effect_mut("opacity").unwrap().param_mut("opacity").unwrap().value = ParamValue::Float(0.0);
@@ -240,6 +242,9 @@ fn an_exported_frame_reads_video_as_the_planned_frame_does() {
         let plan = plan_frame(&s.project, seq, t, Default::default(), DeviceCaps::ALL, &provider);
         assert_eq!(matches!(plan, FramePlan::Image(_)), whole, "frame {frame}");
         let shown = execute_cpu(&plan).to_rgba8();
+        if frame == 5 {
+            assert!(shown.chunks(4).any(|p| p[3] < 255), "the key removes something");
+        }
         let path = dir.join(format!("{frame}.png"));
         s.execute("file.exportFrame", json!({"target": "program", "time": t.0, "path": path.to_string_lossy()})).unwrap();
         let still = image::open(&path).unwrap().to_rgba8();

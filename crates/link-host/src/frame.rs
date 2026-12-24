@@ -309,11 +309,14 @@ mod tests {
         {
             key.param_mut(name).unwrap().value = value;
         }
+        // the plain ramp, which makes part of this picture see-through; Remove Fringe would leave it whole
+        key.params.remove("fringe");
         p.sequence_mut(seq).unwrap().video_tracks[0].items[0].effects.push(key);
         let opts = RenderOptions { captions: CAPTIONS, ..Default::default() };
         let plan = plan_frame(&p, seq, FrameRate::FPS_24.tick_of(30), opts, DeviceCaps::ALL, &map);
         assert!(matches!(plan, FramePlan::Layers { .. }), "planned as one image");
         let shown = execute_cpu(&plan);
+        assert!(shown.to_rgba8().chunks(4).any(|p| p[3] < 255), "the key removes something");
         for transparent in [true, false] {
             let want = if transparent { shown.to_rgba8() } else { shown.over_black_rgba8() };
             let got = ask(&p, seq, &map, 30, 0, transparent);
