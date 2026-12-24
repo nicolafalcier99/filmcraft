@@ -361,8 +361,15 @@ file ──► codecs (MP4/MOV, MKV, audio)        demux + decode, GOP-aware see
   same, the pixel is solved against the colour within 4 pixels too, and the more solid answer counts;
   across a soft edge the distance still rises and the grid's colour stays. Luma Key, whose distance is
   brightness, does this only where the grid's colour is farther from the key than anything that
-  close. Only what fills a square of 2 by 2 kept pixels counts, so a part about 1 pixel wide, and a
-  thin part joined to a larger, brighter one within 16 pixels, keep the grid's colour. Values above
+  close. "Within" here means in every direction, so this helps only where nothing farther from the key
+  lies within 16 pixels, along the part too. A part joined to a brighter one, a part filled with a
+  gradient, and a part 1 or 2 pixels from a brighter one can stay see-through at the outline, in places
+  losing up to two thirds of its coverage; with a 2 pixel gap this depends on whether the part lies on an odd or an even
+  pixel. Only what fills a square of 2 by 2 kept pixels counts, so a part about 1 pixel wide keeps the
+  grid's colour. These pixels are those of the rendered size: a mid-grey line of 3 to 4 pixels beside a
+  brighter object can look thinner in a half-size preview than in the export, which is the correct one.
+  In a reduced preview the matte of a soft edge wider than about 24 pixels can also differ from the
+  export's by about 0.2 in places. Values above
   white are not clamped. A pixel the solve leaves fully solid keeps its colour; one that Edge Thin or
   Edge Feather brings back takes the kept colour.
   Two parts of Ultra Key change the colours it keeps. Color Correction, with

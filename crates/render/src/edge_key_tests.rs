@@ -215,12 +215,28 @@ fn a_half_size_preview_is_close_to_the_full_result_halved() {
     // as built about 0.001; a preview drawn with another edge, such as the old ramp's, gives 0.017
     assert!(got < 0.003, "Luma Key: {got}");
 
-    // a wide soft edge, pixel by pixel
-    let src = over([0.5; 3], SCREEN, |x, _| ((80.0 - x as f32) / 48.0).clamp(0.0, 1.0));
+    // soft edges wherever they end: every pixel of a narrower one, and of a wide one, whose worst pixels move by about
+    // 0.2 with the position, the mean over the edge (about 0.05 at its worst position)
     let e = key(SCREEN, &[]);
-    let (full, small) = (half(&keyed(&src, &e)), keyed_at(&half(&src), &e, 0.5));
-    let most = full.px.as_chunks::<4>().0.iter().zip(small.px.as_chunks::<4>().0).map(|(a, b)| (a[3] - b[3]).abs()).fold(0.0, f32::max);
-    assert!(most <= 0.1, "a 48 px soft edge: the matte differs by {most}");
+    for wide in [12, 24, 48] {
+        let (mut most, mut mean) = (0.0f32, 0.0f32);
+        for end in 68..108 {
+            let src = picture(160, H, |x, _| {
+                let a = ((end as f32 - x as f32) / wide as f32).clamp(0.0, 1.0);
+                over([0.5; 3], SCREEN, |_, _| a).px[..4].try_into().unwrap()
+            });
+            let (full, small) = (half(&keyed(&src, &e)), keyed_at(&half(&src), &e, 0.5));
+            let apart: Vec<f32> = full.px.as_chunks::<4>().0.iter().zip(small.px.as_chunks::<4>().0).map(|(a, b)| (a[3] - b[3]).abs()).collect();
+            most = apart.iter().copied().fold(most, f32::max);
+            // over the pixels of the edge itself
+            mean = mean.max(apart.iter().sum::<f32>() / (wide / 2 * H / 2) as f32);
+        }
+        if wide < 48 {
+            assert!(most <= 0.1, "a {wide} px soft edge: the matte differs by {most}");
+        } else {
+            assert!(mean <= 0.06, "a {wide} px soft edge: the matte differs by {mean} on average");
+        }
+    }
 
     // a thin line beside a white block, on an even and on an odd position
     for at in [60, 61] {
@@ -668,4 +684,20 @@ fn luma_key_brightens_nothing_away_from_an_edge() {
             }
         }
     }
+}
+
+/// The sharp end of a soft edge, as at the corner of a blurred shape, does not harden the pixels beside it.
+#[test]
+fn a_soft_edge_with_a_sharp_end_has_no_step_in_it() {
+    let (w, h) = (160, 96);
+    let src = stored(w, h, SCREEN, 0, |x, y| {
+        let a = ((104.0 - x as f32) / 48.0).clamp(0.0, 1.0);
+        ([0.5; 3], if (24..72).contains(&y) { a } else { 0.0 })
+    });
+    let out = keyed(&src, &key(SCREEN, &[]));
+    let a = |x: usize, y: usize| pixel(&out, x, y)[3];
+    let most = (24..71)
+        .flat_map(|y| (0..w - 1).map(move |x| (x, y)))
+        .fold(0.0, |m: f32, (x, y)| m.max((a(x, y) - a(x + 1, y)).abs()).max((a(x, y) - a(x, y + 1)).abs()));
+    assert!(most <= 0.15, "coverage steps by {most}");
 }

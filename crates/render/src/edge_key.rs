@@ -10,7 +10,9 @@
 //! F from the grid can be the colour of some larger object, which must not make a thin part
 //! see-through. So where the distance from the key is about the same a few pixels around as farther
 //! out, the pixel is also solved against the colour close by, and the more solid answer counts.
-//! Across a soft edge the distance still rises farther out, and the grid's F stays.
+//! Across a soft edge the distance still rises farther out, and the grid's F stays. This looks in
+//! every direction, so a part with something farther from the key anywhere within 16 pixels, along
+//! itself or across a gap of a pixel or two, can still be see-through at its outline.
 //!
 //! Color Key solves in linear light. Luma Key solves in display values, has its own first matte,
 //! reaches farther and has no Thin or Feather.
@@ -185,8 +187,8 @@ fn brightness(shown: [f32; 3], invert: bool) -> f32 {
 /// The colour that stays close by each pixel of the rectangle from (x0, y0) to (x1, y1). `dist` is each surely kept
 /// pixel's distance from the key and 0 elsewhere. Only what fills a square of 2 by 2 counts, so that single noisy or
 /// half covered pixels do not. What fills one is gathered by squares of 2 by 2, and its distance is grown `near` and
-/// `far` of them through what is not surely removed, so not across a gap. The colour close by stands in where the two
-/// are about the same.
+/// `far` of them through the squares that are not surely removed as a whole, so a gap of 1 or 2 pixels need not stop
+/// it. The colour close by stands in where the two are about the same.
 fn local_colours(
     img: &Image,
     dist: &[f32],
