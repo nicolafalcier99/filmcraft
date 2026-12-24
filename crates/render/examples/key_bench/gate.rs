@@ -281,8 +281,10 @@ fn color_key(checks: &mut Checks, cases: &[Case]) {
         let Some(c) = get(cases, name) else { continue };
         let soft = keyed(c, "color_key", &[("feather", ParamValue::Float(10.0))]);
         checks.at_most(4, &format!("Edge Feather 10, {name}, inside %"), inside(c, &soft), 0.2);
-        println!("     Edge Feather 10, {name}: the answer itself has {:.3} green in the edge", tint(&answer(&c.scene), &c.truth));
-        checks.at_most(4, &format!("Edge Feather 10, {name}, green in the edge"), tint(&soft, &c.truth), 1.0);
+        // green clothes are green at their edges in the true picture too: only what comes on top of that is the screen's
+        let own = tint(&answer(&c.scene), &c.truth);
+        println!("     Edge Feather 10, {name}: the answer itself has {own:.3} green in the edge");
+        checks.at_most(4, &format!("Edge Feather 10, {name}, green in the edge above the answer's"), tint(&soft, &c.truth) - own, 1.0);
         checks.at_most(4, &format!("Edge Feather 40, {name}, inside %"), inside(c, &keyed(c, "color_key", &[("feather", ParamValue::Float(40.0))])), 6.1);
     }
     let card = case(extra::lettering_on_grey(), &crate::scene::photo());
