@@ -28,9 +28,9 @@ fn toolbar(key: &str) -> Option<Explain> {
         "timeline.toggle.marker" => {
             Explain::new(tl!("Adds a marker, a small note flag, at the playhead. If a marker is already there, it opens it for editing."))
         }
-        "timeline.toggle.settings" => {
-            Explain::new(tl!("Opens display options for the Timeline: pictures on clips, sound shapes, clip names and track heights."))
-        }
+        "timeline.toggle.settings" => Explain::new(tl!(
+            "Opens display options for the Timeline: pictures on clips, sound shapes, clip names, track heights and the zoom that hides keyframes."
+        )),
         "timeline.toggle.dynamicWaveforms" => {
             Explain::new(tl!("Changes how sound shapes are drawn. When on, quiet sound looks taller. The sound itself does not change."))
         }

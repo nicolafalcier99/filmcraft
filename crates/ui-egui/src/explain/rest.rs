@@ -1279,11 +1279,12 @@ fn settings(key: &str) -> Option<Explain> {
         )),
         "settings.timeline.showEffectControls" => Explain::new(tl!("Opens the Effect Controls panel when you click a clip or transition.")),
         "settings.timeline.hideZoomedKeyframes" => Explain::new(tl!(
-            "Hides the keyframe points on clips when you zoom out past the Zoom Limit. The volume line stays, and the Pen tool always shows the points."
+            "Hides the keyframe points on clips when you zoom out past the Zoom Limit. The volume line stays. With the Pen tool the points show at every zoom. Low tracks show neither."
         )),
         "settings.timeline.keyframeZoomLimit" => Explain::new(tl!(
             "How wide one second must be drawn in the Timeline for keyframe points to show. A higher number hides them sooner when you zoom out."
-        )),
+        ))
+        .needs(tl!("Turn on Hide Keyframes When Zoomed Out above first.")),
         "settings.timeline.motionBlurOnKeyframes" => Explain::new(tl!("Clips you animate get motion blur, a smear that makes movement look natural.")),
         "settings.timeline.rippleDeleteClipUnderPlayhead" => Explain::new(tl!(
             "With nothing selected, the Ripple Delete keys (on Windows not Shift+Delete) remove the clip at the current time on a targeted track and close the gap."
