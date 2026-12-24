@@ -1104,30 +1104,36 @@ mod tests {
     /// is 25 % from white, below the Cutoff, so it is keyed out (alpha 0), not left at 0.25.
     #[test]
     fn luma_key_inverted_thresholds_are_measured_from_white() {
-        let alpha_at = |srgb: f32, invert: bool| {
+        // `fringe` absent: the ramp of a saved project; present: the solve under Remove Fringe
+        let alpha_at = |srgb: f32, invert: bool, fringe: bool| {
             let l = srgb_to_linear(srgb);
             let mut img = Image::filled(1, 1, [l, l, l, 1.0]);
             let mut e = find_effect("luma_key").unwrap().instance();
             e.params.get_mut("threshold").unwrap().value = ParamValue::Float(80.0);
             e.params.get_mut("cutoff").unwrap().value = ParamValue::Float(60.0);
             e.params.get_mut("invert").unwrap().value = ParamValue::Bool(invert);
+            if !fringe {
+                e.params.remove("fringe");
+            }
             apply(&mut img, &e, &cx());
             img.get(0, 0)[3]
         };
-        assert!(alpha_at(0.75, true).abs() < 1e-4, "75 % is 25 % from white: keyed out, got {}", alpha_at(0.75, true));
-        // the ramp mirrored: opaque up to 20 %, transparent from 40 %, half way at 30 %
-        assert!(alpha_at(0.15, true) > 0.99, "darks stay");
-        assert!((alpha_at(0.30, true) - 0.5).abs() < 1e-3, "mid ramp: {}", alpha_at(0.30, true));
-        assert!(alpha_at(0.40, true).abs() < 1e-4);
-        // the normal ramp is unchanged (transparent to 60 %, half way at 70 %)
-        assert!((alpha_at(0.70, false) - 0.5).abs() < 1e-3);
+        for fringe in [false, true] {
+            assert!(alpha_at(0.75, true, fringe).abs() < 1e-4, "75 % is 25 % from white: keyed out, got {}", alpha_at(0.75, true, fringe));
+            // the ramp mirrored: opaque up to 20 %, transparent from 40 %, half way at 30 %
+            assert!(alpha_at(0.15, true, fringe) > 0.99, "darks stay");
+            assert!((alpha_at(0.30, true, fringe) - 0.5).abs() < 1e-3, "mid ramp: {}", alpha_at(0.30, true, fringe));
+            assert!(alpha_at(0.40, true, fringe).abs() < 1e-4);
+            // the normal ramp is unchanged (transparent to 60 %, half way at 70 %)
+            assert!((alpha_at(0.70, false, fringe) - 0.5).abs() < 1e-3);
+        }
     }
 
     /// Luma Key keys out darks by default; "Key Out Brights" keys out the light side instead, and a
     /// project saved before the option existed keeps the old behaviour.
     #[test]
     fn luma_key_can_key_out_brights() {
-        let run = |invert: Option<bool>| {
+        let run = |invert: Option<bool>, fringe: bool| {
             let mut img = Image::new(2, 1);
             img.px[0..4].copy_from_slice(&[1.0, 1.0, 1.0, 1.0]);
             img.px[4..8].copy_from_slice(&[0.01, 0.01, 0.01, 1.0]);
@@ -1140,12 +1146,17 @@ mod tests {
                     e.params.remove("invert");
                 }
             }
+            if !fringe {
+                e.params.remove("fringe");
+            }
             apply(&mut img, &e, &cx());
             (img.get(0, 0)[3], img.get(1, 0)[3])
         };
-        assert_eq!(run(Some(false)), (1.0, 0.0), "default keys out the dark grey");
-        assert_eq!(run(None), (1.0, 0.0), "a project without the param renders as before");
-        assert_eq!(run(Some(true)), (0.0, 1.0), "inverted keys out the white, keeps the grey");
+        for fringe in [false, true] {
+            assert_eq!(run(Some(false), fringe), (1.0, 0.0), "default keys out the dark grey, fringe {fringe}");
+            assert_eq!(run(Some(true), fringe), (0.0, 1.0), "inverted keys out the white, keeps the grey, fringe {fringe}");
+        }
+        assert_eq!(run(None, false), (1.0, 0.0), "a project without the params renders as before");
     }
 
     /// #3465: Three-Way Color Corrector is the identity at its defaults, each wheel moves only its

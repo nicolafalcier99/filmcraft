@@ -646,13 +646,40 @@ fn previews_drawn_with_the_old_keys_are_not_reused() {
         ("luma_key", "1bd7744c57168d0276516b4ed062d562", "ca9bf2afae11c32df39a45e5ca97b12f"),
         ("ultra_key", "12b3d91d6c283381c783c4c9a8d02a9f", "373d2c48d9d2e6e57dd9bd58dcf1645e"),
     ];
+    // The names while the keyer tag was 2, and Logo Cutout's from when it did not count as a key.
+    const VERSION_2: [(&str, &str, &str); 4] = [
+        ("color_key", "fc6007591bf28c8bfc206d2201331582", "58ee1c6b7db56ced1a4bb0a08f094f8f"),
+        ("luma_key", "12df24888bceb4fd5dd067c9a95cf0e7", "5560d11d0bbaae050b87613d74ab4526"),
+        ("ultra_key", "9ce6535bbb5ce9ea9c0dfb1f36cf141e", "e3fc88b17cefd96d124582642abf267b"),
+        ("logo_cutout", "62a6de5067725d75f1d4422f026e5a14", "3e612bcab675071859bdcc0fb4f1fb55"),
+    ];
     const SWITCHED_OFF: &str = "a45e1c4f1de13f240f02fb803f92189c";
     const NO_KEY: &str = "bc4aba1258ae38ce56c70669323e4a31";
     const NO_KEY_NESTED: &str = "e25a8a6edd294c1848e1f71e820f9b7c";
     let hash = |(p, seq): (Project, ItemId)| by_frame(&video_segments(&p, seq), 10);
-    for (key, alone, nested) in OLD {
-        assert_ne!(hash(with_key(Some(key), true, false)), alone, "{key}");
-        assert_ne!(hash(with_key(Some(key), true, true)), nested, "{key} in a nested sequence");
+    // The keys with the parameters they had when these names were taken, so that only the keyer tag differs.
+    let then = |key: &str, nested: bool| {
+        let (mut p, seq) = with_key(Some(key), true, nested);
+        let zero: &[&str] = match key {
+            "color_key" => &["tolerance"],
+            "luma_key" => &["threshold", "cutoff"],
+            _ => &[],
+        };
+        let sequences: Vec<ItemId> = p.items.keys().copied().collect();
+        for id in sequences {
+            let Some(q) = p.sequence_mut(id) else { continue };
+            for e in q.video_tracks.iter_mut().flat_map(|t| &mut t.items).flat_map(|it| &mut it.effects).filter(|e| e.effect == key) {
+                e.params.remove("fringe");
+                for id in zero {
+                    e.param_mut(id).unwrap().value = ParamValue::Float(0.0);
+                }
+            }
+        }
+        hash((p, seq))
+    };
+    for (key, alone, nested) in OLD.into_iter().chain(VERSION_2) {
+        assert_ne!(then(key, false), alone, "{key}");
+        assert_ne!(then(key, true), nested, "{key} in a nested sequence");
     }
     assert_eq!(hash(with_key(Some("ultra_key"), false, false)), SWITCHED_OFF, "a key that is switched off draws nothing");
     assert_eq!(hash(with_key(None, true, false)), NO_KEY, "a clip without a key draws as before");
