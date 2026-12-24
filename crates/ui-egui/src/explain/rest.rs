@@ -268,7 +268,9 @@ fn dialogs(key: &str) -> Option<Explain> {
         }
         "linkMedia.scriptMarks.cancel" => Explain::new(tl!("Does not use this file. The clip and your script marks stay as they are.")),
         "makeOffline.deleteFiles.keep" => Explain::new(tl!("Only cuts the link to the files. They stay on your disk.")),
-        "makeOffline.deleteFiles.delete" => Explain::new(tl!("When you press OK, also deletes the media files from your disk. This cannot be undone.")),
+        "makeOffline.deleteFiles.delete" => {
+            Explain::new(tl!("When you press OK, also deletes the media files from your disk. This cannot be undone. A file that another clip uses is kept."))
+        }
         "makeOffline.ok" => {
             Explain::new(tl!("Cuts the link to the media files of the selected clips. If deleting is chosen above, the files also go from your disk for good."))
         }
