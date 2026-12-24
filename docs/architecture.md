@@ -355,7 +355,10 @@ file ──► codecs (MP4/MOV, MKV, audio)        demux + decode, GOP-aware see
   Key solves in linear light; its Edge Thin and Edge Feather shrink, grow or blur that matte. Only
   Edge Thin needs the switch: with it off, Edge Feather widens the key's ramp instead of blurring the
   matte. Pixels that were transparent before the key take no part in the shrinking or blurring. Luma Key solves in display values, from its own ramp between Cutoff and Threshold, with
-  a longer reach. Values above white are not clamped. A pixel left fully solid is not touched.
+  a longer reach. A pixel the first matte keeps whole that lies in a 2 by 2 square of one colour is not an
+  edge and is not solved, so a larger object elsewhere cannot make a thin solid part see-through; parts 1
+  pixel thick, or noisier than one 8-bit step each way, have no such square. Values above white are not
+  clamped. A pixel left fully solid is not touched.
   Two parts of Ultra Key change the colours it keeps. Color Correction, with
   Saturation, Hue or Luminance off its default, works on every pixel that stays and limits it to
   white. Spill suppression changes only pixels the matte takes a part of (also those that its

@@ -6,9 +6,13 @@
 //! the two, and the share of B is taken out of its colour. Edge Thin and Edge Feather then work on
 //! the matte. Values above white are never clamped, and a pixel left fully solid is not touched.
 //!
+//! A kept pixel of a flat patch is not an edge and stays solid: F beside a thin part can be the colour of some
+//! larger object, which must not make the part see-through.
+//!
 //! Color Key solves in linear light. Luma Key solves in display values, has its own first matte,
 //! reaches farther and has no Thin or Feather.
 
+use std::cell::LazyCell;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -68,6 +72,27 @@ pub(crate) fn luma_key(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
         (a, l.max(0.0))
     };
     solve(img, &look, first, |c| c.map(|v| encode(table, v)), |c| c.map(srgb_to_linear));
+}
+
+/// What the matte holds for a kept pixel of a flat patch until pass 2 has passed it over.
+const FLAT: f32 = 2.0;
+/// The largest difference, in display values, between the pixels of a flat patch: noise of one 8-bit step each way,
+/// well under the step from one pixel to the next in a soft edge.
+const FLAT_STEP: f32 = 2.5 / 255.0;
+
+/// Whether the pixel at (x, y) lies in a square of 2 by 2 pixels of one colour.
+fn flat(px: &[f32], w: usize, x: usize, y: usize, table: &[f32; 1026]) -> bool {
+    let h = px.len() / 4 / w;
+    let at = |x: usize, y: usize| px.get((y * w + x) * 4..(y * w + x) * 4 + 4);
+    let shown = |p: &[f32]| straight(p).map(|c| c.map(|v| encode(table, v)));
+    let Some(own) = at(x, y) else { return false };
+    // graphics repeat a pixel bit for bit, which needs no curve
+    let curved = LazyCell::new(|| shown(own));
+    let same = |x: usize, y: usize| {
+        at(x, y).is_some_and(|p| p == own || (*curved).zip(shown(p)).is_some_and(|(a, b)| a.iter().zip(b).all(|(a, b)| (a - b).abs() <= FLAT_STEP)))
+    };
+    let beside = |v: usize, len: usize| [v.checked_sub(1), Some(v + 1).filter(|&v| v < len)];
+    beside(x, w).into_iter().flatten().any(|nx| same(nx, y) && beside(y, h).into_iter().flatten().any(|ny| same(x, ny) && same(nx, ny)))
 }
 
 /// What a key asks of the solve beyond its first matte.
@@ -437,10 +462,26 @@ fn solve(
     let near_removed = near_removed.as_chunks::<1>().0;
     let near_solid = near_solid.as_chunks::<1>().0;
 
+    // marked before pass 2 rewrites any colour, since a patch reaches into the cells beside it
+    let table = encode_table();
+    matte.par_chunks_mut(w).enumerate().for_each(|(y, matte)| {
+        let kinds = &kinds[y / cell * cw..][..cw];
+        for (i, (matte, _)) in matte.chunks_mut(cell).zip(kinds).enumerate().filter(|(_, (_, k))| **k == Cell::Edge) {
+            for (x, m) in matte.iter_mut().enumerate() {
+                if *m >= 1.0 && flat(&img.px, w, i * cell + x, y, table) {
+                    *m = FLAT;
+                }
+            }
+        }
+    });
+
     // pass 2: solve the edge and take the backing's share out of its colour
     let per_cell = 1.0 / cell as f32;
     // the coverage of one pixel; its colour is rewritten, its own coverage left as it was
     let pixel = |x: usize, y: usize, p: &mut [f32], m: f32| -> f32 {
+        if m >= FLAT {
+            return 1.0;
+        }
         let Some(linear) = straight(p) else { return m };
         let (gx, gy) = ((x as f32 + 0.5) * per_cell - 0.5, (y as f32 + 0.5) * per_cell - 0.5);
         let at = At::new(cw, ch, gx, gy);

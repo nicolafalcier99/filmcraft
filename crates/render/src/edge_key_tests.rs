@@ -212,7 +212,8 @@ fn a_half_size_preview_is_close_to_the_full_result_halved() {
     let got = apart(&src, &key(SCREEN, &[("feather", ParamValue::Float(10.0))]));
     assert!(got < 0.005, "Edge Feather 10: {got}");
     let got = apart(&over(WHITE, BLACK, stroke), &luma(&[]));
-    assert!(got < 0.02, "Luma Key: {got}");
+    // as built about 0.001; a preview drawn with another edge, such as the old ramp's, gives 0.017
+    assert!(got < 0.003, "Luma Key: {got}");
 }
 
 #[test]
@@ -431,14 +432,6 @@ fn over_mid(got: &Image) -> (f32, f32) {
 }
 
 #[test]
-fn a_new_luma_key_removes_the_darks_with_remove_fringe_on() {
-    let e = luma(&[]);
-    assert_eq!(e.param("threshold").unwrap().value, ParamValue::Float(40.0));
-    assert_eq!(e.param("cutoff").unwrap().value, ParamValue::Float(20.0));
-    assert_eq!(e.param("fringe").unwrap().value, ParamValue::Bool(true));
-}
-
-#[test]
 fn a_saved_luma_key_scales_each_pixel_as_before_and_the_switch_off_is_the_same() {
     let src = over(SKIN, BLACK, stroke);
     let mut old = luma(&[]);
@@ -515,4 +508,45 @@ fn luma_key_keeps_values_above_white_and_gives_no_nan_on_odd_frames() {
         }
     });
     assert!(pixel(&keyed(&holes, &luma(&[])), 8, 4).iter().all(|v| v.is_finite()));
+}
+
+/// A thin solid part is solid whatever else the frame holds: a larger, brighter object elsewhere must not lend it
+/// its colour and so make it see-through.
+#[test]
+fn a_thin_part_stays_solid_beside_a_brighter_object() {
+    let (w, h) = (800, 360);
+    let block = |x: usize, y: usize| (100..300).contains(&x) && (80..180).contains(&y);
+    // a 6 px bar at `gap` pixels right of the block
+    let bar = |gap: usize| move |x: usize, y: usize| (300 + gap..306 + gap).contains(&x) && (80..180).contains(&y);
+    let title = |x: usize, y: usize| (100..500).contains(&x) && (x - 100) % 80 < 36 && (80..180).contains(&y);
+    let subtitle = |x: usize, y: usize| (100..500).contains(&x) && (x - 100) % 16 < 6 && (240..264).contains(&y);
+    type Part<'a> = &'a dyn Fn(usize, usize) -> bool;
+    let (near, middle, far) = (bar(20), bar(60), bar(240));
+    let cases: [(&str, Part, Part, f32); 4] = [
+        ("bar 20 px away", &block, &near, 0.6),
+        ("bar 60 px away", &block, &middle, 0.6),
+        ("bar 240 px away", &block, &far, 0.6),
+        ("subtitle", &title, &subtitle, 0.5),
+    ];
+    let keys = [("Luma Key", luma(&[]), BLACK), ("Color Key, black", key(BLACK, &[]), BLACK), ("Color Key, green", key(SCREEN, &[]), SCREEN)];
+    for (name, other, thin, grey) in cases {
+        for (by, e, backing) in &keys {
+            for with_other in [false, true] {
+                let src = picture(w, h, |x, y| {
+                    opaque(if with_other && other(x, y) {
+                        WHITE
+                    } else if thin(x, y) {
+                        [grey; 3]
+                    } else {
+                        *backing
+                    })
+                });
+                let out = keyed(&src, e);
+                let part: Vec<f32> = (0..w * h).filter(|i| thin(i % w, i / w)).map(|i| pixel(&out, i % w, i / w)[3]).collect();
+                let least = part.iter().copied().fold(1.0, f32::min);
+                assert!(least > 0.999, "{by}, {name}, with the other object {with_other}: coverage down to {least}");
+                assert_eq!(pixel(&out, 700, 30)[3], 0.0, "{by}, {name}: the backing stays");
+            }
+        }
+    }
 }

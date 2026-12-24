@@ -154,6 +154,36 @@ fn logo_cutout(checks: &mut Checks, cases: &[Case]) {
     checks.at_most(3, "Logo Cutout, pixels whose matte changed", moved as f32, 0.0);
 }
 
+/// A thin mid-tone bar beside a larger white block on the key's backing: the share of the bar lost, in percent. The
+/// block must not lend the bar its colour, however near it stands.
+fn thin_beside_bright(key: &str, backing: Rgb) -> f32 {
+    let lost = [20, 60, 240].map(|gap| {
+        let bar = |i: usize| (300 + gap..306 + gap).contains(&(i % W)) && (80..180).contains(&(i / W));
+        let block = |i: usize| (100..300).contains(&(i % W)) && (80..180).contains(&(i / W));
+        let px = (0..W * H)
+            .flat_map(|i| {
+                let c = lin(if block(i) {
+                    [1.0; 3]
+                } else if bar(i) {
+                    [0.6; 3]
+                } else {
+                    backing
+                });
+                [c[0], c[1], c[2], 1.0]
+            })
+            .collect();
+        let src = Image { w: W, h: H, px };
+        let Some(mut e) = fresh(key, backing) else { return 100.0 };
+        if key == "color_key" {
+            set(&mut e, "tolerance", ParamValue::Float(60.0));
+        }
+        let out = render(&src, &e);
+        let alpha: Vec<f32> = out.px.as_chunks::<4>().0.iter().enumerate().filter(|(i, _)| bar(*i)).map(|(_, p)| p[3]).collect();
+        100.0 * (1.0 - mean(&alpha))
+    });
+    lost.into_iter().fold(0.0, f32::max)
+}
+
 /// The key picked at 12 places of the backing: the largest edge error.
 fn worst_pick(c: &Case) -> f32 {
     let spots = [20, 250, 440, W - 20].iter().flat_map(|&x| [20, H / 2, H - 25].map(|y| (x, y)));
@@ -436,9 +466,13 @@ pub fn run(cases: &[Case], step: Option<u8>) -> bool {
     }
     if wanted(4) {
         color_key(&mut checks, cases);
+        for (name, backing) in [("black", [0.0; 3]), ("green", [0.18, 0.66, 0.27])] {
+            checks.at_most(4, &format!("Color Key, {name} picked, thin bar beside a white block, lost %"), thin_beside_bright("color_key", backing), 0.1);
+        }
     }
     if wanted(5) {
         luma_key(&mut checks, cases);
+        checks.at_most(5, "Luma Key, thin bar beside a white block, lost %", thin_beside_bright("luma_key", [0.0; 3]), 0.1);
     }
     if wanted(6) {
         ultra_key(&mut checks, cases);
