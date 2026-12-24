@@ -53,13 +53,14 @@ pub fn before(e: &EffectInstance) -> EffectInstance {
     e
 }
 
-/// A key at its defaults with `picked` as its key colour.
+/// A key at its defaults with `picked` as its key colour, and with its newer look, which a new Luma Key has switched off.
 pub fn fresh(id: &str, picked: [f32; 3]) -> Option<EffectInstance> {
     let mut e = find_effect(id)?.instance();
     let c = ParamValue::Color([picked[0], picked[1], picked[2], 1.0]);
     match id {
         "ultra_key" => set(&mut e, "key_color", c),
         "color_key" => set(&mut e, "color", c),
+        "luma_key" => set(&mut e, "fringe", ParamValue::Bool(true)),
         "logo_cutout" => {
             set(&mut e, "background", ParamValue::Choice(2));
             set(&mut e, "color", c);

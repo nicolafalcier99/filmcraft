@@ -348,8 +348,8 @@ file ──► codecs (MP4/MOV, MKV, audio)        demux + decode, GOP-aware see
   Remove Fringe off, scale the pixels they thin. Over an unmoved, opaque copy of its own clip, Color
   Key and Luma Key with Remove Fringe off, and Ultra Key with Spill at 0 and its Color Correction at
   the defaults, show that clip.
-  Color Key and Luma Key with Remove Fringe on (`render::edge_key`; new instances, not ones saved
-  without the switch) solve their soft edge: the colours surely kept and surely removed are gathered
+  Color Key and Luma Key with Remove Fringe on (`render::edge_key`; a new Color Key has it on, a new
+  Luma Key and any key saved without the switch has it off) solve their soft edge: the colours surely kept and surely removed are gathered
   on a coarse grid, a pixel near both gets its coverage from where its colour lies between them, and
   the removed colour's share is taken out of it, so there the edge differs from the clip below. Color
   Key solves in linear light; its Edge Thin and Edge Feather shrink, grow or blur that matte. Only

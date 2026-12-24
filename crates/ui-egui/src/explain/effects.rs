@@ -153,13 +153,15 @@ fn effect_rows(key: &str) -> Option<Explain> {
         )),
         _ => return None,
     };
-    // the rows of these two are greyed out by another setting; their arrows also when no keyframe is that way
+    // the rows of these three are greyed out by another setting; their arrows also when no keyframe is that way
     Some(if key.ends_with("Keyframe") {
         found
     } else if like("effectControls.*.scale_width*", key) || key.ends_with(".scale_width") {
         found.needs(tl!("Turn off Uniform Scale first."))
     } else if key.starts_with("effectControls.motion.shutter_angle") {
         found.needs(tl!("Turn on Motion Blur first."))
+    } else if key.starts_with("effectControls.color_key.thin.") {
+        found.needs(tl!("Turn on Remove Fringe first."))
     } else {
         found
     })

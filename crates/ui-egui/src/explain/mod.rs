@@ -214,11 +214,12 @@ mod tests {
     /// Edge Thin is greyed out while Remove Fringe is off, so its hover says what to turn on.
     #[test]
     fn a_greyed_out_edge_thin_says_what_it_needs() {
-        for part in ["", ".name", ".lane"] {
+        for part in ["", ".name", ".lane", ".stopwatch", ".reset"] {
             let key = format!("effectControls.color_key.thin{part}");
             let on = text(Some(&key), None, true).expect("the premise: the row has a text");
             let off = text(Some(&key), None, false).expect("and one while it is greyed out");
             assert!(off.len() > on.len() && off.starts_with(&on), "{key}: {off}");
+            assert!(part == ".lane" || off.contains("Remove Fringe"), "{key}: {off}");
         }
     }
 

@@ -457,6 +457,7 @@ fn stroke(x: usize, _: usize) -> f32 {
 
 fn luma(params: &[(&str, ParamValue)]) -> EffectInstance {
     let mut e = find_effect("luma_key").unwrap().instance();
+    e.param_mut("fringe").unwrap().value = ParamValue::Bool(true);
     for (id, v) in params {
         e.param_mut(id).unwrap().value = v.clone();
     }
@@ -472,6 +473,29 @@ fn over_mid(got: &Image) -> (f32, f32) {
         .iter()
         .flat_map(|p| [0, 1, 2].map(|k| p[k] + b[k] * (1.0 - p[3])))
         .fold((f32::MAX, f32::MIN), |(lo, hi), v| (lo.min(v), hi.max(v)))
+}
+
+/// Remove Fringe can brighten a grey that touches a brighter part, as in a logo of two greys, so a new Luma Key leaves
+/// every solid colour alone until the switch is turned on.
+#[test]
+fn a_new_luma_key_keeps_the_grey_part_of_a_logo_beside_its_white_part() {
+    let logo = picture(200, 120, |x, y| {
+        let inside = (20..180).contains(&x);
+        opaque(if inside && (20..60).contains(&y) {
+            [0.96; 3]
+        } else if inside && (60..100).contains(&y) {
+            [0.5; 3]
+        } else {
+            BLACK
+        })
+    });
+    let out = keyed(&logo, &find_effect("luma_key").unwrap().instance());
+    for y in 60..100 {
+        for x in 20..180 {
+            assert_eq!(pixel(&out, x, y), pixel(&logo, x, y), "{x}, {y}");
+        }
+    }
+    assert_eq!(pixel(&out, 5, 5), [0.0; 4], "the black is gone");
 }
 
 #[test]

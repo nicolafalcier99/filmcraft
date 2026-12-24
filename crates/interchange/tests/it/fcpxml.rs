@@ -484,7 +484,8 @@ fn keys_without_remove_fringe_import_with_it_off() {
         let still = media(&mut p, "/y/shot.mov", true, false, rate);
         let s = sequence(&mut p, "S", rate, false);
         let id = clip(&mut p, s, TrackKind::Video, 0, still, 0..100, 0);
-        let fx = filmcraft_project::find_effect(effect).unwrap().instance();
+        let mut fx = filmcraft_project::find_effect(effect).unwrap().instance();
+        fx.param_mut("fringe").unwrap().value = ParamValue::Bool(true);
         let (_, it) = p.sequence_mut(s).unwrap().find_item_mut(id).unwrap();
         it.effects.push(fx);
         let (_, text, _) = roundtrip(&p, s, Format::Fcpxml, &ExportOptions::default());
