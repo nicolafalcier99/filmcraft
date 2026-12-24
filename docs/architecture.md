@@ -355,10 +355,16 @@ file ──► codecs (MP4/MOV, MKV, audio)        demux + decode, GOP-aware see
   Key solves in linear light; its Edge Thin and Edge Feather shrink, grow or blur that matte. Only
   Edge Thin needs the switch: with it off, Edge Feather widens the key's ramp instead of blurring the
   matte. Pixels that were transparent before the key take no part in the shrinking or blurring. Luma Key solves in display values, from its own ramp between Cutoff and Threshold, with
-  a longer reach. A pixel the first matte keeps whole that lies in a 2 by 2 square of one colour is not an
-  edge and is not solved, so a larger object elsewhere cannot make a thin solid part see-through; parts 1
-  pixel thick, or noisier than one 8-bit step each way, have no such square. Values above white are not
-  clamped. A pixel left fully solid is not touched.
+  a longer reach. A larger, brighter object near a thin part can give the grid its colour and so
+  make the part see-through. So the key also measures, through what is not surely removed, the
+  largest distance from the key within 4 pixels of a pixel and within 16. Where the two are about the
+  same, the pixel is solved against the colour within 4 pixels too, and the more solid answer counts;
+  across a soft edge the distance still rises and the grid's colour stays. Luma Key, whose distance is
+  brightness, does this only where the grid's colour is farther from the key than anything that
+  close. Only what fills a square of 2 by 2 kept pixels counts, so a part about 1 pixel wide, and a
+  thin part joined to a larger, brighter one within 16 pixels, keep the grid's colour. Values above
+  white are not clamped. A pixel the solve leaves fully solid keeps its colour; one that Edge Thin or
+  Edge Feather brings back takes the kept colour.
   Two parts of Ultra Key change the colours it keeps. Color Correction, with
   Saturation, Hue or Luminance off its default, works on every pixel that stays and limits it to
   white. Spill suppression changes only pixels the matte takes a part of (also those that its

@@ -214,6 +214,33 @@ fn a_half_size_preview_is_close_to_the_full_result_halved() {
     let got = apart(&over(WHITE, BLACK, stroke), &luma(&[]));
     // as built about 0.001; a preview drawn with another edge, such as the old ramp's, gives 0.017
     assert!(got < 0.003, "Luma Key: {got}");
+
+    // a wide soft edge, pixel by pixel
+    let src = over([0.5; 3], SCREEN, |x, _| ((80.0 - x as f32) / 48.0).clamp(0.0, 1.0));
+    let e = key(SCREEN, &[]);
+    let (full, small) = (half(&keyed(&src, &e)), keyed_at(&half(&src), &e, 0.5));
+    let most = full.px.as_chunks::<4>().0.iter().zip(small.px.as_chunks::<4>().0).map(|(a, b)| (a[3] - b[3]).abs()).fold(0.0, f32::max);
+    assert!(most <= 0.1, "a 48 px soft edge: the matte differs by {most}");
+
+    // a thin line beside a white block, on an even and on an odd position
+    for at in [60, 61] {
+        for (by, e, backing) in [("Color Key", key(SCREEN, &[]), SCREEN), ("Luma Key", luma(&[]), BLACK)] {
+            let line = |x: usize| (at..at + 3).contains(&x);
+            let src = picture(W, H, |x, _| {
+                opaque(if x < at - 20 {
+                    WHITE
+                } else if line(x) {
+                    [0.6; 3]
+                } else {
+                    backing
+                })
+            });
+            let sum = |i: &Image, from: usize| (from..i.w).map(|x| pixel(i, x, i.h / 2)[3]).sum::<f32>();
+            let full = sum(&half(&keyed(&src, &e)), at / 2 - 3);
+            let small = sum(&keyed_at(&half(&src), &e, 0.5), at / 2 - 3);
+            assert!((full - small).abs() <= 0.2 * full, "{by}, a 3 px line at {at}: {small} in the preview against {full}");
+        }
+    }
 }
 
 #[test]
@@ -546,6 +573,72 @@ fn a_thin_part_stays_solid_beside_a_brighter_object() {
                 let least = part.iter().copied().fold(1.0, f32::min);
                 assert!(least > 0.999, "{by}, {name}, with the other object {with_other}: coverage down to {least}");
                 assert_eq!(pixel(&out, 700, 30)[3], 0.0, "{by}, {name}: the backing stays");
+            }
+        }
+    }
+}
+
+/// An 8-bit picture of `at`'s colour and coverage over `backing`, mixed in linear light, with noise of up to `noise`
+/// steps in each channel.
+fn stored(w: usize, h: usize, backing: [f32; 3], noise: u64, at: impl Fn(usize, usize) -> ([f32; 3], f32)) -> Image {
+    let b = lin(backing);
+    picture(w, h, |x, y| {
+        let (colour, a) = at(x, y);
+        let f = lin(colour);
+        let c = [0, 1, 2].map(|k| {
+            let v = filmcraft_color::linear_to_srgb(f[k] * a + b[k] * (1.0 - a)) * 255.0;
+            let mut n = (x as u64 * 0x9e37_79b9 + y as u64 * 0x85eb_ca6b + k as u64 * 0xc2b2_ae35).wrapping_mul(0x2545_f491_4f6c_dd1d);
+            n ^= n >> 29;
+            let step = (n.wrapping_mul(0xbf58_476d_1ce4_e5b9) >> 40) % (2 * noise + 1);
+            (v.round() + step as f32 - noise as f32).clamp(0.0, 255.0) / 255.0
+        });
+        opaque(c)
+    })
+}
+
+/// A wide soft edge, as motion blur or defocus leaves, stays a ramp: no part of it turns solid beside a pixel that is
+/// half covered.
+#[test]
+fn a_wide_soft_edge_has_no_step_in_it() {
+    let (w, h) = (160, 64);
+    for noise in [0, 1] {
+        let src = stored(w, h, SCREEN, noise, |x, _| ([0.5; 3], ((104.0 - x as f32) / 48.0).clamp(0.0, 1.0)));
+        let out = keyed(&src, &key(SCREEN, &[]));
+        let a = |x: usize, y: usize| pixel(&out, x, y)[3];
+        let most = (0..h - 1)
+            .flat_map(|y| (0..w - 1).map(move |x| (x, y)))
+            .fold(0.0, |m: f32, (x, y)| m.max((a(x, y) - a(x + 1, y)).abs()).max((a(x, y) - a(x, y + 1)).abs()));
+        assert!(most <= 0.15, "noise of {noise}: coverage steps by {most}");
+    }
+}
+
+/// Noise and antialiasing do not let a larger, brighter object make a thin part see-through.
+#[test]
+fn a_noisy_or_antialiased_thin_part_is_kept_beside_a_brighter_object() {
+    let (w, h) = (480, 200);
+    let block = |x: usize, y: usize| (100..300).contains(&x) && (50..150).contains(&y);
+    let keys = [("Luma Key", luma(&[]), BLACK), ("Color Key, green", key(SCREEN, &[]), SCREEN)];
+    // the share of each column a part covers, from its left and right borders
+    let share = |x: usize, from: f32, to: f32| (to.min(x as f32 + 1.0) - from.max(x as f32)).clamp(0.0, 1.0);
+    let parts = [("6 px bar", 320.0, 326.0, 1), ("6 px bar", 320.0, 326.0, 2), ("3 px stroke", 320.5, 323.5, 0), ("4 px stroke", 320.5, 324.5, 0)];
+    for (name, from, to, noise) in parts {
+        for (by, e, backing) in &keys {
+            // the mean coverage of the columns the part touches, and how much it varies
+            let measured = |with_block: bool| {
+                let src = stored(w, h, *backing, noise, |x, y| {
+                    if with_block && block(x, y) { (WHITE, 1.0) } else { ([0.6; 3], if (50..150).contains(&y) { share(x, from, to) } else { 0.0 }) }
+                });
+                let out = keyed(&src, e);
+                let v: Vec<f32> = (50..150).flat_map(|y| (from as usize..to.ceil() as usize).map(move |x| (x, y))).map(|(x, y)| pixel(&out, x, y)[3]).collect();
+                let mean = v.iter().sum::<f32>() / v.len() as f32;
+                (mean, (v.iter().map(|a| (a - mean).powi(2)).sum::<f32>() / v.len() as f32).sqrt())
+            };
+            let ((alone, spread_alone), (beside, spread_beside)) = (measured(false), measured(true));
+            if noise > 0 {
+                assert!(beside >= 0.97, "{by}, {name}, noise of {noise}: mean coverage {beside}, alone {alone}");
+                assert!(spread_beside <= spread_alone + 0.01, "{by}, {name}, noise of {noise}: spread {spread_beside}, alone {spread_alone}");
+            } else {
+                assert!((beside - alone).abs() <= 0.1 * alone, "{by}, {name}: mean coverage {beside}, alone {alone}");
             }
         }
     }

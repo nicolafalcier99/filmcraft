@@ -240,10 +240,18 @@ fn color_key(checks: &mut Checks, cases: &[Case]) {
             ("b420s_hair", 9.6),
             ("he_noisy_uneven", 5.0),
             ("d_glass", 24.4),
-            ("c_motion", 21.3),
+            ("c_motion", 14.5),
         ];
         if let Some((_, cap)) = caps.iter().find(|c| c.0 == name) {
             checks.at_most(4, &format!("Color Key, {name}, edge error"), value, *cap);
+        }
+    }
+    // a wide soft edge, smoke, must not be cut into a solid part and a half covered one
+    if let Some(c) = get(cases, "d_glass") {
+        for ((part, ..), seam) in crate::measure::GLASS.iter().zip(seams(&keyed(c, "color_key", &[]), &c.truth)) {
+            if *part == "smoke" {
+                checks.at_most(4, "Color Key, smoke, seam", seam, 10.5);
+            }
         }
     }
     let inside = |c: &Case, out: &Image| report(out, &c.scene, &c.truth).matte[INSIDE].mean;
