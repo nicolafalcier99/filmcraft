@@ -242,13 +242,11 @@ fn the_key_follows_the_sound_and_not_the_clips_place_or_gains() {
         ("Volume", |it| it.effect_mut("volume").unwrap().param_mut("level").unwrap().value = ParamValue::Float(-20.0)),
         ("Volume switched off", |it| it.effect_mut("volume").unwrap().enabled = false),
     ];
-    let other: [(&str, Change); 15] = [
+    let other: [(&str, Change); 13] = [
         ("Panner", |it| it.effect_mut("panner").unwrap().param_mut("balance").unwrap().value = ParamValue::Float(50.0)),
         ("Channel Volume", |it| it.effect_mut("channel_volume").unwrap().param_mut("left").unwrap().value = ParamValue::Float(-6.0)),
         ("a Channel Volume keyframe", |it| it.effect_mut("channel_volume").unwrap().param_mut("right").unwrap().keyframes.push(kf(SR, -6.0))),
         ("a Panner keyframe", |it| it.effect_mut("panner").unwrap().param_mut("balance").unwrap().keyframes.push(kf(SR, 20.0))),
-        ("Channel Volume on", |it| it.effect_mut("channel_volume").unwrap().param_mut("right").unwrap().value = ParamValue::Float(-3.0)),
-        ("Panner on", |it| it.effect_mut("panner").unwrap().param_mut("balance").unwrap().value = ParamValue::Float(-10.0)),
         ("a value", |it| it.effect_mut("lowpass").unwrap().param_mut("cutoff").unwrap().value = ParamValue::Float(321.0)),
         ("a keyframe", |it| {
             let p = it.effect_mut("lowpass").unwrap().param_mut("cutoff").unwrap();
@@ -323,6 +321,7 @@ fn channel_volume_and_panner_are_drawn_as_played() {
         assert!(!shapes_sound(it), "{id} in the middle");
         it.effects.last_mut().unwrap().param_mut(param).unwrap().keyframes = vec![kf(SR, 0.0), kf(3 * SR, 90.0)];
         assert!(shapes_sound(it), "{id} keyframed");
+        drawn_as_played(&r, id);
     }
 }
 

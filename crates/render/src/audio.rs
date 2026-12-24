@@ -38,9 +38,9 @@ pub fn mix_sequence(project: &Project, seq: &Sequence, start: i64, frames: usize
     to_layout(crate::mixer::mix_graph(project, seq, start, frames, sources, None), Layout::Stereo, Mixdown::FrontRear)
 }
 
-/// [`mix_sequence`] for drawing a waveform. The running effects it keeps are its own, so reading a waveform changes
-/// nothing of what playback or a render hears, and two mixes that differ in which tracks are muted (the cameras of a
-/// multi-camera source) do not go on with each other's.
+/// [`mix_sequence`] for drawing a waveform. The running effects of its mixer graph (tracks, submixes and Mix) are its
+/// own, so two mixes that differ in which tracks are muted (the cameras of a multi-camera source) do not go on with each
+/// other's. Those of the clips inside are shared with every reader, see [`crate::clip_sound`].
 pub fn mix_for_waveform(project: &Project, seq: &Sequence, start: i64, frames: usize, sources: &dyn SourceProvider) -> AudioBuffer {
     let scope = MixScope { waveform: true, ..MixScope::default() };
     to_layout(crate::mixer::mix_graph_at(project, seq, start, frames, sources, None, scope), Layout::Stereo, Mixdown::FrontRear)
