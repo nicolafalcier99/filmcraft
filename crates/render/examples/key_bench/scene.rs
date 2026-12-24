@@ -286,7 +286,7 @@ pub fn greens() -> Vec<Paint> {
     ]
 }
 
-/// Block capitals "KEY" and "TITLE" from strokes, with a thin rule, at `glow` opacity of halo.
+/// "KEY" in block capitals at three sizes, a thin rule, a soft ellipse and a bar with a faint halo.
 fn lettering(color: Rgb) -> Vec<Paint> {
     let mut strokes: Vec<[f32; 5]> = Vec::new();
     let mut glyph = |ox: f32, oy: f32, s: f32, width: f32, segs: &[[f32; 4]]| {

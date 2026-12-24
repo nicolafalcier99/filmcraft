@@ -1,6 +1,7 @@
 //! Today's Ultra Key on the 44 green and blue scenes of the study that the new look was designed in: its
 //! matte error on the edge and inside (%), and its picture error over white and over the photo (8-bit
-//! steps). The bench reproduces these figures, so its scenes are the study's scenes.
+//! steps). 42 of the 44 scenes agree within 0.2; fcs (0.47) and tcs (0.24) differ because of the app's
+//! chroma decode.
 
 pub const BEFORE: [(&str, [f32; 4]); 44] = [
     ("a_edges", [7.1, 0.8, 1.4, 1.3]),

@@ -234,7 +234,7 @@ pub fn lettering_on_grey() -> Scene {
 /// The objects of the other-greens scene, by a pixel inside each.
 pub const GREENS: [(&str, usize, usize); 4] = [("olive", 110, 250), ("teal", 245, 200), ("mint", 355, 200), ("forest", 460, 200)];
 
-/// Whether the painted greens still sit where [`GREENS`] looks for them.
+/// Whether the pixel lies well inside one of the painted objects.
 pub fn greens_cover(x: usize, y: usize) -> bool {
     greens().iter().any(|p| p.shape.dist(x as f32 + 0.5, y as f32 + 0.5) < -3.0)
 }

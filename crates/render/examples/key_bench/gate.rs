@@ -93,7 +93,8 @@ fn answer(s: &Scene) -> Image {
 }
 
 /// The bench itself: the answer scores nothing, a hole and a wrong colour score a lot, and today's
-/// Ultra Key has the figures it had on the study's scenes.
+/// Ultra Key has the figures it had on the study's scenes. 42 of the 44 agree within 0.2; fcs (0.47)
+/// and tcs (0.24) differ because of the app's chroma decode, so that check fails.
 fn bench(checks: &mut Checks, cases: &[Case]) {
     let Some(c) = get(cases, "a_edges") else { return };
     let truth = answer(&c.scene);
