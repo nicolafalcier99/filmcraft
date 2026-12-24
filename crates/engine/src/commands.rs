@@ -3206,11 +3206,16 @@ fn build() -> Vec<CommandSpec> {
             s.state.gap_selection = None;
             Ok(json!({"selected": s.state.selection.len()}))
         }),
-        cmd!("edit.deselectAll", "Deselect All", ["Edit"], Some("Cmd+Shift+A"), "{}", always, |s, _| {
+        // `keepEditPoints`: a press in empty Timeline time with Shift or Cmd/Ctrl held, and an empty selection box, drop the
+        // selection of clips but not the cut picked for trimming
+        cmd!("edit.deselectAll", "Deselect All", ["Edit"], Some("Cmd+Shift+A"), r#"{"keepEditPoints":bool?}"#, always, |s, p| {
             s.state.selection.clear();
             s.state.caption_selection.clear();
             s.state.transition_selection.clear();
             s.state.gap_selection = None;
+            if !bool_p(p, "keepEditPoints").unwrap_or(false) {
+                release_edit_points(s);
+            }
             Ok(Value::Null)
         }),
         cmd!("edit.duplicate", "Duplicate", ["Edit"], Some("Cmd+Shift+/"), "{}", has_project_selection, |s, _| {
@@ -4459,9 +4464,7 @@ fn build() -> Vec<CommandSpec> {
             }
         }),
         cmd!("trim.clear", "Clear Edit Point Selection", [], None, "{}", has_edit_points, |s, _| {
-            s.state.edit_points.clear();
-            s.state.trim_shift = Default::default();
-            s.trim_play.around = None;
+            release_edit_points(s);
             Ok(Value::Null)
         }),
         cmd!("trim.toggleType", "Toggle Trim Type", [], Some("Ctrl+T"), "{}", has_edit_points, |s, _| crate::trim::toggle_type(s)),
@@ -5584,6 +5587,13 @@ fn why_ignored(e: &filmcraft_project::EffectInstance, pid: &str) -> String {
     } else {
         format!("`{pid}` applies to new Lens Distortion instances only; this one was saved before it existed and ignores it")
     }
+}
+
+/// Drops the cuts picked for trimming, with the trim in progress on them.
+fn release_edit_points(s: &mut Session) {
+    s.state.edit_points.clear();
+    s.state.trim_shift = Default::default();
+    s.trim_play.around = None;
 }
 
 /// Stores the values of an Ultra Key preset, without keyframes.

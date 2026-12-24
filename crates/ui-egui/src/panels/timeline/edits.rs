@@ -222,7 +222,7 @@ fn apply_one(app: &mut FilmcraftApp, ctx: &egui::Context, edit: &TimelineEdit) {
         TimelineEdit::Gap { track, at, .. } => {
             line_keys::clear(app);
             if app.session.execute("timeline.selectGap", json!({"track": track.0, "time": at.0})).is_err() {
-                exec(app, "edit.deselectAll", json!({}));
+                exec(app, "edit.deselectAll", json!({"keepEditPoints": true}));
             }
         }
         TimelineEdit::SelectLineKeys(change) => line_keys::select(app, change),
@@ -443,7 +443,7 @@ fn select(app: &mut FilmcraftApp, change: &SelectionChange<craft::timeline::Clip
                 exec(app, "timeline.select", json!({"clips": [id.0], "toggle": true, "linked": !unlinked}));
             }
         }
-        SelectionChange::Clear => exec(app, "edit.deselectAll", json!({})),
+        SelectionChange::Clear => exec(app, "edit.deselectAll", json!({"keepEditPoints": true})),
         _ => {}
     }
 }

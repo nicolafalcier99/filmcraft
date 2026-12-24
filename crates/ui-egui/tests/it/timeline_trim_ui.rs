@@ -847,6 +847,19 @@ fn a_click_on_empty_space_releases_the_edit_points() {
     assert_eq!(d.app().ui.status, status);
 }
 
+/// Edit ▸ Deselect All, from its shortcut, releases the selected edit points as it does clips. No undo step.
+#[test]
+fn deselect_all_releases_the_edit_points() {
+    let mut d = Driver::demo_snap_off();
+    d.pick_edit_points();
+    let (project, undo) = (d.app().session.project.clone(), d.undo_steps());
+    d.ok("ui.key", json!({"key": "A", "modifiers": {"command": true, "shift": true}}));
+    d.frames(3);
+    assert_eq!(d.app().session.state.edit_points, []);
+    assert!(!d.has("trimMonitor.outgoing"), "the Program Monitor is back");
+    assert_eq!((d.app().session.project.clone(), d.undo_steps()), (project, undo));
+}
+
 /// Past the last clip, only that click releases them: one with Shift or Cmd/Ctrl, one with another Timeline tool that
 /// picks no clip, and a selection box that takes nothing, finished or cancelled, leave the edit points selected. (On a
 /// gap, a click with Shift or Cmd/Ctrl selects the gap, which releases them.)
