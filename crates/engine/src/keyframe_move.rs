@@ -238,7 +238,14 @@ pub(crate) fn delete_many(s: &mut Session, p: &Value) -> Result<Value> {
     let blur_angle = motion_blur::angle_for_new_moves(s);
     s.edit_sequence("Delete Keyframes", |sequence, _, _| {
         blur_new_moves(sequence, keys.iter().map(|k| k.clip), blur_angle, |sequence| {
-            for (lane, times) in lanes_of(sequence, &keys, DELETE)? {
+            let lanes = lanes_of(sequence, &keys, DELETE)?;
+            // a slider whose last keyframe goes stays at its value, as with `effects.deleteKeyframe`
+            for (clip, effect, _, param) in lanes.keys().filter(|lane| lane.2.is_none()) {
+                if let Some(e) = sequence.find_item_mut(ClipId(*clip)).and_then(|(_, it)| it.effects.get_mut(*effect)) {
+                    crate::commands::leave_ultra_key_preset(e, param);
+                }
+            }
+            for (lane, times) in lanes {
                 edit_lane(sequence, &lane, DELETE, |param| {
                     for t in times {
                         param.remove_keyframe_at(t);

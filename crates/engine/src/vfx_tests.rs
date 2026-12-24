@@ -882,3 +882,34 @@ fn choosing_an_ultra_key_preset_keeps_the_keyframes() {
         s.execute("effects.toggleAnimation", json!({"clip": clip, "effect": key, "param": "pedestal"})).unwrap();
     }
 }
+
+/// All keyframes of a slider deleted at once under a preset leave it at its last one's value, as one by one: the look
+/// does not jump to the preset's value. Several sliders go in the same undo step.
+#[test]
+fn deleting_all_keyframes_at_once_under_an_ultra_key_preset_keeps_the_look() {
+    let (mut s, clip, key) = keyed_greens();
+    let sliders = ["pedestal", "spill"];
+    for setting in 0..3 {
+        preset_over_stale_values(&mut s, clip, key, setting);
+        plant_keys(&mut s, clip, key, &sliders);
+        let e = instance(&s, clip, key);
+        let last: Vec<_> = sliders.iter().map(|id| e.params[*id].keyframes.last().unwrap().clone()).collect();
+        let keys: Vec<Value> = sliders
+            .iter()
+            .flat_map(|id| e.params[*id].keyframes.iter().map(|k| json!({"clip": clip, "effect": key, "param": *id, "time": k.time.0})))
+            .collect();
+        let project = s.project.to_json();
+        s.execute("effects.deleteKeyframes", json!({"keyframes": keys})).unwrap();
+        assert_eq!(setting_of(&s, clip, key), ParamValue::Choice(3), "setting {setting}");
+        let e = instance(&s, clip, key);
+        for (id, k) in sliders.iter().zip(&last) {
+            assert_eq!((&e.params[*id].value, e.params[*id].is_animated()), (&k.value, false), "{id}");
+            assert_ne!(k.value.as_f64(), Some(row(setting, id)));
+        }
+        for (id, v) in rows(setting).iter().filter(|(id, _)| !sliders.contains(id)) {
+            assert_eq!(e.params[*id].value.as_f64(), Some(*v), "{id}");
+        }
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(s.project.to_json(), project, "one undo");
+    }
+}

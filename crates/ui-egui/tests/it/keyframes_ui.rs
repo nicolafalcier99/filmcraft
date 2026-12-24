@@ -1499,7 +1499,7 @@ fn a_keyframe_a_trim_left_past_the_clip_shows_in_its_value_graph() {
 }
 
 /// Ultra Key as a user works it in Effect Controls: the stopwatch of Choke, a second keyframe with another value, then
-/// a ready Setting. The key goes on changing over time.
+/// a ready Setting. The key goes on changing over time. All its keyframes deleted at once leave the look they ended on.
 #[test]
 fn choke_keyframes_go_on_under_a_ready_ultra_key_setting() {
     let (mut d, clip) = Driver::demo();
@@ -1533,5 +1533,16 @@ fn choke_keyframes_go_on_under_a_ready_ultra_key_setting() {
     d.click(&row("setting.option.2"));
     assert_eq!(d.parameter(&clip, "ultra_key", "setting").value, filmcraft_project::ParamValue::Choice(2));
     assert_eq!(d.parameter(&clip, "ultra_key", "choke").keyframes, keys, "the keyframes are still there");
-    assert_ne!(picture(&d, 0.0), picture(&d, 1.0), "the picture still changes over time");
+    let last = picture(&d, 1.0);
+    assert_ne!(picture(&d, 0.0), last, "the picture still changes over time");
+
+    let undo = d.undo_len();
+    d.ok("ui.set", json!({"focused": "EffectControls"}));
+    d.ok("ui.key", json!({"key": "Cmd+A"}));
+    d.frames(2);
+    d.ok("ui.key", json!({"key": "Delete"}));
+    d.frames(3);
+    assert!(!d.parameter(&clip, "ultra_key", "choke").is_animated());
+    assert_eq!(d.undo_len(), undo + 1);
+    assert_eq!(picture(&d, 1.0), last, "the look does not jump to the ready value");
 }

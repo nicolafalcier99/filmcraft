@@ -5613,7 +5613,7 @@ fn write_ultra_key_rows(e: &mut filmcraft_project::EffectInstance, rows: &[(&str
 /// Before a change of `pid` on an Ultra Key: under a preset the sliders it fills render at its values, whatever is
 /// stored, except the animated ones. So a change of one of them stores all of those values, keeps what is animated and
 /// sets Setting to Custom. The picture stays as it was until the change itself.
-fn leave_ultra_key_preset(e: &mut filmcraft_project::EffectInstance, pid: &str) {
+pub(crate) fn leave_ultra_key_preset(e: &mut filmcraft_project::EffectInstance, pid: &str) {
     const CUSTOM: u32 = 3;
     if e.effect != "ultra_key" {
         return;
