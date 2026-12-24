@@ -495,3 +495,46 @@ fn add_edit_to_all_tracks_cuts_captions_in_one_step() {
     s.undo();
     assert_eq!(*s.project, *before, "one undo step");
 }
+
+/// Closing a gap or a Ripple Delete says once how many captions went away with the time it closed: not the ones that
+/// moved or were cut, nor the ones the user had selected for deletion. One undo brings them back.
+#[test]
+fn closing_time_says_how_many_captions_it_removed() {
+    let caption = |s: &mut Session, frame: i64| {
+        let added = s.execute("captions.add", json!({"frame": frame, "durationSeconds": 0.25, "text": "words"})).unwrap();
+        s.execute("edit.deselectAll", json!({})).unwrap();
+        s.drain_events();
+        added["caption"].as_u64().unwrap()
+    };
+    let told = |s: &mut Session| -> Vec<usize> {
+        let removed = |e| if let crate::Event::CaptionsRemoved(n) = e { Some(n) } else { None };
+        s.drain_events().into_iter().filter_map(removed).collect()
+    };
+    let captions = |s: &Session| s.active_sequence().unwrap().caption_tracks.iter().map(|t| t.captions.len()).sum::<usize>();
+
+    // in the gap: two go, the one on the second clip moves with it
+    let mut s = Session::default();
+    let clips = clips_at(&mut s, &[0, 96, 144]);
+    for frame in [56, 70, 100] {
+        caption(&mut s, frame);
+    }
+    let before = s.project.clone();
+    s.execute("timeline.selectGap", json!({"track": "V1", "frame": 60})).unwrap();
+    s.execute("edit.clear", json!({})).unwrap();
+    assert_eq!((told(&mut s), captions(&s)), (vec![2], 1));
+    s.undo();
+    assert_eq!(*s.project, *before, "one undo brings them back");
+
+    // several clips at once: one notice for all of them, without the caption that was selected too
+    let chosen = caption(&mut s, 10);
+    caption(&mut s, 30);
+    s.state.selection = vec![clips[0].0, clips[0].1, clips[1].0, clips[1].1];
+    s.state.caption_selection = vec![ClipId(chosen)];
+    s.execute("edit.rippleDelete", json!({})).unwrap();
+    assert_eq!(told(&mut s), [2], "the ones on the deleted clips, not the selected one or those in the gap");
+
+    // nothing went away: nothing is said
+    s.undo();
+    s.execute("edit.rippleDelete", json!({"clips": [clips[2].0.0]})).unwrap();
+    assert_eq!(told(&mut s), Vec::<usize>::new());
+}

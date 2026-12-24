@@ -3125,6 +3125,8 @@ fn build() -> Vec<CommandSpec> {
                     None => s.state.selection.clone(),
                 };
                 let caps = if clips_and_captions_selected(s, p) { s.state.caption_selection.clone() } else { Default::default() };
+                // a caption the user has selected too goes because of that
+                let others: Vec<ClipId> = caption_ids(s).into_iter().filter(|c| !caps.contains(c)).collect();
                 s.edit_sequence("Ripple Delete", |q, _, st| {
                     let spans = edit::ripple_delete_items(q, &sel)?;
                     if st.ripple_sequence_markers {
@@ -3140,6 +3142,7 @@ fn build() -> Vec<CommandSpec> {
                     st.caption_selection.retain(|c| q.find_caption(*c).is_some());
                     Ok(())
                 })?;
+                tell_removed_captions(s, &others);
                 Ok(Value::Null)
             }
         ),
@@ -3166,6 +3169,7 @@ fn build() -> Vec<CommandSpec> {
                     }
                 }
             }
+            let captions = caption_ids(s);
             s.edit_sequence("Ripple Delete Head Frame", |q, ctx, st| {
                 for (_, members) in &groups {
                     let live: Vec<(ClipId, Tick, Tick)> = members.iter().filter_map(|c| q.find_item(*c).map(|(_, i)| (*c, i.start, i.duration))).collect();
@@ -3194,6 +3198,7 @@ fn build() -> Vec<CommandSpec> {
                 }
                 Ok(())
             })?;
+            tell_removed_captions(s, &captions);
             Ok(Value::Null)
         }),
         cmd!("edit.selectAll", "Select All", ["Edit"], Some("Cmd+A"), "{}", has_seq, |s, _| {
@@ -6691,7 +6696,8 @@ fn close_sequence_gaps(s: &mut Session) -> Result<Value> {
 
 /// `sequence.closeGap`: ripple the gap on `track` at `t` closed (one undo step, "Ripple Delete").
 fn close_gap(s: &mut Session, tr: TrackId, t: Tick) -> Result<Tick> {
-    s.edit_sequence("Ripple Delete", |q, _, st| {
+    let captions = caption_ids(s);
+    let closed = s.edit_sequence("Ripple Delete", |q, _, st| {
         let before: Vec<(ClipId, Tick)> = q.track(tr).map(|x| x.items.iter().map(|i| (i.id, i.start)).collect()).unwrap_or_default();
         let closed = edit::close_gap(q, tr, t)?.duration;
         st.caption_selection.retain(|c| q.find_caption(*c).is_some());
@@ -6706,7 +6712,24 @@ fn close_gap(s: &mut Session, tr: TrackId, t: Tick) -> Result<Tick> {
             }
         }
         Ok(closed)
-    })
+    })?;
+    tell_removed_captions(s, &captions);
+    Ok(closed)
+}
+
+/// Every caption of the active sequence.
+fn caption_ids(s: &Session) -> Vec<ClipId> {
+    s.active_sequence().map(|q| q.caption_tracks.iter().flat_map(|t| &t.captions).map(|c| c.id).collect()).unwrap_or_default()
+}
+
+/// Tells the user how many of `captions` an edit that closed time has removed, if any.
+fn tell_removed_captions(s: &mut Session, captions: &[ClipId]) {
+    let left: HashSet<ClipId> = caption_ids(s).into_iter().collect();
+    let removed = captions.iter().filter(|c| !left.contains(c)).count();
+    if removed > 0 {
+        s.log.push(crate::panels::Level::Info, "app", format!("{removed} caption{} removed", if removed == 1 { "" } else { "s" }));
+        s.events.push(crate::Event::CaptionsRemoved(removed));
+    }
 }
 
 /// `sequence.setTransition`: edit an applied transition (Effect Controls, the Timeline): its

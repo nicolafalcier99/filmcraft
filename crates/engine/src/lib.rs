@@ -713,6 +713,8 @@ pub enum Event {
     CueSource(ItemId),
     /// Show this item in the Project panel (Reveal in Project).
     RevealInProject(ItemId),
+    /// Closing time on the timeline (a gap, a Ripple Delete) removed this many captions with it.
+    CaptionsRemoved(usize),
 }
 
 pub struct Session {

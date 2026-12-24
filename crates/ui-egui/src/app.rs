@@ -420,7 +420,7 @@ impl FilmcraftApp {
     }
 
     /// Apply engine events that change the active sequence/view, toast or project.
-    fn logic_session_events(&mut self) {
+    fn logic_session_events(&mut self, ctx: &egui::Context) {
         for ev in self.session.drain_events() {
             match ev {
                 filmcraft_engine::Event::OpenSequence(_) => {
@@ -457,6 +457,11 @@ impl FilmcraftApp {
                 }
                 filmcraft_engine::Event::RevealInProject(item) => self.reveal_in_project(item),
                 filmcraft_engine::Event::Toast { message, .. } => self.status(message),
+                filmcraft_engine::Event::CaptionsRemoved(n) => {
+                    let notice = if n == 1 { tl!("1 caption removed").to_owned() } else { tlf!("{n} captions removed", n) };
+                    craft::ui::contract::announce(ctx, notice.clone(), craft::ui::contract::Politeness::Polite);
+                    self.status(notice);
+                }
                 filmcraft_engine::Event::ProjectChanged { .. } => {}
             }
         }
@@ -489,7 +494,7 @@ impl FilmcraftApp {
         self.drain_control(ctx);
         self.handle_shortcuts(ctx);
         self.logic_background(ctx, now);
-        self.logic_session_events();
+        self.logic_session_events(ctx);
         self.logic_os_requests(ctx);
         self.advance_playback(ctx);
         panels::effect_controls::live_keys::settle(self, ctx);

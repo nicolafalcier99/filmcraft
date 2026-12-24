@@ -51,6 +51,19 @@ impl Driver {
         self.harness.render().unwrap().save(dir.join(format!("{name}.png"))).unwrap();
     }
 
+    /// Whether a polite live region holds `text`.
+    fn announced(&self, text: &str) -> bool {
+        use egui_kittest::kittest::{By, NodeT as _, Queryable as _};
+        let mut nodes: Vec<_> = self.harness.query_all(By::new().predicate(|n| n.live() == egui::accesskit::Live::Polite)).collect();
+        while let Some(node) = nodes.pop() {
+            if node.accesskit_node().label().is_some_and(|label| label.contains(text)) {
+                return true;
+            }
+            nodes.extend(node.children());
+        }
+        false
+    }
+
     /// The value of the access node keyed `key` (its author id).
     fn node_value(&self, key: &str) -> Option<String> {
         use egui_kittest::kittest::{By, Queryable as _};
@@ -219,4 +232,27 @@ fn deleting_a_gap_takes_the_caption_along_with_its_clip() {
     assert_eq!(start, Some(d.frame(60)), "moved by as much as the clip under it");
     assert_eq!(d.start(b), d.frame(48));
     d.shot("captions-gap-after");
+}
+
+/// A caption that goes away with a closed gap is said in the status line, and to a screen reader.
+#[test]
+fn closing_a_gap_says_that_it_removed_captions() {
+    let (mut d, a, b) = Driver::two_clips();
+    for (frame, notice) in [(60, "1 caption removed"), (76, "2 captions removed")] {
+        let add = json!({"command": "captions.add", "params": {"frame": frame, "durationSeconds": 0.25, "text": "in the gap"}});
+        d.ok("engine.execute", add);
+        d.ok("engine.execute", json!({"command": "edit.deselectAll", "params": {}}));
+        d.click_between(a, b, "left");
+        d.ok("ui.key", json!({"key": "Delete"}));
+        let mut spoken = false;
+        for _ in 0..4 {
+            spoken |= d.announced(notice);
+            d.frames(1);
+        }
+        assert_eq!(d.harness.state().ui.status, notice);
+        assert!(spoken, "{notice}: said to a screen reader");
+        d.shot("captions-removed");
+        d.ok("ui.key", json!({"key": "Cmd+Z"}));
+        d.frames(3);
+    }
 }

@@ -108,6 +108,10 @@ on the uppermost audio track that has sound under at least half of the caption.
 - A sound that lies under the voice of most of its captions, such as music, is no voice.
 - A moved caption that would land on one that stays takes the free time beside it. None is lost.
 
+When captions are removed with the time that closes, the status line says how many ("2 captions removed"), once
+for the whole edit and in a live region; one undo brings them back. Captions selected for the Ripple Delete
+themselves are not counted.
+
 Ripple trim, insert and extract take captions by time alone. Close Gap with nothing selected removes and cuts no caption: it closes only time with
 no clip and no caption of an unlocked, sync-locked caption track, and moves the later captions of those
 tracks. `Add Edit to All Tracks` (⇧⌘K) also splits captions on unlocked tracks.
