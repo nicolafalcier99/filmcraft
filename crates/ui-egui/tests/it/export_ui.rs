@@ -728,6 +728,55 @@ fn a_replacement_agreed_to_when_queued_is_asked_once() {
     assert!(std::fs::read(d.path("other.wav")).unwrap().starts_with(b"RIFF"));
 }
 
+/// The user agreed to replace the file that was there, not whatever has its name later: another export made one, or it
+/// was written again with the same size.
+#[test]
+fn another_file_under_an_agreed_name_is_asked_about_again() {
+    let mut d = Driver::new("replace-agreed-other");
+    let file = short_wave(&mut d);
+    std::fs::write(&file, b"earlier").unwrap();
+    d.click("export.sendToQueue");
+    d.click("export.replace.ok");
+    let first = d.queue()[0]["id"].clone();
+    d.frames(2);
+    d.click(&format!("export.queue.item.{first}.cancel"));
+    d.frames(2);
+
+    d.click("export.sendToQueue");
+    d.click("export.replace.ok");
+    let second = d.queue().iter().map(|item| item["id"].clone()).find(|id| *id != first).unwrap();
+    assert!(d.queue().iter().all(|item| item["path"] == file.as_str()), "{:?}", d.queue());
+    d.click("export.queue.start");
+    d.wait_until("the second export", |d| !d.app().session.export_queue.is_active());
+    let made = std::fs::read(&file).unwrap();
+    assert!(made.starts_with(b"RIFF"));
+    d.frames(2);
+    d.click(&format!("export.queue.item.{second}.remove"));
+    d.frames(2);
+
+    let retry = format!("export.queue.item.{first}.retry");
+    d.click(&retry);
+    assert!(d.harness.query_all_by_label_contains("“clip.wav” already exists").next().is_some(), "the file is another one");
+    d.click("export.replace.cancel");
+    d.frames(5);
+    assert!(d.queue()[0]["status"] == "cancelled" && std::fs::read(&file).unwrap() == made);
+    d.click(&retry);
+    d.click("export.replace.ok");
+    d.wait_until("the retry", |d| !d.app().session.export_queue.is_active());
+    assert_eq!(d.queue()[0]["status"], "done");
+
+    d.ok("ui.set", json!({"export": {"fileName": "other"}}));
+    std::fs::write(d.path("other.wav"), b"earlier").unwrap();
+    d.frames(2);
+    d.click("export.sendToQueue");
+    d.click("export.replace.ok");
+    std::fs::write(d.path("other.wav"), b"changed").unwrap();
+    d.click("export.queue.start");
+    assert!(d.has("export.replace.ok"), "written again since");
+    d.click("export.replace.cancel");
+    assert_eq!(std::fs::read(d.path("other.wav")).unwrap(), b"changed");
+}
+
 /// Enter does not replace anything: Cancel is the default answer, for a file and for a preset.
 #[test]
 fn enter_in_a_replace_question_replaces_nothing() {

@@ -1852,15 +1852,35 @@ fn queue_list(s: &mut Session, _: &Value) -> Result<Value> {
     Ok(json!({"running": s.export_queue.running, "items": queue_list_json(s)}))
 }
 
-/// The names of the files there now that starting the queue would replace, for each export that would: the ones that wait,
+/// A file an export would replace, as it was when this was made: another file under its name later is not equal to it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReplacedFile {
+    pub name: String,
+    /// Its size and modified time, `None` where the host does not tell them.
+    pub stamp: Option<filmcraft_project::FileStamp>,
+}
+
+impl ReplacedFile {
+    /// The file `name` there now, in the folder an export to `path` writes to.
+    pub fn now(s: &Session, path: &str, name: String) -> Self {
+        let file = written_folder(s, path).join(&name);
+        Self { stamp: s.services.file_stamp(&file.to_string_lossy()).ok().flatten(), name }
+    }
+}
+
+/// The files there now that starting the queue would replace, for each export that would: the ones that wait,
 /// and the ended one `retry` as [`queue_retry`] would run it. Not of an export that has made its file already, whose own
 /// it is, nor of one that makes its files only where none is.
-pub fn queue_replaces(s: &Session, retry: Option<u64>) -> Vec<(u64, Vec<String>)> {
+pub fn queue_replaces(s: &Session, retry: Option<u64>) -> Vec<(u64, Vec<ReplacedFile>)> {
     let numbered = |i: &QueueItem| i.settings.exclusive_output || s.export_queue.given.iter().any(|(_, holder)| *holder == Some(i.id));
     let renamed = |i: &QueueItem| i.status != QueueStatus::Ready && QueueClaims::of(s, Some(i.id)).free_path(s, &i.project, i.sequence, &i.settings).is_some();
     let runs = s.export_queue.items.iter().filter(|i| i.status == QueueStatus::Ready || retry == Some(i.id));
-    let replaces = runs.filter(|i| !i.started && !numbered(i) && !renamed(i)).map(|i| (i.id, replaced_files(s, &i.project, i.sequence, &i.settings)));
-    replaces.filter(|(_, files)| !files.is_empty()).collect()
+    let files = |i: &QueueItem| {
+        let names = replaced_files(s, &i.project, i.sequence, &i.settings).into_iter();
+        names.map(|name| ReplacedFile::now(s, &i.settings.path, name)).collect()
+    };
+    let replaces = runs.filter(|i| !i.started && !numbered(i) && !renamed(i)).map(|i| (i.id, files(i)));
+    replaces.filter(|(_, files): &(u64, Vec<ReplacedFile>)| !files.is_empty()).collect()
 }
 
 fn queue_start(s: &mut Session, p: &Value) -> Result<Value> {
