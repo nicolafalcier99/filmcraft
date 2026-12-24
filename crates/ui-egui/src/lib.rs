@@ -318,6 +318,8 @@ pub struct FilmcraftApp {
     pub(crate) save_prompt: Option<panels::save_prompts::SavePrompt>,
     /// The open Delete Redoable prompt.
     pub(crate) history_prompt: Option<craft::ui::dialog::DialogId>,
+    /// The question before an export replaces a file, and the exports whose warnings are still to come.
+    pub(crate) export_ask: panels::export_mode::ask::ExportAsk,
     /// The open Delete Preset question (Effects panel ▸ right-click a user preset).
     pub(crate) preset_delete_prompt: Option<craft::ui::dialog::DialogId>,
     /// The open hosted forms.

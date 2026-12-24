@@ -1394,6 +1394,7 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, op: &str, params: &Val
                 queue_params["preset"] = json!(ex.preset);
             }
             app.session.execute("export.queue.addBin", queue_params).map_err(|e| e.to_string()).inspect(|result| {
+                crate::panels::export_mode::ask::follow_queued(app, result);
                 let added = result["added"].as_array().map_or(0, Vec::len);
                 let skipped = result["skipped"].as_array().map(Vec::as_slice).unwrap_or_default();
                 app.ui.status = if skipped.is_empty() {

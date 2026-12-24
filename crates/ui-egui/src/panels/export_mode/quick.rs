@@ -222,6 +222,9 @@ pub fn quick_export(app: &mut FilmcraftApp, ui: &mut egui::Ui, opener: &egui::Re
             if let Some(path) = picked.first_path() {
                 app.ui.export.quick_path = path.to_string_lossy().to_string();
                 app.ui.export.quick_folder_uses_default = false;
+                // the save dialog has asked already whether to replace a file that is there
+                let there = app.session.services.file_size(&app.ui.export.quick_path).is_ok();
+                app.ui.export.quick_agreed = there.then(|| app.ui.export.quick_path.clone());
             }
         });
     }
@@ -234,10 +237,8 @@ pub fn quick_export(app: &mut FilmcraftApp, ui: &mut egui::Ui, opener: &egui::Re
         if !sequence {
             params["versionNumber"] = json!(version_switched.unwrap_or(versioned));
         }
-        match app.session.execute("export.quick", params) {
-            Ok(v) => app.ui.status = tlf!("Quick Export: {path}", path = v["path"].as_str().unwrap_or("")),
-            Err(e) => app.ui.status = e.to_string(),
-        }
+        let agreed = app.ui.export.quick_agreed.take().filter(|agreed| *agreed == app.ui.export.quick_path);
+        super::ask::start(app, ui.ctx(), super::ask::Start::Quick, params, agreed.as_deref());
         close = true;
     }
     if close {

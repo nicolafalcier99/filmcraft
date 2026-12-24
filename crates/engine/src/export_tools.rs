@@ -1044,6 +1044,30 @@ fn names_file(p: &Value) -> bool {
     str_p(p, "path").is_none_or(|x| is_folder(&expand_home(x)))
 }
 
+/// The names of the files there now that an export of `seq` with `settings` replaces, in order: its own file, or the
+/// numbered stills of an image sequence, and the files beside it ([`output_files`]).
+fn replaced_files(s: &Session, project: &Project, seq: ItemId, settings: &ExportSettings) -> Vec<String> {
+    let mut files = output_files(project, seq, settings, &settings.path);
+    let mut found = Vec::new();
+    if settings.is_image_sequence() {
+        files.retain(|file| *file != settings.path); // only the stills are written
+        if let Some(stills) = Stills::of(project, seq, settings) {
+            let prefix = file_name(&stills.prefix);
+            let written = |name: &String| {
+                let name = name.to_lowercase();
+                let digits = name.strip_prefix(prefix.as_str()).and_then(|rest| rest.strip_suffix(stills.ext.as_str())?.strip_suffix('.'));
+                let digits = digits.filter(|digits| digits.len() == stills.digits as usize && digits.bytes().all(|b| b.is_ascii_digit()));
+                digits.and_then(|digits| digits.parse::<u64>().ok()).is_some_and(|number| number < stills.count)
+            };
+            found.extend(folder_names(s, &settings.path).unwrap_or_default().into_iter().filter(written));
+            found.sort();
+            found.dedup();
+        }
+    }
+    found.extend(files.iter().filter(|file| version_taken(s, file)).map(|file| file_name(file)));
+    found
+}
+
 /// `settings.path` with the version ending the command asks for ([`version_ask`]), or `None` when it gets none.
 fn versioned_path(
     s: &Session,
@@ -1536,7 +1560,7 @@ fn queue_item_p(s: &Session, p: &Value, cmd: &str) -> Result<usize> {
     s.export_queue.items.iter().position(|i| i.id == id).ok_or_else(|| bad(cmd, format!("no queued export {id}")))
 }
 
-pub(crate) const RENAMED_WARNING: &str = "another queued export writes to this file; numbered to keep both";
+pub const RENAMED_WARNING: &str = "another queued export writes to this file; numbered to keep both";
 
 /// How a queued output is compared: its folder as one form of it (`a/./b`, `a/c/../b` and a link to `a/b` are `a/b`),
 /// and case-insensitively, as on Windows and macOS (elsewhere this only numbers a few more names).
@@ -2056,6 +2080,9 @@ fn resolve(s: &mut Session, p: &Value) -> Result<Value> {
     });
     output_json(&mut out, &settings.path, sequence_files(&project, seq, &settings));
     version_json(&mut out, &version);
+    if bool_p(p, "checkFiles").unwrap_or(false) {
+        out["replaces"] = json!(replaced_files(s, &project, seq, &settings));
+    }
     Ok(out)
 }
 
@@ -2266,7 +2293,14 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         spec("export.presets.import", "Import Export Presets", r#"{"path":str}"#, always, presets_import, true),
         spec("export.presets.export", "Export Export Presets", r#"{"path":str,"names":[str]?}"#, always, presets_export, false),
         spec("export.formats", "List Export Formats", "{}", always, formats, false),
-        spec("export.resolve", "Resolve Export Settings", "{…settings params, \"path\":str?, \"versionNumber\":bool|int?}", has_seq, resolve, false),
+        spec(
+            "export.resolve",
+            "Resolve Export Settings",
+            "{…settings params, \"path\":str?, \"versionNumber\":bool|int?, \"checkFiles\":bool?}",
+            has_seq,
+            resolve,
+            false,
+        ),
         spec(
             "export.queue.add",
             "Send to Export Queue",

@@ -77,23 +77,20 @@ pub(super) fn queue_column(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
             _ => None,
         };
         let Some((command, params)) = action else { continue };
+        let retried = params["id"].as_u64().filter(|_| command == "export.queue.retry");
         match app.session.execute(command, params) {
             Ok(reply) => {
+                if let Some(id) = retried {
+                    super::ask::follow_item(app, id);
+                }
                 // a retry says what it replaces or renames
-                let warnings: Vec<String> = reply["warnings"].as_array().into_iter().flatten().filter_map(Value::as_str).map(warning_text).collect();
+                let warnings: Vec<String> =
+                    reply["warnings"].as_array().into_iter().flatten().filter_map(Value::as_str).map(super::ask::warning_text).collect();
                 if !warnings.is_empty() {
                     app.ui.status = warnings.join("; ");
                 }
             }
             Err(e) => app.ui.status = e.to_string(),
         }
-    }
-}
-
-/// An engine warning in the interface language.
-fn warning_text(warning: &str) -> String {
-    match warning.strip_prefix(filmcraft_engine::export_tools::REPLACES_WARNING) {
-        Some(name) => tlf!("Replaces the existing file {name}", name),
-        None => crate::i18n::t(warning).to_string(),
     }
 }

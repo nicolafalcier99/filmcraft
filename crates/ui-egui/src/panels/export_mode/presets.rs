@@ -4,7 +4,7 @@ use craft::host::PickRequest;
 use craft::ui::buttons::Button;
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, LeastWidth, MemoKey, MemoProps, Props as _, Show as _, ShowContainer as _};
-use craft::ui::dialog::{Dialog, DialogId, DialogResult, DialogStack, StackDialog, dialog_id};
+use craft::ui::dialog::{Dialog, DialogId, DialogResult, DialogStack, PromptChoice, StackDialog, StandardPrompt, dialog_id};
 use craft::ui::display::{Shade, Text};
 use craft::ui::layout_components::Row;
 use craft::ui::patterns::presets::{
@@ -261,6 +261,11 @@ pub fn open(app: &mut FilmcraftApp, ctx: &egui::Context) {
     app.ui.export.manager_dialog = Some(crate::panels::dialogs::host(ctx).with(|h| h.open(dialog)));
 }
 
+/// The command that saves the page's settings as the preset `name`.
+fn save(app: &FilmcraftApp, name: &str) -> (&'static str, Value) {
+    ("export.presets.save", json!({"name": name, "settings": settings_json(&app.ui.export.settings)}))
+}
+
 /// Applies the requests and answer produced by this pass of the dialog.
 pub fn poll(app: &mut FilmcraftApp, ctx: &egui::Context) {
     let Some(id) = app.ui.export.manager_dialog else { return };
@@ -269,7 +274,17 @@ pub fn poll(app: &mut FilmcraftApp, ctx: &egui::Context) {
     for request in requests {
         let command = match request {
             Request::Favorite(name, on) => Some(("export.presets.favorite", json!({"name": name, "favorite": on}))),
-            Request::Save(name) => Some(("export.presets.save", json!({"name": name, "settings": settings_json(&app.ui.export.settings)}))),
+            Request::Save(name) if app.session.export_presets.user.iter().any(|p| preset_key(&p.name) == preset_key(&name)) => {
+                let prompt = StandardPrompt::custom(tlf!("A preset named “{name}” already exists. Replace it with the current settings?", name))
+                    .title(tl!("Replace Preset"))
+                    .button(PromptChoice::Proceed, tl!("Replace"))
+                    .button(PromptChoice::Cancel, tl!("Cancel"))
+                    .automation_key("presetManager.replace");
+                let question = host.with(|h| h.open_child(prompt.instance("presetManager.replace"), id));
+                app.ui.export.preset_question = Some((question, name));
+                None
+            }
+            Request::Save(name) => Some(save(app, &name)),
             Request::Delete(name) => Some(("export.presets.delete", json!({"name": name}))),
             Request::Import => {
                 app.pick_ui(PickRequest::open("export-presets").title(tl!("Export presets")).filter("JSON", &["json"]), |app, picked| {
@@ -300,6 +315,16 @@ pub fn poll(app: &mut FilmcraftApp, ctx: &egui::Context) {
         if let Some((command, params)) = command
             && let Err(e) = app.session.execute(command, params)
         {
+            app.ui.status = e.to_string();
+        }
+    }
+    if let Some((question, _)) = app.ui.export.preset_question
+        && let Some(answer) = host.with(|h| h.take_by_id::<StandardPrompt>(question))
+        && let Some((_, name)) = app.ui.export.preset_question.take()
+        && matches!(answer, DialogResult::Ok(answer) if answer.choice == PromptChoice::Proceed)
+    {
+        let (command, params) = save(app, &name);
+        if let Err(e) = app.session.execute(command, params) {
             app.ui.status = e.to_string();
         }
     }

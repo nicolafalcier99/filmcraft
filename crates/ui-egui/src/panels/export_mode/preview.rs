@@ -1,4 +1,4 @@
-use super::{CUSTOM, ExportUi, FilmcraftApp, FrameKey, Scaling, Target, Tick, Value, are_settings_locked, export_params, format_bytes, json, output_path};
+use super::{CUSTOM, ExportUi, FilmcraftApp, FrameKey, Scaling, Target, Tick, Value, are_settings_locked, ask, export_params, format_bytes, json, output_path};
 use egui::{Rect, vec2};
 use filmcraft_project::marked_end;
 
@@ -244,14 +244,8 @@ pub(super) fn preview_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq_id: 
                 progress.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
             }
         } else if range_ok {
-            match app.session.execute("file.exportMedia", export_params(app)) {
-                Ok(v) => {
-                    app.ui.status = tlf!("Exporting {path}", path = v["path"].as_str().unwrap_or(""));
-                    // a typed version number is used once: the next export takes the next free one
-                    app.ui.export.version_typed = None;
-                }
-                Err(e) => app.ui.status = e.to_string(),
-            }
+            let params = export_params(app);
+            ask::start(app, ui.ctx(), ask::Start::Export, params, None);
         }
     }
     if send.get() && !locked && range_ok {
@@ -259,13 +253,7 @@ pub(super) fn preview_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq_id: 
         if app.ui.export.preset != CUSTOM {
             p["preset"] = json!(app.ui.export.preset);
         }
-        match app.session.execute("export.queue.add", p) {
-            Ok(_) => {
-                app.ui.status = tl!("Added to the export queue").into();
-                app.ui.export.version_typed = None;
-            }
-            Err(e) => app.ui.status = e.to_string(),
-        }
+        ask::start(app, ui.ctx(), ask::Start::Queue, p, None);
     }
 }
 

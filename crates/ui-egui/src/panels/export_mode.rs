@@ -28,6 +28,7 @@ use serde_json::{Value, json};
 use crate::FilmcraftApp;
 use crate::frames::{FrameKey, Target};
 
+pub(crate) mod ask;
 pub(crate) mod presets;
 mod preview;
 mod queue;
@@ -68,6 +69,9 @@ pub struct ExportUi {
     /// Quick Export popup.
     pub quick_open: bool,
     pub quick_path: String,
+    /// The file the save dialog has asked about: this Quick Export replaces it without asking again.
+    #[serde(skip)]
+    pub quick_agreed: Option<String>,
     #[serde(skip)]
     pub(crate) quick_folder_uses_default: bool,
     /// The default folder last worked out and what it came from (the preference and the project
@@ -99,6 +103,9 @@ pub struct ExportUi {
     /// The open Preset Manager's dialog id.
     #[serde(skip)]
     pub(super) manager_dialog: Option<egui::Id>,
+    /// The open question whether a preset is replaced, and the name to save it under.
+    #[serde(skip)]
+    pub(super) preset_question: Option<(egui::Id, String)>,
     /// The preset picker's state.
     #[serde(skip)]
     picker: craft::ui::patterns::presets::PresetState<craft::ui::patterns::presets::PresetKey<settings::PresetCopy>>,
@@ -130,6 +137,8 @@ impl ExportUi {
     pub(crate) fn keep_unserialized(&mut self, old: ExportUi) {
         self.queue_selection = old.queue_selection;
         self.manager_dialog = old.manager_dialog;
+        self.preset_question = old.preset_question;
+        self.quick_agreed = old.quick_agreed;
         self.picker = old.picker;
         self.version_announced = old.version_announced;
         self.version_before_edit = old.version_before_edit;
@@ -152,6 +161,7 @@ impl Default for ExportUi {
             for_sequence: None,
             quick_open: false,
             quick_path: String::new(),
+            quick_agreed: None,
             quick_folder_uses_default: false,
             default_dir: None,
             quick_preset: String::new(),
@@ -163,6 +173,7 @@ impl Default for ExportUi {
             version_announced: String::new(),
             queue_selection: Default::default(),
             manager_dialog: None,
+            preset_question: None,
             picker: Default::default(),
         }
     }

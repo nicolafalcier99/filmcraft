@@ -421,6 +421,8 @@ fn dialogs(key: &str) -> Option<Explain> {
         "exportFrame.replace.ok" => {
             Explain::new(tl!("Saves the picture over the file that has the same name. The old file is lost and cannot be brought back."))
         }
+        "export.replace.ok" => Explain::new(tl!("Exports over the file that has the same name. The old file is lost and cannot be brought back.")),
+        "presetManager.replace.ok" => Explain::new(tl!("Saves the current settings over the preset with this name. The old preset is lost.")),
         "exportFrame.depth.8" => Explain::new(tl!("Saves 8 bits per color, the normal choice with smaller files.")),
         "exportFrame.depth.16" => Explain::new(tl!("Saves 16 bits per color: finer colors, bigger file.")),
         "aafExport.audio.embedded" => Explain::new(tl!("Puts the sound inside the one exchange file.")),

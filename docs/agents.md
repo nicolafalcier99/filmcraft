@@ -348,6 +348,9 @@ progress and stop it:
   whose file is there. The setting is the open app's: a headless `filmcraft-cli` reads no
   Settings, so there the parameter asks for a version, or `filmcraft-cli export --version-number` (the next
   free one) and `--version-number=N`.
+- `export.resolve` with `checkFiles: true` lists in `replaces` the names of the files there now that the export would
+  replace: its file, the stills of an image sequence, its caption file, the channel files of an OP-Atom MXF. The commands
+  that export never ask: a file with the name is replaced. The app's own Export, Send to Queue and Quick Export ask first.
 - `file.exportMedia`, `export.quick`, `export.resolve` and `export.queue.add` also return `warnings` (an array of
   strings, empty when none). If the default or explicitly selected In/Out range covers one
   sequence frame and at least one mark is set, the warning suggests `range: "entire"` (#3364).

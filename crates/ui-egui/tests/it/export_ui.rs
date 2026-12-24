@@ -528,6 +528,175 @@ fn export_button_and_quick_export_popup() {
     assert_eq!(d.app().session.export_queue.quick_preset.as_deref(), Some("Match Source – Adaptive Low Bitrate"));
 }
 
+/// The Export page with a short sound export of `clip.wav` to the test's folder, no version number.
+fn short_wave(d: &mut Driver) -> String {
+    d.ok("ui.set", json!({"mode": "export"}));
+    let loc = d.dir.to_string_lossy().to_string();
+    d.ok(
+        "ui.set",
+        json!({"export": {"preset": "Waveform Audio 48 kHz 16-bit", "location": loc, "fileName": "clip", "range": "custom", "customStart": 0.0, "customEnd": 0.25}}),
+    );
+    d.frames(2);
+    d.path("clip.wav")
+}
+
+fn exports_done(d: &mut Driver) -> bool {
+    d.app().session.jobs.iter().all(|j| j.progress.finished.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// Export asks before it replaces a file, naming it. Cancel changes nothing; Replace exports. The same export asked for
+/// by command runs at once.
+#[test]
+fn export_asks_before_it_replaces_a_file() {
+    let mut d = Driver::new("replace-page");
+    let file = short_wave(&mut d);
+    std::fs::write(&file, b"earlier").unwrap();
+    d.click("export.button");
+    assert!(d.app().session.jobs.is_empty(), "nothing is exported before the answer");
+    assert!(d.harness.query_all_by_label_contains("“clip.wav” already exists").next().is_some(), "the question names the file");
+    d.snapshot("export-replace");
+    d.click("export.replace.cancel");
+    assert!(!d.has("export.replace.ok") && d.app().session.jobs.is_empty());
+    assert_eq!(std::fs::read(&file).unwrap(), b"earlier");
+
+    d.click("export.button");
+    d.click("export.replace.ok");
+    assert_eq!(d.app().session.jobs.len(), 1);
+    d.wait_until("the export", exports_done);
+    assert!(std::fs::read(&file).unwrap().starts_with(b"RIFF"));
+
+    d.exec("file.exportMedia", json!({"path": file, "preset": "Waveform Audio 48 kHz 16-bit", "wait": true}));
+    d.frames(2);
+    assert!(!d.has("export.replace.ok"), "a command does not ask");
+}
+
+/// The caption file and the stills of an image sequence are files too; an export that replaces nothing does not ask.
+#[test]
+fn export_asks_about_every_file_it_would_replace() {
+    let mut d = Driver::new("replace-others");
+    d.exec("captions.add", json!({"seconds": 0.0, "durationSeconds": 0.2, "text": "Hello"}));
+    short_wave(&mut d);
+    d.app().ui.export.settings.caption_sidecar = Some("srt".into());
+    std::fs::write(d.path("clip.srt"), b"earlier").unwrap();
+    d.click("export.button");
+    assert!(d.has("export.replace.ok"), "the caption file would be replaced");
+    d.click("export.replace.cancel");
+    d.app().ui.export.settings.caption_sidecar = None;
+    d.click("export.button");
+    assert!(!d.has("export.replace.ok"), "clip.srt is not written any more");
+    d.wait_until("the export", exports_done);
+}
+
+/// Send to Queue asks too. A name another queued export writes gets a number instead, and that is said.
+#[test]
+fn send_to_queue_asks_or_says_that_it_numbers_the_name() {
+    let mut d = Driver::new("replace-queue");
+    let file = short_wave(&mut d);
+    std::fs::write(&file, b"earlier").unwrap();
+    d.click("export.sendToQueue");
+    assert!(d.queue().is_empty(), "not queued before the answer");
+    d.click("export.replace.cancel");
+    assert!(d.queue().is_empty());
+    d.click("export.sendToQueue");
+    d.click("export.replace.ok");
+    assert_eq!(d.queue().len(), 1);
+    assert!(!d.has("export.warnings.close"), "nothing to tell");
+
+    d.click("export.sendToQueue");
+    assert!(!d.has("export.replace.ok"), "it does not write that file");
+    assert_ne!(d.queue()[1]["path"], d.queue()[0]["path"]);
+    assert!(d.has("export.warnings.close"), "the new name is told");
+    d.click("export.warnings.close");
+    assert!(!d.has("export.warnings.close"));
+}
+
+/// Quick Export asks too, and Cancel brings it back so another name can be typed. A file chosen in the save dialog,
+/// which has asked already, is not asked about twice.
+#[test]
+fn quick_export_asks_before_it_replaces_a_file() {
+    let mut d = Driver::new("replace-quick");
+    d.exec("markers.markIn", json!({"seconds": 0.0}));
+    d.exec("markers.markOut", json!({"seconds": 0.2}));
+    let file = d.path("quick.wav");
+    std::fs::write(&file, b"earlier").unwrap();
+    d.click("header.quickExport");
+    d.ok("ui.set", json!({"export": {"quickPreset": "Waveform Audio 48 kHz 16-bit", "quickPath": file}}));
+    d.frames(2);
+    d.click("quickExport.go");
+    assert!(d.has("export.replace.ok") && d.app().session.jobs.is_empty());
+    d.click("export.replace.cancel");
+    assert!(d.has("quickExport.path"), "back where the name can be changed");
+    assert_eq!(std::fs::read(&file).unwrap(), b"earlier");
+
+    d.click("quickExport.location");
+    d.answer_pick(Picked::Saved { path: file.clone().into(), file_type: None });
+    d.click("quickExport.go");
+    assert!(!d.has("export.replace.ok"), "the save dialog has asked");
+    d.wait_until("quick export", exports_done);
+    assert!(std::fs::read(&file).unwrap().starts_with(b"RIFF"));
+    // the answer was for that export only
+    d.click("header.quickExport");
+    d.ok("ui.set", json!({"export": {"quickPath": file}}));
+    d.frames(2);
+    d.click("quickExport.go");
+    assert!(d.has("export.replace.ok"));
+}
+
+/// What an export says about itself is shown until it is closed, not only written to the log. The Export page warns of a
+/// range of one frame itself, so there it is not said twice.
+#[test]
+fn the_warnings_of_an_export_are_shown() {
+    let mut d = Driver::new("warnings");
+    d.exec("markers.markIn", json!({"frame": 12}));
+    d.exec("markers.markOut", json!({"frame": 12}));
+    d.click("header.quickExport");
+    let file = d.path("quick.wav");
+    d.ok("ui.set", json!({"export": {"quickPreset": "Waveform Audio 48 kHz 16-bit", "quickPath": file}}));
+    d.frames(2);
+    d.click("quickExport.go");
+    assert!(d.has("export.warnings.close"), "one frame only: {}", d.app().ui.status);
+    d.snapshot("export-warnings");
+    d.click("export.warnings.close");
+    assert!(!d.has("export.warnings.close"));
+    d.wait_until("the export", exports_done);
+    d.exec("export.quick", json!({"preset": "Waveform Audio 48 kHz 16-bit", "path": d.path("command.wav"), "wait": true}));
+    d.frames(2);
+    assert!(!d.has("export.warnings.close"), "a command answers with its warnings instead");
+
+    short_wave(&mut d);
+    d.ok("ui.set", json!({"export": {"range": "inOut"}}));
+    d.frames(2);
+    d.click("export.button");
+    assert!(d.harness.query_all_by_label_contains("is only 1 frame").next().is_some() && !d.has("export.warnings.close"));
+    d.wait_until("the export", exports_done);
+}
+
+/// Saving a preset under a name that exists asks first.
+#[test]
+fn saving_a_preset_over_another_asks() {
+    let mut d = Driver::new("replace-preset");
+    d.exec("export.presets.save", json!({"name": "Mine", "settings": {"format": "prores"}}));
+    let saved = |d: &mut Driver| d.exec("export.presets.get", json!({"name": "Mine"}))["format"].clone();
+    let before = saved(&mut d);
+    short_wave(&mut d);
+    d.click("export.preset.more");
+    let save = |d: &mut Driver, name: &str| {
+        d.ok("ui.dialog.set", json!({"dialog": "top", "field": "saveName", "value": name}));
+        d.frames(2);
+        d.click("presetManager.save");
+    };
+    save(&mut d, "mine");
+    assert_eq!(saved(&mut d), before, "nothing is replaced before the answer");
+    d.click("presetManager.replace.cancel");
+    assert_eq!(saved(&mut d), before);
+    save(&mut d, "mine");
+    d.click("presetManager.replace.ok");
+    assert_ne!(saved(&mut d), before);
+    save(&mut d, "Another");
+    assert!(!d.has("presetManager.replace.ok"), "a new name is saved at once");
+    assert!(d.app().session.export_presets.find("Another").is_some());
+}
+
 /// A preset favourited after Quick Export was opened and closed is in its list when it opens again, as the popup is
 /// closed both by the app's state and by Escape.
 #[test]

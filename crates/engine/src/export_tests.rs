@@ -167,6 +167,31 @@ fn each_job_reports_the_kind_that_started_it() {
     }
 }
 
+/// Asked to look at the files, `export.resolve` names those the export would replace: its own, the caption file, and of
+/// an image sequence the numbered stills it writes, not a still past its end or another file of the folder.
+#[test]
+fn resolve_names_the_files_an_export_would_replace() {
+    let dir = Scratch::new("replaces");
+    let mut s = demo();
+    s.execute("captions.add", json!({"seconds": 0.0, "durationSeconds": 1.0, "text": "Hello"})).unwrap();
+    let files = ["clip.wav", "clip.srt", "shot003.png", "shot009.png", "shot010.png", "shot3.png", "shot003.jpg", "other.wav"];
+    for file in files {
+        std::fs::write(dir.path(file), b"earlier").unwrap();
+    }
+    let mut replaces = |params: Value| {
+        let mut asked = params.clone();
+        asked["checkFiles"] = json!(true);
+        assert!(s.execute("export.resolve", params).unwrap().get("replaces").is_none(), "only when asked");
+        s.execute("export.resolve", asked).unwrap()["replaces"].clone()
+    };
+    let range = json!({"startFrame": 0, "endFrame": 10});
+    assert_eq!(replaces(json!({"path": dir.path("clip.wav"), "format": "wav"})), json!(["clip.wav"]));
+    assert_eq!(replaces(json!({"path": dir.path("new.wav"), "format": "wav"})), json!([]));
+    assert_eq!(replaces(json!({"path": dir.path("clip.wav"), "format": "wav", "captionSidecar": "srt"})), json!(["clip.wav", "clip.srt"]));
+    assert_eq!(replaces(json!({"path": dir.path("clip.wav"), "format": "wav", "versionNumber": true})), json!([]));
+    assert_eq!(replaces(json!({"path": dir.path("shot.png"), "format": "png", "range": range})), json!(["shot003.png", "shot009.png"]));
+}
+
 #[test]
 fn single_frame_in_out_warning_follows_the_selected_range() {
     let mut s = demo();
