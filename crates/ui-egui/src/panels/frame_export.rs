@@ -165,7 +165,7 @@ impl FormOwner for Owner {
         match app.session.services.file_size(&path) {
             Ok(_) => {
                 let name = std::path::Path::new(&path).file_name().map_or_else(|| path.clone(), |s| s.to_string_lossy().into_owned());
-                Accepted::Confirm(Box::new(StandardPrompt::replace_file(name, None).automation_key("exportFrame.replace")))
+                Accepted::Confirm(Box::new(StandardPrompt::replace_file(name, None).default_choice(PromptChoice::Cancel).automation_key("exportFrame.replace")))
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => self.export(app, ctx, result),
             Err(e) => Accepted::Refused(format!("Cannot check export destination: {e}")),

@@ -610,6 +610,30 @@ fn send_to_queue_asks_or_says_that_it_numbers_the_name() {
     assert!(!d.has("export.warnings.close"));
 }
 
+/// Enter does not replace anything: Cancel is the default answer, for a file and for a preset.
+#[test]
+fn enter_in_a_replace_question_replaces_nothing() {
+    let mut d = Driver::new("replace-enter");
+    let file = short_wave(&mut d);
+    std::fs::write(&file, b"earlier").unwrap();
+    d.click("export.button");
+    d.ok("ui.key", json!({"key": "Enter"}));
+    d.frames(2);
+    assert!(!d.has("export.replace.ok") && d.app().session.jobs.is_empty(), "Enter is Cancel");
+    assert_eq!(std::fs::read(&file).unwrap(), b"earlier");
+
+    d.exec("export.presets.save", json!({"name": "Mine", "settings": {"format": "prores"}}));
+    d.click("export.preset.more");
+    d.ok("ui.dialog.set", json!({"dialog": "top", "field": "saveName", "value": "Mine"}));
+    d.frames(2);
+    d.click("presetManager.save");
+    assert!(d.has("presetManager.replace.ok"));
+    d.ok("ui.key", json!({"key": "Enter"}));
+    d.frames(2);
+    assert!(!d.has("presetManager.replace.ok"));
+    assert_eq!(d.exec("export.presets.get", json!({"name": "Mine"}))["format"], "prores");
+}
+
 /// Quick Export asks too, and Cancel brings it back so another name can be typed. A file chosen in the save dialog,
 /// which has asked already, is not asked about twice.
 #[test]

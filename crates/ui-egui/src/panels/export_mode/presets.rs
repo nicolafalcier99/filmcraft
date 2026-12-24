@@ -279,6 +279,7 @@ pub fn poll(app: &mut FilmcraftApp, ctx: &egui::Context) {
                     .title(tl!("Replace Preset"))
                     .button(PromptChoice::Proceed, tl!("Replace"))
                     .button(PromptChoice::Cancel, tl!("Cancel"))
+                    .default_choice(PromptChoice::Cancel)
                     .automation_key("presetManager.replace");
                 let question = host.with(|h| h.open_child(prompt.instance("presetManager.replace"), id));
                 app.ui.export.preset_question = Some((question, name));

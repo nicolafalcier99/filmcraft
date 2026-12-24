@@ -101,6 +101,24 @@ fn frame_dialog_follows_the_preference_until_a_folder_is_chosen() {
     assert_eq!(d.value_of("exportFrame.path"), explicit.to_string_lossy(), "a chosen folder is kept");
 }
 
+/// Enter in the question about a still that is there already does not replace it: Cancel is the default answer.
+#[test]
+fn enter_in_the_replace_question_of_a_still_replaces_nothing() {
+    let mut d = Driver::new();
+    let root = tempfile::tempdir().unwrap();
+    let still = root.path().join("Program clip.png");
+    std::fs::write(&still, b"earlier").unwrap();
+    d.app().session.execute("prefs.set", json!({"key": "general.defaultOutputFolder", "value": root.path()})).unwrap();
+    d.ok("ui.menu.invoke", json!({"id":"file.exportFrame", "params":{"monitor":"program"}}));
+    d.frames(2);
+    d.click("exportFrame.export");
+    assert!(d.has("exportFrame.replace.ok"));
+    d.ok("ui.key", json!({"key": "Enter"}));
+    d.frames(2);
+    assert!(!d.has("exportFrame.replace.ok"));
+    assert_eq!(std::fs::read(&still).unwrap(), b"earlier");
+}
+
 #[test]
 fn program_export_ignores_source_focus_and_imports_the_saved_still() {
     let mut d = Driver::new();

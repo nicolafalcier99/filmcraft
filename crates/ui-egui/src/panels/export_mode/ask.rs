@@ -71,7 +71,7 @@ pub(crate) fn start(app: &mut FilmcraftApp, ctx: &egui::Context, start: Start, p
         run(app, start, params);
         return;
     }
-    let mut prompt = StandardPrompt::replace_file(replaces[0].clone(), None).automation_key("export.replace");
+    let mut prompt = StandardPrompt::replace_file(replaces[0].clone(), None).default_choice(PromptChoice::Cancel).automation_key("export.replace");
     if replaces.len() > 1 {
         prompt = prompt.paragraph(tlf!("These files are replaced too: {names}", names = listed(&replaces[1..])));
     }
