@@ -483,7 +483,7 @@ Premiere's auto-save can lose up to one interval of work. FilmCraft also keeps a
   project remains open and unsaved; use Save or Save As to keep it.
 - If removing the old recovery folder fails after the replacement is confirmed, the recovered project
   stays open and the candidate stays listed. The old folder may have been partly removed. Save or use
-  Save As before retrying: if the old snapshot remains intact, another recovery can overwrite unsaved edits.
+  Save As before retrying: if the old snapshot remains intact, another recovery opens that snapshot again; unsaved edits are first kept as an auto-save version.
 - A normal quit with nothing unsaved removes the session directory. Quitting with unsaved changes
   (Quit, Cmd+Q or the window's close button) first asks *"Save changes to 'X' before closing?"*
   with **Cancel**, **Don't Save** and **Save** (Save on a never-saved project opens the Save dialog);
@@ -530,7 +530,7 @@ write (two fsynced files).
 | Id | |
 |---|---|
 | `file.recoveryList` | candidates: `id`, `projectName`, `projectPath`, `savedAt`, `revision`, `cleanExit`… |
-| `file.recover {id?}` | recover (newest when no `id`). From the UI, `{}` opens the recovery dialog |
+| `file.recover {id?, force?}` | recover (newest when no `id`). Unsaved changes of the open project are kept as an auto-save version first (`snapshot` in the answer), or it refuses unless `force`. From the UI, `{}` opens the recovery dialog |
 | `file.discardRecovery {id?, all?}` | delete a candidate's journal |
 | `file.autoSaveNow` | write an auto-save now (if anything is unsaved) |
 | `file.autoSaveStatus` | prefs, folders, last auto-save / journal times, last encode/write ms and bytes |
@@ -560,7 +560,7 @@ opens the dialog on a page.
 
 | Category | Takes effect |
 |---|---|
-| General | At Startup (Show Home = demo project, Open Most Recent, empty project; recent projects are remembered on open/save), Show Tool Tips, Default Output Folder `defaultOutputFolder` (the default destination for Export mode, Quick Export and Export Frame while their folder is left at its default; an explicit path or folder wins; empty = beside the saved project or the platform default; `~/` is expanded, a relative value is ignored) |
+| General | At Startup (Show Home = demo project, Open Most Recent, empty project; recent projects are remembered on open/save), Show Tool Tips (off: no hover boxes), Show Rich Tool Tips `showRichToolTips` (a button also explains itself after the pointer or the keyboard rests on it) with its delay `toolTipWait` (1 to 10 seconds, default 5), Default Output Folder `defaultOutputFolder` (the default destination for Export mode, Quick Export and Export Frame while their folder is left at its default; an explicit path or folder wins; empty = beside the saved project or the platform default; `~/` is expanded, a relative value is ignored) |
 | Appearance | Appearance Mode `appearanceMode` (`auto` = Sync with system / `dark` (default) / `light`; the header button and View ▸ Appearance ▸ Next Appearance Mode cycle the store's mode), Dark Theme `darkTheme` (`darkest` (default) / `dark`), Light Theme `lightTheme` (`light`), highlight colour, accessible contrast. `colorTheme` (Darkest / Dark / Light) is legacy input: setting it (older files and clients) sets that theme and fixes the mode to its family; a file without `appearanceMode` migrates to its theme's fixed mode. These appearance values seed the suite theme store once, while no selection is saved; from then on the store's selection (`appearance.lastSuite`, written only by the interface and refused by `prefs.set`) is the theme shown, and View ▸ Appearance or `ui.set` `theme` changes it. It is kept in line with the choices: the theme a fixed mode shows, the dark theme in Auto |
 | Audio | Automatch Time, Large Volume Adjustment, automation keyframe thinning (linear, minimum time) |
 | Audio Hardware | device class (cpal host), output device, I/O buffer size, sample rate, force document rate, Output Mapping (programme L/R → device channels) |

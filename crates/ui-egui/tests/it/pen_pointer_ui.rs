@@ -43,10 +43,10 @@ fn the_pen_shows_its_nib_over_the_timeline() {
     assert_eq!(d.pointer_at(x, clip[1] + clip[3] - 2.0), Some(Cursor::Painted(pen(None))), "over the clip, off its line");
 }
 
-/// The painted tool pointers carry no accent colour, in a light theme as in a dark one: they are black with a white
-/// edge, so they read on dark and on light ground alike.
+/// The Pen's painted pointer carries no accent colour, in a light theme as in a dark one: it is black with a white edge,
+/// so it reads on dark and on light ground alike.
 #[test]
-fn tool_pointers_are_black_with_a_white_edge_in_every_theme() {
+fn the_pens_pointer_is_black_with_a_white_edge_in_every_theme() {
     let mut d = Driver::demo();
     for theme in ["darkest", "light"] {
         d.ok("ui.set", json!({"theme": theme}));

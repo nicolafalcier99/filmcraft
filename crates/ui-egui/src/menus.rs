@@ -40,6 +40,7 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     uic!("timeline.audioWaveforms", "Show Audio Waveforms", [], None),
     uic!("timeline.videoNames", "Show Video Names", [], None),
     uic!("timeline.audioNames", "Show Audio Names", [], None),
+    uic!("timeline.hideKeyframesFromZoom", "Hide Keyframes from This Zoom", [], None),
     uic!("window.restoreWorkspace", "Restore Workspace", [], None),
     uic!("app.language.english", "English", ["Edit", "Language"], None),
     // Alphabetical by the language's own name after English. Settings ▸ General ▸ Interface
@@ -1337,6 +1338,12 @@ fn route_command(
             };
             *field = params.get("on").and_then(Value::as_bool).unwrap_or(!*field);
             return Ok(json!({"on": *field}));
+        }
+        // The limit of Settings ▸ Timeline ▸ Hide Keyframes When Zoomed Out becomes the zoom in view
+        "timeline.hideKeyframesFromZoom" => {
+            let zoom = app.ui.timeline.time.points_per_second;
+            let values = json!({"timeline.keyframeZoomLimit": zoom, "timeline.hideZoomedKeyframes": true});
+            return app.session.execute("prefs.set", json!({"values": values})).map_err(|e| e.to_string());
         }
         // The Timeline clip menu's Link / Unlink of the selection, right-clicked on `clip`. After an Unlink only the
         // right-clicked clip stays selected (#220), so it can be dragged away from the others: not the first clip of

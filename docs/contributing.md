@@ -260,6 +260,9 @@ changes enabled tint and outline colors in one edit. Transition parameters are s
   (`crates/ui-egui/src/dock.rs`).
 - Give every interactive component a stable automation id through its `Props::automation_key`.
   Ids are stable, dot-separated and start with the panel (`timeline.track.V1.lock`, `tools.Razor`).
+- Give every button an explanation, shown when the pointer rests on it, in the area's file in
+  `crates/ui-egui/src/explain/`; how to write one is in `explain/mod.rs`. A test
+  (`crates/ui-egui/tests/it/explain_ui.rs`) fails for a button without one on the screens it opens.
 - UI state that should survive or be scriptable goes in `crates/ui-egui/src/state.rs` (serde), so
   `ui.inspect` and `ui.set` can reach it.
 - Project changes go through `session.execute(…)`, never by mutating the project directly.

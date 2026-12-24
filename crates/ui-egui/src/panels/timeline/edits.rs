@@ -7,17 +7,18 @@
 use craft::behavior::{ColumnWidth, EditEvent, SelectionChange};
 use craft::timeline::ui::{DragEvent, LineOwner, MarkerEdit, TimelineEdit, TrackSwitch, TransitionEdit, ValueLineEdit};
 use craft::timeline::{ClipEdge, ClipEdit, TrimKind};
-use filmcraft_project::mixer::LANE_VOLUME;
+use filmcraft_engine::mixer::MAX_SET_KEYS;
+use filmcraft_project::mixer::{LANE_VOLUME, lane_info};
 use filmcraft_project::{ClipId, ItemKind, Sequence, TrackId, TrackKind, TransitionId};
 use filmcraft_time::Tick;
 use serde_json::{Value, json};
 
-use super::line_keys;
 use super::preview::carried_move;
+use super::{LineGrab, line_keys};
 use crate::FilmcraftApp;
 use crate::dock::PanelKind;
 use crate::panels::mixer::{self, FADER_RANGE, FADER_SCALE};
-use crate::panels::timeline_volume::VolumesDrag;
+use crate::panels::timeline_volume::{VolumesDrag, level_room, volume_range};
 use crate::state::Tool;
 
 /// Applies the edits of one pass, in the order the user made them.
@@ -35,10 +36,31 @@ pub(crate) fn apply(app: &mut FilmcraftApp, ctx: &egui::Context, edits: Vec<Time
         // Shift changed a running Rate Stretch between the block and the clip alone: drawn again as it now stands
         ctx.request_discard("the rate stretch preview follows Shift");
     }
+    // A plain click on empty space with the Selection tool, or a monitor-only tool that presses as it (see
+    // `timeline_tool`), is the only pass that carries both the gap picked there and a Clear: with Shift or Cmd/Ctrl the
+    // gap comes alone, and a box, Esc and the other Timeline tools never send a gap.
+    let empty_click = edits.iter().any(|edit| matches!(edit, TimelineEdit::Gap { .. }))
+        && edits.iter().any(|edit| matches!(edit, TimelineEdit::Select { change: SelectionChange::Clear, .. }));
     for edit in &edits {
         apply_one(app, ctx, edit);
     }
+    // That click releases the edit points too. Where it picked a gap, `timeline.selectGap` already has.
+    if empty_click && !app.session.state.edit_points.is_empty() {
+        exec(app, "trim.clear", json!({}));
+    }
     volumes_follow_shift(app, ctx);
+}
+
+/// While a keyframe is dragged, one of several selected ones too, keyframes are drawn at every zoom
+/// ([`super::keys_hidden`]).
+fn follow_key_drag(app: &mut FilmcraftApp, event: &EditEvent<ValueLineEdit>) {
+    match event {
+        EditEvent::Begin { id, before: craft::behavior::Mixed::Same(ValueLineEdit::MoveKey { .. }), .. } => {
+            app.key_drag = Some((*id, app.session.document_epoch, app.session.state.active_sequence));
+        }
+        EditEvent::Commit { id, .. } | EditEvent::Cancel { id, .. } if app.key_drag.is_some_and(|(held, ..)| held == *id) => app.key_drag = None,
+        _ => {}
+    }
 }
 
 /// Shift pressed for the first time in a drag of a Volume line: what the line's own drag did so far is taken back, as the
@@ -60,6 +82,7 @@ fn volumes_follow_shift(app: &mut FilmcraftApp, ctx: &egui::Context) {
         app.volumes_drag = None;
         app.edit_marks.remove(&id);
     }
+    app.key_drag = app.key_drag.filter(|(_, document, sequence)| down && (*document, *sequence) == here);
     let shift = ctx.input(|i| i.modifiers.shift);
     let Some(drag) = app.volumes_drag.as_mut().filter(|drag| drag.together != shift && (drag.taken || shift)) else { return };
     let first = !drag.taken;
@@ -81,6 +104,10 @@ fn volumes_follow_shift(app: &mut FilmcraftApp, ctx: &egui::Context) {
 }
 
 fn apply_one(app: &mut FilmcraftApp, ctx: &egui::Context, edit: &TimelineEdit) {
+    // before the line's handlers: one of them takes a drag of several selected keyframes for itself
+    if let TimelineEdit::Line { edit, .. } = edit {
+        follow_key_drag(app, edit);
+    }
     match edit {
         TimelineEdit::Clip(event) => clip(app, event),
         TimelineEdit::Playhead(event) => playhead(app, event),
@@ -735,7 +762,7 @@ fn volumes(app: &mut FilmcraftApp, owner: LineOwner, event: &EditEvent<ValueLine
     if let (LineOwner::Clip(clip), EditEvent::Begin { id, before: Mixed::Same(edit @ ValueLineEdit::Level { .. }), .. }) = (owner, event)
         && let Some(from) = position(edit)
     {
-        app.volumes_drag = VolumesDrag::begin(&app.session, *id, ClipId(clip.0), db(from));
+        app.volumes_drag = VolumesDrag::begin(&app.session, *id, ClipId(clip.0), db(from), super::keys_hidden(app));
     }
     let Some(drag) = app.volumes_drag.as_mut().filter(|drag| event.id() == Some(drag.id)) else { return false };
     let mut first = false;
@@ -784,10 +811,44 @@ fn volumes(app: &mut FilmcraftApp, owner: LineOwner, event: &EditEvent<ValueLine
     true
 }
 
+/// How far a track lane's keys can go down and up together ([`level_room`]). A switch (`hold`, as Mute is) has no value
+/// between its two, so there a key at an end does hold the others, and a lane with both values does not change.
+fn track_room(hold: bool, levels: impl Iterator<Item = f64> + Clone, floor: f64, top: f64) -> (f64, f64) {
+    if !hold {
+        return level_room(levels, floor, top);
+    }
+    let (low, high) = levels.fold((top, floor), |(low, high), v| (low.min(v), high.max(v)));
+    ((floor - low).min(0.0), (top - high).max(0.0))
+}
+
 /// A value line's gesture: the engine command that sets what the line shows, as one undo step.
 fn line(app: &mut FilmcraftApp, owner: LineOwner, event: &EditEvent<ValueLineEdit>) {
     let db = |position: f32| FADER_SCALE.value_at(&FADER_RANGE, f64::from(position));
+    // Zoomed out past its keys a line is dragged as a whole: every keyframe of it, also those a trim hides
+    let whole = super::keys_hidden(app);
     match (owner, event) {
+        (LineOwner::Clip(clip), EditEvent::Begin { id, before: craft::behavior::Mixed::Same(ValueLineEdit::Level { position, .. }), .. }) if whole => {
+            let keys = app.session.active_sequence().and_then(|seq| seq.find_item(ClipId(clip.0))).map(|(_, it)| crate::panels::timeline_volume::every_key(it));
+            if let Some(keys) = keys.filter(|keys| !keys.is_empty()) {
+                let room = level_room(keys.iter().map(|k| k.1), *FADER_RANGE.start(), *FADER_RANGE.end());
+                app.line_grabs.insert(*id, LineGrab { from: db(*position), keys, room: Some(room) });
+            }
+        }
+        (LineOwner::Track(track), EditEvent::Begin { id, before: craft::behavior::Mixed::Same(ValueLineEdit::Level { position, .. }), .. }) if whole => {
+            let grabbed = app.session.active_sequence().and_then(|seq| seq.track(TrackId(track.0))).and_then(|tr| {
+                let lane = app.ui.timeline.track_lanes.get(&track.0).cloned().unwrap_or_else(|| LANE_VOLUME.to_string());
+                let value = |position: f32| super::super::timeline_automation::denorm(tr, &lane, position);
+                let level = value(*position);
+                let keys: Vec<_> = tr.lane_keyframes(&lane).iter().map(|k| (k.time, k.value.as_f64().unwrap_or(level))).collect();
+                let (floor, top) = (value(0.0), value(1.0));
+                let hold = lane_info(&lane).is_some_and(|i| i.hold);
+                let room = track_room(hold, keys.iter().map(|k| k.1), floor, top);
+                (!keys.is_empty()).then_some(LineGrab { from: level, keys, room: Some(room) })
+            });
+            if let Some(grabbed) = grabbed {
+                app.line_grabs.insert(*id, grabbed);
+            }
+        }
         // a drag between two keyframes moves both by the change of the level under the pointer
         (
             LineOwner::Clip(clip),
@@ -798,7 +859,7 @@ fn line(app: &mut FilmcraftApp, owner: LineOwner, event: &EditEvent<ValueLineEdi
                 .active_sequence()
                 .and_then(|seq| seq.find_item(ClipId(clip.0)))
                 .map(|(_, it)| crate::panels::timeline_volume::keys_at(it, &[*a, *b]));
-            app.line_grabs.insert(*id, (db(*position), keys.unwrap_or_default()));
+            app.line_grabs.insert(*id, LineGrab { from: db(*position), keys: keys.unwrap_or_default(), room: None });
         }
         // a dragged key: the media time it sits at now, which each update moves on from
         (LineOwner::Clip(clip), EditEvent::Begin { id, before: craft::behavior::Mixed::Same(ValueLineEdit::MoveKey { from, position, .. }), .. }) => {
@@ -807,7 +868,7 @@ fn line(app: &mut FilmcraftApp, owner: LineOwner, event: &EditEvent<ValueLineEdi
                 .active_sequence()
                 .and_then(|seq| seq.find_item(ClipId(clip.0)))
                 .map(|(_, it)| crate::panels::timeline_volume::keys_at(it, &[*from]));
-            app.line_grabs.insert(*id, (db(*position), keys.unwrap_or_default()));
+            app.line_grabs.insert(*id, LineGrab { from: db(*position), keys: keys.unwrap_or_default(), room: None });
         }
         // a track's segment or keyframe: the lane's keys it grabbed, at their times (sequence ticks) and values
         (
@@ -826,7 +887,7 @@ fn line(app: &mut FilmcraftApp, owner: LineOwner, event: &EditEvent<ValueLineEdi
                 let level = super::super::timeline_automation::denorm(tr, &lane, *position);
                 let keys =
                     tr.lane_keyframes(&lane).iter().filter(|k| k.time == *a || k.time == *b).map(|k| (k.time, k.value.as_f64().unwrap_or(level))).collect();
-                (level, keys)
+                LineGrab { from: level, keys, room: None }
             });
             app.line_grabs.insert(*id, grabbed.unwrap_or_default());
         }
@@ -843,17 +904,34 @@ fn line(app: &mut FilmcraftApp, owner: LineOwner, event: &EditEvent<ValueLineEdi
     };
     // A key of its own for each gesture: the first update starts a new undo step instead of joining the one before.
     let gesture = |key: String| event.id().map_or(key.clone(), |id| format!("{key}:{id:?}"));
-    if let (LineOwner::Clip(clip), ValueLineEdit::Level { between: Some(_), position, .. }) = (owner, edit) {
-        let Some((from, keys)) = event.id().and_then(|id| app.line_grabs.get(&id)).cloned() else { return };
-        let key = gesture(format!("line:clip:{}", clip.0));
-        let delta = db(*position) - from;
-        for (time, level) in keys {
-            let value = (level + delta).clamp(*FADER_RANGE.start(), *FADER_RANGE.end());
-            let params = json!({"clip": clip.0, "effect": "volume", "param": "level", "mediaTime": time.0, "value": value});
-            if let Err(error) = crate::value_edit::run(app, event, "effects.setKeyframe", params, &key) {
-                app.ui.status = error;
-                break;
-            }
+    let grabbed = event.id().is_some_and(|id| app.line_grabs.contains_key(&id));
+    if let (LineOwner::Clip(clip), ValueLineEdit::Level { between, position, .. }) = (owner, edit)
+        && (between.is_some() || grabbed)
+    {
+        let Some(grab) = event.id().and_then(|id| app.line_grabs.get(&id)) else { return };
+        if grab.keys.is_empty() {
+            return;
+        }
+        let delta = grab.change(db(*position));
+        let (floor, top) = (*FADER_RANGE.start(), *FADER_RANGE.end());
+        let (min, max) = volume_range();
+        let keys: Vec<Value> = grab
+            .keys
+            .iter()
+            .map(|(time, level)| {
+                // a whole line leaves a key past what it shows where it is, and pulls none into it
+                let value = if grab.room.is_some() {
+                    (level + delta).clamp(floor.min(*level), top.max(*level)).clamp(min, max)
+                } else {
+                    (level + delta).clamp(floor, top)
+                };
+                json!({"mediaTime": time.0, "value": value})
+            })
+            .collect();
+        // all in one edit: a line can hold thousands of keys
+        let params = json!({"clip": clip.0, "effect": "volume", "param": "level", "keys": keys});
+        if let Err(error) = crate::value_edit::run(app, event, "effects.setKeyframe", params, &gesture(format!("line:clip:{}", clip.0))) {
+            app.ui.status = error;
         }
         return;
     }
@@ -863,13 +941,13 @@ fn line(app: &mut FilmcraftApp, owner: LineOwner, event: &EditEvent<ValueLineEdi
     {
         let Some((_, it)) = app.session.active_sequence().and_then(|seq| seq.find_item(ClipId(clip.0))) else { return };
         let grab = event.id().and_then(|id| app.line_grabs.get(&id));
-        let grabbed = grab.and_then(|(_, keys)| keys.first().copied());
+        let grabbed = grab.and_then(|grab| grab.keys.first().copied());
         let Some((now, level)) = grabbed.or_else(|| crate::panels::timeline_volume::keys_at(it, &[*shown]).first().copied()) else { return };
         let base = json!({"clip": clip.0, "effect": "volume", "param": "level", "mediaTime": now.0});
         let (command, params, moved) = match edit {
             ValueLineEdit::MoveKey { to, position, .. } => {
                 // a key moved in time only (Shift) keeps its level exactly: the line's position is a rounded copy of it
-                let value = if grab.is_some_and(|(from, _)| *from == db(*position)) { level } else { db(*position) };
+                let value = if grab.is_some_and(|grab| grab.from == db(*position)) { level } else { db(*position) };
                 let to = it.moving_source_time_at(*to);
                 // the grab keeps the key's level from the drag's start
                 ("effects.moveKeyframe", with(base, json!({"to": to.0, "value": value})), Some((to, level)))
@@ -880,9 +958,9 @@ fn line(app: &mut FilmcraftApp, owner: LineOwner, event: &EditEvent<ValueLineEdi
         match crate::value_edit::run(app, event, command, params, &key) {
             Ok(_) => {
                 if let (Some(id), Some(moved)) = (event.id(), moved)
-                    && let Some((_, keys)) = app.line_grabs.get_mut(&id)
+                    && let Some(grab) = app.line_grabs.get_mut(&id)
                 {
-                    *keys = vec![moved];
+                    grab.keys = vec![moved];
                 }
             }
             Err(error) => app.ui.status = error,
@@ -909,29 +987,41 @@ fn line(app: &mut FilmcraftApp, owner: LineOwner, event: &EditEvent<ValueLineEdi
             let key = format!("line:track:{}:{lane}", track.0);
             let grabbed = event.id().and_then(|id| app.line_grabs.get(&id)).cloned();
             match edit {
-                ValueLineEdit::Level { between: None, position, .. } => ("mixer.setValue", with(base, json!({"value": value(*position)})), key),
+                ValueLineEdit::Level { between: None, position, .. } if grabbed.is_none() => {
+                    ("mixer.setValue", with(base, json!({"value": value(*position)})), key)
+                }
                 // a segment: both its keys, at their own times, move by the change of the level under the pointer
-                ValueLineEdit::Level { between: Some(_), position, .. } => {
-                    let Some((from, keys)) = grabbed.filter(|(_, keys)| !keys.is_empty()) else { return };
-                    let delta = value(*position) - from;
-                    let keys: Vec<Value> = keys.iter().map(|(time, level)| json!([time.0, level + delta])).collect();
-                    ("mixer.setKeyframe", with(base, json!({"keys": keys})), key)
+                ValueLineEdit::Level { position, .. } => {
+                    let Some(grab) = grabbed.filter(|grab| !grab.keys.is_empty() && grab.room != Some((0.0, 0.0))) else { return };
+                    let delta = grab.change(value(*position));
+                    let (floor, top) = (value(0.0), value(1.0));
+                    let kept = |level: f64| if grab.room.is_some() { (level + delta).clamp(floor.min(level), top.max(level)) } else { level + delta };
+                    let keys: Vec<Value> = grab.keys.iter().map(|(time, level)| json!([time.0, kept(*level)])).collect();
+                    // a command takes so many keys and no more: the blocks of one update are one undo step, as its merge key is
+                    let key = gesture(key);
+                    for block in keys.chunks(MAX_SET_KEYS) {
+                        if let Err(error) = crate::value_edit::run(app, event, "mixer.setKeyframe", with(base.clone(), json!({"keys": block})), &key) {
+                            app.ui.status = error;
+                            break;
+                        }
+                    }
+                    return;
                 }
                 // a keyframe: from where the last update left it
                 ValueLineEdit::MoveKey { from, to, position, .. } => {
-                    let first = grabbed.as_ref().and_then(|(_, keys)| keys.first().copied());
+                    let first = grabbed.as_ref().and_then(|grab| grab.keys.first().copied());
                     let now = first.map_or(*from, |k| k.0);
                     // a key moved in time only (Shift) keeps its level exactly: the line's position is a rounded copy of it
-                    let kept = first.filter(|_| grabbed.as_ref().is_some_and(|(at, _)| *at == value(*position))).map(|k| k.1);
+                    let kept = first.filter(|_| grabbed.as_ref().is_some_and(|grab| grab.from == value(*position))).map(|k| k.1);
                     let level = kept.unwrap_or_else(|| value(*position));
                     let params = with(base, json!({"time": now.0, "newTime": to.0, "value": level}));
                     match crate::value_edit::run(app, event, "mixer.moveKeyframe", params, &gesture(key)) {
                         Ok(moved) => {
                             if let (Some(id), Some(time)) = (event.id(), moved["time"].as_i64())
-                                && let Some((_, keys)) = app.line_grabs.get_mut(&id)
+                                && let Some(grab) = app.line_grabs.get_mut(&id)
                             {
                                 // the key's level from the drag's start stays in the grab
-                                *keys = vec![(Tick(time), first.map_or(level, |k| k.1))];
+                                grab.keys = vec![(Tick(time), first.map_or(level, |k| k.1))];
                             }
                         }
                         Err(error) => app.ui.status = error,
@@ -962,6 +1052,17 @@ fn with(mut base: Value, more: Value) -> Value {
 #[cfg(test)]
 mod switch_tests {
     use super::*;
+
+    /// A Mute lane with both values cannot be dragged as a whole; one with a single value can be switched, and a level
+    /// lane goes until its first key reaches an end.
+    #[test]
+    fn a_switch_lane_with_both_values_has_no_room() {
+        let room = |hold, levels: &[f64], floor, top| track_room(hold, levels.iter().copied(), floor, top);
+        assert_eq!(room(true, &[0.0, 1.0, 0.0, 1.0], 0.0, 1.0), (0.0, 0.0));
+        assert_eq!(room(true, &[0.0, 0.0], 0.0, 1.0), (0.0, 1.0));
+        assert_eq!(room(false, &[0.0, 10.0], -96.0, 15.0), (-96.0, 5.0));
+        assert_eq!(room(false, &[-96.0, 0.0], -96.0, 15.0), (-96.0, 15.0));
+    }
 
     fn demo() -> FilmcraftApp {
         let mut session = filmcraft_engine::Session::default();

@@ -26,6 +26,8 @@ pub(crate) struct LineData {
     pub text: Option<String>,
     /// The line's automation key.
     pub key: String,
+    /// How many keys the clip's trim hides before its start and past its end.
+    pub hidden: (u32, u32),
 }
 
 impl LineData {
@@ -50,7 +52,8 @@ impl LineData {
 
     /// The borrowed info of this line.
     pub(crate) fn info(&self) -> ValueLineInfo<'_> {
-        let info = ValueLineInfo::new(&self.points, &self.keys, &self.key);
+        let (before, after) = self.hidden;
+        let info = ValueLineInfo::new(&self.points, &self.keys, &self.key).hidden_keys(before, after);
         let info = match &self.name {
             Some(name) => info.name(name),
             None => info,

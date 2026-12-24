@@ -2902,7 +2902,9 @@ fn build() -> Vec<CommandSpec> {
             let path = str_p(p, "path").ok_or_else(|| bad("file.open", "need `path`"))?.to_string();
             open_project(s, &path, bool_p(p, "force").unwrap_or(false))
         }),
-        cmd!("file.recover", "Recover Unsaved Changes…", ["File"], None, r#"{"id":str?}"#, has_recovery, |s, p| recover(s, str_p(p, "id"))),
+        cmd!("file.recover", "Recover Unsaved Changes…", ["File"], None, r#"{"id":str?,"force":bool?}"#, has_recovery, |s, p| {
+            recover(s, str_p(p, "id"), bool_p(p, "force").unwrap_or(false))
+        }),
         cmd!("file.discardRecovery", "Discard Unsaved Changes", [], None, r#"{"id":str?,"all":bool?}"#, has_recovery, |s, p| {
             let all = bool_p(p, "all").unwrap_or(false);
             let id = str_p(p, "id").map(str::to_string);
@@ -6650,16 +6652,17 @@ fn ripple_delete_gap(s: &mut Session, g: crate::GapSelection) -> Result<Value> {
         s.state.gap_selection = None;
         return Err(EngineError::Other("the selected gap is no longer there".into()));
     }
-    close_gap(s, g.track, g.range.start)?;
+    let closed = close_gap(s, g.track, g.range.start)?;
     s.state.gap_selection = None;
-    Ok(json!({"closed": g.range.duration.0}))
+    Ok(json!({"closed": closed.0}))
 }
 
-/// `sequence.closeGap` with no gap selected: every span where no track has anything, between In
+/// `sequence.closeGap` with no gap selected: every span with no clip and no caption of a caption
+/// track that follows a ripple, between In
 /// and Out (the whole sequence without them), closes in one undo step (#1986).
 fn close_sequence_gaps(s: &mut Session) -> Result<Value> {
     let within = in_out_range(s)?;
-    let gaps = s.active_sequence().map(|q| crate::sequence_extras::sequence_gaps(q, Some(within))).unwrap_or_default();
+    let gaps = s.active_sequence().map(|q| crate::sequence_extras::sequence_gaps(q, Some(within), edit::follows_ripple)).unwrap_or_default();
     let Some(first) = gaps.first().copied() else {
         return Err(bad("sequence.closeGap", "no gaps to close"));
     };
@@ -6669,7 +6672,7 @@ fn close_sequence_gaps(s: &mut Session) -> Result<Value> {
             return Err(edit::EditError::Locked.into());
         }
         for g in gaps.iter().rev() {
-            crate::sequence_extras::close_sequence_gap(q, *g, st.ripple_sequence_markers);
+            crate::sequence_extras::close_sequence_gap(q, *g, st.ripple_sequence_markers, edit::follows_ripple);
         }
         Ok(())
     })?;
@@ -6678,10 +6681,11 @@ fn close_sequence_gaps(s: &mut Session) -> Result<Value> {
 }
 
 /// `sequence.closeGap`: ripple the gap on `track` at `t` closed (one undo step, "Ripple Delete").
-fn close_gap(s: &mut Session, tr: TrackId, t: Tick) -> Result<()> {
+fn close_gap(s: &mut Session, tr: TrackId, t: Tick) -> Result<Tick> {
     s.edit_sequence("Ripple Delete", |q, _, st| {
         let before: Vec<(ClipId, Tick)> = q.track(tr).map(|x| x.items.iter().map(|i| (i.id, i.start)).collect()).unwrap_or_default();
-        edit::close_gap(q, tr, t)?;
+        let closed = edit::close_gap(q, tr, t)?.duration;
+        st.caption_selection.retain(|c| q.find_caption(*c).is_some());
         if st.ripple_sequence_markers {
             // the gap ended where the first clip that moved started
             let moved = before
@@ -6692,7 +6696,7 @@ fn close_gap(s: &mut Session, tr: TrackId, t: Tick) -> Result<()> {
                 crate::sequence_tools::ripple_markers(&mut q.markers, end, -len);
             }
         }
-        Ok(())
+        Ok(closed)
     })
 }
 
@@ -7319,7 +7323,7 @@ fn schema_on_disk(services: &dyn crate::Services, path: &str) -> Option<u32> {
 }
 
 /// Load a recovery candidate (newest when `id` is None) as the current, unsaved project.
-fn recover(s: &mut Session, id: Option<&str>) -> Result<Value> {
+fn recover(s: &mut Session, id: Option<&str>, discard: bool) -> Result<Value> {
     let per = s.persistence.as_ref().ok_or_else(|| EngineError::Other("recovery is not running".into()))?;
     let idx = match id {
         Some(id) => per.candidates.iter().position(|c| c.id == id).ok_or_else(|| bad("file.recover", format!("no recovery session `{id}`")))?,
@@ -7328,6 +7332,8 @@ fn recover(s: &mut Session, id: Option<&str>) -> Result<Value> {
     let c = per.candidates.get(idx).cloned().ok_or_else(|| bad("file.recover", "no recovery session"))?;
     let saved_at = per.local_time(c.meta.saved_unix);
     let loaded = crate::autosave::load_candidate(&c).map_err(EngineError::Other)?;
+    // after the offered work is read: a copy that cannot be opened replaces nothing
+    let snapshot = snapshot_if_dirty(s, discard)?;
     install_project(s, loaded.project, c.meta.project_path.clone(), false);
     // Resolve media against the source first. Recovery owns no live folder revision.
     #[cfg(not(target_arch = "wasm32"))]
@@ -7364,12 +7370,12 @@ fn recover(s: &mut Session, id: Option<&str>) -> Result<Value> {
     }
     crate::autosave::discard_candidate(&c).map_err(|e| {
         EngineError::Other(format!(
-            "Recovered project is open and its new recovery copy is confirmed, but the old recovery folder could not be fully removed: {e}. The recovery candidate remains listed; some old files may already be gone. Save the project or use Save As before retrying; if the original recovery copy remains intact, running recovery again can overwrite unsaved edits."
+            "Recovered project is open and its new recovery copy is confirmed, but the old recovery folder could not be fully removed: {e}. The recovery candidate remains listed; some old files may already be gone. Save the project or use Save As before retrying."
         ))
     })?;
     per.candidates.remove(idx);
     s.toast(format!("Recovered unsaved changes to {} from {saved_at}", c.meta.project_name));
-    Ok(json!({"id": c.id, "name": c.meta.project_name, "path": s.path, "savedAt": saved_at, "revision": c.meta.revision}))
+    Ok(json!({"id": c.id, "name": c.meta.project_name, "path": s.path, "savedAt": saved_at, "revision": c.meta.revision, "snapshot": snapshot}))
 }
 
 /// Before a dirty project is replaced, write it to the auto-save versions synchronously (also when it was

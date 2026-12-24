@@ -3,7 +3,7 @@
 //! in its menu, and the clip's effects take the new order in one undo step. Motion and the other fixed effects keep
 //! their places.
 
-use crate::support::{Drive, Launch, demo_session, driver, reveal_in_effect_controls, save_shot};
+use crate::support::{Drive, Launch, demo_session, driver, egui_rect, reveal_in_effect_controls, save_shot};
 use filmcraft_project::ClipId;
 use serde_json::json;
 
@@ -130,6 +130,25 @@ impl Driver {
     }
 }
 
+/// A header being dragged asks the cursor service for the closed hand, so it is the drawn fist of every other drag, not
+/// the system's.
+#[test]
+fn a_dragged_header_shows_the_drawn_closed_hand() {
+    use craft::behavior::{Cursor, PaintedCursor};
+    let (mut d, _) = Driver::crop_then_blur();
+    let r = d.header("gaussian_blur");
+    let from = egui::pos2((r[0] + 40.0) as f32, (r[1] + r[3] / 2.0) as f32);
+    let to = from - egui::vec2(0.0, r[3] as f32);
+    let press = egui::Event::PointerButton { pos: from, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE };
+    for event in [egui::Event::PointerMoved(from), press, egui::Event::PointerMoved(to)] {
+        d.harness.input_mut().events.push(event);
+        d.harness.step();
+    }
+    d.frames(2);
+    assert_eq!(craft::ui::runtime::cursor::current(&d.harness.ctx), Some(Cursor::Painted(PaintedCursor::Grabbing)));
+    d.let_go(to);
+}
+
 /// Nick, 2026-12-23: "when I drag an effect on my Effect Control Pannel I can't choose where level to leave the effect".
 /// An effect of the Effects panel dropped over the list lands at the level under the pointer in one undo step: in front
 /// of the effect whose header it is above, last where it is below them all, and first over the fixed effects. Escape
@@ -171,6 +190,46 @@ fn an_effect_dropped_between_two_effects_lands_there() {
     d.ok("ui.key", json!({"key": "Escape"}));
     d.let_go(at);
     assert_eq!(d.standard(a), ["crop", "gaussian_blur"], "Escape drops nothing");
+}
+
+/// The level a dragged header lands at is marked by a line in the theme's drop colour: Charcoal's accent fill is too
+/// dark on its panel to be seen as a line.
+#[test]
+fn the_effect_landing_line_takes_charcoals_drop_colour() {
+    let (mut d, _) = Driver::crop_then_blur();
+    d.ok("ui.set", json!({"theme": "charcoal"}));
+    d.frames(3);
+    let blur = d.header("gaussian_blur");
+    let crop = d.expect_rect("effectControls.effect.crop");
+    let from = egui::pos2(blur[0] as f32 + 40.0, (blur[1] + blur[3] / 2.0) as f32);
+    let to = egui::pos2(from.x, crop[1] as f32 + 2.0);
+    let press = egui::Event::PointerButton { pos: from, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE };
+    let steps = (1..=8).map(|n| egui::Event::PointerMoved(from.lerp(to, n as f32 / 8.0)));
+    for event in [egui::Event::PointerMoved(from), press].into_iter().chain(steps) {
+        d.harness.input_mut().events.push(event);
+        d.harness.step();
+    }
+    d.frames(2);
+
+    let color = craft::ui::runtime::env::Env::of_root(&d.harness.ctx).tokens.color;
+    let ink = craft::ui::style::rgba_color;
+    let panel = egui_rect(d.expect_rect("effectControls.dropTarget"));
+    let mut lines = Vec::new();
+    d.harness.output().shapes.iter().for_each(|c| level_lines(&c.shape, panel.expand(1.0), &mut lines));
+    assert!(lines.contains(&ink(color.line.drop)), "the landing line is in line.drop: {lines:?}");
+    assert!(!lines.contains(&ink(color.accent.solid)), "no line is in accent.solid: {lines:?}");
+    d.let_go(to);
+}
+
+/// The colours of the level line segments inside `area`.
+fn level_lines(shape: &egui::Shape, area: egui::Rect, out: &mut Vec<egui::Color32>) {
+    match shape {
+        egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| level_lines(s, area, out)),
+        egui::Shape::LineSegment { points, stroke } if points[0].y == points[1].y && area.contains(points[0]) && area.contains(points[1]) => {
+            out.push(stroke.color)
+        }
+        _ => {}
+    }
 }
 
 /// Move Up and Move Down in an effect's menu do the same by keyboard or mouse, one place at a time, and are offered

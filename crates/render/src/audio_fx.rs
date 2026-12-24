@@ -366,14 +366,21 @@ pub fn has_effects(item: &TrackItem) -> bool {
     !active(item).is_empty()
 }
 
-/// Effects that leave the level of a clip's sound over time as it is: a meter, the ones that only place the sound left
-/// and right, and Ducking, which has no track to listen to on a clip.
-const LEVEL_KEEPERS: [&str; 4] = ["loudness_radar", "balance_a", "panner_ambisonics", filmcraft_project::mixer::DUCKING_EFFECT];
+/// Whether an enabled effect changes how loud the sound it is on is over time, on any of its channels. A meter does not,
+/// nor Ducking, which has no track to listen to on a clip; the two that place the sound do once they are off the middle.
+fn changes_level(e: &EffectInstance) -> bool {
+    match e.effect.as_str() {
+        "loudness_radar" | filmcraft_project::mixer::DUCKING_EFFECT => false,
+        "balance_a" | "panner_ambisonics" => e.params.values().any(|p| p.is_animated() || p.value.as_f64() != Some(0.0)),
+        _ => true,
+    }
+}
 
-/// Whether an enabled effect of the item changes how loud its sound is over time, besides the item's own Volume,
-/// Channel Volume and Panner, which the mixer applies after every effect: its waveform is then not its source's.
+/// Whether the item's waveform is not its source's: it is remixed, its Channel Volume or Panner is off the middle, or an
+/// enabled effect changes how loud its sound is over time. The item's own Volume is one gain on every channel, which a
+/// painter puts on either.
 pub fn shapes_sound(item: &TrackItem) -> bool {
-    active(item).iter().any(|(e, _)| !LEVEL_KEEPERS.contains(&e.effect.as_str()))
+    crate::remix::is_remixed(item) || crate::audio::placing(item).is_some() || active(item).iter().any(|(e, _)| changes_level(e))
 }
 
 /// The gain (1 = as it is) that the item's effects which only make its sound louder or quieter give it: `at` media time,

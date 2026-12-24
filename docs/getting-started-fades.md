@@ -118,7 +118,9 @@ automation pass or change the Audio Track Mixer's automation mode for this exerc
    just before it ends. Keep the outer clicks a little inside the clip, away from its trim edges.
    Four keyframe diamonds appear. Add all four before changing their levels.
 4. Choose the **Selection Tool** (**V**). Drag the **first diamond** to the clip's start and
-   down to the bottom of the Volume band. Watch the tooltip: **-∞ dB** means silence.
+   down to the bottom of the Volume band. Watch the tooltip: **-∞ dB** means silence. If the
+   diamonds are not visible, zoom in, or change **Settings ▸ Timeline ▸ Hide Keyframes When
+   Zoomed Out**.
 5. Drag the **last diamond** to the clip's last frame and down to **-∞ dB** too. Leave the two
    middle diamonds at the original level. The line now rises from silence, stays at the listening
    level, and falls back to silence.
@@ -131,12 +133,15 @@ With the Selection Tool, you can also **Alt-click** the line on Windows/Linux or
 it on macOS to add a keyframe. Click an empty part of the line: adding at an existing
 keyframe's time can remove that keyframe. A plain click selects the clip; dragging the line
 changes its level. Dragging the line between two keyframes adjusts both surrounding points,
-so grab an individual diamond when shaping one end of a fade.
+so grab an individual diamond when shaping one end of a fade. Zoomed out past the limit at
+which keyframes are hidden, the same drag moves every keyframe of the line.
 
 The pointer shows the pen's nib while the Pen Tool is over the Timeline, with a plus where a
 click adds a keyframe (also with Alt or Option held under the Selection Tool). The painted
-pointers are black and white in every theme: the pen and the other tool pointers are black
-with a white body and edge, and the hand, zoom and move pointers are white with a black edge.
+pointers are black and white in every theme: the pen and the monitors' tool pointers are black
+with a white body and edge. The Timeline tools' own pointers (the Razor, Slip, Slide, Ripple,
+Rolling, Rate Stretch, Remix and Track Select) and the hand, zoom and move pointers are white
+with a black edge.
 
 ## Adjust and remove keyframes
 
@@ -193,7 +198,7 @@ proposed corner handles in your current installation.
 | I get a dissolve to another shot instead of black. | That edge touches another video clip, or another video track is visible underneath. Practise at a free edge on V1. |
 | I cannot see the audio Volume line. | Enlarge the audio track, then choose **Show Keyframes ▸ Clip Keyframes** from its header's diamond button. |
 | I am changing every clip on A1. | You may be editing **Track Keyframes ▸ Volume** or the Audio Track Mixer. Switch to **Clip Keyframes** and edit the line inside the intended clip. |
-| The whole audio line moves. | Without keyframes, a line drag changes the whole clip's level. Add the points first, then drag individual diamonds. |
+| The whole audio line moves. | Without keyframes, a line drag changes the whole clip's level. Add the points first, then drag individual diamonds. With the Timeline zoomed out so far that the diamonds are hidden, the drag also moves the whole line: zoom in. |
 | Clicking near an end trims the clip instead of adding a point. | Click farther inside the clip on its Volume line, then drag the new diamond to the desired end. |
 | My fade jumps instead of changing gradually. | In Effect Controls, right-click the earlier Level keyframe and choose **Linear** rather than **Hold**. |
 | Volume keyframes move but I hear no change. | In Effect Controls, make sure **Volume** is enabled with its **fx** switch and **Bypass** is unchecked. Also check that the track is not muted. |

@@ -289,6 +289,7 @@ fn footer(app: &mut FilmcraftApp, ui: &mut egui::Ui, ctx: &egui::Context, entrie
         if prefs.view == "thumbnails" {
             let slider = ThumbnailSlider::new(tl!("Thumbnail size"), Bind::given(thumbnail_zoom(app)), zoom_steps())
                 .automation_key("mediaBrowser.thumbnailSize")
+                .track_key("mediaBrowser.thumbnailSize.track")
                 .show(ui);
             for event in &slider.events {
                 if let EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } = event {

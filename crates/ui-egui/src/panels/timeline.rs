@@ -28,6 +28,7 @@ mod edits;
 mod effect_waves;
 pub(crate) use edits::switch_range;
 mod empty;
+mod hidden_keys;
 pub(crate) mod line_keys;
 pub(super) mod lines;
 mod menus;
@@ -183,6 +184,31 @@ impl HeaderWheel {
     }
 }
 
+/// Whether the Timeline leaves its keyframes and hidden-keyframes boxes out: zoomed out to the limit of Settings ▸
+/// Timeline, unless the Pen works them or one is being dragged.
+pub(crate) fn keys_hidden(app: &FilmcraftApp) -> bool {
+    app.session.prefs.timeline.hides_keyframes_at(app.ui.timeline.time.points_per_second) && app.ui.tool != Tool::Pen && app.key_drag.is_none()
+}
+
+/// What a drag of a value line grabbed.
+#[derive(Clone, Default)]
+pub(crate) struct LineGrab {
+    /// The level under the pointer when the drag began: dB for a clip's line, the lane's value for a track's.
+    pub from: f64,
+    /// The keyframes it moves: their times and levels.
+    pub keys: Vec<(filmcraft_time::Tick, f64)>,
+    /// For a line dragged as a whole, decided as the drag began: how far down and up its keys go together.
+    pub room: Option<(f64, f64)>,
+}
+
+impl LineGrab {
+    /// What the grabbed levels change by with the pointer at the level `to`.
+    pub(crate) fn change(&self, to: f64) -> f64 {
+        let by = to - self.from;
+        self.room.map_or(by, |(down, up)| by.clamp(down, up))
+    }
+}
+
 /// The framework tool for the app's tool; the monitor-only tools press as the Selection tool.
 pub(super) fn timeline_tool(tool: Tool) -> TimelineTool {
     match tool {
@@ -261,6 +287,11 @@ fn render_bar(app: &mut FilmcraftApp, seq: ItemId) -> Vec<RenderSpan> {
         .collect()
 }
 
+/// A track lower than this many points is small: its clips show their colour, name and fx badge, and no thumbnails,
+/// waveforms, value lines, keyframes or marks, none of which takes the pointer. No thumbnail, waveform or clip Volume
+/// line is then read for them, and no hidden keyframes are counted.
+const SMALL_TRACK_BELOW: f32 = 37.0;
+
 /// Draw the Timeline over `rect` and apply what the user did. With no (or a damaged) active
 /// sequence it shows the empty state.
 pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
@@ -323,6 +354,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                     .no_modifier_trims(prefs.trim.selection_tool_roll_ripple)
                     .gesture_keys(mouse_keys::gesture_keys(&prefs.mouse))
                     .move_short_clips(true)
+                    .compact_below(SMALL_TRACK_BELOW)
                     .follow(follow, shared.playback.playing)
                     .header_width(ColumnWidth::Fixed(tv.header_w))
                     .divider(tv.split)

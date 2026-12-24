@@ -26,7 +26,10 @@ pub struct GeneralPrefs {
     pub projects_opt_double_click: String,
     pub show_event_indicator: bool,
     pub show_tool_tips: bool,
+    /// Whether a button explains itself after a longer rest.
     pub show_rich_tool_tips: bool,
+    /// The seconds of rest before it does, 1 to 10.
+    pub tool_tip_wait: u32,
     pub show_workspace_reset_warning: bool,
     pub show_project_load_errors: bool,
     pub show_compatibility_issues: bool,
@@ -57,6 +60,7 @@ impl Default for GeneralPrefs {
             show_event_indicator: true,
             show_tool_tips: true,
             show_rich_tool_tips: true,
+            tool_tip_wait: 5,
             show_workspace_reset_warning: true,
             show_project_load_errors: true,
             show_compatibility_issues: true,
@@ -400,9 +404,11 @@ pub struct TimelinePrefs {
     /// Sequence ▸ Selection Follows Playhead: moving the playhead selects the clips under it on
     /// targeted tracks (#3089: persisted, so it survives a restart like the sibling toggles).
     pub selection_follows_playhead: bool,
-    /// "Hide Keyframes When Zoomed Out": `never` | `late` | `normal` | `early`. Zoomed out, the keyframes of a volume
-    /// line stand on one another; past a zoom the line shows without them.
-    pub hide_keyframes: String,
+    /// "Hide Keyframes When Zoomed Out". Zoomed out, the keyframes on the Timeline stand on one another: at
+    /// [`Self::keyframe_zoom_limit`] and further out, clips and track lines show without them.
+    pub hide_zoomed_keyframes: bool,
+    /// The zoom that switch works from, in points per second of the Timeline.
+    pub keyframe_zoom_limit: f64,
     /// The keyframe that makes a clip's Motion or a Transform move turns its motion blur on. Read while a clip is
     /// edited, never while it is drawn: the clip stores its own switch and angle.
     pub motion_blur_on_keyframes: bool,
@@ -440,7 +446,8 @@ impl Default for TimelinePrefs {
             add_tracks_automatically: true,
             drop_import_to_timeline: true,
             selection_follows_playhead: false,
-            hide_keyframes: "normal".into(),
+            hide_zoomed_keyframes: true,
+            keyframe_zoom_limit: 14.0,
             motion_blur_on_keyframes: true,
             motion_blur_angle: 180.0,
             boost_quiet_waveforms: false,
@@ -458,15 +465,9 @@ impl TimelinePrefs {
     pub fn motion_blur_angle(&self) -> f64 {
         if self.motion_blur_angle.is_finite() { self.motion_blur_angle.clamp(0.0, 360.0) } else { 180.0 }
     }
-    /// The time one keyframe mark may cover on the Timeline, in seconds, before the lines show without their
-    /// keyframes; `None` when they are never hidden.
-    pub fn keyframe_cover(&self) -> Option<f32> {
-        match self.hide_keyframes.as_str() {
-            "never" => None,
-            "late" => Some(4.0),
-            "early" => Some(0.25),
-            _ => Some(1.0),
-        }
+    /// Whether a Timeline zoomed to `points_per_second` leaves its keyframes out.
+    pub fn hides_keyframes_at(&self, points_per_second: f64) -> bool {
+        self.hide_zoomed_keyframes && points_per_second <= self.keyframe_zoom_limit
     }
     /// "Still Image Default Duration" at a sequence rate (whole frames, at least one).
     pub fn still_duration(&self, rate: FrameRate) -> Tick {

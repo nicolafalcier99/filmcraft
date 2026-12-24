@@ -5,6 +5,8 @@
 //! Automation ids: `timeline.clip.<id>.volume` (the line) and `timeline.clip.<id>.volume.kf.<n>`
 //! (the keyframes).
 
+use std::cmp::Ordering;
+
 use craft::behavior::GestureId;
 use craft::timeline::ValueKey;
 use filmcraft_project::{ClipId, ItemId, Param, ParamKind, ParamValue, TrackItem};
@@ -44,6 +46,24 @@ fn timeline_time(it: &TrackItem, m: Tick) -> Tick {
     Tick(it.start.0.saturating_add((rel as f64 / it.speed.abs().max(1e-6)).round() as i64))
 }
 
+/// Where a keyframe at media time `m` of `it` stands: the timeline time it plays at, and whether that is before the
+/// clip (`Less`), on it (`Equal`) or past its end (`Greater`). The clip's first and last moment are on it. Speed
+/// changes round each of a clip's times to whole ticks, so a key a few of them past an end (far less than an audio
+/// sample) is on that end, and stands there.
+pub(super) fn placed(it: &TrackItem, m: Tick) -> (Tick, Ordering) {
+    let t = timeline_time(it, m);
+    let end = Tick(it.start.0.saturating_add(it.duration.0.max(0)));
+    // four media ticks either way, in timeline ticks
+    let slack = (4.0 / it.speed.abs().max(1e-6)).ceil() as i64;
+    if t.0 < it.start.0.saturating_sub(slack) {
+        (t, Ordering::Less)
+    } else if t.0 > end.0.saturating_add(slack) {
+        (t, Ordering::Greater)
+    } else {
+        (t.max(it.start).min(end), Ordering::Equal)
+    }
+}
+
 /// The fader position (0 to 1) of `db`; a level that is not a number sits at the bottom.
 fn position(db: f64) -> f32 {
     let p = FADER_SCALE.position(&FADER_RANGE, db) as f32;
@@ -59,10 +79,9 @@ fn shown_keys(it: &TrackItem) -> impl Iterator<Item = (Tick, &filmcraft_project:
 
 /// Every keyframe of `it`'s Volume, with the timeline time it plays at and whether the line shows it.
 fn placed_keys(it: &TrackItem) -> impl Iterator<Item = (Tick, &filmcraft_project::Keyframe, bool)> {
-    let end = Tick(it.start.0.saturating_add(it.duration.0.max(0)));
     level(it).into_iter().flat_map(|param| param.keyframes.iter()).map(move |k| {
-        let t = timeline_time(it, k.time);
-        (t, k, it.start <= t && t <= end)
+        let (t, side) = placed(it, k.time);
+        (t, k, side == Ordering::Equal)
     })
 }
 
@@ -100,13 +119,16 @@ pub(super) fn clip_line(it: &TrackItem) -> Option<LineData> {
         // it reads in dB, worded as the mixer words a level ("-6.0 dB"), not as its place on the fader
         let db = Some(level_at(it, it.start)).filter(|db| db.is_finite());
         let text = db.map(|db| format!("{} dB", super::mixer::db_text(db)));
-        return Some(LineData { points, keys: Vec::new(), name: None, text, key: format!("timeline.clip.{}.volume", it.id.0) });
+        return Some(LineData { points, keys: Vec::new(), name: None, text, key: format!("timeline.clip.{}.volume", it.id.0), hidden: (0, 0) });
     }
     let keys: Vec<ValueKey> = shown_keys(it).map(|(t, k)| ValueKey::new(t, position(k.value.as_f64().unwrap_or(0.0)))).collect();
+    let hidden = placed_keys(it)
+        .filter(|(_, _, shown)| !shown)
+        .fold((0u32, 0u32), |(before, after), (t, ..)| if t < it.start { (before.saturating_add(1), after) } else { (before, after.saturating_add(1)) });
     let mut anchors = vec![it.start, end];
     anchors.extend(keys.iter().map(|k| k.at));
     let points = sampled(anchors, |t| position(level_at(it, t)));
-    Some(LineData { points, keys, name: None, text: None, key: format!("timeline.clip.{}.volume", it.id.0) })
+    Some(LineData { points, keys, name: None, text: None, key: format!("timeline.clip.{}.volume", it.id.0), hidden })
 }
 
 /// The media time and level (dB) of each keyframe of `it` that the Volume line shows at one of the timeline times `at`.
@@ -114,8 +136,29 @@ pub(crate) fn keys_at(it: &TrackItem, at: &[Tick]) -> Vec<(Tick, f64)> {
     shown_keys(it).filter(|(t, _)| at.contains(t)).map(|(_, k)| (k.time, k.value.as_f64().unwrap_or(0.0))).collect()
 }
 
+/// The media time and level of every keyframe of `it`'s Volume, also those its trim hides.
+pub(crate) fn every_key(it: &TrackItem) -> Vec<(Tick, f64)> {
+    placed_keys(it).map(|(_, k, _)| (k.time, k.value.as_f64().unwrap_or(0.0))).collect()
+}
+
 /// A level (dB) a Shift drag moves: a keyframe's, named by its media time, or with `None` the one of a clip without any.
 pub(crate) type Level = (Option<Tick>, f64);
+
+/// How far `levels` can go down and up together between `floor` and `top`: to where the first of them reaches an end.
+/// One that is at or past an end from the start does not hold the others.
+pub(crate) fn level_room(levels: impl Iterator<Item = f64> + Clone, floor: f64, top: f64) -> (f64, f64) {
+    let down = levels.clone().filter(|l| *l > floor).map(|l| floor - l).fold(floor - top, f64::max);
+    let up = levels.filter(|l| *l < top).map(|l| top - l).fold(top - floor, f64::min);
+    (down, up)
+}
+
+/// The range Volume's level can hold (dB).
+pub(crate) fn volume_range() -> (f64, f64) {
+    match filmcraft_project::find_effect("volume").and_then(|d| d.param("level")).map(|p| &p.kind) {
+        Some(ParamKind::Float { min, max, .. }) => (*min, *max),
+        _ => (*FADER_RANGE.start(), *FADER_RANGE.end()),
+    }
+}
 
 /// A drag of the Volume line of one of several selected audio clips, while Shift is held (it may be pressed or let go
 /// mid-drag): it moves the level of all of them by the same decibels. Without Shift the dragged clip alone moves and
@@ -142,6 +185,9 @@ pub(crate) struct VolumesDrag {
     pub taken: bool,
     /// How far (dB) the levels can go down and up together: to where the first of them reaches an end of the range.
     limits: (f64, f64),
+    /// How far the dragged clip goes while it goes alone: any way, or with a line of keyframes dragged as a whole, to
+    /// where the first of them reaches an end of the range.
+    alone: (f64, f64),
 }
 
 /// The selected audio clips a Shift drag on the Volume line of `clip` moves together: each selected clip with a Volume on
@@ -156,28 +202,44 @@ fn moved_together(session: &filmcraft_engine::Session, clip: ClipId) -> Option<V
 
 impl VolumesDrag {
     /// The drag that starts on the line of `clip` at `from` dB; `None` when no other selected clip has a Volume to move
-    /// with it, so the drag is that line's alone.
-    pub(crate) fn begin(session: &filmcraft_engine::Session, id: GestureId, clip: ClipId, from: f64) -> Option<Self> {
+    /// with it, so the drag is that line's alone. `whole`: the Timeline leaves the keys out, so each clip's line is
+    /// taken with all of them.
+    pub(crate) fn begin(session: &filmcraft_engine::Session, id: GestureId, clip: ClipId, from: f64, whole: bool) -> Option<Self> {
         let items = moved_together(session, clip)?;
         let rate = session.sequence_rate();
-        let levels: Vec<(ClipId, Level)> = items.iter().flat_map(|it| levels_at(it, session.playhead(), rate).into_iter().map(|l| (it.id, l))).collect();
+        let levels: Vec<(ClipId, Level)> = items.iter().flat_map(|it| levels_at(it, session.playhead(), rate, whole).into_iter().map(|l| (it.id, l))).collect();
         // a dragged clip with one plain level follows the pointer exactly, as its line alone does, so Shift pressed in the
         // middle of the drag makes the others follow it without the dragged clip jumping by how far off its line it was grabbed
         let from = match levels.iter().filter(|(c, _)| *c == clip).collect::<Vec<_>>().as_slice() {
             [(_, (None, level))] => *level,
             _ => from,
         };
-        Some(Self::of_levels(session, id, clip, from, levels))
+        let mut drag = Self::of_levels(session, id, clip, from, levels);
+        // one plain level has no shape to keep, so it stays free to follow the pointer, however far under the line's range
+        if whole && drag.levels.iter().any(|(c, (time, _))| *c == clip && time.is_some()) {
+            let own = drag.levels.iter().filter(|(c, _)| *c == clip).map(|(_, (_, level))| *level);
+            drag.alone = level_room(own, *FADER_RANGE.start(), *FADER_RANGE.end());
+        }
+        Some(drag)
     }
 
     /// The drag of `levels` that starts on the line of `clip` at `from` dB.
     pub(crate) fn of_levels(session: &filmcraft_engine::Session, id: GestureId, clip: ClipId, from: f64, levels: Vec<(ClipId, Level)>) -> Self {
-        let (floor, top) = (*FADER_RANGE.start(), *FADER_RANGE.end());
-        let each = || levels.iter().map(|(_, (_, level))| *level);
-        let down = each().filter(|l| *l > floor).map(|l| floor - l).fold(floor - top, f64::max);
-        let up = each().filter(|l| *l < top).map(|l| top - l).fold(top - floor, f64::min);
+        let limits = level_room(levels.iter().map(|(_, (_, level))| *level), *FADER_RANGE.start(), *FADER_RANGE.end());
         let (document, sequence) = (session.document_epoch, session.state.active_sequence);
-        VolumesDrag { id, document, sequence, lead: clip, from, levels, at: from, together: false, taken: false, limits: (down, up) }
+        VolumesDrag {
+            id,
+            document,
+            sequence,
+            lead: clip,
+            from,
+            levels,
+            at: from,
+            together: false,
+            taken: false,
+            limits,
+            alone: (f64::NEG_INFINITY, f64::INFINITY),
+        }
     }
 
     /// What the levels change by (dB) with the pointer at `to` dB: the same for all, so it ends where the first of them
@@ -194,11 +256,8 @@ impl VolumesDrag {
     /// to that limit, so the edit is valid.
     pub(crate) fn moved_by(&self, to: f64, together: bool) -> impl Iterator<Item = (ClipId, Option<Tick>, f64)> + '_ {
         let (floor, top) = (*FADER_RANGE.start(), *FADER_RANGE.end());
-        let (min, max) = match filmcraft_project::find_effect("volume").and_then(|d| d.param("level")).map(|p| &p.kind) {
-            Some(ParamKind::Float { min, max, .. }) => (*min, *max),
-            _ => (floor, top),
-        };
-        let by = if together { self.change(to) } else { to - self.from };
+        let (min, max) = volume_range();
+        let by = if together { self.change(to) } else { (to - self.from).clamp(self.alone.0, self.alone.1) };
         self.levels.iter().map(move |(clip, (time, level))| {
             let by = if together || *clip == self.lead { by } else { 0.0 };
             (*clip, *time, (level + by).clamp(floor.min(*level), top.max(*level)).clamp(min, max))
@@ -208,15 +267,16 @@ impl VolumesDrag {
 
 /// The levels of `it` that a Shift drag moves with the playhead at `playhead`: the keyframe on the playhead's frame, or
 /// the two around it (one where the clip has none on the other side), also one trimmed off the clip, which still shapes
-/// the line there. A clip the playhead is not on moves as a whole, with all its keyframes, and so does one that has none.
-fn levels_at(it: &TrackItem, playhead: Tick, rate: FrameRate) -> Vec<Level> {
+/// the line there. A clip the playhead is not on moves as a whole, with all its keyframes, and so does one that has none,
+/// and with `whole` every clip.
+fn levels_at(it: &TrackItem, playhead: Tick, rate: FrameRate, whole: bool) -> Vec<Level> {
     let Some(param) = level(it) else { return Vec::new() };
     let db = |value: &ParamValue| value.as_f64().unwrap_or(0.0);
     if param.keyframes.is_empty() {
         return vec![(None, db(&param.value))];
     }
     let mut keys: Vec<(Tick, Level)> = param.keyframes.iter().map(|k| (timeline_time(it, k.time), (Some(k.time), db(&k.value)))).collect();
-    if !it.range().contains(playhead) {
+    if whole || !it.range().contains(playhead) {
         return param.keyframes.iter().map(|k| (Some(k.time), db(&k.value))).collect();
     }
     keys.sort_by_key(|(t, _)| *t);
@@ -322,6 +382,61 @@ mod tests {
         let line = clip_line(&it).unwrap();
         assert_eq!(line.keys.iter().map(|k| k.at).collect::<Vec<_>>(), vec![it.start, Tick(3_000)], "the trimmed-off key is not shown");
         assert_eq!(keys_at(&it, &[it.start]), vec![(Tick(500), -6.0)], "the key at the In, not the one trimmed off");
+    }
+
+    /// The line's keys and the keys its clip's corners count are all of the Volume's keys: one on the first or the
+    /// last moment the line shows is drawn, not hidden, and each corner counts its own side, also of a reversed clip.
+    #[test]
+    fn every_key_is_drawn_or_counted_hidden_past_its_own_end() {
+        for (speed, reverse) in [(1.0, false), (2.0, false), (0.5, false), (1.0, true), (2.0, true)] {
+            let mut it = clip(speed, reverse);
+            let out = it.source_out().0 - 1;
+            let media = |t: i64| {
+                let rel = ((t - it.start.0) as f64 * speed) as i64;
+                Tick(if reverse { out - rel } else { it.source_in.0 + rel })
+            };
+            let end = it.end().0;
+            let times = [it.start.0 - 200, it.start.0 - 100, it.start.0, it.start.0 + 2_000, end, end + 100].map(media);
+            let level = it.effect_mut("volume").and_then(|e| e.param_mut("level")).unwrap();
+            for time in times {
+                level.put_keyframe(time, filmcraft_project::ParamValue::Float(-6.0));
+            }
+            let line = clip_line(&it).unwrap();
+            assert_eq!(line.hidden, (2, 1), "speed {speed}, reverse {reverse}");
+            assert_eq!(line.keys.len() + 3, times.len(), "speed {speed}, reverse {reverse}");
+        }
+    }
+
+    /// Speed changes round a clip's times to whole ticks, so a key on the clip's first or last moment can come back a
+    /// tick past it: after a cut of a stretched clip, after trims that bring its whole length back, and once reversed.
+    #[test]
+    fn a_key_a_rounding_tick_past_an_end_is_on_the_clip() {
+        const FRAME: i64 = 8_467_200_000;
+        let keyed = |mut it: TrackItem, media: Tick| {
+            let level = it.effect_mut("volume").and_then(|e| e.param_mut("level")).unwrap();
+            level.put_keyframe(media, filmcraft_project::ParamValue::Float(-6.0));
+            let line = clip_line(&it).unwrap();
+            (line.hidden, line.keys.len())
+        };
+        let stretched = || {
+            let mut it = clip(100.0 / 137.0, false);
+            it.duration = Tick(137 * FRAME);
+            it
+        };
+        for cut in 1..137 {
+            let mut it = stretched();
+            let media = it.moving_source_time_at(it.start + Tick(cut * FRAME));
+            it.duration = Tick(cut * FRAME);
+            assert_eq!(keyed(it, media), ((0, 0), 1), "cut at frame {cut}");
+        }
+        let mut it = stretched();
+        let media = it.moving_source_time_at(it.start);
+        it.source_in += Tick(1);
+        assert_eq!(keyed(it, media), ((0, 0), 1), "the In edge is a tick later than it was");
+        let mut it = clip(1.0, true);
+        it.duration = Tick(40 * FRAME);
+        let media = it.source_in + Tick(40 * FRAME);
+        assert_eq!(keyed(it, media), ((0, 0), 1), "set running forward, then reversed and trimmed to it");
     }
 
     #[test]

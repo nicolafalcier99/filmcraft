@@ -93,6 +93,14 @@ Premiere Pro does not write FCPXML.
 | AAF | a composition mob of its own (not tagged top-level); the nest's clips are source clips that point at it, at its first track of their kind. With embedded or consolidated audio the media inside the nest is prepared too (`NestNeeds::Inside`) | a sequence the clips use, read once however many clips use it |
 | OMF | the nested sequence's sound, mixed by the engine with what is on the clip (`NestNeeds::Render`), as one clip named after the sequence. Without that essence: a gap, and the report names the sequence | media in the document |
 
+The FCP7 XML and FCPXML exports count, in one report line, the clips that lose the shape of a
+keyframe curve (a slope on a piece that does not hold; with X and Y apart, also an ease without
+slopes on either, or keyframe times or kinds that differ between them),
+in the exported sequence and every sequence nested in it, each clip once. A clip the writer leaves
+out is not counted: in FCP7 XML one whose two edges round to the same frame (a nested sequence's
+clip stays), in FCPXML a title, adjustment layer or generator. A curve on a parameter the format
+writes without keyframes is still counted.
+
 A sequence that claims to be inside itself (a damaged project or file) is a gap with a report
 entry in both directions; nothing recurses without a bound.
 
@@ -140,7 +148,9 @@ OMF carries no video at all.
   instead of a zero rate, which made the export divide by zero once the sequence had a start timecode or a marker.
 - `tests/it/uncarried_clips.rs`: every format's export report names each graphic clip and adjustment
   layer once, as a warning; a sequence without them reports nothing; what a re-import gives back
-  matches the report; the FCP7 XML import names a clip item whose file is not defined.
+  matches the report; the FCP7 XML import names a clip item whose file is not defined; the XML exports
+  say how many clips lose their motion blur or the shape of a curve, nested sequences included, and
+  name a live Ducking.
 - `src/aaf/tests.rs`: written files checked against the required properties of every class
   written (Header, Identification, Mobs, slots, components, descriptors), weak references
   resolving into the dictionary, source clips resolving to mobs and slots, the Edit Protocol

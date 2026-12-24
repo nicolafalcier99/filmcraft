@@ -471,7 +471,7 @@ impl Preview {
     }
 
     /// The text `next` stored as the tip of the running gesture.
-    pub(crate) fn tip(&self) -> Option<String> {
+    pub fn tip(&self) -> Option<String> {
         self.clip.tip.clone().or_else(|| self.line.as_ref().and_then(|l| l.tip.clone()))
     }
 
@@ -542,28 +542,54 @@ impl LineGesture {
                 Some(db) => Some(tlf!("{db} dB", db = format!("{db:+.2}"))),
                 None => match app.volumes_drag.as_ref().filter(|drag| gesture == Some(drag.id) && drag.together) {
                     Some(drag) => Some(change(drag, p)),
-                    None => line_tip(app, owner, p),
+                    None => {
+                        // a line dragged as a whole stops at an end with its first key: the level it stops at
+                        let whole = gesture.and_then(|id| app.line_grabs.get(&id)).filter(|grab| grab.room.is_some());
+                        match (whole, edit) {
+                            (Some(grab), ValueLineEdit::Level { .. }) => {
+                                line_value(app, owner, p).and_then(|to| level_tip(app, owner, grab.from + grab.change(to)))
+                            }
+                            _ => line_tip(app, owner, p),
+                        }
+                    }
                 },
             }),
         }
     }
 }
 
-/// The tip of a drag on `owner`'s line at `position`: the value there, in the line's own mapping. A clip's volume line
-/// and a track's level lanes (volume, sends) read in dB with two decimals and the fader's floor label; a track's other
-/// lanes read the lane's value with two decimals, as production's lane tip did.
+/// The value at `position` of `owner`'s line, in the line's own mapping: dB for a clip's, the lane's value for a
+/// track's.
+fn line_value(app: &FilmcraftApp, owner: LineOwner, position: f32) -> Option<f64> {
+    match owner {
+        LineOwner::Clip(_) => Some(FADER_SCALE.value_at(&FADER_RANGE, f64::from(position))),
+        LineOwner::Track(track) => {
+            let tr = app.session.active_sequence()?.track(TrackId(track.0))?;
+            let lane = app.ui.timeline.track_lanes.get(&track.0).map_or(LANE_VOLUME, String::as_str);
+            Some(timeline_automation::denorm(tr, lane, position))
+        }
+        _ => None,
+    }
+}
+
+/// The tip of a drag on `owner`'s line at `position`: the value there.
 fn line_tip(app: &FilmcraftApp, owner: LineOwner, position: f32) -> Option<String> {
+    line_value(app, owner, position).and_then(|value| level_tip(app, owner, value))
+}
+
+/// The tip of a drag on `owner`'s line that stands at `value`. A clip's volume line and a track's level lanes (volume,
+/// sends) read in dB with two decimals and the fader's floor label; a track's other lanes read the lane's value with two
+/// decimals, as production's lane tip did.
+fn level_tip(app: &FilmcraftApp, owner: LineOwner, value: f64) -> Option<String> {
     let level = |db: f64| {
         let db = if db <= FADER_MIN_DB { FLOOR_LABEL.to_owned() } else { format!("{db:+.2}") };
         tlf!("{db} dB", db)
     };
     match owner {
-        LineOwner::Clip(_) => Some(level(FADER_SCALE.value_at(&FADER_RANGE, f64::from(position)))),
+        LineOwner::Clip(_) => Some(level(value)),
         LineOwner::Track(track) => {
-            let tr = app.session.active_sequence()?.track(TrackId(track.0))?;
-            let lane = app.ui.timeline.track_lanes.get(&track.0).cloned().unwrap_or_else(|| LANE_VOLUME.to_owned());
-            let value = timeline_automation::denorm(tr, &lane, position);
-            Some(if timeline_automation::on_fader(&lane) { level(value) } else { format!("{value:.2}") })
+            let lane = app.ui.timeline.track_lanes.get(&track.0).map_or(LANE_VOLUME, String::as_str);
+            Some(if timeline_automation::on_fader(lane) { level(value) } else { format!("{value:.2}") })
         }
         _ => None,
     }

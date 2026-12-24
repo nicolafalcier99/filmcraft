@@ -8,6 +8,7 @@
 //! An effect or preset held over the panel from the Effects panel shows the same line, and its drop puts it there
 //! ([`aim_drop`]).
 
+use craft::behavior::{Cursor, CursorIcon, CursorPriority};
 use craft::timeline::ui::RowKey;
 use craft::ui::contract::ShownRow;
 use egui::{Id, Pos2, Rect};
@@ -135,7 +136,7 @@ fn landing_line(ui: &egui::Ui, left: f32, list: f32, y: f32) {
     use craft::ui::style::StyleCx;
     let env = Env::of(ui);
     let sx = StyleCx::of_env(ui.ctx(), &env);
-    let stroke = egui::Stroke::new(sx.tokens.stroke.heavy, sx.color(sx.tokens.color.accent.solid).egui());
+    let stroke = egui::Stroke::new(sx.tokens.stroke.heavy, sx.color(sx.tokens.color.line.drop).egui());
     ui.painter().hline(left..=left + list, y, stroke);
 }
 
@@ -266,7 +267,8 @@ pub(crate) fn drag_effects(
         }
     }
     if let Some(Drag { active: true, target, .. }) = state {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+        // through the cursor service, which draws the closed hand of every other drag in its place
+        craft::ui::runtime::cursor::request(ui.ctx(), Cursor::System(CursorIcon::Grabbing), CursorPriority::Drag);
         if let (Some((_, y)), Some(first)) = (target, shown.first()) {
             landing_line(ui, first.head.left(), list, y);
         }

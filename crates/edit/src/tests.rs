@@ -517,6 +517,252 @@ fn close_gap_works() {
     assert_eq!(fx.spans(v1), vec![(0, 10), (10, 10)]);
 }
 
+/// Closing a gap takes the captions of unlocked, sync-locked caption tracks along, by the rule of a ripple delete of
+/// clips: what follows moves, a caption inside the gap goes, one across an edge of it is cut back.
+#[test]
+fn closing_a_gap_moves_sync_locked_captions_by_the_ripple_delete_rule() {
+    let mut fx = Fx::new();
+    let v1 = fx.v(0);
+    fx.put(v1, 0, 20, 0);
+    fx.put(v1, 40, 40, 0);
+    let synced = [fx.add_caption_track("C1", CaptionFormat::Subtitle), fx.add_caption_track("C2", CaptionFormat::Subtitle)];
+    let locked = fx.add_caption_track("C3", CaptionFormat::Subtitle);
+    let unsynced = fx.add_caption_track("C4", CaptionFormat::Subtitle);
+    for c in synced.into_iter().chain([locked, unsynced]) {
+        fx.add_caption(c, 15, 10, "into");
+        fx.add_caption(c, 28, 4, "inside");
+        fx.add_caption(c, 36, 8, "out of");
+        fx.add_caption(c, 50, 10, "after");
+    }
+    fx.seq.caption_track_mut(locked).unwrap().locked = true;
+    fx.seq.caption_track_mut(unsynced).unwrap().sync_lock = false;
+    let (before_locked, before_unsynced) = (fx.caption_spans(locked), fx.caption_spans(unsynced));
+    close_gap(&mut fx.seq, v1, f(30)).unwrap();
+    for c in synced {
+        assert_eq!(fx.caption_spans(c), vec![(15, 5, "into".into()), (20, 4, "out of".into()), (30, 10, "after".into())]);
+    }
+    assert_eq!(fx.caption_spans(locked), before_locked);
+    assert_eq!(fx.caption_spans(unsynced), before_unsynced);
+}
+
+/// A gap that ends on a sound's edge between two frames: captions still land on frames, whether one follows the gap
+/// or only reaches across its end. A caption the stretch does not touch has no say, also when it is off the frames.
+#[test]
+fn closing_a_between_frames_sound_gap_keeps_captions_on_frames() {
+    for (start, after) in [(60, (36, 10)), (30, (10, 6))] {
+        let mut fx = Fx::new();
+        let a1 = fx.a(0);
+        fx.put(a1, 0, 10, 0);
+        let sound = fx.put(a1, 40, 10, 0);
+        let half = Tick(R.frame_duration().0 / 2);
+        fx.seq.find_item_mut(sound).unwrap().1.start = f(34) + half;
+        let c1 = fx.add_caption_track("C1", CaptionFormat::Subtitle);
+        fx.add_caption(c1, start, 10, "words");
+        fx.add_caption(c1, 100, 10, "far later");
+        fx.seq.caption_track_mut(c1).unwrap().captions[1].start += half;
+        close_gap(&mut fx.seq, a1, f(20)).unwrap();
+        let captions = &fx.seq.caption_track(c1).unwrap().captions;
+        assert_eq!((captions[0].start, captions[0].duration), (f(after.0), f(after.1)), "caption at {start}");
+        assert_eq!((captions[1].start, captions[1].duration), (f(76) + half, f(10)), "the far one moves whole frames");
+        assert_eq!(fx.seq.find_item(sound).unwrap().1.start, f(10) + half, "the sound moves by the same whole frames");
+    }
+}
+
+/// The same gap, left by a ripple delete of the sound in it: the caption loses whole frames from a frame on.
+#[test]
+fn ripple_delete_of_a_between_frames_sound_keeps_captions_on_frames() {
+    let mut fx = Fx::new();
+    let a1 = fx.a(0);
+    let sound = fx.put(a1, 10, 24, 0);
+    let half = Tick(R.frame_duration().0 / 2);
+    fx.seq.find_item_mut(sound).unwrap().1.duration = f(24) + half;
+    let c1 = fx.add_caption_track("C1", CaptionFormat::Subtitle);
+    fx.add_caption(c1, 30, 10, "words");
+    ripple_delete_items(&mut fx.seq, &[sound]).unwrap();
+    let c = &fx.seq.caption_track(c1).unwrap().captions[0];
+    assert_eq!((c.start, c.duration), (f(10), f(6)));
+}
+
+/// Less than a frame between two sounds cannot close while a caption would have to move with it.
+#[test]
+fn a_gap_shorter_than_a_frame_is_refused_only_when_captions_would_move() {
+    for (locked, sync_lock) in [(false, true), (true, true), (false, false)] {
+        let mut fx = Fx::new();
+        let a1 = fx.a(0);
+        fx.put(a1, 0, 10, 0);
+        let sound = fx.put(a1, 40, 10, 0);
+        let half = Tick(R.frame_duration().0 / 2);
+        fx.seq.find_item_mut(sound).unwrap().1.start = f(10) + half;
+        let c1 = fx.add_caption_track("C1", CaptionFormat::Subtitle);
+        fx.add_caption(c1, 60, 10, "words");
+        let track = fx.seq.caption_track_mut(c1).unwrap();
+        (track.locked, track.sync_lock) = (locked, sync_lock);
+        let before = fx.seq.clone();
+        let result = close_gap(&mut fx.seq, a1, f(10));
+        if locked || !sync_lock {
+            result.unwrap();
+            assert_eq!(fx.seq.find_item(sound).unwrap().1.start, f(10));
+            assert_eq!(fx.seq.caption_tracks, before.caption_tracks);
+        } else {
+            assert!(result.is_err());
+            assert_eq!(fx.seq, before);
+        }
+    }
+}
+
+/// After a change of frame rate clips and captions can share edges that lie between two frames of the new rate. A
+/// ripple then takes exactly the closed stretch out of the captions, as out of the clips.
+#[test]
+fn captions_off_the_frame_grid_lose_exactly_the_closed_stretch() {
+    let old = |n: i64| FrameRate::FPS_25.tick_of(n);
+    // the middle clip: 25 frames at 25 fps are 24 new frames, 30 are 28.8, so the closed stretch is floored
+    for (delete_the_clip, middle) in [(true, 25), (false, 25), (true, 30), (false, 30)] {
+        let mut fx = Fx::new();
+        let v1 = fx.v(0);
+        let c1 = fx.add_caption_track("C1", CaptionFormat::Subtitle);
+        let ranges = [(0, 30), (30, 30 + middle), (30 + middle, 55 + middle)];
+        let clips = [0, 1, 2].map(|n| {
+            let ((from, to), text) = (ranges[n], ["a", "b", "c"][n]);
+            let id = fx.put(v1, from, to - from, 0);
+            let mut n = fx.next;
+            captions::add_caption(&mut fx.seq, c1, old(from), old(to) - old(from), text, &mut Fx::ctx(&mut n)).unwrap();
+            fx.next = n;
+            id
+        });
+        for (id, (from, to)) in clips.into_iter().zip(ranges) {
+            let item = fx.seq.find_item_mut(id).unwrap().1;
+            (item.start, item.duration) = (old(from), old(to) - old(from));
+        }
+        if delete_the_clip {
+            ripple_delete_items(&mut fx.seq, &[clips[1]]).unwrap();
+        } else {
+            delete_items(&mut fx.seq, &[clips[1]]);
+            close_gap(&mut fx.seq, v1, old(40)).unwrap();
+        }
+        // the later clip moves by the whole new frames of the middle one
+        let moved = old(30 + middle) - R.snap(old(30 + middle) - old(30));
+        let got: Vec<_> = fx.seq.caption_track(c1).unwrap().captions.iter().map(|c| (c.start, c.duration, c.text.as_str())).collect();
+        assert_eq!(got, vec![(old(0), old(30), "a"), (moved, old(25), "c")], "delete the clip: {delete_the_clip}, middle: {middle}");
+        assert_eq!(fx.seq.find_item(clips[2]).unwrap().1.start, moved);
+    }
+}
+
+/// A caption that only ends inside a sound gap loses nothing that matters to a shift by the exact length, also when the
+/// gap starts or ends between two frames: what is left of it ends on a frame, so the gap closes fully. A caption that
+/// reaches from before the gap to its end would be left off the frames, so then the shift is whole frames.
+#[test]
+fn a_between_frames_sound_gap_closes_fully_past_captions_that_end_inside_it() {
+    let half = Tick(R.frame_duration().0 / 2);
+    let left = |start, dur| vec![(start, dur, "words".to_string())];
+    // the gap is [10, 34.5) or [10.5, 35): where it starts, the caption, what is left of it, where the next sound lands
+    let cases = [
+        (f(10), (12, 18), vec![], f(10)),
+        (f(10), (5, 15), left(5, 5), f(10)),
+        (f(10) + half, (12, 8), vec![], f(10) + half),
+        (f(10) + half, (5, 15), left(5, 5), f(10) + half),
+        (f(10) + half, (5, 30), left(5, 6), f(11)),
+        // less than a frame of it would be left, so it goes and has no say
+        (f(10), (10, 25), vec![], f(10)),
+        (f(10) + half, (10, 25), vec![], f(10) + half),
+    ];
+    for delete_the_sound in [true, false] {
+        for (from, (start, dur), after, lands) in cases.clone() {
+            let mut fx = Fx::new();
+            let a1 = fx.a(0);
+            let first = fx.put(a1, 0, 10, 0);
+            let middle = fx.put(a1, 10, 24, 0);
+            let next = fx.put(a1, 40, 10, 0);
+            fx.seq.find_item_mut(first).unwrap().1.duration = from;
+            let item = fx.seq.find_item_mut(middle).unwrap().1;
+            (item.start, item.duration) = (from, f(24) + half);
+            fx.seq.find_item_mut(next).unwrap().1.start = from + f(24) + half;
+            let c1 = fx.add_caption_track("C1", CaptionFormat::Subtitle);
+            fx.add_caption(c1, start, dur, "words");
+            if delete_the_sound {
+                ripple_delete_items(&mut fx.seq, &[middle]).unwrap();
+            } else {
+                delete_items(&mut fx.seq, &[middle]);
+                close_gap(&mut fx.seq, a1, f(20)).unwrap();
+            }
+            let case = format!("delete the sound: {delete_the_sound}, gap from {from:?}, caption at {start} for {dur}");
+            assert_eq!(fx.seq.find_item(next).unwrap().1.start, lands, "{case}");
+            assert_eq!(fx.caption_spans(c1), after, "{case}");
+        }
+    }
+}
+
+/// At a rate with no whole-tick frame, a sound gap of exactly some whole frames closes fully when a caption follows it.
+#[test]
+fn a_sound_gap_of_whole_frames_closes_fully_at_a_rate_with_no_whole_tick_frame() {
+    let rate = FrameRate::new(2983, 100);
+    for delete_the_sound in [true, false] {
+        for (from, to) in [(3, 4), (23, 43)] {
+            let mut fx = Fx::new();
+            fx.seq.settings.frame_rate = rate;
+            let a1 = fx.a(0);
+            let clips = [fx.put(a1, 0, 10, 0), fx.put(a1, 10, 10, 0), fx.put(a1, 40, 10, 0)];
+            for (id, (start, end)) in clips.into_iter().zip([(0, from), (from, to), (to, to + 10)]) {
+                let item = fx.seq.find_item_mut(id).unwrap().1;
+                (item.start, item.duration) = (rate.tick_of(start), rate.tick_of(end) - rate.tick_of(start));
+            }
+            let c1 = fx.add_caption_track("C1", CaptionFormat::Subtitle);
+            fx.add_caption(c1, 100, 10, "later");
+            let caption = &mut fx.seq.caption_track_mut(c1).unwrap().captions[0];
+            (caption.start, caption.duration) = (rate.tick_of(100), rate.tick_of(110) - rate.tick_of(100));
+            if delete_the_sound {
+                ripple_delete_items(&mut fx.seq, &[clips[1]]).unwrap();
+            } else {
+                delete_items(&mut fx.seq, &[clips[1]]);
+                close_gap(&mut fx.seq, a1, rate.tick_of(from)).unwrap();
+            }
+            let case = format!("delete the sound: {delete_the_sound}, frames {from}..{to}");
+            assert_eq!(fx.seq.find_item(clips[2]).unwrap().1.start, rate.tick_of(from), "{case}");
+        }
+    }
+}
+
+/// After a change of frame rate, a caption across the end of a sound gap that is off the frames already loses exactly
+/// the closed stretch, so it is no reason to close less than the whole gap.
+#[test]
+fn an_off_frame_caption_across_the_gap_end_does_not_leave_a_hole() {
+    let old = |n: i64| FrameRate::FPS_25.tick_of(n);
+    for delete_the_sound in [true, false] {
+        let mut fx = Fx::new();
+        fx.seq.settings.frame_rate = FrameRate::FPS_23_976;
+        let a1 = fx.a(0);
+        let clips = [fx.put(a1, 0, 10, 0), fx.put(a1, 10, 10, 0), fx.put(a1, 40, 10, 0)];
+        for (id, (from, to)) in clips.into_iter().zip([(0, 30), (30, 60), (60, 85)]) {
+            let item = fx.seq.find_item_mut(id).unwrap().1;
+            (item.start, item.duration) = (old(from), old(to) - old(from));
+        }
+        let c1 = fx.add_caption_track("C1", CaptionFormat::Subtitle);
+        fx.add_caption(c1, 55, 25, "across");
+        let caption = &mut fx.seq.caption_track_mut(c1).unwrap().captions[0];
+        (caption.start, caption.duration) = (old(55), old(80) - old(55));
+        if delete_the_sound {
+            ripple_delete_items(&mut fx.seq, &[clips[1]]).unwrap();
+        } else {
+            delete_items(&mut fx.seq, &[clips[1]]);
+            close_gap(&mut fx.seq, a1, old(40)).unwrap();
+        }
+        assert_eq!(fx.seq.find_item(clips[2]).unwrap().1.start, old(30), "delete the sound: {delete_the_sound}");
+        let caption = &fx.seq.caption_track(c1).unwrap().captions[0];
+        assert_eq!((caption.start, caption.duration), (old(30), old(50) - old(30)), "delete the sound: {delete_the_sound}");
+    }
+}
+
+/// A cut too close to a caption's edge splits nothing and takes no id, so it leaves no undo step behind.
+#[test]
+fn a_caption_cut_that_splits_nothing_takes_no_id() {
+    let mut fx = Fx::new();
+    let c1 = fx.add_caption_track("C1", CaptionFormat::Subtitle);
+    fx.add_caption(c1, 10, 10, "words");
+    let (before, mut next) = (fx.seq.clone(), fx.next);
+    let t = f(10) + Tick(R.frame_duration().0 / 2);
+    assert!(captions::split_captions_at(&mut fx.seq, &[], t, &mut Fx::ctx(&mut next)).is_empty());
+    assert_eq!((fx.seq, next), (before, fx.next));
+}
+
 #[test]
 fn reversed_trim_uses_the_handle_its_playback_direction_consumes() {
     let mut fx = Fx::new();

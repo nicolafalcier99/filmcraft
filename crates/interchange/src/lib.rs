@@ -63,11 +63,22 @@ fn warn_motion_blur_loss(project: &Project, sequence: ItemId, report: &mut Repor
 }
 
 /// Warns about the clips with a curve these formats have no place for, in `sequence` and the sequences nested in it,
-/// which are written too: they hold keyframes and their kind.
-fn warn_curve_loss(project: &Project, sequence: ItemId, report: &mut Report) {
-    let shaped = |it: &&filmcraft_project::TrackItem| it.effects.iter().flat_map(|e| e.params.values()).any(timeline_model::has_own_curve);
-    let written = timeline_model::written_sequences(project, sequence).into_iter().filter_map(|id| project.sequence(id));
-    let clips = written.flat_map(|q| q.all_tracks().flat_map(|t| &t.items)).filter(shaped).count();
+/// which are written too: they hold keyframes and their kind. A clip the writer of `format` leaves out is not counted:
+/// the writer names it.
+fn warn_curve_loss(project: &Project, sequence: ItemId, format: Format, report: &mut Report) {
+    let shaped = |it: &filmcraft_project::TrackItem| it.effects.iter().flat_map(|e| e.params.values()).any(timeline_model::loses_shape);
+    let written = |it: &filmcraft_project::TrackItem, rate| {
+        let base = common::base_item(project, it.item);
+        match format {
+            // too short for a frame, a clip is left out, unless a nested sequence is written inside it
+            Format::Fcp7Xml => common::frameless_clip(rate, it).is_none() || project.sequence(base).is_some(),
+            // no asset to point at: a gap on V1 and nothing elsewhere, without the clip's keyframes
+            Format::Fcpxml => common::generator_of(project, base).is_none() && common::uncarried_clip(project, it, rate).is_none(),
+            _ => true,
+        }
+    };
+    let sequences = timeline_model::written_sequences(project, sequence).into_iter().filter_map(|id| project.sequence(id));
+    let clips = sequences.flat_map(|q| q.all_tracks().flat_map(|t| &t.items).filter(|it| shaped(it) && written(it, q.settings.frame_rate))).count();
     if clips > 0 {
         let text = "This format does not keep the shape of a clip's keyframe curves, nor X and Y with keyframes of their own: the clip is written with one set of keyframes, without the slopes.";
         report.push_n(Level::Warning, text, u32::try_from(clips).unwrap_or(u32::MAX));
@@ -645,7 +656,7 @@ pub fn export(project: &Project, sequence: ItemId, format: Format, opts: &Export
     let mut report = Report::default();
     if matches!(format, Format::Fcp7Xml | Format::Fcpxml) {
         warn_motion_blur_loss(project, sequence, &mut report);
-        warn_curve_loss(project, sequence, &mut report);
+        warn_curve_loss(project, sequence, format, &mut report);
         warn_ducking_loss(project, &timeline_model::written_sequences(project, sequence), &mut report);
     }
     if format == Format::Otio {

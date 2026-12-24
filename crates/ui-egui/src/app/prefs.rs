@@ -8,9 +8,12 @@ const SETUP_WRITE_REST_S: f64 = 0.5;
 
 impl FilmcraftApp {
     fn apply_tooltips(&self, ctx: &egui::Context) {
-        // Settings ▸ General ▸ Show Tool Tips
-        let delay = if self.session.prefs.general.show_tool_tips { 0.5 } else { 1.0e9 };
+        // Settings ▸ General ▸ Show Tool Tips, and under it Show Rich Tool Tips and its delay
+        let general = &self.session.prefs.general;
+        let delay = if general.show_tool_tips { 0.5 } else { 1.0e9 };
         ctx.global_style_mut(|s| s.interaction.tooltip_delay = delay);
+        let explains = general.show_tool_tips && general.show_rich_tool_tips;
+        craft::ui::contract::explain::set_explainer(ctx, explains.then(|| crate::explain::explainer(general.tool_tip_wait)));
     }
 
     /// Settings ▸ Appearance ▸ UI Scale: a fixed scale makes a point that many physical pixels,
@@ -80,7 +83,8 @@ impl FilmcraftApp {
         }
         let p = self.session.prefs.clone();
         let prev = self.applied_prefs.take();
-        if prev.as_ref().is_none_or(|q| q.general.show_tool_tips != p.general.show_tool_tips) {
+        let tips = |p: &filmcraft_engine::autosave::Preferences| (p.general.show_tool_tips, p.general.show_rich_tool_tips, p.general.tool_tip_wait);
+        if prev.as_ref().is_none_or(|q| tips(q) != tips(&p)) {
             self.apply_tooltips(ctx);
         }
         // The suite holds the motion choice (it seeds from this preference once); a later write of the preference
