@@ -3,6 +3,8 @@ use filmcraft_project::{AudioType, Caption, CaptionFormat, CaptionTrack, Essenti
 use filmcraft_time::FrameRate;
 use proptest::prelude::*;
 
+mod time_rule;
+
 const R: FrameRate = FrameRate::FPS_24;
 
 fn f(n: i64) -> Tick {
@@ -596,10 +598,19 @@ fn caps(captions: &[(i64, i64, &str)]) -> Vec<(i64, i64, String)> {
     captions.iter().map(|&(start, dur, text)| (start, dur, text.to_string())).collect()
 }
 
-/// The gap is in the picture only: the talk under the captions runs on, so they stay where it is, whole.
+/// Types the sounds on audio track `track` in Essential Sound.
+fn typed(fx: &mut Fx, track: usize, kind: AudioType) {
+    let id = fx.a(track);
+    for item in &mut fx.seq.track_mut(id).unwrap().items {
+        item.essential = Some(EssentialSound::new(kind));
+    }
+}
+
+/// The gap is in the picture only: no sound moves, and there is some after it. So the captions stay where they are,
+/// whole.
 #[test]
-fn captions_stay_with_a_voice_that_runs_through_a_picture_gap() {
-    let words = [(15, 10, "into"), (26, 8, "inside"), (36, 8, "out of"), (50, 10, "after")];
+fn captions_stay_when_only_the_picture_closes() {
+    let words = [(15, 10, "into"), (26, 8, "inside"), (36, 8, "out of"), (50, 10, "after"), (100, 40, "past the sound")];
     assert_eq!(captions_after_a_picture_gap(&[(0, 0, 120, false)], &words, |_| ()), caps(&words));
     // sounds that would follow the picture, held in place by a lock or with Sync Lock off
     for locked in [true, false] {
@@ -610,213 +621,320 @@ fn captions_stay_with_a_voice_that_runs_through_a_picture_gap() {
             (track.locked, track.sync_lock) = (locked, false);
         });
         assert_eq!(got, caps(&words), "locked: {locked}");
+        // music that moves does not count
+        let got = captions_after_a_picture_gap(&[(0, 0, 120, false), (1, 42, 40, false)], &words, |fx| typed(fx, 1, AudioType::Music));
+        assert_eq!(got, caps(&words));
     }
 }
 
-/// A sound that starts inside the picture gap (before its picture, by a J-cut) moves with it, and its caption goes along
-/// whole instead of losing the stretch that closed under it. Without a sound the stretch decides, as before.
+/// With no sound after the gap, or music only, there is nothing the captions belong to: they go by time.
 #[test]
-fn captions_go_whole_with_a_voice_that_moves_out_of_the_gap() {
-    let words = [(2, 6, "before"), (30, 8, "early"), (38, 10, "across"), (60, 10, "after")];
-    let got = captions_after_a_picture_gap(&[(0, 30, 60, true)], &words, |_| ());
-    assert_eq!(got, caps(&[(2, 6, "before"), (10, 8, "early"), (18, 10, "across"), (40, 10, "after")]));
-}
-
-/// Types the sounds on audio track `track` in Essential Sound.
-fn typed(fx: &mut Fx, track: usize, kind: AudioType) {
-    let id = fx.a(track);
-    for item in &mut fx.seq.track_mut(id).unwrap().items {
-        item.essential = Some(EssentialSound::new(kind));
+fn captions_go_by_time_without_sound_after_the_gap() {
+    let words = [(5, 10, "before"), (15, 10, "into"), (26, 8, "inside"), (50, 10, "after")];
+    let by_time = caps(&[(5, 10, "before"), (15, 5, "into"), (30, 10, "after")]);
+    assert_eq!(captions_after_a_picture_gap(&[], &words, |_| ()), by_time);
+    assert_eq!(captions_after_a_picture_gap(&[(0, 0, 30, false)], &words, |_| ()), by_time, "the sound ends in the gap");
+    for kind in [AudioType::Music, AudioType::Sfx, AudioType::Ambience] {
+        assert_eq!(captions_after_a_picture_gap(&[(0, 0, 120, false)], &words, |fx| typed(fx, 0, kind)), by_time, "{kind:?}");
     }
 }
 
-/// The talk is cut in pieces with the picture, and music runs through on the tracks above it: the captions move with the
-/// talk, whatever the number of music tracks and whether the music is typed. So they do under a muted scratch track.
+/// The talk is cut in pieces with the picture and moves. Then every caption goes by time, whatever other sound runs
+/// through and wherever the caption is: on the talk, in a pause, or much longer than its word.
 #[test]
-fn captions_move_with_the_talk_under_music_that_runs_through() {
-    let words = [(5, 10, "first"), (44, 10, "second"), (70, 10, "third")];
-    let moved = caps(&[(5, 10, "first"), (24, 10, "second"), (50, 10, "third")]);
-    let talk = |track: usize| [(track, 2, 15, false), (track, 42, 14, false), (track, 66, 20, false)];
+fn captions_go_by_time_when_talk_moves() {
+    let words = [(5, 10, "first"), (26, 8, "lifted"), (44, 10, "second"), (58, 6, "pause"), (70, 30, "long read")];
+    let by_time = caps(&[(5, 10, "first"), (24, 10, "second"), (38, 6, "pause"), (50, 30, "long read")]);
+    let talk = |track: usize| [(track, 2, 15, false), (track, 42, 14, false), (track, 66, 6, false)];
     for music in 0..=2 {
         let mut sounds: Vec<_> = (0..music).map(|track| (track, 0, 120, false)).collect();
         sounds.extend(talk(music));
-        let untyped = captions_after_a_picture_gap(&sounds, &words, |_| ());
-        assert_eq!(untyped, moved, "{music} music tracks");
-        for kind in [AudioType::Music, AudioType::Sfx, AudioType::Ambience] {
-            let got = captions_after_a_picture_gap(&sounds, &words, |fx| (0..music).for_each(|track| typed(fx, track, kind)));
-            assert_eq!(got, moved, "{music} tracks typed {kind:?}");
+        assert_eq!(captions_after_a_picture_gap(&sounds, &words, |_| ()), by_time, "{music} tracks above that stay");
+        for one in &words[2..] {
+            let moved = [(one.0 - 20, one.1, one.2)];
+            assert_eq!(captions_after_a_picture_gap(&sounds, &[*one], |_| ()), caps(&moved), "alone, {music} tracks above");
         }
+        // muted or switched off for a moment
+        for muted in 0..=music {
+            let got = captions_after_a_picture_gap(&sounds, &words, |fx| {
+                let track = fx.a(muted);
+                fx.seq.track_mut(track).unwrap().muted = true;
+            });
+            assert_eq!(got, by_time, "A{} muted, {music} tracks above", muted + 1);
+        }
+        let got = captions_after_a_picture_gap(&sounds, &words, |fx| {
+            let track = fx.a(music);
+            fx.seq.track_mut(track).unwrap().items.iter_mut().for_each(|i| i.enabled = false);
+        });
+        assert_eq!(got, by_time);
+        let got = captions_after_a_picture_gap(&sounds, &words, |fx| (0..music).for_each(|track| typed(fx, track, AudioType::Music)));
+        assert_eq!(got, by_time);
     }
-    let mut sounds = vec![(0, 0, 120, false)];
-    sounds.extend(talk(1));
-    let muted = captions_after_a_picture_gap(&sounds, &words, |fx| {
-        let a1 = fx.a(0);
-        fx.seq.track_mut(a1).unwrap().muted = true;
-    });
-    assert_eq!(muted, moved);
-    let off = captions_after_a_picture_gap(&sounds, &words, |fx| {
-        let a1 = fx.a(0);
-        fx.seq.track_mut(a1).unwrap().items[0].enabled = false;
-    });
-    assert_eq!(off, moved);
+    // a narration that stays, and noise linked to the picture after the gap
+    let narration = [(0, 0, 120, false), (1, 40, 50, true)];
+    assert_eq!(captions_after_a_picture_gap(&narration, &words, |_| ()), by_time);
 }
 
-/// A sound typed Dialogue decides alone, on whichever track it is. Without one, sounds under a caption that do different
-/// things decide nothing: the caption loses the stretch as the clips do.
+/// A caption on sound typed Dialogue does what that does, whole: it stays with a narration that stays while music or
+/// noise moves, and goes with talk that starts before its picture. The other captions go by time.
 #[test]
-fn dialogue_under_a_caption_decides_over_untyped_sound() {
+fn captions_on_dialogue_do_what_it_does() {
     let words = [(5, 10, "first"), (26, 8, "inside"), (44, 10, "second"), (70, 10, "third")];
     let by_time = caps(&[(5, 10, "first"), (24, 10, "second"), (50, 10, "third")]);
-    for (narration, music) in [(0, 1), (1, 0)] {
-        // one long narration that stays, and music that starts after the gap and moves
-        let sounds = [(narration, 0, 120, false), (music, 42, 60, false)];
-        assert_eq!(captions_after_a_picture_gap(&sounds, &words, |_| ()), by_time, "nothing says which is the voice");
+    for (narration, other) in [(0, 1), (1, 0)] {
+        let sounds = [(narration, 0, 120, false), (other, 42, 60, false)];
+        assert_eq!(captions_after_a_picture_gap(&sounds, &words, |_| ()), by_time, "nothing is typed");
         let named = captions_after_a_picture_gap(&sounds, &words, |fx| typed(fx, narration, AudioType::Dialogue));
         assert_eq!(named, caps(&words), "narration on A{}", narration + 1);
-        let named = captions_after_a_picture_gap(&sounds, &words, |fx| typed(fx, music, AudioType::Music));
-        assert_eq!(named, caps(&words), "the music is no voice");
+        // two that disagree
         let both = captions_after_a_picture_gap(&sounds, &words, |fx| (0..2).for_each(|track| typed(fx, track, AudioType::Dialogue)));
-        assert_eq!(both, by_time, "two that disagree");
+        assert_eq!(both, by_time);
     }
-    // words shorter than their caption still are its dialogue
-    let sounds = [(0, 0, 120, false), (1, 30, 14, true), (1, 44, 4, false)];
-    let got = captions_after_a_picture_gap(&sounds, &[(44, 10, "short")], |fx| typed(fx, 0, AudioType::Ambience));
-    assert_eq!(got, caps(&[(24, 10, "short")]));
-    let got = captions_after_a_picture_gap(&[(0, 0, 120, false), (1, 44, 4, false)], &[(44, 10, "short")], |fx| typed(fx, 1, AudioType::Dialogue));
-    assert_eq!(got, caps(&[(24, 10, "short")]));
+    let words = [(2, 6, "before"), (30, 8, "early"), (38, 10, "across"), (60, 10, "after")];
+    let early = [(0, 30, 60, true)];
+    assert_eq!(captions_after_a_picture_gap(&early, &words, |_| ()), caps(&[(2, 6, "before"), (20, 8, "across"), (40, 10, "after")]));
+    let got = captions_after_a_picture_gap(&early, &words, |fx| typed(fx, 0, AudioType::Dialogue));
+    assert_eq!(got, caps(&[(2, 6, "before"), (10, 8, "early"), (18, 10, "across"), (40, 10, "after")]));
 }
 
-/// A caption between two pieces of talk, over the music alone, goes with the talk around it: the music that stays while
-/// the talk moves is no voice there either, so no caption changes its place in the order.
+/// A narration typed Dialogue over the end of one clip and the gap, and an interview linked to the picture after it: the
+/// caption of the narration stays and those of the interview go by time. Where they would land on each other or change
+/// places, all of them go by time; none is made shorter to fit.
 #[test]
-fn captions_over_the_music_alone_keep_their_place_between_the_talk() {
-    // the captions of talk that was lifted out of the gap before do not make the music a voice
-    let words = [(5, 10, "first"), (22, 5, "lifted"), (28, 5, "lifted too"), (44, 10, "second"), (58, 6, "over music"), (70, 10, "third")];
-    let moved = caps(&[(5, 10, "first"), (24, 10, "second"), (38, 6, "over music"), (50, 10, "third")]);
-    for (talk, music) in [(0, 1), (1, 0)] {
-        let sounds = [(talk, 2, 15, false), (talk, 42, 14, false), (talk, 66, 20, false), (music, 0, 120, false)];
-        assert_eq!(captions_after_a_picture_gap(&sounds, &words, |_| ()), moved, "music on A{}", music + 1);
-        assert_eq!(captions_after_a_picture_gap(&sounds, &words, |fx| typed(fx, talk, AudioType::Dialogue)), moved, "typed talk");
+fn captions_that_would_collide_all_go_by_time() {
+    let sounds = [(0, 10, 28, false), (1, 40, 80, true)];
+    let at = |words: &[(i64, i64, &str)]| captions_after_a_picture_gap(&sounds, words, |fx| typed(fx, 0, AudioType::Dialogue));
+    assert_eq!(at(&[(26, 10, "told"), (60, 8, "said")]), caps(&[(26, 10, "told"), (40, 8, "said")]));
+    assert_eq!(at(&[(26, 10, "told"), (56, 8, "said")]), caps(&[(26, 10, "told"), (36, 8, "said")]), "one ends where the other starts");
+    assert_eq!(at(&[(26, 10, "told"), (55, 8, "said")]), caps(&[(35, 8, "said")]), "on each other");
+    assert_eq!(at(&[(28, 8, "told"), (42, 5, "said")]), caps(&[(22, 5, "said")]), "in another order");
+    // a second caption track that would be clear on its own goes by time with the first
+    let mut second = Vec::new();
+    for said in [56, 55] {
+        let mut fx = Fx::new();
+        let (v1, a1, a2) = (fx.v(0), fx.a(0), fx.a(1));
+        fx.put(v1, 0, 20, 0);
+        fx.put(v1, 40, 80, 0);
+        fx.put(a1, 10, 28, 0);
+        fx.put(a2, 40, 80, 0);
+        typed(&mut fx, 0, AudioType::Dialogue);
+        let (c1, c2) = (fx.add_caption_track("C1", CaptionFormat::Subtitle), fx.add_caption_track("C2", CaptionFormat::Subtitle));
+        fx.add_caption(c1, 26, 10, "told");
+        fx.add_caption(c1, said, 8, "said");
+        fx.add_caption(c2, 26, 10, "detto");
+        close_gap(&mut fx.seq, v1, f(30)).unwrap();
+        second.push(fx.caption_spans(c2));
     }
+    assert_eq!(second, [caps(&[(26, 10, "detto")]), caps(&[])]);
+}
+
+/// Every closed stretch of one action decides for itself.
+#[test]
+fn several_gaps_closed_at_once_decide_one_by_one() {
+    let mut fx = Fx::new();
+    let (v1, a1) = (fx.v(0), fx.a(0));
+    let clips: Vec<ClipId> = [(0, 20), (20, 20), (40, 20), (60, 20), (80, 40)].iter().map(|&(start, dur)| fx.put(v1, start, dur, 0)).collect();
+    // it moves as the first gap closes and runs through the second one
+    fx.put(a1, 45, 55, 0);
+    let c1 = fx.add_caption_track("C1", CaptionFormat::Subtitle);
+    for (start, dur, text) in [(25, 8, "first gap"), (62, 8, "second gap"), (90, 8, "after")] {
+        fx.add_caption(c1, start, dur, text);
+    }
+    ripple_delete_items(&mut fx.seq, &[clips[1], clips[3]]).unwrap();
+    assert_eq!(fx.spans(v1), vec![(0, 20), (20, 20), (40, 40)]);
+    assert_eq!(fx.caption_spans(c1), caps(&[(42, 8, "second gap"), (70, 8, "after")]));
+}
+
+/// A deleted sound counts as one that moves: its captions go with the stretch, also over music that runs through, and
+/// also where it is typed Dialogue. Deleted music does not count.
+#[test]
+fn captions_of_a_deleted_sound_go_with_its_time() {
+    for (deleted, bed) in [(None, None), (Some(AudioType::Dialogue), None), (Some(AudioType::Dialogue), Some(AudioType::Music)), (Some(AudioType::Music), None)]
+    {
+        let mut fx = Fx::new();
+        let (v1, a1, a2) = (fx.v(0), fx.a(0), fx.a(1));
+        fx.put(v1, 0, 20, 0);
+        let clip = fx.put(v1, 20, 20, 0);
+        fx.put(v1, 40, 80, 0);
+        fx.put(a1, 0, 120, 0);
+        let sound = fx.put(a2, 20, 20, 0);
+        for (track, kind) in [(0, bed), (1, deleted)] {
+            if let Some(kind) = kind {
+                typed(&mut fx, track, kind);
+            }
+        }
+        let c1 = fx.add_caption_track("C1", CaptionFormat::Subtitle);
+        let words = [(5, 10, "before"), (25, 8, "gone"), (50, 10, "after")];
+        for (start, dur, text) in words {
+            fx.add_caption(c1, start, dur, text);
+        }
+        ripple_delete_items(&mut fx.seq, &[clip, sound]).unwrap();
+        let expected = if deleted == Some(AudioType::Music) { caps(&words) } else { caps(&[(5, 10, "before"), (30, 10, "after")]) };
+        assert_eq!(fx.caption_spans(c1), expected, "deleted {deleted:?}, bed {bed:?}");
+    }
+}
+
+/// Numbers for the random edits below, the same in every run.
+struct Dice(u64);
+
+impl Dice {
+    fn pick(&mut self, from: i64, to: i64) -> i64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        from + (self.0 % (to - from) as u64) as i64
+    }
+    fn coin(&mut self) -> bool {
+        self.pick(0, 2) == 1
+    }
+}
+
+/// Whenever untyped sound moves and nothing is typed, the whole sequence comes out as by the rule in use before captions
+/// looked at sound: over random clips, links, locks and edges between frames, with captions anywhere, in pauses and
+/// longer than any word.
+#[test]
+fn untyped_sound_that_moves_leaves_the_time_rule_as_it_was() {
+    let mut dice = Dice(0x9E37_79B9_7F4A_7C15);
+    let mut done = [0; 2];
+    for round in 0..6000 {
+        let mut fx = Fx::new();
+        fx.add_audio_tracks(3);
+        let tracks: Vec<TrackId> = fx.seq.all_tracks().map(|t| t.id).collect();
+        let last = fx.a(2);
+        let mut clips = Vec::new();
+        for &track in tracks.iter().filter(|t| **t != last) {
+            let sound = fx.seq.track(track).unwrap().kind == TrackKind::Audio;
+            let mut at = dice.pick(0, 40);
+            while at < 200 {
+                let dur = dice.pick(5, 60);
+                let id = fx.put(track, at, dur, 0);
+                let item = fx.seq.find_item_mut(id).unwrap().1;
+                item.link = dice.coin().then(|| dice.pick(1, 6) as u64);
+                item.enabled = dice.pick(0, 6) > 0;
+                if sound && dice.pick(0, 4) == 0 {
+                    item.start += Tick(R.frame_duration().0 / 2);
+                    item.duration -= Tick(R.frame_duration().0 / 2);
+                }
+                clips.push(id);
+                at += dur + if dice.coin() { 0 } else { dice.pick(1, 30) };
+            }
+            let hold = dice.pick(0, 8);
+            let track = fx.seq.track_mut(track).unwrap();
+            (track.locked, track.sync_lock, track.muted) = (hold == 0, hold != 1, hold == 2);
+        }
+        // untyped, after everything: it moves with every gap
+        fx.put(last, 300, 20, 0);
+        for name in ["C1", "C2"] {
+            let track = fx.add_caption_track(name, CaptionFormat::Subtitle);
+            let mut at = dice.pick(0, 30);
+            while at < 330 {
+                let dur = if dice.pick(0, 4) == 0 { dice.pick(30, 90) } else { dice.pick(1, 20) };
+                fx.add_caption(track, at, dur, &format!("{at}"));
+                at += dur + dice.pick(0, 15);
+            }
+        }
+        let mut reference = fx.seq.clone();
+        let close = dice.coin();
+        let (got, expected) = if close {
+            // a place where a gap closes, if a few throws find one
+            let mut place = || (tracks[dice.pick(0, tracks.len() as i64) as usize], f(dice.pick(0, 200)));
+            let closes = |(track, at): &(TrackId, Tick)| time_rule::close_gap(&mut reference.clone(), *track, *at).is_ok();
+            let (track, at) = (0..30).map(|_| place()).find(closes).unwrap_or((last, f(0)));
+            (close_gap(&mut fx.seq, track, at).map(|r| vec![r]), time_rule::close_gap(&mut reference, track, at).map(|r| vec![r]))
+        } else {
+            let picked: Vec<ClipId> = (0..dice.pick(1, 4)).map(|_| clips[dice.pick(0, clips.len() as i64) as usize]).collect();
+            (ripple_delete_items(&mut fx.seq, &picked), time_rule::ripple_delete_items(&mut reference, &picked))
+        };
+        assert_eq!(got, expected, "round {round}");
+        assert_eq!(serde_json::to_value(&fx.seq).unwrap(), serde_json::to_value(&reference).unwrap(), "round {round}");
+        done[usize::from(close)] += usize::from(got.is_ok());
+    }
+    assert!(done.iter().all(|rounds| *rounds > 300), "{done:?}");
 }
 
 /// An interview with linked sound, its cuts running before or after the picture's (J and L cuts), on one or two tracks,
-/// with none to two music tracks over or under it: a clip ripple deleted, or lifted and its gap closed, leaves every
-/// caption over the words it was over, whole while nothing hides which sound is the talk, and in order.
+/// with a narration or music that runs through on one to two more: a clip ripple deleted, or lifted and its gap closed.
+/// Untyped, the captions go by time. With the interview typed Dialogue they stay on their words, whole. Only captions
+/// left behind over a lifted clip can be in the way of that: then all go by time.
 #[test]
 fn captions_of_a_linked_interview_keep_to_their_talk() {
-    let mut state = 0x2545_F491_4F6C_DD1D_u64;
-    let mut pick = |from: i64, to: i64| {
-        state ^= state << 13;
-        state ^= state >> 7;
-        state ^= state << 17;
-        from + (state % (to - from) as u64) as i64
-    };
-    let mut ran = [0; 3];
+    let mut dice = Dice(0x2545_F491_4F6C_DD1D);
+    let (mut ran, mut whole) = ([0; 6], 0);
     for round in 0..3000 {
-        let music = round % 3;
-        let (two_mics, music_first, typed_music) = (pick(0, 2) == 1, pick(0, 2) == 1, pick(0, 2) == 1);
-        let mics = 1 + usize::from(two_mics);
+        let (beds, talk_typed) = (round % 3, round % 2 == 1);
+        let (mics, beds_first) = (1 + usize::from(dice.coin()), dice.coin());
         let mut fx = Fx::new();
-        fx.add_audio_tracks(mics + music);
-        let first_mic = if music_first { music } else { 0 };
-        let clips = pick(3, 7) as usize;
+        fx.add_audio_tracks(mics + beds);
+        let (first_mic, first_bed) = if beds_first { (beds, 0) } else { (0, mics) };
+        let clips = dice.pick(3, 7) as usize;
         let mut cuts = vec![0];
         for _ in 0..clips {
-            cuts.push(cuts[cuts.len() - 1] + pick(30, 60));
+            cuts.push(cuts[cuts.len() - 1] + dice.pick(30, 60));
         }
-        let end = cuts[clips];
-        let sound_cuts: Vec<i64> = cuts.iter().enumerate().map(|(i, cut)| if i == 0 || i == clips { *cut } else { cut + pick(-9, 10) }).collect();
-        for track in 0..music {
-            let track = fx.a(if music_first { track } else { mics + track });
-            fx.put(track, 0, end, 0);
-        }
-        if typed_music {
-            (0..music).for_each(|track| typed(&mut fx, if music_first { track } else { mics + track }, AudioType::Music));
+        let sound_cuts: Vec<i64> = cuts.iter().enumerate().map(|(i, cut)| if i == 0 || i == clips { *cut } else { cut + dice.pick(-9, 10) }).collect();
+        for bed in 0..beds {
+            fx.put(fx.a(first_bed + bed), 0, cuts[clips], 0);
         }
         let c1 = fx.add_caption_track("C1", CaptionFormat::Subtitle);
-        let (v1, mut pictures, mut talk, mut words) = (fx.v(0), Vec::new(), Vec::new(), Vec::new());
+        let (v1, mut linked, mut words) = (fx.v(0), Vec::new(), Vec::new());
         for i in 0..clips {
-            let picture = fx.put(v1, cuts[i], cuts[i + 1] - cuts[i], 0);
             let (from, to) = (sound_cuts[i], sound_cuts[i + 1]);
-            let sounds: Vec<ClipId> = (0..mics).map(|mic| fx.put(fx.a(first_mic + mic), from, to - from, 0)).collect();
-            for id in sounds.iter().chain([&picture]) {
+            let mut clip: Vec<ClipId> = (0..mics).map(|mic| fx.put(fx.a(first_mic + mic), from, to - from, 0)).collect();
+            clip.push(fx.put(v1, cuts[i], cuts[i + 1] - cuts[i], 0));
+            for id in &clip {
                 fx.seq.find_item_mut(*id).unwrap().1.link = Some(500 + i as u64);
             }
+            linked.push(clip);
             let mut at = from;
             while at + 4 <= to {
-                let dur = pick(4, 12).min(to - at);
+                let dur = dice.pick(4, 12).min(to - at);
                 words.push((i, at - from, dur, fx.add_caption(c1, at, dur, &format!("{:03}", words.len()))));
-                at += dur + pick(0, 4);
+                at += dur + dice.pick(0, 4);
             }
-            pictures.push(picture);
-            talk.push(sounds);
         }
-        let gone = pick(0, clips as i64 - 1) as usize;
-        let mut deleted = vec![pictures[gone]];
-        deleted.extend(&talk[gone]);
-        let mut orphans = false;
-        let done = if pick(0, 2) == 1 {
-            ripple_delete_items(&mut fx.seq, &deleted).is_ok()
-        } else {
-            delete_items(&mut fx.seq, &deleted);
-            // left there, the captions of the lifted clip can be in the way of the others
-            orphans = pick(0, 2) == 1;
-            if !orphans {
-                fx.seq.caption_track_mut(c1).unwrap().captions.retain(|c| !words.iter().any(|word| word.0 == gone && word.3 == c.id));
+        if talk_typed {
+            (0..mics).for_each(|mic| typed(&mut fx, first_mic + mic, AudioType::Dialogue));
+        }
+        let gone = dice.pick(0, clips as i64 - 1) as usize;
+        let (lifted, left_behind) = (dice.coin(), dice.coin());
+        if lifted {
+            delete_items(&mut fx.seq, &linked[gone]);
+            if !left_behind {
+                let words: HashSet<ClipId> = words.iter().filter(|word| word.0 == gone).map(|word| word.3).collect();
+                fx.seq.caption_track_mut(c1).unwrap().captions.retain(|c| !words.contains(&c.id));
             }
-            close_gap(&mut fx.seq, v1, f(cuts[gone] + 10)).is_ok()
+        }
+        let mut reference = fx.seq.clone();
+        let done = if lifted {
+            let at = f(cuts[gone] + 10);
+            let _ = time_rule::close_gap(&mut reference, v1, at);
+            close_gap(&mut fx.seq, v1, at).is_ok()
+        } else {
+            let _ = time_rule::ripple_delete_items(&mut reference, &linked[gone]);
+            ripple_delete_items(&mut fx.seq, &linked[gone]).is_ok()
         };
         if !done {
             continue;
         }
-        ran[music] += 1;
+        ran[round % 6] += 1;
         let captions = &fx.seq.caption_track(c1).unwrap().captions;
-        assert!(captions.windows(2).all(|pair| pair[0].end() <= pair[1].start), "round {round}: one lies on another");
-        let spoken: Vec<&str> = captions.iter().filter(|c| !words.iter().any(|word| word.0 == gone && word.3 == c.id)).map(|c| c.text.as_str()).collect();
-        assert!(spoken.is_sorted(), "round {round}: {spoken:?}");
-        for &(clip, from, dur, id) in words.iter().filter(|word| word.0 != gone && !orphans) {
-            let start = R.frame_at(fx.seq.find_item(talk[clip][0]).unwrap().1.start);
-            let now = captions.iter().find(|c| c.id == id).map(|c| (R.frame_at(c.start) - start, R.frame_at(c.end()) - start));
-            let whole = music == 0 || typed_music;
-            assert!(!whole || now == Some((from, from + dur)), "round {round}: {from}+{dur} of clip {clip} is at {now:?}");
-            assert!(now.is_none_or(|(a, b)| a >= from && b <= from + dur), "round {round}: {from}+{dur} of clip {clip} is at {now:?}");
+        assert!(captions.windows(2).all(|pair| pair[0].end() <= pair[1].start && pair[0].text < pair[1].text), "round {round}");
+        let by_time = captions == &reference.caption_track(c1).unwrap().captions;
+        if !talk_typed {
+            assert!(by_time, "round {round}: untyped sound moves");
+            continue;
+        }
+        if by_time && lifted && left_behind {
+            continue;
+        }
+        whole += usize::from(!by_time);
+        for &(clip, from, dur, id) in words.iter().filter(|word| word.0 != gone) {
+            let start = R.frame_at(fx.seq.find_item(linked[clip][0]).unwrap().1.start);
+            let now = captions.iter().find(|c| c.id == id).map(|c| (R.frame_at(c.start) - start, R.frame_at(c.duration)));
+            assert_eq!(now, Some((from, dur)), "round {round}: clip {clip}");
         }
     }
-    assert!(ran.iter().all(|rounds| *rounds > 200), "{ran:?}");
-}
-
-/// Where the voice itself closes up, a caption that hangs over into the closed stretch is cut back as before, although
-/// the piece of talk it belongs to stays.
-#[test]
-fn a_caption_is_cut_back_where_its_own_sound_closes() {
-    let talk = [(0, 0, 20, false), (0, 40, 40, false)];
-    let words = [(8, 16, "hangs over"), (45, 10, "after")];
-    assert_eq!(captions_after_a_picture_gap(&talk, &words, |_| ()), caps(&[(8, 12, "hangs over"), (25, 10, "after")]));
-}
-
-/// A caption that moves onto one that stays gives way to it: it takes the free time it lands on, or starts after the
-/// one that stays. None is lost, wherever they land.
-#[test]
-fn a_moved_caption_gives_way_to_one_that_stays() {
-    // the talk on A1 stays, the one on A2 starts after the gap and moves 20 frames
-    let sounds = [(0, 0, 50, false), (1, 52, 60, false)];
-    let at = |words: &[(i64, i64, &str)]| captions_after_a_picture_gap(&sounds, words, |_| ());
-    // it would land on 34..44: the frames before the one that stays are free
-    assert_eq!(at(&[(40, 10, "stays"), (54, 10, "moves")]), caps(&[(34, 6, "moves"), (40, 10, "stays")]));
-    // and on 45..55 here
-    assert_eq!(at(&[(40, 10, "stays"), (65, 10, "moves")]), caps(&[(40, 10, "stays"), (50, 5, "moves")]));
-    for start in 52..80 {
-        for dur in 1..12 {
-            let words = [(41, 3, "one"), (45, 5, "two"), (start, dur, "moves"), (start + dur, 2, "next")];
-            let got = at(&words);
-            assert!(caps(&words[..2]).iter().all(|still| got.contains(still)), "{got:?}");
-            let mut order: Vec<&str> = got.iter().map(|c| c.2.as_str()).collect();
-            assert!(order.iter().position(|t| *t == "moves") < order.iter().position(|t| *t == "next"), "{got:?}");
-            order.sort();
-            assert_eq!(order, ["moves", "next", "one", "two"], "from {start} for {dur}");
-        }
-    }
+    assert!(ran.iter().all(|rounds| *rounds > 100) && whole > 30, "{ran:?} {whole}");
 }
 
 /// A sound between two frames that stays has no part in how far the picture closes, and its caption keeps its frames.
@@ -831,7 +949,7 @@ fn a_between_frames_voice_that_stays_keeps_its_captions_on_frames() {
     assert_eq!(got, caps(&words));
 }
 
-/// A gap between two frames in a sound track closes fully when the captions after it are over a sound that stays.
+/// A gap between two frames in a sound track closes fully when the captions after it are on Dialogue that stays.
 #[test]
 fn captions_of_a_sound_that_stays_do_not_shorten_a_sound_gap() {
     let half = Tick(R.frame_duration().0 / 2);
@@ -843,6 +961,7 @@ fn captions_of_a_sound_that_stays_do_not_shorten_a_sound_gap() {
     fx.seq.find_item_mut(effect).unwrap().1.start = f(20) + half;
     let c1 = fx.add_caption_track("C1", CaptionFormat::Subtitle);
     fx.add_caption(c1, 30, 10, "talk");
+    typed(&mut fx, 0, AudioType::Dialogue);
     close_gap(&mut fx.seq, a2, f(15)).unwrap();
     assert_eq!(fx.seq.find_item(effect).unwrap().1.start, f(10));
     assert_eq!(fx.caption_spans(c1), caps(&[(30, 10, "talk")]));

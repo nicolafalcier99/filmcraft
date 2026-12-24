@@ -94,30 +94,24 @@ captions and a one-frame minimum. Sync-locked caption tracks follow insert, extr
 edits on the media tracks (a caption across an insert point is split). Closing a selected gap, or the
 one `sequence.closeGap` names with `track`, is a ripple delete.
 
-A ripple delete keeps the captions of unlocked, sync-locked caption tracks with the **sound** they are over. These
-sounds count for a caption:
+A ripple delete decides once for each gap it closes what the captions of unlocked, sync-locked caption tracks do.
+It looks at the **sound**. Clips typed Music, SFX or Ambience in Essential Sound never count; every other clip on an
+audio track does, muted or not.
 
-- of each audio track with sound under at least half of the caption, the clip under most of it. Muted tracks,
-  clips that are switched off and clips typed Music, SFX or Ambience in Essential Sound do not count.
-- when a clip typed Dialogue is under the caption, only the Dialogue.
+1. **Some sound moves** with the gap: the captions go by **time**. A later one moves with what follows, one inside
+   the closed stretch is removed, and one across an edge of it is cut back (and removed when less than a frame is
+   left). A sound that is deleted in the stretch counts as one that moves.
+   - A caption on a clip typed **Dialogue** does what that clip does, whole: it stays when the clip stays and moves
+     when the clip moves. It goes by time when the clip was deleted, or when it is on two that differ.
+2. **No sound moves**, and there is some after the gap, so only the picture closes up: every caption stays where it
+   is, whole. Sound on a locked track, or on one with Sync Lock off, does not move.
+3. **There is no such sound** after the gap: the captions go by time.
 
-What they do decides:
+Captions keep their order and none is made shorter to fit beside another. If a caption on Dialogue and another one
+would land on each other or change places, all captions of that gap go by time.
 
-- None of them moves (they run through the gap, or their tracks are locked or have Sync Lock off): the
-  caption stays, whole. Only where one of their tracks closes up too is a caption that hangs over into the
-  closed stretch cut back.
-- All of them move, and one starts before the end of the gap (its sound comes before its linked picture):
-  the caption moves with them, whole.
-- They all start after the gap and move, one was deleted, some move and some stay, or none counts: the caption
-  goes by **time**. A later one moves with what follows, one inside the closed stretch is removed and one across
-  an edge of it is cut back (and removed when less than a frame is left).
-- An untyped sound that disagrees with another under most of its captions after the gap, such as music that
-  runs through while the talk moves, does not decide for the captions it is alone under either.
-- A moved caption that would land on one that stays takes the free time beside it. None is lost.
-
-So untyped narration that stays while untyped music under the same captions moves goes by time, and its captions
-leave it: type the narration Dialogue, or the music Music, and they stay. Untyped music that runs through a gap
-in talk with a J-cut can cost a caption the part of it that lies in the gap; typing either one prevents that too.
+So the captions of an untyped narration go by time as soon as any other sound that is not typed Music, SFX or
+Ambience moves, such as the sound of the clips after the gap. Type the narration Dialogue and they stay with it.
 
 When captions are removed with the time that closes, the status line says how many ("2 captions removed"), once
 for the whole edit and in a live region; one undo brings them back. Captions selected for the Ripple Delete
