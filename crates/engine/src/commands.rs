@@ -5005,12 +5005,7 @@ fn build() -> Vec<CommandSpec> {
                     // value it renders with (`missing_value`), without touching an existing one
                     if p.get("mask").is_none_or(Value::is_null) {
                         add_missing_param(e, &pid);
-                        // leaving a preset takes the hidden keyframes: for a parameter that had some, that
-                        // is the switch off that was asked for
-                        let animated = e.params.get(&pid).is_some_and(filmcraft_project::Param::is_animated);
-                        if leave_ultra_key_preset(e, &pid) && animated {
-                            return Ok(());
-                        }
+                        leave_ultra_key_preset(e, &pid);
                     }
                     let mask = u64_p(p, "mask").map(|m| m as usize);
                     // Fill Alpha has no stopwatch. Other effects keep their existing command behavior.
@@ -5609,12 +5604,12 @@ fn write_ultra_key_rows(e: &mut filmcraft_project::EffectInstance, rows: &[(&str
 }
 
 /// Before a change of `pid` on an Ultra Key: under a preset the sliders it fills render at its values, whatever is
-/// stored, so a change of one of them stores all of those values and sets Setting to Custom. The picture stays as it
-/// was until the change itself. Whether it did so.
-fn leave_ultra_key_preset(e: &mut filmcraft_project::EffectInstance, pid: &str) -> bool {
+/// stored, except the animated ones. So a change of one of them stores all of those values, keeps what is animated and
+/// sets Setting to Custom. The picture stays as it was until the change itself.
+fn leave_ultra_key_preset(e: &mut filmcraft_project::EffectInstance, pid: &str) {
     const CUSTOM: u32 = 3;
     if e.effect != "ultra_key" {
-        return false;
+        return;
     }
     // read as the renderer reads it: no Setting is the first preset
     let setting = match e.param("setting").map(|p| &p.value) {
@@ -5622,14 +5617,14 @@ fn leave_ultra_key_preset(e: &mut filmcraft_project::EffectInstance, pid: &str) 
         _ => 0,
     };
     let Some(rows) = filmcraft_project::effect::ultra_key_setting(setting).filter(|rows| rows.iter().any(|(id, _)| *id == pid)) else {
-        return false;
+        return;
     };
-    write_ultra_key_rows(e, rows);
+    let still: Vec<_> = rows.iter().copied().filter(|(id, _)| !e.param(id).is_some_and(filmcraft_project::Param::is_animated)).collect();
+    write_ultra_key_rows(e, &still);
     add_missing_param(e, "setting");
     if let Some(p) = e.param_mut("setting") {
         p.value = ParamValue::Choice(CUSTOM);
     }
-    true
 }
 
 /// `effects.linkCoordinates`: one set of keyframes for X and Y of a separated point.
@@ -5791,11 +5786,15 @@ fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
         // a parameter that does nothing here takes no new keyframe, as `effects.setParam` refuses it
         let ignored = (mask.is_none() && !e.param_applies(&pid)).then(|| why_ignored(e, &pid));
         let start = start.as_ref().and_then(|it| crate::param_target::read_before(it, index, &e.effect, mask, &pid));
-        // deleting a keyframe a preset hides leaves the preset, which takes it with the others
-        let left_preset = op == "delete"
-            && mask.is_none()
-            && mtime.is_some_and(|t| crate::param_target::has_keyframe_at(e, None, &pid, t))
-            && leave_ultra_key_preset(e, &pid);
+        // a first keyframe starts from the value a preset shows, and the last one deleted leaves its value behind
+        let changes_keys = match op {
+            "add" => true,
+            "delete" => mtime.is_some_and(|t| crate::param_target::has_keyframe_at(e, None, &pid, t)),
+            _ => false,
+        };
+        if mask.is_none() && changes_keys {
+            leave_ultra_key_preset(e, &pid);
+        }
         crate::param_target::edit(e, mask, &pid, |prm| match op {
             "add" => {
                 // toggle: remove the keyframe on the playhead's frame, else add one
@@ -5829,7 +5828,7 @@ fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
                 Ok(())
             }
             "delete" => {
-                let removed = prm.remove_keyframe_at(mtime.ok_or_else(|| bad("keyframe", "need `mediaTime`"))?) || left_preset;
+                let removed = prm.remove_keyframe_at(mtime.ok_or_else(|| bad("keyframe", "need `mediaTime`"))?);
                 reply = json!({"removed": removed});
                 Ok(())
             }

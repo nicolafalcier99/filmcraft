@@ -720,8 +720,8 @@ fn resetting_an_ultra_key_slider_under_a_preset_keeps_the_other_values() {
     assert_eq!(s.project.to_json(), project);
 }
 
-/// Keyframes a preset hides, as a file saved before can have them.
-fn plant_hidden_keys(s: &mut Session, clip: u64, key: usize, ids: &[&str]) {
+/// Keyframes on sliders while a preset is selected, as a file or a keyframe added in Effect Controls can have them.
+fn plant_keys(s: &mut Session, clip: u64, key: usize, ids: &[&str]) {
     let at = s.active_sequence().unwrap().find_item(ClipId(clip)).unwrap().1.source_in;
     s.edit_sequence("Old keys", |q, _, _| {
         let (_, it) = q.find_item_mut(ClipId(clip)).unwrap();
@@ -735,16 +735,42 @@ fn plant_hidden_keys(s: &mut Session, clip: u64, key: usize, ids: &[&str]) {
     .unwrap();
 }
 
+/// An animated slider renders its keyframes under a preset. A change of another slider leaves the preset with the
+/// picture as it was, so it keeps them.
 #[test]
-fn an_ultra_key_slider_with_hidden_keyframes_takes_the_value_set() {
+fn leaving_an_ultra_key_preset_keeps_the_keyframes_of_the_other_sliders() {
     let (mut s, clip, key) = keyed_greens();
-    preset_over_stale_values(&mut s, clip, key, 0);
-    plant_hidden_keys(&mut s, clip, key, &["pedestal", "choke"]);
+    for setting in 0..3 {
+        preset_over_stale_values(&mut s, clip, key, setting);
+        let still = picture(&s);
+        plant_keys(&mut s, clip, key, &["pedestal"]);
+        let before = picture(&s);
+        assert_ne!(before, still, "the keyframes do nothing under setting {setting}");
+        let animated = instance(&s, clip, key).params["pedestal"].clone();
+        set_ultra(&mut s, clip, key, "tolerance", json!(row(setting, "tolerance")));
+        assert_eq!(setting_of(&s, clip, key), ParamValue::Choice(3));
+        assert_eq!(instance(&s, clip, key).params["pedestal"], animated);
+        assert_rows(&s, clip, key, setting, "pedestal");
+        assert_eq!(picture(&s), before, "setting {setting}");
+    }
+}
+
+/// A keyframe added under a preset starts from the value the preset shows, not from a stale one stored below it, and
+/// Setting becomes Custom as with the stopwatch.
+#[test]
+fn a_keyframe_added_under_an_ultra_key_preset_starts_from_what_is_shown() {
+    let (mut s, clip, key) = keyed_greens();
+    preset_over_stale_values(&mut s, clip, key, 2);
+    let project = s.project.to_json();
     let before = picture(&s);
-    set_ultra(&mut s, clip, key, "pedestal", json!(row(0, "pedestal")));
-    assert!(instance(&s, clip, key).params["pedestal"].keyframes.is_empty());
-    assert_rows(&s, clip, key, 0, "");
+    s.execute("effects.addKeyframe", json!({"clip": clip, "effect": key, "param": "tolerance"})).unwrap();
+    let keys = instance(&s, clip, key).params["tolerance"].keyframes.clone();
+    assert_eq!(keys.iter().map(|k| k.value.as_f64()).collect::<Vec<_>>(), [Some(row(2, "tolerance"))]);
+    assert_eq!(setting_of(&s, clip, key), ParamValue::Choice(3));
+    assert_rows(&s, clip, key, 2, "tolerance");
     assert_eq!(picture(&s), before);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.project.to_json(), project);
 }
 
 #[test]
@@ -762,33 +788,36 @@ fn toggle_animation_under_an_ultra_key_preset_starts_from_what_is_shown() {
     s.execute("edit.undo", json!({})).unwrap();
     assert_eq!(s.project.to_json(), project);
 
-    // on a parameter that shows as animated it is a switch off, not on again
-    plant_hidden_keys(&mut s, clip, key, &["tolerance"]);
+    // on a parameter that is animated it is a switch off, at the value its keyframes show, not on again
+    plant_keys(&mut s, clip, key, &["tolerance"]);
+    let animated = picture(&s);
     s.execute("effects.toggleAnimation", json!({"clip": clip, "effect": key, "param": "tolerance"})).unwrap();
     assert!(!instance(&s, clip, key).params["tolerance"].is_animated());
-    assert_rows(&s, clip, key, 2, "");
-    assert_eq!(picture(&s), before);
+    assert_rows(&s, clip, key, 2, "tolerance");
+    assert_ne!(animated, before);
 }
 
+/// The last keyframe deleted under a preset leaves the slider at its value: the preset does not take over.
 #[test]
-fn deleting_a_keyframe_an_ultra_key_preset_hides_leaves_the_preset() {
+fn deleting_the_last_keyframe_under_an_ultra_key_preset_keeps_its_value() {
     let (mut s, clip, key) = keyed_greens();
     preset_over_stale_values(&mut s, clip, key, 1);
-    plant_hidden_keys(&mut s, clip, key, &["spill"]);
-    let at = instance(&s, clip, key).params["spill"].keyframes[0].time.0;
+    plant_keys(&mut s, clip, key, &["spill"]);
+    let times: Vec<i64> = instance(&s, clip, key).params["spill"].keyframes.iter().map(|k| k.time.0).collect();
     let project = s.project.to_json();
-    let before = picture(&s);
     let delete =
         |s: &mut Session, time: i64| s.execute("effects.deleteKeyframe", json!({"clip": clip, "effect": key, "param": "spill", "mediaTime": time})).unwrap();
 
     // nothing at that time: nothing changes
-    assert_eq!(delete(&mut s, at + 1)["removed"], json!(false));
+    assert_eq!(delete(&mut s, times[0] + 1)["removed"], json!(false));
     assert_eq!(s.project.to_json(), project);
 
-    assert_eq!(delete(&mut s, at)["removed"], json!(true));
-    assert_eq!(setting_of(&s, clip, key), ParamValue::Choice(3));
-    assert_rows(&s, clip, key, 1, "");
+    assert_eq!(delete(&mut s, times[1])["removed"], json!(true));
+    let before = picture(&s);
+    assert_eq!(delete(&mut s, times[0])["removed"], json!(true));
+    let spill = &instance(&s, clip, key).params["spill"];
+    assert!(!spill.is_animated());
+    assert_ne!(spill.value.as_f64(), Some(row(1, "spill")));
+    assert_rows(&s, clip, key, 1, "spill");
     assert_eq!(picture(&s), before);
-    s.execute("edit.undo", json!({})).unwrap();
-    assert_eq!(s.project.to_json(), project);
 }

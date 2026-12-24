@@ -132,6 +132,9 @@ fn effect_rows(key: &str) -> Option<Explain> {
         k if like("effectControls.*.nextKeyframe", k) => {
             Explain::new(tl!("Moves the playhead forward to the next keyframe of this setting.")).needs(tl!("There is none after the playhead."))
         }
+        k if ultra_key_slider(k, ".addKeyframe") => {
+            Explain::new(tl!("Adds a keyframe (a saved value) at the playhead, or removes the one that is there. Sets Setting to Custom."))
+        }
         k if like("effectControls.*.addKeyframe", k) => Explain::new(tl!("Adds a keyframe (a saved value) at the playhead, or removes the one that is there.")),
         k if like("effectControls.*.position.graphs", k) => {
             Explain::new(tl!("Shows or hides separate rows for left-right (X) and up-down (Y), and a speed graph when the position is animated."))

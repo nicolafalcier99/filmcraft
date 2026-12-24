@@ -485,6 +485,36 @@ fn the_aggressive_setting_suppresses_the_spill_its_contrast_makes_opaque() {
     assert!(most < 0.5, "{most} steps of green from full suppression");
 }
 
+/// A slider with keyframes plays them under every ready Setting. One without keyframes stays at the Setting's value,
+/// whatever is stored.
+#[test]
+fn an_animated_ultra_key_slider_works_under_every_setting() {
+    let run = |setting: u32, sliders: &[(&str, ParamValue)], id: &str, param: filmcraft_project::Param| {
+        let mut e = with_params("ultra_key", sliders);
+        e.params.insert("key_color".into(), filmcraft_project::Param::new(colour(SCREEN)));
+        e.params.insert("setting".into(), filmcraft_project::Param::new(ParamValue::Choice(setting)));
+        e.params.insert(id.into(), param);
+        let s = stack(float_frame(&|x, y| (green_screen(x, y), 1.0)), 1..2, None, &|_, item| item.effects.push(e.clone()));
+        render_sequence(&s.p, s.seq, Tick::ZERO, RenderOptions::default(), &s.map)
+    };
+    const CUSTOM: u32 = 3;
+    for setting in 0..CUSTOM {
+        let rows = filmcraft_project::effect::ultra_key_setting(setting).unwrap();
+        let ready: Vec<(&str, ParamValue)> = rows.iter().map(|(id, v)| (*id, fl(*v))).collect();
+        let stale: Vec<(&str, ParamValue)> = rows.iter().map(|(id, _)| (*id, fl(1.0))).collect();
+        for id in ["tolerance", "choke"] {
+            let still = |v: f64| filmcraft_project::Param::new(fl(v));
+            let keyed = filmcraft_project::Param::animated(fl(1.0), vec![filmcraft_project::Keyframe::new(Tick::ZERO, fl(100.0))]);
+            let row = rows.iter().find(|(k, _)| *k == id).unwrap().1;
+            let unkeyed = run(setting, &stale, id, still(100.0));
+            assert_eq!(worst(&unkeyed, &run(CUSTOM, &ready, id, still(row)), |_, _| true), 0.0, "{id} without keyframes, Setting {setting}");
+            let own = run(setting, &stale, id, keyed);
+            assert!(worst(&unkeyed, &own, |_, _| true) > 1.0, "{id}: its keyframes do nothing under Setting {setting}");
+            assert_eq!(worst(&own, &run(CUSTOM, &ready, id, still(100.0)), |_, _| true), 0.0, "{id}: the others keep Setting {setting}");
+        }
+    }
+}
+
 /// A pure green screen with a cyan subject right beside it, opaque to the key although green is one of
 /// its two strong channels.
 fn cyan_beside_green(x: usize, _y: usize) -> [f32; 3] {
