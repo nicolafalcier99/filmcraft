@@ -183,8 +183,8 @@ fn shift_click_with_nothing_to_cut_is_no_step() {
 }
 
 /// The line and the pointer follow the key without the mouse moving: held, one line runs across
-/// every track; released, it goes back to the clip under the pointer. Where nothing is cut the
-/// pointer is the blade alone.
+/// every track; released, it goes back to the clip under the pointer. The pointer is the blade alone
+/// all the while: only the Timeline draws the line.
 #[test]
 fn the_line_crosses_every_track_only_while_shift_is_held() {
     let (mut d, _, x) = razor();
@@ -205,9 +205,9 @@ fn the_line_crosses_every_track_only_while_shift_is_held() {
     let empty = d.empty_lane(t, x);
     d.hover_at(empty);
     let blade = d.cursor_image().expect("the razor over empty space");
-    assert_ne!(blade.rgba, razor.rgba, "without its line");
+    assert_eq!(blade.rgba, razor.rgba, "the blade has no line of its own, over a clip either");
     d.hold(Modifiers::SHIFT);
-    assert_eq!(d.cursor_image().map(|i| i.rgba), Some(razor.rgba), "with the key it cuts, so the line is back");
+    assert_eq!(d.cursor_image().map(|i| i.rgba), Some(razor.rgba), "the same with the key, where a press cuts");
     assert!(d.line_spans(x, top, bottom));
     // past the last clip there is nothing to cut on any track
     let end = pos2(d.rect("timeline.tracks").right() - 40.0, empty.y);
