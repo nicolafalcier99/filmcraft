@@ -1655,8 +1655,36 @@ pub(crate) fn export_fcpxml(project: &film::Project, seq: film::ItemId, opts: &c
     Ok(text)
 }
 
+/// The catalog FCP7 XML is read with: the shared reader starts an effect from its defaults, so a Color Key or Luma Key
+/// whose file carries no `fringe` (saved before the switch) must find it off there. A file that has it decides itself.
+struct Fcp7Catalog;
+impl Fcp7Catalog {
+    fn saved_keys(mut def: shared::EffectDef) -> shared::EffectDef {
+        if matches!(def.id.as_str(), "color_key" | "luma_key") {
+            for p in def.params.iter_mut().filter(|p| p.id == "fringe") {
+                p.default = shared::ParamValue::Bool(false);
+            }
+        }
+        def
+    }
+}
+impl shared::Catalog for Fcp7Catalog {
+    fn effect(&self, id: &str) -> Option<shared::EffectDef> {
+        FilmCatalog.effect(id).map(Self::saved_keys)
+    }
+    fn effect_by_name(&self, name: &str) -> Option<shared::EffectDef> {
+        FilmCatalog.effect_by_name(name).map(Self::saved_keys)
+    }
+    fn generator_by_name(&self, name: &str) -> Option<shared::Generator> {
+        FilmCatalog.generator_by_name(name)
+    }
+    fn intrinsic(&self, kind: shared::TrackKind) -> Vec<shared::EffectInstance> {
+        FilmCatalog.intrinsic(kind)
+    }
+}
+
 pub(crate) fn import_fcp7(text: &str, opts: &crate::ImportOptions, report: &mut crate::Report) -> crate::Result<crate::Imported> {
-    import_shared(text, opts, report, &FilmCatalog, craft_timeline::fcp7::import_with_report_limit)
+    import_shared(text, opts, report, &Fcp7Catalog, craft_timeline::fcp7::import_with_report_limit)
 }
 pub(crate) fn export_fcp7(project: &film::Project, seq: film::ItemId, opts: &crate::ExportOptions, report: &mut crate::Report) -> crate::Result<String> {
     warn_lens_export_loss(project, seq, false, report);

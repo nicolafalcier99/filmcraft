@@ -497,6 +497,30 @@ fn keys_without_remove_fringe_import_with_it_off() {
     }
 }
 
+#[test]
+fn fcp7_xml_keeps_remove_fringe_as_the_instance_had_it() {
+    for effect in ["color_key", "luma_key"] {
+        for switch in [None, Some(false), Some(true)] {
+            let rate = FrameRate::FPS_25;
+            let mut p = Project::new("P");
+            let still = media(&mut p, "/y/shot.mov", true, false, rate);
+            let s = sequence(&mut p, "S", rate, false);
+            let id = clip(&mut p, s, TrackKind::Video, 0, still, 0..100, 0);
+            let mut fx = filmcraft_project::find_effect(effect).unwrap().instance();
+            match switch {
+                Some(on) => fx.param_mut("fringe").unwrap().value = ParamValue::Bool(on),
+                None => drop(fx.params.remove("fringe")),
+            }
+            let (_, it) = p.sequence_mut(s).unwrap().find_item_mut(id).unwrap();
+            it.effects.push(fx);
+            let (back, text, _) = roundtrip(&p, s, Format::Fcp7Xml, &ExportOptions::default());
+            let q = back.project.sequence(only_seq(&back)).unwrap();
+            let key = q.video_tracks[0].items[0].effect(effect).unwrap();
+            assert_eq!(key.param("fringe").unwrap().value, ParamValue::Bool(switch == Some(true)), "{effect} {switch:?}: {text}");
+        }
+    }
+}
+
 /// A file without the Notch Filter's switches (as main writes it) imports with the definition's
 /// defaults, notches on, not the off a saved instance without the field has.
 #[test]

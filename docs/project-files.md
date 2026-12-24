@@ -46,8 +46,8 @@ Threshold 40 and Cutoff 20, so both remove something as soon as they are applied
 
 A key saved before this has no Remove Fringe switch and keeps its earlier picture. Effect
 Controls shows the switch turned off. Color Key's Edge Thin works only with the switch on.
-Turn it on, or Reset the effect, to get the new edge. An FCPXML file without the switch imports
-with it off.
+Turn it on, or Reset the effect, to get the new edge. An FCPXML or FCP7 XML file without the
+switch imports with it off.
 
 ### Light Leaks in older projects
 
