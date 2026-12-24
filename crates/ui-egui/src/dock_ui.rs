@@ -203,6 +203,16 @@ fn free_source_keys(ctx: &egui::Context, focus: Option<PanelKind>) -> bool {
     true
 }
 
+/// Whether the keys are on a plain button inside a panel group: Space presses it, and it has no use for Delete or the
+/// arrows, as a marker or a track has.
+fn button_has_keys(ctx: &egui::Context) -> bool {
+    use craft::ui::runtime::focus::{ActivateKeys, focused_rec};
+    focused_rec(ctx).is_some_and(|rec| {
+        let (keys, role) = (&rec.stop.keys, &rec.stop.role);
+        keys.activate != ActivateKeys::Neither && !(rec.stop.text || keys.deletes || role.deletes || keys.moves || role.moves)
+    })
+}
+
 /// Whether `panel` has a playhead that Space and the arrows work on.
 fn plays(panel: PanelKind) -> bool {
     matches!(panel, PanelKind::Source | PanelKind::Program | PanelKind::Timeline)
@@ -562,9 +572,10 @@ impl FilmcraftApp {
         }
         let focused_now = self.ui.focused;
         ctx.data_mut(|d| d.insert_temp(focus_id, focused_now));
-        if key_focus.is_some_and(|panel| panel != focused_now) {
-            // a click on a panel's tab is a move to the panel, like a press in its body
-            self.release_left_keys(&ctx, held, output.pressed.or(output.picked).is_some(), app_moved_now);
+        // a click on a panel's tab is a move to the panel, like a press in its body
+        let pressed = output.pressed.or(output.picked).is_some();
+        if self.leaves_keys_behind(&ctx, key_focus, pressed) {
+            self.release_left_keys(&ctx, held, pressed, app_moved_now);
         }
         // The fallback delivers a drop once. Keep it until root input drains it, even if
         // another layout pass publishes an empty output before the next root frame.
@@ -628,7 +639,18 @@ impl FilmcraftApp {
         }
     }
 
-    /// The keys go with the outline: takes them from `held`, a control of another group than the focused panel's. A list
+    /// Whether the keys are on a control that is not the focused panel's to keep: one of another group (`key_focus` names
+    /// its panel), and after a press in a panel also one outside the panels (the top bar's) or a plain button of the
+    /// monitor itself (its menus'), where Space would press the button again and not play.
+    fn leaves_keys_behind(&self, ctx: &egui::Context, key_focus: Option<PanelKind>, pressed: bool) -> bool {
+        match key_focus {
+            Some(panel) if panel != self.ui.focused => true,
+            Some(panel) => pressed && matches!(panel, PanelKind::Source | PanelKind::Program) && button_has_keys(ctx),
+            None => pressed,
+        }
+    }
+
+    /// The keys go with the outline: takes them from `held`, a control the focused panel does not keep them on. A list
     /// row holding them keeps them through a press on a part that takes no focus (the Source waveform, a zoom bar), and
     /// through a focus the app moved (Shift+2).
     ///

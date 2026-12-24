@@ -313,3 +313,68 @@ fn leaving_an_inline_rename_for_the_source_commits_the_name_and_gives_source_the
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+/// Clicks the control `id`, closes what it opened, and leaves the keyboard on it.
+fn leave_keys_on(d: &mut Driver, id: &str) {
+    let p = at(d, id, 0.5, 0.5);
+    d.ok("ui.click", p);
+    d.frames(4);
+    d.ok("ui.key", json!({"key": "Escape"}));
+    d.frames(4);
+    assert!(d.harness.ctx.memory(|m| m.focused()).is_some(), "premise: {id} has the keyboard");
+}
+
+#[test]
+fn space_plays_the_source_after_a_press_or_drag_in_it_from_the_top_bar() {
+    for id in ["header.mode.edit", "header.quickExport"] {
+        check(id, |d| leave_keys_on(d, id));
+    }
+}
+
+#[test]
+fn space_plays_the_source_after_a_press_or_drag_in_it_from_its_own_menus() {
+    for id in ["source.settings", "source.transport.editor"] {
+        check(id, |d| leave_keys_on(d, id));
+    }
+}
+
+/// The Program monitor's menus and the top bar let the keys go to the sequence the same way.
+#[test]
+fn space_plays_the_sequence_after_a_press_in_the_program_or_timeline_from_a_menu() {
+    let mut wrong = Vec::new();
+    for holder in ["header.mode.edit", "header.quickExport", "program.transport.editor"] {
+        for id in ["program.picture", "program.scrubBar", "program.zoomBar", "timeline.ruler"] {
+            let mut d = open();
+            leave_keys_on(&mut d, holder);
+            act(&mut d, id, Act::Click);
+            let got = space(&mut d);
+            if got != (false, true) {
+                wrong.push(format!("{holder} then {id}: playing (source, sequence) {got:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A marker keeps the keyboard through a second press on it: Delete removes the marker, never the selected clip.
+#[test]
+fn delete_after_two_presses_on_a_marker_removes_the_marker_and_no_clip() {
+    let mut d = Driver::demo();
+    d.exec("markers.clearAll", json!({}));
+    let marker = d.exec("markers.add", json!({"frame": 30, "durationFrames": 0, "name": "Here"}))["marker"].as_u64().unwrap();
+    let clip = d.app().session.active_sequence().unwrap().video_tracks[0].items[0].id;
+    d.exec("timeline.select", json!({"clips": [clip.0]}));
+    d.frames(3);
+    let flag = format!("timeline.marker.{marker}");
+    for _ in 0..2 {
+        let p = at(&mut d, &flag, 0.5, 0.5);
+        d.ok("ui.click", p);
+        // no double-click, which opens the marker's dialog
+        d.frames(60);
+    }
+    d.ok("ui.key", json!({"key": "Delete"}));
+    d.frames(3);
+    let sequence = d.app().session.active_sequence().unwrap();
+    assert!(sequence.find_item(clip).is_some(), "the selected clip stays");
+    assert!(sequence.markers.iter().all(|m| m.id.0 != marker), "the marker is gone");
+}
