@@ -1734,3 +1734,27 @@ mod worker_failure_tests {
         fs::remove_dir_all(dir).unwrap();
     }
 }
+
+#[cfg(test)]
+mod keyframe_zoom_prefs_tests {
+    use super::*;
+
+    fn read(timeline: Value) -> (Value, Value) {
+        let p = Preferences::from_value(json!({"version": crate::settings::PREFS_VERSION, "timeline": timeline})).to_value();
+        (p["timeline"]["hideZoomedKeyframes"].clone(), p["timeline"]["keyframeZoomLimit"].clone())
+    }
+
+    /// Settings ▸ Timeline ▸ Hide Keyframes When Zoomed Out is on at 14 pt/s, also for a file from before it and for
+    /// values that are not ones; a file whose user chose never to hide keyframes keeps them.
+    #[test]
+    fn the_keyframe_zoom_limit_is_read_from_old_and_damaged_files() {
+        assert_eq!(read(json!({})), (json!(true), json!(14.0)));
+        assert_eq!(read(json!({"hideKeyframes": "normal"})), (json!(true), json!(14.0)));
+        assert_eq!(read(json!({"hideKeyframes": "never"})), (json!(false), json!(14.0)));
+        assert_eq!(read(json!({"hideKeyframes": "never", "hideZoomedKeyframes": true})).0, json!(true), "the newer setting wins");
+        assert_eq!(read(json!({"hideZoomedKeyframes": "yes", "keyframeZoomLimit": "far"})), (json!(true), json!(14.0)));
+        assert_eq!(read(json!({"hideZoomedKeyframes": false, "keyframeZoomLimit": -3.0})), (json!(false), json!(0.1)));
+        let kept = json!({"hideZoomedKeyframes": false, "keyframeZoomLimit": 22.5, "snapPlayhead": false});
+        assert_eq!(read(kept), (json!(false), json!(22.5)), "a saved choice comes back");
+    }
+}

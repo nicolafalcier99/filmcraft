@@ -343,6 +343,20 @@ fn fx_badge(tokens: &craft::theme::Tokens, on: bool, fill: craft::theme::Rgba, c
     FxBadge { plate, letters: ensure_contrast(panel, plate, min) }
 }
 
+/// How far a small row's fx badge stays from the clip's top and bottom.
+const SMALL_BADGE_INSET: f32 = 6.0;
+
+/// The fx badge's plate at the end of `clear`, the name band without the corner boxes, for letters `size` large with
+/// `pad` round them; `None` where the boxes leave it no room. On a small row (`compact`), whose band is the whole clip,
+/// the plate keeps [`SMALL_BADGE_INSET`] from its top and bottom: the lowest points are a transition bar's.
+fn badge_plate(band: Rect, clear: Rect, size: egui::Vec2, pad: f32, compact: bool) -> Option<Rect> {
+    let inset = vec2(0.0, if compact { SMALL_BADGE_INSET } else { 0.0 });
+    let (band, clear) = (band.shrink2(inset), clear.shrink2(inset));
+    // The plate keeps half a pad around the letters and stays inside the name band.
+    let plate = Rect::from_center_size(pos2(clear.max.x - pad - size.x / 2.0, band.center().y), vec2(size.x + pad, (size.y + pad / 2.0).min(band.height())));
+    (clear == band || plate.min.x >= clear.min.x).then_some(plate)
+}
+
 /// Paints what a clip carries over the fill and name its lane draws: `face` is the lane's split of the body, `visible`
 /// the part of the body inside the lane and `info` the clip as the model lists it. The clip is read from the previewed
 /// item while a gesture changes it, so a waveform stays on its media.
@@ -367,10 +381,11 @@ pub(super) fn paint(app: &FilmcraftApp, cx: &ContentPainterCx<'_>, face: &ClipFa
     let w = body.width();
     let rate = seq.settings.frame_rate;
     cx.clipped(visible, |cx| {
-        if tr.kind == TrackKind::Video && app.ui.timeline.show_thumbnails && w > 20.0 && it.enabled {
+        if !face.compact && tr.kind == TrackKind::Video && app.ui.timeline.show_thumbnails && w > 20.0 && it.enabled {
             thumbnails(app, cx, face, it, stored, rate, visible);
         }
-        if tr.kind == TrackKind::Audio
+        if !face.compact
+            && tr.kind == TrackKind::Audio
             && app.ui.timeline.show_waveforms
             && w > 3.0
             && let width = filmcraft_render::mixer::width_of(tr.channels)
@@ -395,11 +410,7 @@ pub(super) fn paint(app: &FilmcraftApp, cx: &ContentPainterCx<'_>, face: &ClipFa
                 let run = TextRun::new("fx").role(TypeRole::Caption).color(sx.color(badge.letters));
                 let layout = draw.layout(&run, face.name_band.width());
                 let size = layout.size();
-                // The plate keeps half a pad around the letters and stays inside the name band.
-                let plate = Rect::from_center_size(
-                    pos2(face.name_band.max.x - pad - size.x / 2.0, face.name_band.center().y),
-                    vec2(size.x + pad, (size.y + pad / 2.0).min(face.name_band.height())),
-                );
+                let Some(plate) = badge_plate(face.name_band, face.clear_band, size, pad, face.compact) else { return };
                 draw.fill(&PaintShape::Rect(plate, craft::ui::style::UiTokens::corner(tokens.shape.radius.sm)), sx.color(badge.plate));
                 draw.galley(pos2(plate.center().x - size.x / 2.0, plate.center().y - size.y / 2.0), &layout);
             });
@@ -410,16 +421,17 @@ pub(super) fn paint(app: &FilmcraftApp, cx: &ContentPainterCx<'_>, face: &ClipFa
         let no_tail = media_dur.is_some_and(|d| d.0 > 0 && it.source_out() >= d - rate.frame_duration());
         let tri = tokens.stroke.heavy;
         let white = sx.color(tokens.color.text.on_strong).egui();
-        if no_head && w > 12.0 {
+        if !face.compact && no_head && w > 12.0 {
             cx.data_shapes([Shape::convex_polygon(vec![body.min, body.min + vec2(tri, 0.0), body.min + vec2(0.0, tri)], white, Stroke::NONE)]);
         }
-        if no_tail && w > 12.0 {
+        if !face.compact && no_tail && w > 12.0 {
             let tr = pos2(body.max.x, body.min.y);
             cx.data_shapes([Shape::convex_polygon(vec![tr, tr + vec2(0.0, tri), tr - vec2(tri, 0.0)], white, Stroke::NONE)]);
         }
         let axis = Axis::of(info.range, body);
         // a nest that runs past the end of its sequence's contents: that part is empty
-        if previewed.is_none()
+        if !face.compact
+            && previewed.is_none()
             && let (Some(empty), Some(axis)) = (empty_end(app, it), &axis)
         {
             let er = Rect::from_min_max(pos2(axis.x_of(empty.start), body.min.y), pos2(axis.x_of(empty.end()), body.max.y)).intersect(body);
@@ -430,7 +442,8 @@ pub(super) fn paint(app: &FilmcraftApp, cx: &ContentPainterCx<'_>, face: &ClipFa
         }
         // Show Duplicate Frame Markers: a stripe along the bottom under each repeated frame, in the colour of the
         // clip's master clip, kept inside the clip while a trim drag shortens it
-        if let Some(axis) = &axis
+        if !face.compact
+            && let Some(axis) = &axis
             && let Some(d) = app.tl.duplicates.markers(app, cx.painter.ctx()).get(&it.id)
         {
             let col = DUPLICATE_FRAME_COLORS.get(d.color).or(DUPLICATE_FRAME_COLORS.last()).copied().unwrap_or(Color32::WHITE);
@@ -443,6 +456,29 @@ pub(super) fn paint(app: &FilmcraftApp, cx: &ContentPainterCx<'_>, face: &ClipFa
 
 #[cfg(test)]
 mod tests {
+    /// The badge stands at the end of the name band, before a box there, and gives way where two boxes leave no room.
+    #[test]
+    fn the_fx_badge_stands_clear_of_the_corner_boxes() {
+        let band = Rect::from_min_size(pos2(0.0, 0.0), vec2(200.0, 17.0));
+        let (size, pad) = (vec2(10.0, 13.0), 6.0);
+        let end = |clear: Rect| badge_plate(band, clear, size, pad, false).map(|plate| plate.max.x);
+        assert_eq!(end(band), Some(197.0), "no box");
+        assert_eq!(end(band.with_max_x(158.0)), Some(155.0), "a box at the end");
+        assert_eq!(end(band.with_min_x(42.0).with_max_x(158.0)), Some(155.0), "both boxes, room between");
+        assert_eq!(end(band.with_min_x(42.0).with_max_x(58.0)), None, "both boxes, no room");
+    }
+
+    /// On a small row whose transition bar stands on its bottom, at most 5 points high, the badge ends above it. V1's
+    /// bar stands a little higher beside the pane divider.
+    #[test]
+    fn a_small_rows_fx_badge_ends_above_the_transition_bar() {
+        for height in [24.0, 36.0] {
+            let row = Rect::from_min_size(pos2(0.0, 0.0), vec2(200.0, height));
+            let plate = badge_plate(row, row, vec2(10.0, 13.0), 6.0, true).expect("room for the badge");
+            assert!(plate.max.y <= row.max.y - 5.0 && plate.min.y >= row.min.y, "row {height}: {plate:?}");
+        }
+    }
+
     #[test]
     fn trim_head_reversed_in_only() {
         let mut session = filmcraft_engine::Session::default();

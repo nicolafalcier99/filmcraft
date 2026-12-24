@@ -74,6 +74,8 @@ pub(super) struct ClipIndex {
     names: HashMap<u64, String>,
     track_lines: HashMap<u64, LineData>,
     audio: HashMap<u64, AudioSlot>,
+    /// Each picture clip's track and place, and the keys its trim hides once a pass has asked for them.
+    video: HashMap<u64, (usize, usize, OnceLock<(u32, u32)>)>,
     ends: HashMap<TrackId, Vec<Tick>>,
 }
 
@@ -129,8 +131,14 @@ impl ClipIndex {
                 audio.insert(it.id.0, AudioSlot { track, item, line: OnceLock::new() });
             }
         }
+        let video = seq
+            .video_tracks
+            .iter()
+            .enumerate()
+            .flat_map(|(track, tr)| tr.items.iter().enumerate().map(move |(item, it)| (it.id.0, (track, item, OnceLock::new()))))
+            .collect();
         let ends = seq.all_tracks().filter_map(|tr| Some((tr.id, prefix_ends(&tr.items)?))).collect();
-        let index = Arc::new(Self { project, sequence, language, show_names, lanes, names: clip_names(app, seq), track_lines, audio, ends });
+        let index = Arc::new(Self { project, sequence, language, show_names, lanes, names: clip_names(app, seq), track_lines, audio, video, ends });
         *slot = Some(index.clone());
         index
     }
@@ -556,6 +564,10 @@ impl ct::TimelineModel for SequenceModel<'_> {
     }
 
     fn clip_line(&self, clip: ct::ClipId) -> Option<ct::ValueLineInfo<'_>> {
+        // a small row draws no line: none is read for it
+        if self.app.ui.timeline.audio_track_h < super::SMALL_TRACK_BELOW {
+            return None;
+        }
         let slot = self.storage.index.audio.get(&clip.0)?;
         let make = || {
             let item = self.seq.audio_tracks.get(slot.track)?.items.get(slot.item)?;
@@ -565,10 +577,34 @@ impl ct::TimelineModel for SequenceModel<'_> {
             Some(live) => live.get_or_init(make),
             None => slot.line.get_or_init(make),
         };
-        // Settings › Timeline says how far out the keyframes stay
-        let cover = self.app.session.prefs.timeline.keyframe_cover();
+        // A cover of no time at all leaves the keys out at this zoom
+        let hidden = super::keys_hidden(self.app);
         let together = super::line_keys::selected(self.app).len() > 1;
-        line.as_ref().map(|line| line.info().keys_hide_past(cover).moves_selected(together))
+        line.as_ref().map(|line| {
+            let info = line.info().keys_hide_past(hidden.then_some(0.0)).moves_selected(together);
+            // an audio clip's hidden-keyframes box leaves with the keys
+            if hidden { info.hidden_keys(0, 0) } else { info }
+        })
+    }
+
+    fn clip_hidden_keys(&self, clip: ct::ClipId) -> (u32, u32) {
+        if self.app.ui.timeline.video_track_h < super::SMALL_TRACK_BELOW || super::keys_hidden(self.app) {
+            return (0, 0);
+        }
+        let Some((track, item, counted)) = self.storage.index.video.get(&clip.0) else { return (0, 0) };
+        let id = ClipId(clip.0);
+        let preview = &self.app.tl.preview;
+        // a live trim shows its own clip, so the number follows the drag
+        if let Some(previewed) = preview.item(id) {
+            return super::hidden_keys::of(previewed);
+        }
+        let stored = || self.seq.video_tracks.get(*track)?.items.get(*item);
+        // a slip previews no picture (its thumbnails wait for the release), only the source In it would commit
+        let slipped = preview.slip().and_then(|slip| slip["clips"].as_array()?.iter().find(|c| c["clip"].as_u64() == Some(id.0)));
+        if let Some(source_in) = slipped.and_then(|c| c["sourceIn"].as_i64()) {
+            return stored().map_or((0, 0), |it| super::hidden_keys::of(&TrackItem { source_in: Tick(source_in), ..it.clone() }));
+        }
+        *counted.get_or_init(|| stored().map_or((0, 0), super::hidden_keys::of))
     }
 
     fn selected_line_keys(&self) -> Vec<ct::ui::LineKey> {
@@ -576,7 +612,7 @@ impl ct::TimelineModel for SequenceModel<'_> {
     }
 
     fn track_line(&self, track: ct::TrackId) -> Option<ct::ValueLineInfo<'_>> {
-        let cover = self.app.session.prefs.timeline.keyframe_cover();
+        let cover = super::keys_hidden(self.app).then_some(0.0);
         self.storage.index.track_lines.get(&track.0).map(|line| line.info().keys_hide_past(cover))
     }
 
@@ -694,6 +730,28 @@ mod tests {
             source_channels: Vec::new(),
             audio_stream: 0,
             graphic: None,
+        }
+    }
+
+    /// A row lower than the limit has no line read and no keys counted for it; one point higher it does.
+    #[test]
+    fn a_small_row_reads_no_line_and_counts_no_keys() {
+        use craft::timeline::TimelineModel;
+        let mut session = filmcraft_engine::Session::default();
+        session.execute("file.openDemoProject", serde_json::json!({})).unwrap();
+        let seq = session.active_sequence().unwrap();
+        let (audio, video) = (seq.audio_tracks[0].items[0].id, seq.video_tracks[0].items[0].clone());
+        let past = video.end().0 + seq.settings.frame_rate.frame_duration().0 * 10;
+        let key = serde_json::json!({"clip": video.id.0, "effect": "opacity", "param": "opacity", "time": past, "value": 50.0});
+        session.execute("effects.addKeyframe", key).unwrap();
+        let mut app = FilmcraftApp::new(session, &egui::Context::default());
+        for (height, shown) in [(36.0, false), (37.0, true)] {
+            (app.ui.timeline.audio_track_h, app.ui.timeline.video_track_h) = (height, height);
+            let seq = app.session.active_sequence().unwrap().clone();
+            let storage = Storage::new(&app, &seq);
+            let model = SequenceModel::new(&app, &seq, &storage);
+            assert_eq!(model.clip_line(ct::ClipId(audio.0)).is_some(), shown, "the line at {height}");
+            assert_eq!(model.clip_hidden_keys(ct::ClipId(video.id.0)) == (0, 1), shown, "the count at {height}");
         }
     }
 
