@@ -5087,6 +5087,9 @@ fn build() -> Vec<CommandSpec> {
                     _ => None,
                 }
                 .ok_or_else(|| bad("effects.resetParam", "no such effect on clip"))?;
+                if !e.param_applies(&pid) {
+                    return Err(bad("effects.resetParam", why_ignored(e, &pid)));
+                }
                 leave_ultra_key_preset(e, &pid);
                 if !reset_params(e, Some(&pid), frame, source, &clock) {
                     return Err(bad("effects.resetParam", format!("no param `{pid}`")));
@@ -5772,6 +5775,8 @@ fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
             }
         };
         let fill_alpha = mask.is_none() && e.effect == "lens_distortion" && pid == "fill_alpha";
+        // a parameter that does nothing here takes no new keyframe, as `effects.setParam` refuses it
+        let ignored = (mask.is_none() && !e.param_applies(&pid)).then(|| why_ignored(e, &pid));
         let start = start.as_ref().and_then(|it| crate::param_target::read_before(it, index, &e.effect, mask, &pid));
         // deleting a keyframe a preset hides leaves the preset, which takes it with the others
         let left_preset = op == "delete"
@@ -5785,6 +5790,11 @@ fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
                 // Toggle an existing key off even on Fill Alpha, which otherwise takes no keys.
                 if fill_alpha && !prm.has_keyframe_at(mt_now) {
                     return Err(bad("keyframe", format!("`{pid}` cannot be animated")));
+                }
+                if let Some(why) = &ignored
+                    && !prm.has_keyframe_at(mt_now)
+                {
+                    return Err(bad("keyframe", why.clone()));
                 }
                 let added = !prm.remove_keyframe_at(mt_now);
                 if added {

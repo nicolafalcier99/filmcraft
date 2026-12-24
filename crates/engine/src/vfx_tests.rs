@@ -460,8 +460,28 @@ fn color_key_edge_thin_needs_remove_fringe() {
     let thin = json!({"clip": clip, "effect": idx, "param": "thin", "value": 2.0});
     let err = s.execute("effects.setParam", thin.clone()).unwrap_err();
     assert!(err.to_string().contains("Remove Fringe"), "{err}");
+    // no new keyframe, and Reset says why rather than that there is no such parameter
+    for cmd in ["effects.addKeyframe", "effects.resetParam"] {
+        let err = s.execute(cmd, json!({"clip": clip, "effect": idx, "param": "thin"})).unwrap_err();
+        assert!(err.to_string().contains("Remove Fringe"), "{cmd}: {err}");
+    }
     s.execute("effects.setParam", json!({"clip": clip, "effect": idx, "param": "fringe", "value": true})).unwrap();
     s.execute("effects.setParam", thin).unwrap();
+    // a key saved with a Thin and no switch: Reset of the whole effect turns the switch on and clears it
+    s.edit_sequence("Old Color Key", |q, _, _| {
+        let (_, it) = q.find_item_mut(ClipId(clip)).unwrap();
+        let e = &mut it.effects[idx];
+        e.params.remove("fringe");
+        e.param_mut("thin").unwrap().value = filmcraft_project::ParamValue::Float(3.0);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("effects.reset", json!({"clip": clip, "index": idx})).unwrap();
+    let e = &s.active_sequence().unwrap().find_item(ClipId(clip)).unwrap().1.effects[idx];
+    let value = |id: &str| e.param(id).unwrap().value.clone();
+    assert_eq!(value("fringe"), filmcraft_project::ParamValue::Bool(true));
+    assert_eq!(value("thin"), filmcraft_project::ParamValue::Float(0.0));
+    assert_eq!(value("tolerance"), filmcraft_project::ParamValue::Float(60.0));
 }
 
 /// #6510: Fill Alpha takes no new keys, and an older file's keys can still be removed.
