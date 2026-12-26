@@ -131,8 +131,55 @@ fn program_playback_status_stays_below_the_picture() {
     }
 }
 
-/// The status slot is as wide as the status words need, whatever the time field's width: a short display format
-/// (frames) leaves the slot as wide as the default one does, so the words are not cut.
+/// The playback status is a dot at every panel width, not words, and it also tells a play that drops most of its frames.
+/// Each status is the dot's accessible name and has a shape of its own, so its colour is not the only signal.
+#[test]
+fn program_playback_status_is_a_dot_that_also_tells_most_frames_dropping() {
+    use crate::support::{Drive as _, Launch as _, painted_texts};
+    use egui_kittest::kittest::{By, NodeT as _, Queryable as _};
+
+    /// The circles painted in the dot's place, as (radius, whether it is filled).
+    fn circles(d: &Driver, rect: egui::Rect) -> Vec<(f32, bool)> {
+        fn walk(shape: &egui::Shape, rect: egui::Rect, out: &mut Vec<(f32, bool)>) {
+            match shape {
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, rect, out)),
+                egui::Shape::Circle(c) if rect.contains(c.center) => out.push((c.radius, c.fill != egui::Color32::TRANSPARENT)),
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        d.harness.output().shapes.iter().for_each(|s| walk(&s.shape, rect, &mut out));
+        out
+    }
+
+    let mut d = Driver::demo();
+    d.frames(3);
+    d.ok("ui.set", json!({"playback": {"hold": true}}));
+    for width in [2200.0, 960.0] {
+        d.harness.set_size(egui::vec2(width, 900.0));
+        let mut shapes = Vec::new();
+        d.harness.state_mut().playback.meter.start(1.0);
+        // every frame shown, then one frame that never was, then a long run of them
+        let shown = [(0..200, true)];
+        let one_dropped = [(200..201, false), (201..206, true)];
+        let most_dropped = [(206..400, false)];
+        for (runs, status) in [(&shown[..], "Playing in time"), (&one_dropped[..], "Dropping frames"), (&most_dropped[..], "Dropping most frames")] {
+            for (frames, exact) in runs {
+                frames.clone().for_each(|frame| d.harness.state_mut().playback.meter.refresh(frame, *exact));
+            }
+            d.frames(3);
+            let dot = d.harness.query_all(By::new()).find(|n| n.accesskit_node().label().as_deref() == Some(status)).expect(status).rect();
+            assert!(dot.width() < dot.height() * 1.5, "{status} takes no room for words: {dot:?}");
+            assert!(painted_texts(&d.harness).iter().all(|t| !t.galley.text().contains(status)), "{status} is not written out");
+            shapes.push(circles(&d, dot));
+        }
+        assert!(shapes.iter().all(|s| !s.is_empty()), "every status paints its dot: {shapes:?}");
+        assert!(shapes[0] != shapes[1] && shapes[1] != shapes[2] && shapes[0] != shapes[2], "each status has its own shape: {shapes:?}");
+    }
+}
+
+/// The status slot keeps its width whatever the time field's: a short display format (frames) leaves it as wide as the
+/// default one does.
 #[test]
 fn program_playback_status_slot_does_not_follow_the_time_field() {
     use crate::support::{Drive as _, Launch as _};
