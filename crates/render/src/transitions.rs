@@ -57,7 +57,7 @@ pub(crate) fn flicker_progress(tr: &filmcraft_project::Transition, t: Tick, fram
 pub(crate) fn apply_timed(tr: &filmcraft_project::Transition, a: &Image, b: &Image, t: Tick, frame: Tick, scale: f32) -> Image {
     let p = tr.progress(t) as f32;
     let pattern = (tr.effect.effect == "flicker").then(|| flicker_progress(tr, t, frame));
-    let frames = (frame.0 > 0 && tr.duration.0 > 0).then(|| (tr.duration.0 as f64 / frame.0 as f64) as f32);
+    let frames = (frame.0 > 0 && tr.duration.0 > 0).then_some((tr.duration.0 as f64 / frame.0 as f64) as f32);
     // Play both clocks backwards and swap inputs so the cut still goes from A to B.
     if tr.reverse {
         apply_with_pattern(&tr.effect, b, a, 1.0 - p, pattern.map(|v| 1.0 - v), scale, frames)
