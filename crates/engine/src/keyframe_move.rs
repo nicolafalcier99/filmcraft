@@ -190,6 +190,30 @@ mod tests {
     }
 
     #[test]
+    fn a_key_a_trim_left_past_the_clip_can_be_dragged_in() {
+        let (mut s, keys) = fixture();
+        let clip = ClipId(keys[0]["clip"].as_u64().unwrap());
+        let effect = keys[0]["effect"].as_u64().unwrap() as usize;
+        let frame = s.active_sequence().unwrap().settings.frame_rate.frame_duration();
+        let it = s.active_sequence().unwrap().find_item(clip).unwrap().1.clone();
+        let (last, past) = (it.moving_source_time_at(it.end() - frame), it.moving_source_time_at(it.end() + Tick(frame.0 * 3)));
+        s.edit_sequence("test trimmed key", |q, _, _| {
+            let param = q.find_item_mut(clip).unwrap().1.effects[effect].params.get_mut("scale").unwrap();
+            let mut k = param.keyframes[0].clone();
+            k.time = past;
+            param.keyframes.push(k);
+            Ok(())
+        })
+        .unwrap();
+        let key = json!({"clip":clip.0,"effect":effect,"param":"scale","time":past.0});
+        let out = s.execute(COMMAND, json!({"keyframes":[key],"delta":frame.0})).unwrap();
+        assert_eq!(out["delta"], 0, "never further out");
+        let out = s.execute(COMMAND, json!({"keyframes":[key],"delta":-10 * frame.0})).unwrap();
+        let moved = Tick(out["keyframes"][0]["time"].as_i64().unwrap());
+        assert!(moved <= last, "dragged in: {moved:?} {last:?}");
+    }
+
+    #[test]
     fn deleting_keys_across_lanes_is_atomic_and_undoable() {
         const DELETE: &str = "effects.deleteKeyframes";
         let (mut session, keys) = fixture();
