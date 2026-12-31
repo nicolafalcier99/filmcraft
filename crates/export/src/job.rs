@@ -213,6 +213,18 @@ pub struct Exporter {
     _awake: Option<Box<dyn Send>>,
 }
 
+/// The video track's sample description, with the shape of pixels that are not square for H.264 (`pasp`): the
+/// stream says it too, and players and editors that read the container need it there.
+fn shaped(settings: &ExportSettings, mut entry: filmcraft_isobmff::SampleEntry) -> filmcraft_isobmff::SampleEntry {
+    if settings.video_format() == Format::H264
+        && let Some(video) = entry.video.as_mut()
+        && let Some(shape) = settings.pixel_aspect.filter(|(n, d)| *n > 0 && *d > 0 && n != d)
+    {
+        video.pixel_aspect = Some(shape);
+    }
+    entry
+}
+
 /// Whether [`Exporter`] handles a format.
 pub fn stepped(format: Format) -> bool {
     matches!(
@@ -586,7 +598,7 @@ impl Exporter {
         let mut opts = WriterOptions::new(self.brand);
         opts.metadata = self.settings.metadata.udta();
         let mut mux = Mp4Writer::new(file, opts).map_err(|e| ExportError::Io(e.to_string()))?;
-        let mut vcfg = TrackConfig::new(self.venc.sample_entry(), self.venc.timescale());
+        let mut vcfg = TrackConfig::new(shaped(&self.settings, self.venc.sample_entry()), self.venc.timescale());
         vcfg.media_start = self.venc.media_start();
         self.vt = mux.add_track(vcfg).map_err(|e| ExportError::Io(e.to_string()))?;
         if self.settings.timecode_track {
@@ -683,7 +695,7 @@ impl Exporter {
         if self.mux_entry_pending {
             // The encoder has its codec headers now (a QSV one errors in flush when it never
             // had any): the track opened before them gets the real sample entry.
-            let entry = self.venc.sample_entry();
+            let entry = shaped(&self.settings, self.venc.sample_entry());
             if let Some(mux) = self.mux.as_mut() {
                 mux.set_sample_entry(self.vt, entry).map_err(|e| ExportError::Io(e.to_string()))?;
             }

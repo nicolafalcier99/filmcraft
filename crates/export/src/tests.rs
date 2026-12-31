@@ -1239,3 +1239,20 @@ mod apv_chroma {
         }
     }
 }
+
+/// Pixels that are not square are written into the container too, where a player and the app itself look.
+#[test]
+fn an_h264_movie_says_the_shape_of_its_pixels() {
+    let (p, seq, m) = project();
+    for (multiplexer, name) in [(Multiplexer::Mp4, "shape.mp4"), (Multiplexer::Mov, "shape.mov")] {
+        for (shape, told) in [(Some((4, 3)), Some((4, 3))), (Some((1, 1)), None), (None, None)] {
+            let settings = ExportSettings { format: Format::H264, path: tmp(name), pixel_aspect: shape, multiplexer, ..Default::default() };
+            let report = export(&p, seq, &settings, &m, &Progress::default()).unwrap();
+            let bytes = std::fs::read(&report.path).unwrap();
+            let file = filmcraft_isobmff::open(bytes.as_slice()).unwrap();
+            let video = file.track_of_kind(filmcraft_isobmff::TrackKind::Video).and_then(|i| file.tracks.get(i)).unwrap();
+            let said = video.entries.first().and_then(|entry| entry.video.as_ref()).and_then(|v| v.pixel_aspect);
+            assert_eq!(said, told, "{name} {shape:?}");
+        }
+    }
+}

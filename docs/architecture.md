@@ -226,7 +226,8 @@ file ──► codecs (MP4/MOV, MKV, audio)        demux + decode, GOP-aware see
   (Scale to Frame Size, Set to Frame Size and Fit / Fill use `Project::conformed_source_size`);
   graphics and adjustment layers are in sequence pixels. New Sequence From Clip copies the clip's
   ratio, and the Source and Program monitors draw the picture at its display aspect. The
-  renderer does not read decoded frames' own `VideoFrame::par`.
+  renderer does not read decoded frames' own `VideoFrame::par`. An H.264 MP4/MOV export with
+  non-square pixels says so in the stream and in the container's `pasp`.
 - **Offline media and proxies.** The pool caches each item's source per reference (path, offline
   flag), so relinking and undo take effect at once. Media that can't be opened renders the offline
   slate (`render::offline`) instead of failing. With proxies enabled, an item with a proxy reads
