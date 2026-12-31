@@ -2436,3 +2436,52 @@ fn volumes_of_several_clips_are_one_step() {
     s.execute("edit.undo", json!({})).unwrap();
     assert_eq!((level(&s, clips[0]), level(&s, clips[1])), (before, -1.0));
 }
+
+/// A key between two frames (audio moved by part of a frame, or a key an import or a script put
+/// there) is the key of the frame it stands in: an edit at the playhead on that frame changes it
+/// instead of adding a second one less than a frame away.
+#[test]
+fn an_edit_at_the_playhead_changes_the_key_between_that_frame_and_the_next() {
+    let mut s = demo();
+    let id = v1(&s)[0].id.0;
+    let rate = s.sequence_rate();
+    let start = v1(&s)[0].start;
+    let frame = |n: i64| Tick(rate.snap(start).0 + n * rate.frame_duration().0);
+    let between = Tick(frame(10).0 + rate.frame_duration().0 / 3);
+    let times = |s: &Session| -> Vec<Tick> { clip(s, id).effect("motion").unwrap().param("scale").unwrap().keyframes.iter().map(|k| k.time).collect() };
+    let media = |s: &Session, t: Tick| clip(s, id).effect_time_at(t);
+    for time in [frame(2), between] {
+        s.execute("effects.setParam", json!({"clip": id, "effect": "motion", "param": "scale", "value": 100.0, "keyframe": true, "time": time.0})).unwrap();
+    }
+    s.execute("playhead.set", json!({"time": frame(10).0})).unwrap();
+    s.execute("effects.setParam", json!({"clip": id, "effect": "motion", "param": "scale", "value": 150.0})).unwrap();
+    assert_eq!(times(&s), [media(&s, frame(2)), media(&s, frame(10))]);
+    let shown = clip(&s, id).effect("motion").unwrap().param("scale").unwrap().value_at(media(&s, frame(10))).as_f64();
+    assert_eq!(shown, Some(150.0), "the frame shows what was written");
+
+    // a key between frames 10 and 11 is not the key of frame 11 or of frame 9
+    for n in [9, 11] {
+        s.execute("effects.setParam", json!({"clip": id, "effect": "motion", "param": "scale", "value": 120.0, "time": between.0, "keyframe": true})).unwrap();
+        let before = times(&s).len();
+        s.execute("playhead.set", json!({"time": frame(n).0})).unwrap();
+        s.execute("effects.setParam", json!({"clip": id, "effect": "motion", "param": "scale", "value": 130.0})).unwrap();
+        assert_eq!(times(&s).len(), before + 1, "frame {n} gets a key of its own");
+    }
+}
+
+/// The Audio Clip Mixer's fader writes at the playhead too: the key standing in that frame takes
+/// the value instead of getting a second one beside it.
+#[test]
+fn the_clip_mixer_fader_changes_the_key_between_that_frame_and_the_next() {
+    let mut s = demo();
+    let audio = s.active_sequence().unwrap().audio_tracks.first().unwrap().items.first().unwrap().clone();
+    let id = audio.id.0;
+    let rate = s.sequence_rate();
+    let frame = Tick(rate.snap(audio.start).0 + 10 * rate.frame_duration().0);
+    let between = Tick(frame.0 + rate.frame_duration().0 / 3);
+    s.execute("effects.setParam", json!({"clip": id, "effect": "volume", "param": "level", "value": -3.0, "keyframe": true, "time": between.0})).unwrap();
+    s.execute("playhead.set", json!({"time": frame.0})).unwrap();
+    s.execute("clipMixer.set", json!({"clip": id, "value": -9.0})).unwrap();
+    let keys = clip(&s, id).effect("volume").unwrap().param("level").unwrap().keyframes.clone();
+    assert_eq!(keys.iter().map(|k| (k.time, k.value.as_f64())).collect::<Vec<_>>(), [(clip(&s, id).source_time_at(frame), Some(-9.0))]);
+}
